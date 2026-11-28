@@ -11,8 +11,9 @@
 //!
 //! Parsed and ignored, for want of a counterpart in the engine: mains 2 to 6, the UFX
 //! (RackUltra) sends, returns and parameters, the Socket Preamp Pad (its Get answers
-//! Off), the Surface's Cue List Recall and Go / Next / Previous (user-assigned ids),
-//! MIDI Strips, and the document's TLS ports and authentication (no listener).
+//! Off), the Surface's Go / Next / Previous (user-assigned ids), MIDI Strips, and the
+//! document's TLS ports and authentication (no listener). The Surface's Cue List Recall
+//! becomes [`Event::RecallCue`]: the app recalls the cue with that Surface Recall ID.
 
 use crate::Event;
 use livedaw_dsp::fader::FADER_MIN;
@@ -1204,7 +1205,9 @@ impl Midi {
             // The engine has no pad: its Get answers Off.
             Msg::GetPreampPad(socket) => self.send(&Msg::PreampPadReply { socket: *socket, on: false }),
             Msg::SceneRecall(n) => self.events.push_back(Event::RecallScene(*n)),
-            _ => {} // Pad, UFX, Cue Recall: parsed and ignored
+            // The Surface's Cue List Recall: the app finds the cue with that Surface Recall ID.
+            Msg::CueRecall(id) => self.events.push_back(Event::RecallCue(*id)),
+            _ => {} // Pad, UFX: parsed and ignored
         }
     }
 
@@ -1595,7 +1598,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_recall_at_the_mixrack_and_the_surface_doesnt() {
+    fn scene_recall_at_the_mixrack_and_a_cue_at_the_surface() {
         let e = dlive();
         let mut m = Midi::new(false);
         feed(&mut m, &e, &[0xB0, 0x00, 0x02, 0xC0, 0x06]);
@@ -1604,7 +1607,10 @@ mod tests {
         assert_eq!(m.take_out(), Some(vec![0xB0, 0x00, 0x02, 0xC0, 0x06]));
         let mut s = Midi::new(true);
         feed(&mut s, &e, &[0xB0, 0x00, 0x00, 0xC0, 0x06]);
-        assert_eq!(s.take_event(), None, "a cue id: the show has none");
+        assert_eq!(s.take_event(), Some(Event::RecallCue(6)), "a cue's Surface Recall ID, for the app to find");
+        feed(&mut s, &e, &[0xB0, 0x00, 0x0F, 0xC0, 0x4F]);
+        assert_eq!(s.take_event(), Some(Event::RecallCue(1999)));
+        assert_eq!(s.take_event(), None);
         s.scene_recalled(5);
         assert_eq!(s.take_out(), None);
     }

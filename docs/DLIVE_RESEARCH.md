@@ -309,8 +309,13 @@ moves a cue; Indent toggles; Spacer goes after the last chosen cue; Renumber num
 Auto Number continues from the cue above, Auto Indent indents dropped cues; Surface Recall ID
 gives the chosen cues consecutive IDs and takes them from other cues; the Scene Manager's All
 Scenes menu is where a list is shown, and Next/Prev/Go then step through its cues, passing
-spacers; indents only show. Not done: recalling a cue by its ID over MIDI, the Scene Manager's
-Cues side tab (no description), the editor's All Scenes filter.
+spacers; indents only show. A Cue List Recall (bank and program change on the Surface's port) recalls the cue with that
+ID: the list the Scene Manager shows is looked in first, then the others in order; the Scene Manager then shows that list
+and recalls the cue as GO would (with no dLive surface up, the first such cue's scene is recalled). Bank 0 to 15 and
+program 0 to 127 reach 2047; past 1999 nothing is recalled. The Cues side tab (the owner's photo shows the tab, not what is
+behind it) is Sidecar's: the shown list, Edit, Prev Cue, Next Cue and the selected cue's Surface Recall ID in place of
+Modify's keys. The editor's All Scenes menu (photographed closed) offers All Scenes, Not in This List and In <list> (the
+scenes another list has); the console's own choices aren't known.
 
 ## Gate and Comp pages (Sound On Sound's Director pictures)
 
@@ -325,6 +330,26 @@ switches the filter off and back to its shape; the key list is the strip itself,
 chain in place of the comp's model; the gate's model menu (Gate, Ducker, the expanders) sits below, where the console
 has none (its Library loads them), and the expanders keep the plain page; the emulations' faceplates are the maker's
 artwork and aren't drawn, so every comp model shows its curve and controls.
+
+## Processing tabs and the Routing page (Reference Guide V1.9, chapters 1 and 6)
+
+The guide's pictures of the Overview, Preamp, Filter, Inserts and Delay tabs and of the Routing page (an input's, a mix's,
+Follow Main Pan Settings) set Sidecar's layouts; the pictures themselves and the emulations' faceplates (the preamp
+model's) aren't copied. Sidecar's reading where the guide doesn't settle it, or Sidecar has no counterpart: the Overview's
+thumbnails are Sidecar's drawings, and a mix's Overview (no picture) has Ext In, PEQ and Insert over NEQ, Compressor and
+Delay; Preamp's Source Select offers Unassigned or Sockets (a Sidecar channel's patch is a socket), and Pad, the preamp's
+Scene Recall Safe, Preamp On Surface, Gain Tracking and RF Info are drawn and dimmed; the HPF's slopes are Sidecar's 6 to
+24 dB of one kind, not Butterworth and Bessel; an insert's Send and Return show what is assigned (Sidecar's inserts are FX
+units and Dyn8 engines) and the Operating Level is dimmed; Delay shows 32 inputs a page, and a mix's pages (Group, Aux,
+Main, Matrix) leave the FX sends out, as the guide's picture does. Bank (the bank's strips in columns) is still Sidecar's
+grid of inputs.
+
+Routing: an input's overview lists Main, the matrices, FX sends, Aux, then Groups (the picture shows M, Mtx, St Mtx, FX and
+Aux); a send at -inf draws no bar; groups are assignments only (On and Off); a mix's tabs are Input, FX Return, Group, DCA
+and Mute Group for every kind of mix, a group's sends being On and Off and a group having no Source Point; Follow Main Pan
+Settings lists the stereo Aux and stereo Matrices; Set All's two keys turn Follow or Invert on for all of them, or off when
+all are on; the Direct Out's options (touch its words) are Sidecar's three follow settings. The I/O patch matrix that
+filled Routing before stays on the I/O page.
 
 ## Not published anywhere we could find
 

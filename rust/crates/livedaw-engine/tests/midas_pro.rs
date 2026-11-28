@@ -423,6 +423,50 @@ fn a_direct_output_takes_its_tap_off_point_level_and_mute() {
     assert!(peak(&mut rig) < 1e-4);
 }
 
+impl Rig {
+    /// The peak of output `out` over `blocks` blocks of `hz` at -12 dBFS on input 1, after
+    /// a second to settle.
+    fn peak_at(&mut self, hz: f32, out: usize, blocks: usize) -> f32 {
+        let ins: Vec<*const f32> = self.inputs.iter().map(|v| v.as_ptr()).collect();
+        let outs: Vec<*mut f32> = self.outputs.iter_mut().map(|v| v.as_mut_ptr()).collect();
+        self.engine.collect();
+        let settle = 48000 / BLOCK;
+        let mut peak = 0.0f32;
+        for b in 0..settle + blocks {
+            for (i, x) in self.inputs[0].iter_mut().enumerate() {
+                *x = 0.25 * (TAU * hz * ((self.t + i) % 48000) as f32 / 48000.0).sin();
+            }
+            self.t += BLOCK;
+            unsafe { self.engine.process(&ins, &outs, BLOCK) };
+            if b >= settle {
+                peak = self.outputs[out].iter().fold(peak, |m, x| m.max(x.abs()));
+            }
+        }
+        peak
+    }
+}
+
+#[test]
+fn the_30_hz_filter_takes_out_what_is_below_it() {
+    use livedaw_engine::pro2::{direct_mode, flag};
+    use livedaw_engine::routing::DirectSource;
+    let mut rig = Rig::new();
+    let ch = rig.channel(0);
+    // Heard on the direct output before the processing: after the input's gain (OM p.249).
+    rig.engine.output_patch().set(LISTEN, DirectSource { kind: StripKind::Channel, number: 1, side: 0, post: false }.code());
+    ch.pro2.direct_mode.store(direct_mode::PRE_PROCESSING, Relaxed);
+    let out = LISTEN as usize;
+    assert!(near(rig.peak_at(10.0, out, 400), 0.25), "off: all of it");
+    ch.pro2.flags.store(flag::HP30, Relaxed);
+    // 12 dB/oct at 30 Hz: a third of the corner is 19 dB down, three times it all there.
+    let low = rig.peak_at(10.0, out, 400);
+    assert!(near(low, 0.25 * 0.1104), "10 Hz: {low}");
+    assert!(near(rig.peak_at(90.0, out, 100), 0.25 * 0.9939), "90 Hz");
+    assert!(near(rig.peak_at(1000.0, out, 40), 0.25), "1 kHz");
+    ch.pro2.flags.store(0, Relaxed);
+    assert!(near(rig.peak_at(10.0, out, 400), 0.25), "off again");
+}
+
 #[test]
 fn sis_feeds_left_centre_and_right_over_st_and_mon() {
     use livedaw_engine::pro2::sis_gains;

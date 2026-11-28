@@ -169,6 +169,17 @@ public:
     }
     void loadSceneBytes (const std::vector<uint8_t>& data) { ld::ld_y02r_load_scene_bytes (handle, data.data(), data.size()); }
 
+    /** MIDI 3/5's BULK DUMP / BULK REQUEST of type `kind` (a dump's letter: 'M',
+        'Q', 'Y', 'E', 'S', 'P', 'C'), `number` (-1 all); how many were queued (Y02RMidi sends them). */
+    int bulk (char kind, int number, bool request) { return ld::ld_y02r_bulk (handle, kind, number, request); }
+
+    /** The scene UNDO, U (V2 MAN pp.129, 133): a copy of the last scene memory
+        stored over or cleared, as scene bytes, and its title (empty: none yet).
+        RECALL puts it in the edit buffer; it is read-only and not saved. */
+    std::vector<uint8_t> undoScene;
+    juce::String undoTitle;
+    static constexpr int undoMemory = 97; // SCENE MEMORY's number for U, after 96
+
 private:
     ld::LdY02R* handle;
 

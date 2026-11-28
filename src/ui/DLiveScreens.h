@@ -354,6 +354,11 @@ public:
     int extInSource (ExtType, int number) const;
     /** ABCD Source Setup: the socket (an input number, -1 none) of input A to D of the strip. */
     void setAbcdPatch (int which, int socket);
+    /** Preamp's Channel Source: a socket chosen (-1 unassigned) waits for Apply; Cancel drops it. */
+    void chooseSocket (int socket);
+    int getPendingSocket() const noexcept { return pendingSocket; }
+    void applySocket();
+    void cancelSocket();
     /** A key of the tab showing, by its text (nullptr: none). */
     ScreenButton* findButton (const juce::String& text) const;
     /** A knob box of the tab showing, by its label (nullptr: none). */
@@ -386,9 +391,14 @@ public:
     std::function<void()> onLibrary, onFxUnit, onSoftChanged;
     /** A tap that wants the processing page, while another is hosted (the C1500). */
     std::function<void()> onWantsProcessing;
+    /** Delay: shows page `page` of its strips (delayPages() names them). */
+    void showDelayPage (int page);
+    int getDelayPage() const noexcept { return delayPage; }
+    juce::StringArray delayPages() const;
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseUp (const juce::MouseEvent&) override;
 
 private:
     void timerCallback() override;
@@ -418,8 +428,12 @@ private:
     void addKeyControls (int fxSlot, juce::Rectangle<int> at, juce::Rectangle<int> tapAt);
     /** A strip model's controls `first` .. `first + n - 1` in rows of seven from `y`. */
     void addModelBoxes (const models::Model&, std::atomic<float>* values, int first, int n, int y, int pitch, int height);
+    /** Delay: every input's (or every mix's of a kind) delay, a page at a time, as the guide's picture. */
     void buildDelay (Strip&);
+    /** The strips of Delay's page `page`, and the pages' names. */
+    std::vector<Strip*> delayStrips (int page) const;
     void buildOverview (Strip&);
+    void paintOverview (juce::Graphics&);
     void buildBank();
     void buildGeq (Strip&);
     void buildExtIn (Strip&);
@@ -466,6 +480,16 @@ private:
     ExtType extType = ExtType::None;
     int extNumber = 0, extShown = -2;
     int dyn8Page = 0, ufxSlot = ld::kUfxFirst, ufxPage = 0, shownInsertFx = -2, shownUfxModel = -2;
+    /** Delay: the page of strips shown (-1: the selected strip's); its cells, for their names. */
+    int delayPage = -1;
+    /** Preamp's Channel Source: the socket chosen and not yet applied (-1 unassigned, -2 none chosen). */
+    int pendingSocket = -2;
+    std::vector<std::pair<Strip*, juce::Rectangle<float>>> delayCells;
+    /** Overview: its sections, which a touch opens. */
+    std::vector<std::pair<Tab, juce::Rectangle<float>>> overviewTiles;
+    /** Bank: the strips' columns. */
+    std::vector<std::pair<Strip*, juce::Rectangle<float>>> bankColumns;
+    void paintBank (juce::Graphics&);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ProcessingScreen)
 };
@@ -612,6 +636,125 @@ private:
     juce::String selectorShown;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixRackScreen)
+};
+
+/** The right screen's Routing page, as the guide's pictures have it (chapter 6). An input's: its
+    sends overview at the left (a bar a send, green pre-fade, purple post-fade, filled when it's
+    on; a group's a dot), the routing controls beside it (Main, the matrices, FX sends, Aux and
+    Groups: level, pan, Pre/Post, On), DCA and Mute Group assignments at the right, its Direct Out
+    under them and the Global Direct Out Source at the top. A mix's: its Source Point, tabs for
+    Inputs, FX Returns, Groups and its own DCA and Mute Group assignments, the sends to it as an
+    overview over a row of controls, and Follow Main Pan with its settings window. */
+class RoutingScreen final : public juce::Component, private juce::Timer
+{
+public:
+    RoutingScreen (UiContext&, Desk&);
+    ~RoutingScreen() override;
+
+    void setStrip (Strip*);
+    Strip* getStrip() const noexcept { return strip; }
+    void setSoftLayer (int);
+    void refresh();
+
+    /** An input's right side: 0 DCA, 1 Mute Group. A mix's tabs: 0 Input, 1 FX Return, 2 Group,
+        3 DCA, 4 Mute Group. */
+    void showTab (int);
+    int getTab() const noexcept { return tab; }
+    /** The first row (an input's) or strip (a mix's) the routing controls show. */
+    void scrollTo (int first);
+    int getFirst() const noexcept { return first; }
+
+    /** One of an input's destinations, or one of the strips sending to a mix. */
+    struct Route
+    {
+        enum Kind
+        {
+            Main,
+            Matrix,
+            Fx,
+            Aux,
+            Group
+        };
+        Kind kind = Main;
+        /** The main's or matrix's index, or the bus slot. */
+        int index = 0;
+        Strip* other = nullptr;
+        juce::String name, label;
+        bool stereo = false;
+    };
+    /** What the routing controls go through: an input's destinations, or the strips of the
+        mix's tab that can send to it. */
+    const std::vector<Route>& getRoutes() const noexcept { return routes; }
+    /** The send of `route` (an input's own, or the route's strip's to this mix). */
+    bool isOn (const Route&) const;
+    void toggleOn (const Route&);
+    bool isPre (const Route&) const;
+    void togglePre (const Route&);
+
+    /** Follow Main Pan Settings: a window over the page with every stereo Aux and Matrix; Apply
+        sets them, Discard (or Close) leaves them as they were. */
+    void openFollow (bool);
+    bool isFollowOpen() const noexcept { return followOpen; }
+    void setPendingFollow (Strip&, bool follow, bool invert);
+    void setAllFollow (int which, bool on);
+    void applyFollow();
+
+    /** A key of the page, by its text (nullptr: none). */
+    ScreenButton* findButton (const juce::String& text) const;
+    /** A level or pan of the page, by its binding's label (nullptr: none). */
+    Touchable* findBox (const juce::String& label) const;
+
+    std::function<void (const KnobBinding&)> onTouchTurn;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+private:
+    struct Pending
+    {
+        Strip* mix;
+        bool follow, invert;
+    };
+
+    void timerCallback() override;
+    bool isMixPage() const noexcept;
+    void collectRoutes();
+    void rebuild();
+    void buildSends();
+    void buildInput();
+    void buildMix();
+    void buildGroups (Strip&, bool muteGroups, juce::Rectangle<int> area, int columns);
+    void buildFollow();
+    void touch (Touchable&);
+    int rowsShown() const noexcept;
+    KnobBinding levelOf (const Route&) const;
+    KnobBinding panOf (const Route&) const;
+    float levelDbOf (const Route&) const;
+    juce::Rectangle<float> overviewArea() const;
+    int routeAt (juce::Point<float>) const;
+    ScreenButton& addKey (juce::Rectangle<int>, const juce::String&, juce::Colour, std::function<void()>);
+    Touchable& addKnob (juce::Rectangle<int>, KnobBinding, bool pan);
+
+    UiContext& ctx;
+    Desk& desk;
+    Strip* strip = nullptr;
+    int tab = 0, first = 0, softLayer = 0;
+    bool followOpen = false;
+    std::vector<Route> routes;
+    std::vector<Pending> pending;
+    ScreenTab titleTab;
+    std::vector<std::unique_ptr<ScreenTab>> tabs;
+    std::vector<std::unique_ptr<juce::Component>> items, retired;
+    /** What keeps the page's Pre/Post and On/Off keys' words with their sends. */
+    std::vector<std::function<void()>> updaters;
+    SoftWidget sends;
+    MiniFaders faders;
+    juce::Component::SafePointer<Touchable> touchedNow;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RoutingScreen)
 };
 
 /** The right screen's Meters page, as photographs of a real console's have it: Inputs, FX,
@@ -990,6 +1133,28 @@ public:
     void renumberCues();
     /** The chosen cues' Surface recall ID (0-1999; -1 none). */
     void setCueRecallId (int id);
+    /** The Surface's Cue List Recall: the cue with Surface Recall ID `id` (the shown list's first, then
+        the other lists') is shown and recalled as GO would. False: no cue has it. */
+    bool recallCueId (int id);
+    /** The Cue List Editor's scene filter (the menu over its scenes): 0 All Scenes, 1 the scenes not
+        in the edited list, 2 + n the scenes in cue list n. */
+    void setCueFilter (int filter);
+    int getCueFilter() const noexcept { return cueFilter; }
+    /** The Scene Manager's Cues side tab (Sidecar's reading; no description of it): in place of
+        Modify's keys, the cue list shown with Edit, Prev and Next Cue and the cue's Surface Recall ID. */
+    void showCuesSide (bool);
+    bool isCuesSide() const noexcept { return cuesSide; }
+    /** A key of the tab's own keys, by its text (nullptr: none). */
+    ScreenButton* findButton (const juce::String& text) const
+    {
+        for (const auto& k : subKeys)
+            if (k->getButtonText() == text)
+                return k.get();
+        return nullptr;
+    }
+    /** The Surface Recall ID (0-1999, -1 none) of the shown cue list's selected cue, which no other
+        cue of the list keeps. */
+    void setShownCueRecallId (int id);
     void moveCue (int from, int to);
     void setAutoNumber (bool on) { autoNumber = on; repaint(); }
     void setAutoIndent (bool on) { autoIndent = on; repaint(); }
@@ -1132,6 +1297,10 @@ private:
     void cueRecalled();
     Show::CueList editedList() const;
     void storeEditedList (Show::CueList);
+    /** The editor's scene filter's scenes (cueFilter 1 or more), and the scene at a row of its list. */
+    std::vector<int> filteredCueScenes() const;
+    int cueRowScene (int row) const;
+    juce::String cueFilterName() const;
     void openCueListMenu();
     void openListChoice();
     /** The Update and Cue List Editor keys that are dimmed by what is chosen. */
@@ -1145,7 +1314,8 @@ private:
     void paintRows (juce::Graphics&, juce::Rectangle<float> first, float pitch, int count, int firstRow, bool marks) const;
     const MixerEngine::StripList* safeList (int category) const;
     ScreenButton& addSubKey (juce::Rectangle<int>, const juce::String&, juce::Colour, std::function<void()>, bool enabled = true);
-    int sub = 0, safeCategory = 0, firstSubRow = 0;
+    int sub = 0, safeCategory = 0, firstSubRow = 0, cueFilter = 0;
+    bool cuesSide = false;
     juce::uint32 updateSections = state::AllSections;
     bool updateManual = false;
     std::vector<int> updateRows;

@@ -214,6 +214,9 @@ pub(crate) struct StripDsp {
     listen_fresh: bool,
     /// TAP EQ and TAP WIDTH (input channels).
     tap_shaper: TapShaper,
+    /// A PRO2 input's 30 Hz filter and the rate its coefficients are for (0: off).
+    hp30: Biquad,
+    hp30_rate: f64,
 }
 
 impl StripDsp {
@@ -254,6 +257,8 @@ impl StripDsp {
             listen_scratch: Vec::new(),
             listen_fresh: true,
             tap_shaper: TapShaper::default(),
+            hp30: Biquad::default(),
+            hp30_rate: 0.0,
         }
     }
 
@@ -1312,6 +1317,24 @@ impl Strip {
                         crate::dlive::apply_stereo_image(&mut l[..n], &mut r[..n], mode, d.last_image_width, width);
                     }
                     d.last_image_width = width;
+                }
+                // A PRO2's 30 Hz filter, in the stage box's mic amp ahead of the rest (OM p.246).
+                if self.kind.is_input()
+                    && self.spec.profile == Profile::MidasPro2
+                    && self.pro2.flags.load(Relaxed) & crate::pro2::flag::HP30 != 0
+                {
+                    if d.hp30_rate != d.sample_rate {
+                        let q = std::f64::consts::FRAC_1_SQRT_2;
+                        d.hp30.set_coefficients(BiquadCoeffs::high_pass(d.sample_rate, crate::pro2::HP30_HZ, q));
+                        d.hp30.reset();
+                        d.hp30_rate = d.sample_rate;
+                    }
+                    for ch in 0..nc {
+                        d.hp30.process(&mut d.work[ch][..n], ch);
+                    }
+                } else if d.hp30_rate != 0.0 {
+                    d.hp30.reset();
+                    d.hp30_rate = 0.0;
                 }
                 // INPUT: trim, balance, polarity
                 let polarity = if p.input.invert.load(Relaxed) && !p.input.bypass.load(Relaxed) { -1.0 } else { 1.0 };

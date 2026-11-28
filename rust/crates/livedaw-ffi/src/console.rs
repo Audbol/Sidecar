@@ -192,6 +192,16 @@ pub unsafe extern "C" fn ld_engine_pro2_set_mix_mode(e: *const Engine, s: *const
     (*e).pro2_set_mix_mode(&*s, mode)
 }
 
+/// A PRO2 VCA's MUTE and FADER safes (`pro2::Pro2Controls::vca_safes`, `pro2::safe` bits);
+/// null past the last VCA.
+///
+/// # Safety
+/// `e` is a valid engine; the result lives as long as it does.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_pro2_vca_safes(e: *const Engine, vca: i32) -> *const std::sync::atomic::AtomicI32 {
+    usize::try_from(vca).ok().and_then(|v| (*e).pro2.vca_safes.get(v)).map_or(std::ptr::null(), |s| s as *const _)
+}
+
 /// A dLive's Direct Out settings: source (`dlive::direct_source`), Follow Fader, Follow
 /// Mute, Follow All. Each getter and setter works on one value of the four.
 ///

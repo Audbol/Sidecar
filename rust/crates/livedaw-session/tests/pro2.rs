@@ -2,7 +2,7 @@
 
 use livedaw_engine::config::{ConsoleConfig, Counts};
 use livedaw_engine::params::StripKind;
-use livedaw_engine::pro2::{direct_mode, mix_mode, safe};
+use livedaw_engine::pro2::{direct_mode, flag, mix_mode, safe};
 use livedaw_engine::profile::Profile;
 use livedaw_engine::routing::DirectSource;
 use livedaw_engine::sources::source_index;
@@ -191,4 +191,67 @@ fn a_show_keeps_the_safes() {
     assert_eq!(ch.pro2.safes.load(Relaxed), safe::MIC | safe::FADER);
     assert!(ch.params.recall_safe.load(Relaxed));
     assert_eq!(other.strip_at(StripKind::Channel, 5).unwrap().pro2.safes.load(Relaxed), 0);
+}
+
+#[test]
+fn the_vcas_mute_and_fader_safes_keep_them_through_a_recall_and_a_show() {
+    let engine = pro2();
+    let (vca1, vca2) = (&engine.controls.dcas[0], &engine.controls.dcas[1]);
+    vca1.fader_db.store(-5.0);
+    vca2.fader_db.store(-5.0);
+    let scene = capture(&engine, section::ALL, None, &mut NoPlugins);
+    for v in [vca1, vca2] {
+        v.fader_db.store(-30.0);
+        v.mute.store(true, Relaxed);
+    }
+    engine.pro2.vca_safes[0].store(safe::FADER, Relaxed);
+    engine.pro2.vca_safes[1].store(safe::MUTE | safe::EQ, Relaxed); // EQ is no VCA safe
+    assert_eq!(engine.pro2.vca_safes(1), safe::MUTE);
+    apply(&engine, &scene, section::ALL, None, true, None, &mut NoPlugins);
+    assert_eq!(vca1.fader_db.load(), -30.0, "FADER keeps the level");
+    assert!(!vca1.mute.load(Relaxed), "the mute is the scene's");
+    assert!(vca2.mute.load(Relaxed), "MUTE keeps the mute");
+    assert_eq!(vca2.fader_db.load(), -5.0);
+    // Not respecting safes: the scene's.
+    apply(&engine, &scene, section::ALL, None, false, None, &mut NoPlugins);
+    assert_eq!(vca1.fader_db.load(), -5.0);
+    assert!(!vca2.mute.load(Relaxed));
+
+    // Saved with the show, not with a scene; a new show has none.
+    let console = save_console(&engine, &mut NoPlugins);
+    let other = pro2();
+    assert!(load_console(&other, &console, &mut NoPlugins, true).is_empty());
+    assert_eq!((other.pro2.vca_safes(0), other.pro2.vca_safes(1), other.pro2.vca_safes(2)), (safe::FADER, safe::MUTE, 0));
+    engine.configure(&ConsoleConfig { profile: Profile::MidasPro2, counts: Counts::PRO2 });
+    assert_eq!(engine.pro2.vca_safes(0), 0);
+}
+
+#[test]
+fn the_30_hz_filter_and_input_zone_are_recalled_and_kept_by_mic_safe() {
+    let engine = pro2();
+    let ch = engine.strip_at(StripKind::Channel, 2).unwrap();
+    let ret = engine.strip_at(StripKind::Aux, 0).unwrap();
+    let mtx = engine.strip_at(StripKind::Matrix, 0).unwrap();
+    let scene = capture(&engine, section::ALL, None, &mut NoPlugins);
+    ch.pro2.flags.store(flag::HP30, Relaxed);
+    ret.pro2.flags.store(flag::HP30 | flag::INPUT_ZONE, Relaxed);
+    mtx.pro2.flags.store(flag::INPUT_ZONE, Relaxed);
+
+    // A show keeps them.
+    let console = save_console(&engine, &mut NoPlugins);
+    let other = pro2();
+    assert!(load_console(&other, &console, &mut NoPlugins, true).is_empty());
+    assert_eq!(other.strip_at(StripKind::Channel, 2).unwrap().pro2.flags.load(Relaxed), flag::HP30);
+    assert_eq!(other.strip_at(StripKind::Aux, 0).unwrap().pro2.flags.load(Relaxed), flag::HP30 | flag::INPUT_ZONE);
+    assert_eq!(other.strip_at(StripKind::Matrix, 0).unwrap().pro2.flags.load(Relaxed), flag::INPUT_ZONE);
+
+    // MIC safe keeps them; a scene recalls the rest.
+    ret.pro2.safes.store(safe::MIC, Relaxed);
+    mtx.pro2.safes.store(safe::MIC, Relaxed);
+    apply(&engine, &scene, section::ALL, None, true, None, &mut NoPlugins);
+    assert_eq!(ch.pro2.flags.load(Relaxed), 0, "the scene's: off");
+    assert_eq!(ret.pro2.flags.load(Relaxed), flag::HP30 | flag::INPUT_ZONE);
+    assert_eq!(mtx.pro2.flags.load(Relaxed), flag::INPUT_ZONE);
+    apply(&engine, &scene, section::ALL, None, false, None, &mut NoPlugins);
+    assert_eq!((ret.pro2.flags.load(Relaxed), mtx.pro2.flags.load(Relaxed)), (0, 0));
 }

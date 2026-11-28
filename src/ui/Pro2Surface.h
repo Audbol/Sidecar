@@ -63,6 +63,8 @@ namespace pro2
         Geq,        // the selected output's GEQ
         Patching,
         Groups,     // VCA and POPulation groups
+        Safes,      // Hardware Safe: every channel's and VCA's safes
+        MuteGroups, // the auto-mutes and their members
         kCount
     };
 
@@ -236,6 +238,13 @@ namespace pro2
         juce::Array<int> fxModels() const;
         void setCue (int);
         int getCue() const noexcept { return cue; }
+        /** The GUI menu, opened by home (p.42), and its open submenu (-1: none). */
+        void setMenuOpen (bool);
+        bool isMenuOpen() const noexcept { return menuOpen; }
+        int getSubmenu() const noexcept { return submenu; }
+        /** The Hardware Safe screen's Key window. */
+        void setKeyShown (bool);
+        bool isKeyShown() const noexcept { return keyShown; }
         void setPatchScroll (int);
         /** The Patching screen's From tab: Busses or Dir. Out (p.51). */
         enum class PatchFrom { Busses, DirOut };
@@ -289,6 +298,14 @@ namespace pro2
         void pageGeq();
         void pagePatching();
         void pageGroups();
+        void pageSafes();
+        void pageMuteGroups();
+        /** The GUI menu (p.42, pp.283-286), over the page: its options and the open one's submenu. */
+        void guiMenu();
+        /** The Hardware Safe screen's Key window (p.174). */
+        void safesKey();
+        /** The Automation screen's Edit Scene Properties window, or its delete question. */
+        void sceneProperties();
         /** The output input channel `number` (CH 1 = 1)'s direct output is patched to (its dest), or -1;
             choosing one moves it there (-1 unpatches it). */
         int directPort (int number) const;
@@ -317,7 +334,9 @@ namespace pro2
         Page page = Page::Default;
         std::vector<Spot> spots;
         juce::Graphics* g = nullptr;
-        int fxUnit = 0, cue = 0, patchScroll = 0;
+        int fxUnit = 0, cue = 0, patchScroll = 0, submenu = -1, muteGroup = 0;
+        int sceneWindow = 0; // the Automation screen's window: 0 none, 1 Edit Scene Properties, 2 delete
+        bool menuOpen = false, keyShown = false;
         PatchFrom patchFrom = PatchFrom::Busses;
         KnobBinding dragged;
         bool draggedAbsolute = false;
@@ -374,6 +393,16 @@ namespace pro2
     bool hasSafe (const Strip&, int safe);
     bool isSafe (const Strip&, int safe);
     void toggleSafe (Strip&, int safe);
+    /** A VCA's safes (p.174, Appendix H p.430): MUTE and FADER, by their numbers above. */
+    constexpr int kMuteSafe = 4, kFaderSafe = 5;
+    bool hasVcaSafe (MixerEngine&, int vca, int safe);
+    bool isVcaSafe (MixerEngine&, int vca, int safe);
+    void toggleVcaSafe (MixerEngine&, int vca, int safe);
+    /** The input switches (ld::kPro2Flag*): the 30 Hz filter (p.246) on an input channel or an aux
+        return; the input zone (p.219) on an aux return or a matrix's or master's direct input. */
+    bool hasFlag (const Strip&, uint8_t flag);
+    bool isFlag (const Strip&, uint8_t flag);
+    void toggleFlag (Strip&, uint8_t flag);
     /** The MCA level of VCA `vca` on mix `mix` (on both of a linked pair). */
     KnobBinding bindMca (Strip& mix, int vca, MixerEngine&);
 

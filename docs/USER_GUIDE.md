@@ -1500,9 +1500,13 @@ SURFACE** key comes back.
     number (INC and DEC scroll it) beside **TITLE EDIT**: the cursor keys pick a
     character, the wheel changes it, and the next STORE keeps the title with the
     scene. INSERT and DELETE work at the character under the cursor, COPY takes a
-    scene's title (its wheel picks the scene) and PASTE puts it in. **Memory
-    Protect** refuses every STORE. CLEAR is drawn only: Sidecar's scenes are the
-    show's list, with no empty places. The other two pages are the channels' recall
+    scene's title (its wheel picks the scene) and PASTE puts it in. **CLEAR** (its
+    wheel picks the scene too) empties a scene, asking first as STORE does. **U**,
+    after 96, is the UNDO: it holds the scene the last STORE or CLEAR replaced, and
+    RECALL on U brings it back. **Memory Protect** refuses STORE and CLEAR, and a
+    scene's bulk dump or store arriving over MIDI. An empty scene can't be recalled.
+    In the show a cleared scene stays as a skipped scene without a title, and storing
+    past the show's end adds the scenes before it empty. The other two pages are the channels' recall
     safe and fade times. On a scene recall a recall-safe fader (with ENABLE on) keeps
     its level, and a fader with a fade time glides to the scene's level over that
     time; the others move at once. A recall leaves these settings as they are, rather
@@ -1510,7 +1514,16 @@ SURFACE** key comes back.
     Guide doesn't settle it).
   - **UTILITY:** the oscillator, which plays: its level (dB below 0 as dBFS), a 100 Hz,
     1 kHz or 10 kHz sine or pink noise, onto BUS 1-8, STEREO and AUX 1-8.
-  - **MIDI:** MIDI SETUP.
+  - **MIDI:** five pages, as the manual's.
+    - MIDI SETUP.
+    - Program Change Assign.
+    - **Bulk Dump & Request.** Pick a TYPE and a NUMBER, then BULK DUMP, BULK REQUEST,
+      DUMP ALL or REQUEST ALL. STATUS shows what went out. A scene's dump is read from
+      the show without recalling it. The automix and the channel library have no dump.
+    - Control Change Assign.
+    - **Remote.** REMOTE 1-4, each with a configuration and a MIDI channel. With a
+      **BUS/AUX MASTER** remote on, faders 1-8 are BUS 1-8 and faders 9-16 AUX 1-8 while
+      the page shows. The other configurations are kept but send nothing yet.
   - **GROUP:** groups A-H, the channel's fader and mute group.
   - **PAIR:** the channel's pair, the aux and bus pairs.
   - **DIGITAL I/O:** the clock and inputs, shown as fixed: they're your audio
@@ -1518,24 +1531,40 @@ SURFACE** key comes back.
   - **SETUP:** four pages. SOLO sets where the channels and the outputs are heard
     (PRE FADER or AFTER PAN). AUX OUTPUT SELECT is fixed. PREFERENCES 1 and 2 hold
     the preferences Sidecar acts on: AUTO EQ, PAN, ROUTING and SOLO DISPLAY, STORE and
-    RECALL CONFIRMATION, INITIAL DATA NOMINAL and TOUCH SENSE SELECT. They're kept
-    in the app settings.
+    RECALL CONFIRMATION, INITIAL DATA NOMINAL, TOUCH SENSE SELECT and **FADER START**.
+    With Fader Start on, raising MIC 9, 11, 13 or 15 or a LINE fader from -∞ sends
+    MIDI note 37-44, and lowering it to -∞ sends the note again at velocity 0. The
+    preferences are kept in the app settings.
   - **AUTOMIX:** shown, not emulated.
 
   The MIXING keys:
   - **METER:** every strip.
-  - **VIEW:** the channel at a glance. Its second page (VIEW again, or LIB) is the
-    **CHANNEL LIBRARY**: 64 programs of an input strip's settings.
+  - **VIEW:** the channel at a glance, laid out as the console's page.
+    - Phase and ATT, PAN (ENTER gangs a pair), MS and the **PAIR** heart.
+    - **ROUTING** 1-8 and S.
+    - **DELAY** in samples or ms: the cursor picks the unit, ENTER switches it on or off.
+    - The meter beside its odd / even neighbour's, and its point (ENTER steps it).
+    - The fader as it stands, and the groups A-H (ENTER sets or cancels one).
+    - The eight sends: ENTER switches PRE / POST.
+    - EQ and DYNAMICS with their ON. ENTER on a curve opens its page; on an effect
+      return, ENTER on the effect's name opens its EDIT.
+
+    Its second page (VIEW again, or LIB) is the **CHANNEL LIBRARY**: 64 programs of an
+    input strip's settings.
   - **ROUTING:** BUS 1-8, ST, DIRECT.
   - **Ø / ATT, DELAY, PAN.** ENTER on a channel's pan gangs it with its odd / even
     neighbour (dotted lines join them), or ungangs it.
   - **EQ:** its curve, the four bands, HPF and LPF. The second page (EQ again, or LIB)
     is its library.
-  - **DYNAMICS:** the type and its values, KEY IN, ST.LINK and IN. The second page is
-    its library.
+  - **DYNAMICS:** the type and its values, KEY IN, ST.LINK and IN. The **KEY IN map**
+    shows the channel's side, each channel's key source as an icon over its number.
+    The wheel changes a channel's source, and ENTER selects that channel (the way to
+    a bus's dynamics). LINK under each pair is its ST.LINK. The second page is the
+    library.
 
   **AUX 1-8:** the channel's send level, ON and PRE / POST, and the aux master. AUX 7-8
-  also have their effect's EDIT page and, after it, its library.
+  also have their effect's EDIT page: its parameters as knobs, with a small picture of
+  the effect. After it comes its library.
 
   **The libraries** (EQ, dynamics, effects, channel) look alike: the programs' list in
   the middle, the one under the list's cursor drawn small beside it, TITLE EDIT, and
@@ -1553,15 +1582,19 @@ SURFACE** key comes back.
 - **SELECTED CHANNEL**, for the channel SEL chose:
   - **ROUTING:** 1-8, ST, DIRECT.
   - **AUX:** an aux key picks the send, **SEND LEVEL** turns it, **ON** switches it.
-  - **PAN.**
+  - **PAN.** On a mono pair, **L/ODD** and **R/EVEN** select the pair's odd or even
+    channel; on a stereo channel they pick its side. To gang the pair's pans, hold
+    L/ODD and press R/EVEN (or right-click R/EVEN); do it again to ungang. Ganged,
+    both LEDs light and the selected channel's flashes.
   - **EQUALIZER:** a band key picks the band for **Q**, **F** and **G**, and **EQ ON**.
 - **The monitor column.** **MONO** and **DIM** are the monitor's, **SLATE** and **T/B**
   the talkback paths, and **C-R LEVEL** the monitor level. **SOLO** lights while
   anything is soloed, and a press clears every solo. The source keys are dark:
   Sidecar's monitor follows the solo bus and the main.
 - **SCENE MEMORY.** ▲ and ▼ choose a number, STORE stores the console as that scene of the
-  show (a new scene at the end if the show has fewer), RECALL recalls it. 00 is the
-  console's initial data: RECALL resets the mix.
+  show, and RECALL recalls it. If the show has fewer scenes, the ones before it are added
+  empty. 00 is the console's initial data: RECALL resets the mix. U, after 96, is the
+  UNDO.
 - **MIDI.** The 02R's MIDI is its only remote:
   - **Program changes** recall scenes (1-96; 97 is scene 0).
   - **Control changes** follow the 02R preset map: the faders, ON keys, pans and AUX 7
@@ -1570,7 +1603,9 @@ SURFACE** key comes back.
     - parameter changes and requests
     - recall and store of scenes and library programs
     - the fader and encoder remote
-  - **Yamaha bulk dumps** of scenes, the tables, the setup and the library programs.
+  - **Yamaha bulk dumps** of scenes, the tables, the setup and the library programs,
+    answered and sent from MIDI 3/5. A recall of a library program over MIDI fills its
+    UNDO, as the display's RECALL does.
 
   The MIDI page sets the channel and each kind's switches; the devices are in the app
   settings (`y02rmidi.input`, `.output`). The parameter changes' addresses and the dumps'
@@ -1580,6 +1615,7 @@ SURFACE** key comes back.
 Not there yet:
 - the analog controls (gain, pad, phantom power)
 - AUTOMIX, and the hardware's settings on DIGITAL I/O and SETUP
+- MIDI 5/5's remotes other than BUS/AUX MASTER
 - soloing a channel from the 02R surface, and the monitor's source keys
 - surround panning
 
@@ -1652,6 +1688,27 @@ In below; the menu at the bottom left changes the gate's model. The **Comp** tab
 controls over Parallel Path (Dry and Wet), SCF (the side chain in place of the model), the gain
 reduction meter, Library and In.
 
+The other tabs follow the pictures in the console's guide. **Overview** shows each section in a
+panel with a small graph (yellow or blue when in, grey when out); touch one to open it. **Preamp**
+has Channel Source (choose Sockets, touch the Socket box, turn the data rotary, then Apply),
+Socket Preamp (gain and 48V), Trim with Polarity and its meter, Stereo Image, and ABCD at the right.
+**Filter** puts the HPF (frequency, In, slope) and the LPF (frequency, In) under their graph. **Ins A**
+and **Ins B** have In, Unassign and the device; Sidecar's inserts are FX units and Dyn8 engines, so
+the Operating Level is dimmed. **Delay** shows every input's delay, 32 to a page (on a mix, every
+Group's, Aux's, Main's or Matrix's), with the selected strip's in orange. Keys that are dimmed have
+nothing behind them in Sidecar.
+
+The **Routing** page shows the selected strip's sends and assignments. For an input: an overview
+of every send at the left (a bar a send, green for pre-fade and purple for post-fade, filled when
+it's on; a dot a group); touch or drag it, or use the mouse wheel, to bring sends into the
+controls beside it, which set each send's level, pan, Pre/Post and On. DCA and Mute Group
+assignments are at the right, the Direct Out's level under them (touch its words for Follow Fader,
+Follow Mute and Follow All), and the Global Direct Out Source at the top. For a mix: its Source
+Point, tabs for the inputs, FX returns and groups that send to it (an overview over a row of
+controls) and its own DCAs and mute groups. On a stereo Aux or Matrix, Follow Main Pan opens the
+settings for every stereo mix: Follow and Invert each, Set All, then Apply or Discard. Patching
+is on the I/O page.
+
 The Scenes page's Scene Manager stores, recalls, locks, copies and pastes scenes. Its other keys:
 
 - **Copy Filter To...** gives the selected scene's recall filter to one other scene, a range of
@@ -1672,6 +1729,8 @@ The Scenes page's Scene Manager stores, recalls, locks, copies and pastes scenes
   before each recall), Track Embedded, Auto Increment and Go on Touch (touching a scene recalls
   it, without asking; the selected scene turns orange). They are kept in Sidecar's settings.
 - Hold Reset and press GO to undo the last recall, as Undo Go does.
+- The **Cues** side tab, under Modify, puts the cue list keys there instead: the list shown, Edit
+  (it opens in the Cue List Editor), Prev Cue and Next Cue, and the selected cue's Surface Recall ID.
 
 **Import** brings scenes in from another show of the same console. Press Select Show, touch the
 scenes you want (or use Select All or Select Range), then drag them into Local Scenes. They go
@@ -1695,14 +1754,17 @@ Apply; locked scenes are passed over, and the last recalled scene stays the curr
 - The menu at the top left chooses the list to edit, or adds one (Add New Cue List); Rename,
   Duplicate and Delete work on it.
 - Touch scenes on the right (or Select All, Select Range), then drag them into the list on the
-  left: they go in where you drop them. Drag a cue to move it.
+  left: they go in where you drop them. Drag a cue to move it. The menu over the scenes shows all
+  of them, those not in this list yet, or those in another list.
 - Touch cues to choose them, then Indent, Remove or Surface Recall ID. Spacer puts a gap after
   the chosen cue. Renumber numbers the cues 1, 2, 3...; with Auto Number or Auto Indent on, the
   cues you drop in are numbered or indented.
 - The Scene Manager's All Scenes menu shows a cue list instead of all the scenes. Next, Prev and
   GO then follow its cues and pass over the spacers.
-- Cue lists are saved with the show and follow its scenes: a deleted scene's cues go too. The
-  Surface Recall ID is kept with each cue, but Sidecar doesn't recall cues by it over MIDI yet.
+- Cue lists are saved with the show and follow its scenes: a deleted scene's cues go too.
+- A Cue List Recall over MIDI over TCP, on the Surface's port (51328), recalls the cue with that
+  Surface Recall ID: the list the Scene Manager shows is looked in first, then the others. The
+  Scene Manager shows that list and recalls the cue as GO would.
 
 ### DM2000
 
@@ -1762,6 +1824,24 @@ its screen.
   output's); FADER the fader, pan, ST, MON and SIS, and on an output its trim, delay and mode
   too. AUTO keeps the whole channel. Aux returns have no DYN safe. The safes are saved with the
   show; a RESTORE or a NO GLOB load ignores them.
+- **VCA safes and the Hardware Safe screen.** A VCA has two safes, MUTE and FADER, on the VCA
+  Groups screen: a recall leaves a safe VCA's mute or level as it is. The Hardware Safe screen
+  (home, Automation, Hardware Safe) shows every channel's six safes and the VCAs' two in blocks
+  of eight; press a square to switch one. KEY shows which colour is which.
+- **30 Hz filter and input zone.** The round 30 key by the gain switches an input channel's or
+  aux return's 30 Hz filter, a gentle high pass ahead of everything else on the channel (also in
+  its configuration area). An aux return, matrix or master has an input zone switch in its
+  configuration area: it is kept with the scenes and by MIC safe, but changes nothing you can
+  hear here, as Sidecar has no converter delay for the zones to line up.
+- **The GUI menu.** home, top left of the screen, opens the console's menu: Default, the input
+  and output banks, VCA Groups, Mute Groups, Graphic EQs, Effects, Automation, Hardware Safe,
+  Console Overview and Patching. An option with an arrow opens its submenu; options Sidecar
+  hasn't got are dimmed. Press anywhere else to close it.
+- **Mute Groups screen.** The six auto-mutes with MUTE and SELECT: SELECT one, then press the
+  channels on top to add them to it or take them out.
+- **Scene properties.** On the Automation screen, EDIT opens the highlighted scene's properties:
+  its notes and Skip (LAST, NEXT and recalls pass over a skipped scene; the Skip column shows an
+  arrow). DELETE removes the scene after you say OK.
 - **On the Universal Mixer.** A send the PRO2 ignores is dimmed: an input's level and FROM to an
   aux send in group or mix minus mode (ON alone counts), and every send to the even mix of a
   linked pair, which takes the odd one's.

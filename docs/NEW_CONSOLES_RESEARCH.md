@@ -301,8 +301,15 @@ From the PRO2 Owner's Manual (DOC02-DL2) [Maker]; what it leaves open is marked 
   mode. Sidecar's readings: an output's bus trim and delay are its INPUT block; an output's direct input is its
   external input or a matrix's direct in; the 30 Hz filter and the returns' input zone are not in Sidecar; the safes
   keep a MIC-safe input's sources and the ports its direct output is patched to, as they were before the recall; a
-  RESTORE and a NO GLOB load ignore them, as they ignore AUTO (the strip's recall safe). Not built: the VCAs' safes
-  and the GUI's Hardware Safe screen (the channel strips' configuration area has the six).
+  RESTORE and a NO GLOB load ignore them, as they ignore AUTO (the strip's recall safe). The VCAs' MUTE and FADER
+  safes (p.430) keep a VCA's mute and level; Appendix H (p.429) also draws a VCA AUT safe, which the chapter and the
+  Hardware Safe screen leave out, so Sidecar does too. The Hardware Safe screen (pp.174-175) is built.
+- **30 Hz filter and input zone** (pp.70, 219, 246): the stage box's 12 dB/oct 30 Hz high pass, per input channel and
+  aux return, ahead of the rest; Sidecar's reading: off on a new strip (the manual recommends it on, names no default).
+  The input zone (aux returns', matrices' and masters' direct inputs; aux sends' direct inputs are fixed in the System
+  Input Zone) chooses how the delay compensation lines the input up; Sidecar's inputs have no converter latency, so
+  it is a setting only, recalled and kept by MIC safe.
+- **The audit**, screen by screen and key by key against the manual, is `docs/PRO2_GAPS.md`.
 
 ### What an emulation still needs (PRO series)
 

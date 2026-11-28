@@ -119,6 +119,8 @@ use std::sync::Arc;
 // ABI 59: InputParams::delay_mix and delay_fb (a DM2000 Input Channel's delay MIX and FB.GAIN).
 // (Not a bump: the PRO2 profile is 9, a new value of the same enum.)
 // (Not a bump either: Pro2StripParams, ld_strip_pro2 and ld_engine_pro2_* are new; nothing changed.)
+// (Nor Pro2StripParams::flags, in the byte after directMute that was padding, nor
+// ld_engine_pro2_vca_safes: nothing moved.)
 // (Nor the DM2000's Automix, ld_dm2000_automix_*: new functions only.)
 // (Nor the 02R's library UNDO: ld_y02r_clear_program and ld_y02r_program_values are
 // new; ld_y02r_program_name and ld_y02r_recall take program 128, nothing before.)

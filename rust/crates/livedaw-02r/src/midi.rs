@@ -592,19 +592,17 @@ impl Midi {
             0x00 if number == 0 => self.recall_initial(c),
             0x00 if number <= 96 => self.events.push_back(Event::RecallScene(number)),
             0x10 if (1..=96).contains(&number) => self.events.push_back(Event::StoreScene(number)),
-            0x01 => {
+            // A library program recalled as RECALL on the display does: what was
+            // there goes to its UNDO (V2 MAN p.57).
+            0x01 | 0x02 => {
                 if let Some(s) = strip {
-                    c.recall_eq(lib, s, n);
-                }
-            }
-            0x02 => {
-                if let Some(s) = strip {
-                    c.recall_dyn(lib, s, n);
+                    let kind = if instr == 0x01 { Kind::Eq } else { Kind::Dynamics };
+                    c.recall_keeping_undo(lib, kind, params::index_of(s), n);
                 }
             }
             0x03 => {
                 if let Some(slot) = fx {
-                    c.recall_fx(lib, slot, n);
+                    c.recall_keeping_undo(lib, Kind::Effects, slot, n);
                 }
             }
             0x11 => {
@@ -708,6 +706,34 @@ impl Midi {
     pub fn scene_dump(&mut self, scene: u8, title: &str, data: &[u8]) {
         self.out.push_back(dump(self.setup.channel, b'M', scene, title, data));
     }
+
+    /// MIDI 3/5, Bulk Dump & Request (V2 MAN pp.161-162): BULK DUMP or BULK
+    /// REQUEST of type `kind` (a dump's letter: `M` scenes 1-96, `Q` `Y` `E` the
+    /// EQ, dynamics and effects programs 0-127, `S` the setup, `P` the program
+    /// change table, `C` the CC table), program or memory `number`; None: every
+    /// one (DUMP ALL, REQUEST ALL). A scene's dump is the app's to answer
+    /// (`Event::SceneDumpRequest`); an empty program sends nothing. How many
+    /// dumps or requests it queued.
+    pub fn bulk(&mut self, c: &Console, lib: &Library, kind: u8, number: Option<u8>, request: bool) -> usize {
+        let numbers: Vec<u8> = match (kind, number) {
+            (b'S' | b'P' | b'C', _) => vec![0],
+            (_, Some(n)) => vec![n],
+            (b'M', None) => (1..=96).collect(),
+            (_, None) => (0..PROGRAMS as u8).collect(),
+        };
+        let before = self.out.len() + self.events.len();
+        for n in numbers {
+            if request {
+                let mut msg = vec![0xf0, 0x43, 0x20 | self.setup.channel, 0x7e];
+                msg.extend_from_slice(HEADER);
+                msg.extend_from_slice(&[kind, n, 0xf7]);
+                self.out.push_back(msg);
+            } else {
+                self.answer_request(c, lib, kind, n);
+            }
+        }
+        self.out.len() + self.events.len() - before
+    }
 }
 
 #[cfg(test)]
@@ -799,6 +825,27 @@ mod tests {
     }
 
     #[test]
+    fn bulk_dump_page() {
+        let e = y02r();
+        let (mut s, lib, mut m) = (State::default(), Library::default(), Midi::default());
+        let c = Console::new(&e, &mut s);
+        // BULK DUMP of EQ program 1: its dump; DUMP ALL of the scenes: 96 asked of the app.
+        assert_eq!(m.bulk(&c, &lib, b'Q', Some(0), false), 1);
+        let (_, kind, n, _, _) = parse_dump(&drain(&mut m)[0]).unwrap();
+        assert_eq!((kind, n), (b'Q', 0));
+        assert_eq!(m.bulk(&c, &lib, b'M', None, false), 96);
+        assert_eq!(std::iter::from_fn(|| m.take_event()).count(), 96);
+        // BULK REQUEST of the setup: the request another 02R answers with its dump.
+        assert_eq!(m.bulk(&c, &lib, b'S', Some(5), true), 1);
+        let req = drain(&mut m).remove(0);
+        let (mut s2, mut lib2, mut other) = (State::default(), Library::default(), Midi::default());
+        let mut c2 = Console::new(&e, &mut s2);
+        other.receive(&mut c2, &mut lib2, &req);
+        let (_, kind, ..) = parse_dump(&drain(&mut other)[0]).unwrap();
+        assert_eq!(kind, b'S');
+    }
+
+    #[test]
     fn recall_store_and_library_dumps() {
         let e = y02r();
         let (mut s, mut lib, mut m) = (State::default(), Library::default(), Midi::default());
@@ -806,6 +853,7 @@ mod tests {
         // Type 24: EQ program 9 onto TAPE 1 (channel 16); effects program 28 into EFF2; scene 3.
         m.receive(&mut c, &mut lib, &[0xf0, 0x43, 0x10, 0x3d, 0x18, 0x01, 8, 16, 0xf7]);
         assert_eq!(c.eq_value(Y2Strip::Tape(0), 0, 2), 41);
+        assert!(lib.undo[Kind::Eq.index()].is_some(), "TAPE 1's EQ before it, in the UNDO");
         m.receive(&mut c, &mut lib, &[0xf0, 0x43, 0x10, 0x3d, 0x18, 0x03, 27, 37, 0xf7]);
         assert_eq!(c.state.fx_programs[1], 27);
         m.receive(&mut c, &mut lib, &[0xf0, 0x43, 0x10, 0x3d, 0x18, 0x00, 3, 0, 0xf7]);

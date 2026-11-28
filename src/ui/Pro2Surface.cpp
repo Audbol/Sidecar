@@ -504,6 +504,38 @@ namespace pro2
             pro2Of (s).safes.fetch_xor (kSafeBits[safe]);
     }
 
+    bool hasVcaSafe (MixerEngine& engine, int vca, int safe)
+    {
+        return (safe == kMuteSafe || safe == kFaderSafe) && ld::ld_engine_pro2_vca_safes (engine.getHandle(), vca) != nullptr;
+    }
+
+    bool isVcaSafe (MixerEngine& engine, int vca, int safe)
+    {
+        return hasVcaSafe (engine, vca, safe) && (ld::ld_engine_pro2_vca_safes (engine.getHandle(), vca)->load() & kSafeBits[safe]) != 0;
+    }
+
+    void toggleVcaSafe (MixerEngine& engine, int vca, int safe)
+    {
+        if (hasVcaSafe (engine, vca, safe))
+            ld::ld_engine_pro2_vca_safes (engine.getHandle(), vca)->fetch_xor (kSafeBits[safe]);
+    }
+
+    bool hasFlag (const Strip& s, uint8_t flag)
+    {
+        const auto k = s.getKind();
+        if (flag == ld::kPro2FlagHp30)
+            return k == StripKind::Channel || k == StripKind::Aux;
+        return flag == ld::kPro2FlagInputZone && (k == StripKind::Aux || k == StripKind::Matrix || k == StripKind::Main);
+    }
+
+    bool isFlag (const Strip& s, uint8_t flag) { return hasFlag (s, flag) && (pro2Of (s).flags.load() & flag) != 0; }
+
+    void toggleFlag (Strip& s, uint8_t flag)
+    {
+        if (hasFlag (s, flag))
+            pro2Of (s).flags.fetch_xor (flag);
+    }
+
     juce::String mixModeName (int mode) { return mode == kGroup ? "group" : mode == kMixMinus ? "mix minus" : "mix"; }
 
     void cycleMixMode (MixerEngine& engine, Strip& bus)
@@ -1019,7 +1051,14 @@ void Pro2Surface::buildDetail()
     auto& phase = key ("PHASE", kBlue, Shape::Cap, { ax + 5, 138, 28, 13 }, ch (0xd8));
     phase.isOn = ifSelected ([] (Strip& s) { return s.params.input.invert.load(); });
     phase.onClick = onSelected ([] (Strip& s) { s.params.input.invert = ! s.params.input.invert.load(); });
-    key ("30HZ", kGrey, Shape::Round, { ax + 12, 157, 14, 14 });
+    // The 30 Hz filter (p.246): an input channel's or aux return's, in the stage box's mic amp.
+    auto& hp30 = key ("30HZ", kGrey, Shape::Round, { ax + 12, 157, 14, 14 });
+    hp30.isOn = ifSelected ([] (Strip& s) { return isFlag (s, ld::kPro2FlagHp30); });
+    hp30.onClick = onSelected ([this] (Strip& s)
+    {
+        toggleFlag (s, ld::kPro2FlagHp30);
+        screen.rebuild();
+    });
     silk (fx (26), 158.0f, 14.0f, 10.0f, "30", 6.5f, kSilk, juce::Justification::centredLeft);
 
     knob ("HIGH PASS", kGrey, { ax + 46, 106, 36, 36 }).onTouch = [this] { setArea (Area::Config); };

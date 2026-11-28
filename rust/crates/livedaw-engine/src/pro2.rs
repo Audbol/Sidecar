@@ -8,10 +8,10 @@
 
 use crate::atomic::AtomicF32;
 use crate::engine::Engine;
-use crate::params::{StripKind, StripParams};
+use crate::params::{StripKind, StripParams, MAX_DCAS};
 use crate::profile::{pro2, Profile, ProfileSpec};
 use crate::strip::Strip;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering::Relaxed};
 
 /// An aux send's mix mode (OM pp.77, 260): MODE cycles mix, group, mix minus.
 pub mod mix_mode {
@@ -51,12 +51,59 @@ pub mod safe {
     pub const FADER: i32 = 1 << 4;
     /// All five.
     pub const ALL: i32 = EQ | DYN | MIC | MUTE | FADER;
+    /// A VCA's: MUTE and FADER (OM p.174), [`Pro2Controls::vca_safes`].
+    pub const VCA: i32 = MUTE | FADER;
 }
+
+/// A strip's input switches, bits of [`Pro2StripParams::flags`]; part of a scene, kept by
+/// the MIC safe (OM Appendix H pp.393, 398, 404).
+pub mod flag {
+    /// The 30 Hz filter (OM pp.70, 246): a 12 dB/oct high pass at 30 Hz in the stage box's
+    /// mic amp, ahead of the rest of the input; input channels and aux returns.
+    pub const HP30: u8 = 1 << 0;
+    /// The input zone (OM p.219): an aux return or an output's direct input in the System
+    /// Input Zone (set) or the Mix Zone. Sidecar's reading: a setting only, as Sidecar's
+    /// inputs carry no converter latency for the zones to line up.
+    pub const INPUT_ZONE: u8 = 1 << 1;
+    pub const ALL: u8 = HP30 | INPUT_ZONE;
+}
+
+/// The 30 Hz filter's corner, Hz (12 dB/oct, OM p.70).
+pub const HP30_HZ: f64 = 30.0;
 
 /// MCA groups per mix: one for each VCA (OM p.44: they have the VCAs' names and members).
 pub const NUM_MCAS: usize = 8;
 /// The direct output's level, -oo to +10 dB (OM p.249).
 pub const DIRECT_MAX_DB: f32 = 10.0;
+
+/// What a PRO2 has once (`Engine::pro2`): the VCAs' safes.
+#[derive(Debug)]
+pub struct Pro2Controls {
+    /// The VCAs' MUTE and FADER safes ([`safe::VCA`] bits, OM pp.174-175, Appendix H
+    /// p.430): what of a VCA a scene recall leaves as it is. Not part of a scene; saved
+    /// with the show.
+    pub vca_safes: [AtomicI32; MAX_DCAS],
+}
+
+impl Default for Pro2Controls {
+    fn default() -> Self {
+        Self { vca_safes: std::array::from_fn(|_| AtomicI32::new(0)) }
+    }
+}
+
+impl Pro2Controls {
+    /// VCA `vca`'s safes (0: none, or no such VCA).
+    pub fn vca_safes(&self, vca: usize) -> i32 {
+        self.vca_safes.get(vca).map_or(0, |s| s.load(Relaxed) & safe::VCA)
+    }
+
+    /// No VCA safe (a new show, another console).
+    pub fn reset(&self) {
+        for s in &self.vca_safes {
+            s.store(0, Relaxed);
+        }
+    }
+}
 
 /// A strip's PRO2 settings. `#[repr(C)]`, mirrored by `ld::Pro2StripParams`.
 #[repr(C)]
@@ -70,6 +117,9 @@ pub struct Pro2StripParams {
     pub sis: AtomicBool,
     /// Input channels: the direct output's MUTE (OM p.248).
     pub direct_mute: AtomicBool,
+    /// Inputs' and outputs' input switches, [`flag`] bits: the 30 Hz filter, the input
+    /// zone. In the byte that was padding: nothing else moved.
+    pub flags: AtomicU8,
     /// Input channels: the direct output's tap-off point, [`direct_mode`].
     pub direct_mode: AtomicI32,
     /// Input channels: the direct output's level, dB.
@@ -90,6 +140,7 @@ struct Values {
     linked: bool,
     sis: bool,
     direct_mute: bool,
+    flags: u8,
     direct_mode: i32,
     direct_db: f32,
     sis_image: f32,
@@ -100,12 +151,15 @@ impl Values {
     /// Any console's: a mono mix, the direct output after the processing at 0 dB (the
     /// mode is Sidecar's reading: the manual names no default; 0 dB is what "Set All
     /// Dir Out Gains to 0dB" sets, OM p.207), SIS off with the image half way (equal
-    /// power on all three at centre pan, OM p.99), MCAs at 0 dB.
+    /// power on all three at centre pan, OM p.99), MCAs at 0 dB. The 30 Hz filter is off
+    /// and an input in the Mix Zone (Sidecar's reading: the manual names no default; off
+    /// leaves the input as it was).
     const DEFAULT: Self = Self {
         mix_mode: mix_mode::MIX,
         linked: false,
         sis: false,
         direct_mute: false,
+        flags: 0,
         direct_mode: direct_mode::POST_PROCESSING,
         direct_db: 0.0,
         sis_image: 50.0,
@@ -133,6 +187,7 @@ impl Pro2StripParams {
             linked: AtomicBool::new(v.linked),
             sis: AtomicBool::new(v.sis),
             direct_mute: AtomicBool::new(v.direct_mute),
+            flags: AtomicU8::new(v.flags),
             direct_mode: AtomicI32::new(v.direct_mode),
             direct_db: AtomicF32::new(v.direct_db),
             sis_image: AtomicF32::new(v.sis_image),
@@ -147,6 +202,7 @@ impl Pro2StripParams {
             linked: self.linked.load(Relaxed),
             sis: self.sis.load(Relaxed),
             direct_mute: self.direct_mute.load(Relaxed),
+            flags: self.flags.load(Relaxed) & flag::ALL,
             direct_mode: self.direct_mode.load(Relaxed),
             direct_db: self.direct_db.load(),
             sis_image: self.sis_image.load(),
@@ -159,6 +215,7 @@ impl Pro2StripParams {
         self.linked.store(v.linked, Relaxed);
         self.sis.store(v.sis, Relaxed);
         self.direct_mute.store(v.direct_mute, Relaxed);
+        self.flags.store(v.flags, Relaxed);
         self.direct_mode.store(v.direct_mode, Relaxed);
         self.direct_db.store(v.direct_db);
         self.sis_image.store(v.sis_image);
@@ -332,6 +389,11 @@ mod tests {
         assert!(!p.is_factory(spec, StripKind::Bus, 9));
         p.reset(spec, StripKind::Bus, 9);
         assert!(p.is_factory(spec, StripKind::Bus, 9));
+        // The input switches are a scene's settings, off on a new strip.
+        p.flags.store(flag::INPUT_ZONE, Relaxed);
+        assert!(!p.is_factory(spec, StripKind::Bus, 9));
+        p.reset(spec, StripKind::Bus, 9);
+        assert_eq!(p.flags.load(Relaxed), 0);
         // The safes are no setting of a scene: a reset and a copy leave them.
         p.safes.store(safe::EQ | safe::FADER, Relaxed);
         p.reset(spec, StripKind::Bus, 9);
@@ -344,6 +406,7 @@ mod tests {
     fn the_layout_is_the_headers() {
         // `ld::Pro2StripParams` asserts the same.
         assert_eq!(std::mem::size_of::<Pro2StripParams>(), 56);
+        assert_eq!(std::mem::offset_of!(Pro2StripParams, flags), 7);
         assert_eq!(std::mem::offset_of!(Pro2StripParams, direct_mode), 8);
         assert_eq!(std::mem::offset_of!(Pro2StripParams, safes), 52);
     }

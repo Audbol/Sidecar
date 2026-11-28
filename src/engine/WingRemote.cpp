@@ -430,6 +430,24 @@ void WingRemote::pumpAhMidi()
                 onRecalled ("scene " + juce::String (scene), result);
         }
     }
+    // The dLive Surface's Cue List Recall, by a cue's Surface Recall ID: the Scene Manager takes it if
+    // it's there, else the first cue with the ID has its scene recalled.
+    for (int id = ld::ld_ahmidi_take_cue (ahMidi); id >= 0; id = ld::ld_ahmidi_take_cue (ahMidi))
+    {
+        if (libraryShow->onCueRecall && libraryShow->onCueRecall (id))
+            continue;
+        int list = -1, cue = -1;
+        if (libraryShow->findCue (id, -1, list, cue))
+        {
+            const int scene = libraryShow->getCueList (list).cues[(size_t) cue].scene;
+            if (scene < libraryShow->getNumScenes())
+            {
+                auto result = libraryShow->recallScene (scene);
+                if (onRecalled)
+                    onRecalled ("cue " + juce::String (id), result);
+            }
+        }
+    }
     // A scene recalled here, or by a client: its clients are told (not the one that asked).
     const int current = libraryShow->getCurrentSceneIndex();
     if (ahLastScene != current)

@@ -1418,7 +1418,7 @@ dl::Key* DLiveSurface::findKey (const juce::String& name) const
 DLiveSurface::DLiveSurface (UiContext& c)
     : ctx (c), theme (Theme::dark()), universalKey ("UNIVERSAL MIXER", theme.accent, theme), c3500Key ("C3500 SURFACE", theme.accent, theme),
       assignments (c.settings, "c1500", 1, kBanks, kStrips, [] (int, int layer, int strip) { return defaultBank (layer)[(size_t) strip]; }),
-      routingView (c, theme), fxRack (c, theme), monitoring (c, theme), library (c, theme), setupView (c, theme)
+      fxRack (c, theme), monitoring (c, theme), library (c, theme), setupView (c, theme)
 {
     using Shape = dl::Key::Shape;
     assignments.onChanged = [this] { bindStrips(); };
@@ -1442,6 +1442,7 @@ DLiveSurface::DLiveSurface (UiContext& c)
     processing = std::make_unique<dl::ProcessingScreen> (c, *this);
     scenes = std::make_unique<dl::SceneScreen> (c, *this);
     mixRack = std::make_unique<dl::MixRackScreen> (c, *this);
+    routingScreen = std::make_unique<dl::RoutingScreen> (c, *this);
     metersScreen = std::make_unique<dl::MetersScreen> (c, *this);
     ioScreen = std::make_unique<dl::IoScreen> (c, *this);
     surfaceScreen = std::make_unique<dl::SurfaceScreen> (c, *this);
@@ -1452,8 +1453,7 @@ DLiveSurface::DLiveSurface (UiContext& c)
     processing->setBounds (0, 0, dl::kTouchW, dl::kTouchH);
     processing->setOneScreen (true);
     processing->setView (1); // the four bands, as the C1500 shots have them
-    routingView.setDragPans (true); // drag the page to reach the whole matrix
-    for (auto* view : std::initializer_list<juce::Component*> { &routingView, &fxRack, &monitoring, &library, &setupView })
+    for (auto* view : std::initializer_list<juce::Component*> { &fxRack, &monitoring, &library, &setupView })
     {
         screenHost.addChildComponent (view);
         view->setBounds (0, 0, dl::kTouchW, dl::kTouchH);
@@ -1473,6 +1473,7 @@ DLiveSurface::DLiveSurface (UiContext& c)
     scenes->onTouchTurn = touchTurn;
     scenes->isSetupHeld = [this] { return litPageKey == "Setup"; };
     mixRack->onTouchTurn = touchTurn;
+    routingScreen->onTouchTurn = touchTurn;
     metersScreen->onTouchTurn = touchTurn;
     ioScreen->onTouchTurn = touchTurn;
     surfaceScreen->onTouchTurn = touchTurn;
@@ -1830,12 +1831,12 @@ void DLiveSurface::showPage (Page p)
         case Page::Io:       hosted = ioScreen.get(); ioScreen->refresh(); break;
         case Page::Scenes:   hosted = scenes.get(); source = scenes->hostSource(); scenes->refresh(); break;
         case Page::MixRack:  hosted = mixRack.get(); mixRack->refresh(); break;
+        case Page::Routing:  hosted = routingScreen.get(); routingScreen->refresh(); break;
         case Page::Surface:  hosted = surfaceScreen.get(); surfaceScreen->refresh(); break;
         case Page::Processing:
         case Page::Fx:
         case Page::Ganging:
         case Page::Util:
-        case Page::Routing:
         case Page::Library:
         case Page::Setup:
         case Page::Listen:   break;
@@ -1844,17 +1845,15 @@ void DLiveSurface::showPage (Page p)
     help->setVisible (false);
 
     // What has no screen of its own yet fills the screen.
-    const bool universal = p == Page::Fx || p == Page::Routing || p == Page::Util || p == Page::Library || p == Page::Ganging || p == Page::Setup || p == Page::Listen;
+    const bool universal = p == Page::Fx || p == Page::Util || p == Page::Library || p == Page::Ganging || p == Page::Setup || p == Page::Listen;
     processing->setVisible (! universal);
     fxRack.setVisible (p == Page::Fx);
-    routingView.setVisible (p == Page::Routing);
     library.setVisible (p == Page::Util || p == Page::Library);
     setupView.setVisible (p == Page::Ganging || p == Page::Setup);
     monitoring.setVisible (p == Page::Listen);
     switch (p)
     {
         case Page::Fx:      fxRack.refresh(); break;
-        case Page::Routing: routingView.refresh(); break;
         case Page::Util:
         case Page::Library: library.refresh(); break;
         case Page::Ganging:
@@ -1908,6 +1907,7 @@ void DLiveSurface::selectionChanged()
         processing->setStrip (s);
         scenes->setStrip (s);
         mixRack->setStrip (s);
+        routingScreen->setStrip (s);
         metersScreen->setStrip (s);
         ioScreen->setStrip (s);
         surfaceScreen->setStrip (s);

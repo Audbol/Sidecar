@@ -587,6 +587,13 @@ std::vector<uint8_t> Show::getY01VSceneBytes (ld::LdY01V* y01v, int memory) cons
     return bytes;
 }
 
+std::vector<uint8_t> Show::getY02RSceneBytes (ld::LdY02R* y02r, int memory) const
+{
+    std::vector<uint8_t> bytes (2016);
+    bytes.resize ((size_t) juce::jmax (0, ld::ld_y02r_show_scene_bytes (y02r, handle, memory, bytes.data(), bytes.size())));
+    return bytes;
+}
+
 bool Show::storeY01VSceneBytes (ld::LdY01V* y01v, int memory, const std::vector<uint8_t>& bytes)
 {
     const bool stored = ld::ld_y01v_store_scene_bytes (y01v, handle, memory, bytes.data(), bytes.size());
@@ -826,6 +833,28 @@ void Show::removeCueList (int index)
 {
     ld::ld_show_remove_cue_list (handle, index);
     changed();
+}
+
+bool Show::findCue (int recallId, int first, int& list, int& cue) const
+{
+    if (! juce::isPositiveAndNotGreaterThan (recallId, 1999))
+        return false;
+    const int n = getNumCueLists();
+    for (int pass = 0; pass < 2; ++pass)
+        for (int l = 0; l < n; ++l)
+        {
+            if ((l == first) != (pass == 0))
+                continue;
+            const auto cues = getCueList (l).cues;
+            for (int c = 0; c < (int) cues.size(); ++c)
+                if (! cues[(size_t) c].isSpacer() && cues[(size_t) c].recallId == recallId)
+                {
+                    list = l;
+                    cue = c;
+                    return true;
+                }
+        }
+    return false;
 }
 
 state::ApplyResult Show::recallScenePartial (int index, const state::Scope& scope, bool noGlobal)

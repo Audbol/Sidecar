@@ -203,29 +203,34 @@ Fixed by this audit:
 | p.37 | PAN gang | Only on VIEW, as a check box | ENTER on PAN gangs a pair's pans, dotted lines between them |
 | p.134, p.252 | STORE on scene 0, or with Memory Protect | Silent | "Scene 0 is read only!", "Scene Memory Protected!"; a preset: "Preset is read only!"; a cancelled dialog flashes "Cancelled." |
 | pp.104-110 | AUX 7/8's pages | EDIT titled 2/3, the library a field | 2/3 EDIT with LIB and AUX keys, 3/3 the library |
+| pp.44-47 | VIEW 1/2 | ATT, pan, gang and MS, meter, fader, groups, sends, curves, LIB | As the picture's columns: NOR / REV over ATT, PAN (ENTER gangs a pair, dotted lines), MS and the PAIR heart (a stereo channel's other pan in their place); ROUTING 1-8 and S; DELAY in samples and ms (the cursor picks the unit, ENTER switches it); the meter with the odd / even neighbour's and its point (ENTER steps it); the fader as it stands (not moved from here, p.46), its dB and ON; the groups A-H as icons; the sends' knobs (ENTER: PRE / POST); EQ and DYNAMICS ON and their curves (ENTER shows the page), an effect return's program (ENTER shows its EFFECT EDIT) |
+| p.108 | AUX 7/8 2/3, EFFECT EDIT | Tiles | LIB, the effect's type lit, a picture of it (Sidecar's own: a reverb's decay, a delay's repeats, a modulation's wave), the return's meter; the parameters as knobs, five a row, framed with the effect's name; AUX |
+| p.86 | DYNAMICS 1/2's KEY IN map | One field | The selected channel's side (MIC or TAPE 1-16, BUS 1-8), each channel's KEY IN as an icon over its number (Sidecar's icons: an arrow down for SELF, from the left for LEFT, hollow POST EQ, filled PRE EQ; A1, A2, B1-B8, ST), the wheel changing it, ENTER selecting that channel (the way to a bus's dynamics); LINK under each pair; the processor's knobs three by two beside it |
+| pp.129-133 | Scene CLEAR and the scene UNDO | Drawn | CLEAR (its wheel picks the memory, asked as STORE is) empties a memory; U, after 96, holds what the last STORE or CLEAR replaced, RECALL brings it back; scenes 0 and U read-only; an empty memory refuses RECALL |
+| p.38 | The PAN keys on a mono pair | Only a stereo channel's side | L/ODD and R/EVEN select the pair's odd or even channel; L/ODD held (or a right-click on R/EVEN) and R/EVEN gangs the pans, both LEDs lit, the selected one flashing |
+| pp.161-163 | MIDI 3/5 Bulk Dump & Request, Fader Start | Missing | TYPE, NUMBER (with its title), BULK DUMP, BULK REQUEST, DUMP ALL, REQUEST ALL, STATUS; a scene's dump read from the show without recalling it; Fader Start a preference: MIC 9-15 and LINE faders send notes 37-44 |
+| pp.165-167 | MIDI 5/5 Remote | Missing | REMOTE 1-4, each a configuration and a MIDI channel (not MIDI 1/5's); BUS/AUX MASTER puts BUS 1-8 and AUX 1-8 on faders 1-16; ">>>> REMOTE <<<<" flashes |
+| p.134 | Memory Protect | STORE only | Also ignores a scene's bulk dump and a store over MIDI |
+| p.57 | A library recall over MIDI | Not in the UNDO | Fills the library's UNDO, as RECALL on the display does |
+
+Choices where the manual doesn't settle it (Sidecar's): a cleared memory stays in the show
+as a skipped scene without a title (the show's last ones, once empty, are dropped), and a
+STORE past the show's end adds the memories before it empty; "Scene U is read only!" and
+"Scene Memory Empty!" are Sidecar's wording (p.252 lists neither); CLEAR is refused under
+Memory Protect; U is lost when Sidecar closes.
 
 Still missing or partial, most used first:
 
-1. **VIEW 1/2** (p.44): Partial. ATT and phase, pan, gang and MS, the meter, fader, ON,
-   groups, the eight sends, EQ and dynamics pictures and LIB are there; the picture's ROUTING
-   (1-8, S), DELAY (samples, ms, ON) and PAIR heart are not.
-2. **AUTOMIX 1/7 to 7/7** (pp.137-156): Missing. Timecode automation of faders, ON, pan, EQ and
-   scenes, with event editing. Sidecar shows one read-only page.
-3. **AUX 7/8 2/3, EFFECT EDIT** (p.108): Partial. The parameters are tiles, not the picture's
-   knobs over their names; the effect's picture (the manual's artwork) is not copied.
-4. **DYNAMICS 1/2's KEY IN map** (p.86): Partial. KEY IN is one field; the picture's grid of
-   the key sources with their LINK marks isn't drawn.
-5. **MIDI 3/5 Bulk Dump & Request** (p.161): Missing as a page (bulk dumps and requests
-   received over MIDI are answered). **MIDI 5/5 Remote** (pp.165-180): Missing (Bus/Aux Master,
-   MMC, other Yamaha mixers, tone generators, Pro Tools). **Fader Start** (p.163): Missing.
-   Control Change Assign is there, titled MIDI 3/3 for the manual's 4/5.
-6. **SCENE CLEAR and the scene UNDO** (pp.132-133): Drawn. Sidecar's scenes are the show's
-   list, with no empty places to clear to.
-7. **The SELECTED CHANNEL's PAN keys** (p.38): Partial. L/ODD and R/EVEN pick a stereo
-   channel's side; on a mono pair they don't pick the neighbour, and holding both doesn't gang.
-8. **PREFERENCES** (pp.198-202): Partial. AUTO EQ / PAN / ROUTING / SOLO DISPLAY, STORE and
-   RECALL CONFIRMATION, INITIAL DATA NOMINAL and TOUCH SENSE SELECT work; the rest are the
-   hardware's or the automix's.
+1. **AUTOMIX 1/7 to 7/7** (pp.137-156): Missing. Timecode automation of faders, ON, pan, EQ and
+   scenes, with event editing. Sidecar shows one read-only page. The DM2000's automix
+   (`livedaw_dm2000::automix`) is the one to reuse.
+2. **MIDI 5/5's other remotes** (pp.168-180): Partial. MMC, the Programmable Mixer 01, 02R and
+   03D, GM and XG tone generators, ProR3 and REV500, Pro Tools: chosen and kept, but they send
+   nothing and leave the faders local.
+3. **Bulk dumps of the channel library and the automix** (p.161): Missing (no format for them).
+4. **PREFERENCES** (pp.198-202): Partial. AUTO EQ / PAN / ROUTING / SOLO DISPLAY, STORE and
+   RECALL CONFIRMATION, INITIAL DATA NOMINAL, TOUCH SENSE SELECT and FADER START work; the
+   rest are the hardware's or the automix's.
 
 Chapter by chapter:
 
@@ -233,28 +238,28 @@ Chapter by chapter:
 | --- | --- | --- | --- |
 | 1, pp.2-15 | Analog inputs (pad, phantom, A/B, gain), rear panel, analog outputs | Impossible here | The panel's analog row is drawn; the audio interface stands in |
 | 2, pp.18-24 | DISPLAY ACCESS keys, the display's title bar and encoder row, CURSOR, wheel, ENTER, SCENE MEMORY keys, SELECTED CHANNEL | Complete | |
-| 2, p.20 | Page numbers in the title bar | Partial | SCENE, MIDI, UTILITY, DIGITAL I/O and AUTOMIX count only the pages Sidecar has |
+| 2, p.20 | Page numbers in the title bar | Partial | SCENE, UTILITY, DIGITAL I/O and AUTOMIX count only the pages Sidecar has; MIDI's are the manual's five |
 | 3, pp.26-30 | SEL, ON, faders, FLIP | Complete | |
 | 3, pp.29-30 | Monitor selectors and levels | Partial | The keys and C-R LEVEL are there; the 2TR inputs and studio outputs are hardware |
 | 4, pp.32-35 | phase / ATT, DELAY (both halves, digit by digit, ENTER twice for all) | Complete | |
-| 4, pp.36-38 | PAN 1/1, pan gang, stereo width | Complete | |
+| 4, pp.36-38 | PAN 1/1, pan gang, stereo width, the PAN keys | Complete | |
 | 4, pp.39-40 | ROUTING 1/2, the ROUTING keys | Complete | |
 | 4, pp.41-43 | METER 1/3 to 3/3, the meter point | Complete | |
-| 4, p.44 | VIEW 1/2 | Partial | See 1 above |
+| 4, pp.44-47 | VIEW 1/2 | Complete | |
 | 4, pp.48-50 | CHANNEL LIBRARY | Complete | 64 programs and the UNDO |
 | 4, pp.51-62 | EQ 1/2, the EQ keys and knobs, EQ 2/2 and its 40 presets | Complete | Programs 33-40 presets a user may overwrite (p.54) |
 | 5, pp.63-73 | Surround pan: modes, the pan graph, trajectories, ST LINK, CSR | Complete | |
-| 6, pp.76-96 | Six processor types, 40 presets, DYNAMICS 1/2 and 2/2, GR meter | Complete | KEY IN map: see 4 above |
+| 6, pp.76-96 | Six processor types, 40 presets, DYNAMICS 1/2 and 2/2 with the KEY IN map, GR meter | Complete | |
 | 7, pp.97-102 | AUX 1-8, PRE / POST, ON, the faders as sends, monitor mixes | Complete | |
-| 8, pp.104-126 | Two effects, 40 presets, AUX 7/8 1/3 to 3/3 | Partial | EDIT as tiles: see 3 above |
-| 9, pp.128-136 | 96 scenes and scene 0, STORE and RECALL with their dialogs, titles, Memory Protect, recall safe, fade times | Complete | CLEAR and U: Drawn (6 above); Memory Protect doesn't yet refuse a scene bulk dump received over MIDI (p.134) |
-| 10, pp.137-156 | Automix | Missing | See 2 above |
-| 11, pp.158-160, 164 | MIDI SETUP, Program Change Assign, Control Change Assign | Complete | |
-| 11, pp.161-163, 165-180 | Bulk dump page, Fader Start, MIDI Remote | Missing | See 5 above |
+| 8, pp.104-126 | Two effects, 40 presets, AUX 7/8 1/3 to 3/3 | Complete | The effect's picture Sidecar's own |
+| 9, pp.128-136 | 96 scenes, scene 0 and U, STORE, RECALL and CLEAR with their dialogs, titles, Memory Protect, recall safe, fade times | Complete | |
+| 10, pp.137-156 | Automix | Missing | See 1 above |
+| 11, pp.158-164 | MIDI SETUP, Program Change Assign, Bulk Dump & Request, Fader Start, Control Change Assign | Complete | MIDI 1/5 to 4/5 |
+| 11, pp.165-180 | MIDI Remote | Partial | BUS/AUX MASTER; see 2 above |
 | 12, pp.182-186 | Fader and mute groups, pairs, aux and bus pairs, MS decoding | Complete | |
 | 13, pp.188-195 | Word clock, input select, cascade, dither, slot outputs | Impossible here | DIGITAL I/O shows Sidecar's clock and inputs, read-only |
 | 13, pp.196-197 | SETUP 1/4, solo | Complete | Mixdown solo; the solo safes aren't Sidecar's |
-| 13, pp.198-203 | SETUP 2/4 to 4/4 | Partial | See 8 above; AUX OUTPUT SELECT fixed |
+| 13, pp.198-203 | SETUP 2/4 to 4/4 | Partial | See 4 above; AUX OUTPUT SELECT fixed |
 | 13, pp.204-208 | 24-bit recording, input patching (SCENE 4/5, 5/5) | Impossible here | Cards and recorder tracks |
 | 13, p.209 | UTILITY 1/4, oscillator | Complete | |
 | 13, pp.210-215 | Emphasis, channel status, battery, communication speed (UTILITY 2/4-4/4) | Impossible here | |

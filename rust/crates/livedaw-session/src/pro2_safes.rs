@@ -9,11 +9,14 @@
 //! work as for any recall. A MIC-safe input's sources (gain, 48V) and the ports its direct
 //! output is patched to keep theirs too ([`mic_sources`], [`DirectPatch`]).
 //!
+//! The VCAs' MUTE and FADER safes (`pro2::Pro2Controls::vca_safes`, OM p.430) keep a VCA's
+//! mute and level; the recall's DCAs (`console::apply_dcas`) leave them.
+//!
 //! Sidecar's readings, where Appendix H names a control Sidecar has no own setting for or
-//! lists it under another heading: the inputs' "30Hz" and "input zone" are not in Sidecar;
-//! an output's bus trim and delay (FADER) are its INPUT block; an output's direct input
-//! (MIC) is its external input or, on a matrix, its direct in; a block of a strip's chain
-//! (the Universal Mixer's) is kept by its section's safe.
+//! lists it under another heading: an output's bus trim and delay (FADER) are its INPUT
+//! block; an output's direct input (MIC) is its external input or, on a matrix, its direct
+//! in, with its input zone; a block of a strip's chain (the Universal Mixer's) is kept by
+//! its section's safe.
 
 use crate::console::{capture_strip, section, NoPlugins, StripIndex};
 use crate::xml::Element;
@@ -51,13 +54,15 @@ pub(crate) fn keep(engine: &Engine, index: &StripIndex, s: &Strip, scene: &Eleme
     }
     if on(safe::MIC) {
         if input {
-            // Gain trim, phase and delay (OM p.393; the gain and 48V are the source's).
+            // Gain trim, phase and delay, the 30 Hz filter and (returns) the input zone (OM
+            // pp.393, 398; the gain and 48V are the source's).
             whole(&mut e, &now, "In");
-            attrs(&mut e, &now, &["Pro2"], &["dir", "dirMode"]);
+            attrs(&mut e, &now, &["Pro2"], &["dir", "dirMode", "hp30", "zone"]);
             blocks(&mut e, &now, &["delay"], &[]);
         } else {
             whole(&mut e, &now, "MixInput");
             whole(&mut e, &now, "Dir");
+            attrs(&mut e, &now, &["Pro2"], &["zone"]);
         }
         attrs(&mut e, &now, &["Ins", "Pre"], &["on"]);
         attrs(&mut e, &now, &["Ins", "Post"], &["on"]);

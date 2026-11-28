@@ -122,6 +122,16 @@ pub unsafe extern "C" fn ld_ahmidi_take_scene(p: *mut LdAhMidi) -> i32 {
     p.as_ref().and_then(|p| p.server.as_ref()).and_then(|s| s.take_scene()).map_or(0, i32::from)
 }
 
+/// The next cue a dLive Surface client asked to recall, by its Surface Recall ID (0 to
+/// 1999); -1 for none. The app finds the cue with that ID and recalls its scene.
+///
+/// # Safety
+/// `p` is from `ld_ahmidi_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_ahmidi_take_cue(p: *mut LdAhMidi) -> i32 {
+    p.as_ref().and_then(|p| p.server.as_ref()).and_then(|s| s.take_cue()).map_or(-1, i32::from)
+}
+
 /// Scene `n` (from 1) was recalled on the console: the clients are told (not the
 /// one that asked for it).
 ///
@@ -152,6 +162,7 @@ mod tests {
             assert_eq!(ld_ahmidi_clients(p), 0);
             ld_ahmidi_set_setup(p, 3, true);
             assert_eq!(ld_ahmidi_take_scene(p), 0);
+            assert_eq!(ld_ahmidi_take_cue(p), -1);
             ld_ahmidi_scene_recalled(p, 3);
             ld_ahmidi_stop(p);
             assert_eq!(ld_ahmidi_port(p, 0), -1);

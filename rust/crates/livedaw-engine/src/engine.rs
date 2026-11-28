@@ -342,6 +342,8 @@ pub struct Engine {
     io_latency: AtomicU32,
     /// Recall safes of sources and outputs (GLOBAL SAFE, `iosafes.rs`).
     io_safes: IoSafes,
+    /// A PRO2's VCA safes (`pro2.rs`).
+    pub pro2: crate::pro2::Pro2Controls,
     /// ROUTING > OUTPUTS: the sources patched straight to outputs.
     output_patch: OutputPatch,
 }
@@ -431,6 +433,7 @@ impl Engine {
             pdc: PdcState::default(),
             io_latency: AtomicU32::new(0),
             io_safes: IoSafes::default(),
+            pro2: Default::default(),
             output_patch: OutputPatch::default(),
         };
         // SAFETY: not published yet, no audio callback.
@@ -767,6 +770,7 @@ impl Engine {
         self.analysis.reset();
         self.sources.reset();
         self.io_safes.clear();
+        self.pro2.reset();
         self.output_patch.reset();
         // A console's own factory outputs (an X32's buses and mains), in place
         // of main 1 on outputs 1-2.

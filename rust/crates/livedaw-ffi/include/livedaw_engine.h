@@ -398,18 +398,22 @@ struct DLiveStripParams
     direct output's tap-off point, 0 post fade and mute, 1 pre mute pre processing, 2 pre mute
     post processing; directDb (-oo to +10), directMute. mcaDb: a mix's MCA levels, one per VCA.
     safes: the channel safes but AUTO (that is recallSafe), kPro2Safe* bits: what a scene recall
-    leaves as it is; not part of a scene, saved with the show. */
+    leaves as it is; not part of a scene, saved with the show. flags: the input switches,
+    kPro2Flag* bits: the 30 Hz filter (input channels and aux returns), the input zone (aux
+    returns, matrices' and masters' direct inputs: set, the System Input Zone). */
 struct Pro2StripParams
 {
     std::atomic<int32_t> mixMode;
     std::atomic<bool> linked, sis, directMute;
+    std::atomic<uint8_t> flags;
     std::atomic<int32_t> directMode;
     std::atomic<float> directDb, sisImage;
     std::atomic<float> mcaDb[8];
     std::atomic<int32_t> safes;
 };
-static_assert (sizeof (Pro2StripParams) == 56 && offsetof (Pro2StripParams, directMode) == 8 && offsetof (Pro2StripParams, safes) == 52);
+static_assert (sizeof (Pro2StripParams) == 56 && offsetof (Pro2StripParams, flags) == 7 && offsetof (Pro2StripParams, directMode) == 8 && offsetof (Pro2StripParams, safes) == 52);
 constexpr int32_t kPro2SafeEq = 1, kPro2SafeDyn = 2, kPro2SafeMic = 4, kPro2SafeMute = 8, kPro2SafeFader = 16;
+constexpr uint8_t kPro2FlagHp30 = 1, kPro2FlagInputZone = 2;
 
 /** ABI 56: a dLive channel's Automatic Mic Mixer (ld_strip_amm). The settings are ignored on
     any other strip. gainDb and open are read-back, written by the audio thread each block. */
@@ -2248,6 +2252,8 @@ extern "C"
     void ld_ahmidi_set_setup (LdAhMidi*, int32_t channel, bool audioTaper);
     /** The next scene (from 1) a client asked to recall, 0 for none. */
     int32_t ld_ahmidi_take_scene (LdAhMidi*);
+    /** The next cue a dLive Surface client asked to recall, by its Surface Recall ID (0-1999); -1 for none. */
+    int32_t ld_ahmidi_take_cue (LdAhMidi*);
     /** Scene `scene` (from 1) was recalled: the clients are told, not the one that asked. */
     void ld_ahmidi_scene_recalled (LdAhMidi*, int32_t scene);
 
@@ -2371,6 +2377,13 @@ extern "C"
     /** The edit buffer as scene bytes (2016); how many were written. */
     int32_t ld_y02r_scene_bytes (LdY02R*, uint8_t* out, size_t max);
     void ld_y02r_load_scene_bytes (LdY02R*, const uint8_t* data, size_t len);
+    /** Scene memory `scene` (1-96, the show's scene `scene - 1`) as scene bytes,
+        without recalling it; how many were written (0: none, or no mix in it). */
+    int32_t ld_y02r_show_scene_bytes (LdY02R*, Show*, int32_t scene, uint8_t* out, size_t max);
+    /** MIDI 3/5's BULK DUMP or BULK REQUEST of type `kind` (a dump's letter: 'M'
+        scenes, 'Q' 'Y' 'E' the EQ, dynamics, effects programs, 'S' setup, 'P' the
+        program change table, 'C' the CC table), `number` (-1: all); how many queued. */
+    int32_t ld_y02r_bulk (LdY02R*, int32_t kind, int32_t number, bool request);
     /** Queues a bulk dump of scene `scene` (1-96) titled `title`, holding `data`. */
     void ld_y02r_send_scene_dump (LdY02R*, int32_t scene, const char* title, size_t titleLen, const uint8_t* data,
                                   size_t len);
@@ -2603,6 +2616,9 @@ extern "C"
     bool ld_engine_pro2_set_linked (const Engine*, const Strip*, bool on);
     /** A PRO2 aux send's mix mode (both of a linked pair); into mix minus, every input is routed. */
     void ld_engine_pro2_set_mix_mode (const Engine*, const Strip*, int32_t mode);
+    /** A PRO2 VCA's safes, kPro2SafeMute | kPro2SafeFader bits: what of the VCA a scene recall
+        leaves; not part of a scene, saved with the show. nullptr past the last VCA. */
+    std::atomic<int32_t>* ld_engine_pro2_vca_safes (const Engine*, int32_t vca);
     /** A dLive's Global Direct Output Source: 0 Post Preamp, 1 Post LPF, 2 Post Gate, 3 Post Insert A,
         4 Post PEQ, 5 Post Comp, 6 Post Insert B, 7 Post Delay. */
     int32_t ld_engine_dlive_direct_source (const Engine*);

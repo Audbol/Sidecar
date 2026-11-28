@@ -2399,6 +2399,21 @@ public:
             ui::pro2::toggleSafe (ret, 1);
             expectEquals ((int) ui::pro2::pro2Of (ret).safes.load(), 0);
         }
+        // The VCAs' MUTE and FADER safes (p.174), the 30 Hz filter (p.246) and the input zone (p.219).
+        {
+            expect (! ui::pro2::hasVcaSafe (engine, 0, 0) && ui::pro2::hasVcaSafe (engine, 0, ui::pro2::kMuteSafe));
+            ui::pro2::toggleVcaSafe (engine, 2, ui::pro2::kFaderSafe);
+            expectEquals ((int) ld::ld_engine_pro2_vca_safes (engine.getHandle(), 2)->load(), (int) ld::kPro2SafeFader);
+            expect (ld::ld_engine_pro2_vca_safes (engine.getHandle(), 100000) == nullptr);
+            skin.findKey ("30HZ")->onClick();
+            expect (ui::pro2::isFlag (s, ld::kPro2FlagHp30) && skin.findKey ("30HZ")->isOn());
+            skin.findKey ("30HZ")->onClick();
+            expect (! ui::pro2::isFlag (s, ld::kPro2FlagHp30));
+            auto& ret = *engine.getAux()[0];
+            expect (! ui::pro2::hasFlag (s, ld::kPro2FlagInputZone) && ui::pro2::hasFlag (ret, ld::kPro2FlagInputZone) && ui::pro2::hasFlag (ret, ld::kPro2FlagHp30));
+            expect (! ui::pro2::hasFlag (bus, ld::kPro2FlagInputZone) && ! ui::pro2::hasFlag (bus, ld::kPro2FlagHp30), "an aux send's direct input is in the System Input Zone");
+            expect (ui::pro2::hasFlag (*engine.getMatrices()[0], ld::kPro2FlagInputZone));
+        }
 
         // The pictures: the panel, each detail area and each page.
         const auto folder = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_SCREENSHOTS", {});
@@ -2437,7 +2452,7 @@ public:
         skin.selectGroup (1);
         skin.setMixMode (ui::pro2::MixMode::Vca);
         skin.setArea (Area::Overview);
-        const std::pair<Page, const char*> pages[] = { { Page::Overview, "overview" }, { Page::Automation, "automation" }, { Page::Effects, "effects" }, { Page::Geq, "geq" }, { Page::Patching, "patching" }, { Page::Groups, "groups" } };
+        const std::pair<Page, const char*> pages[] = { { Page::Overview, "overview" }, { Page::Automation, "automation" }, { Page::Effects, "effects" }, { Page::Geq, "geq" }, { Page::Patching, "patching" }, { Page::Groups, "groups" }, { Page::Safes, "safes" }, { Page::MuteGroups, "mutegroups" } };
         ui::Pro2Surface::setGeq (bus, true);
         for (const auto& [p, name] : pages)
         {
@@ -2464,6 +2479,68 @@ public:
         }
         save (screen, "pro2-screen-patching-dirout.png");
         screen.press ("FROM Busses");
+
+        // The Hardware Safe screen (pp.174-175): a press switches a channel's or a VCA's safe; KEY shows the colours.
+        screen.showPage (Page::Safes);
+        expect (screen.findSpot ("AR1 DYN") < 0 && screen.findSpot ("AR1 EQ") >= 0, "an aux return has no DYN safe");
+        expect (screen.findSpot ("VCA1 EQ") < 0 && screen.press ("VCA1 MUTE") && ui::pro2::isVcaSafe (engine, 0, ui::pro2::kMuteSafe));
+        expect (screen.press ("IN56 MIC") && ui::pro2::isSafe (*channels[55], 2));
+        expect (screen.press ("MST1 FADER") && ui::pro2::isSafe (*engine.getMains()[0], 5));
+        expect (screen.press ("AS16 AUTO") && engine.getBuses()[15]->params.recallSafe.load());
+        expect (screen.press ("KEY") && screen.isKeyShown());
+        save (screen, "pro2-screen-safes-key.png");
+        expect (screen.press ("CLOSE") && ! screen.isKeyShown());
+        for (const char* name : { "VCA1 MUTE", "IN56 MIC", "MST1 FADER", "AS16 AUTO" })
+            screen.press (name);
+        expect (! ui::pro2::isVcaSafe (engine, 0, ui::pro2::kMuteSafe) && ! engine.getBuses()[15]->params.recallSafe.load());
+        // The VCA Groups screen switches a VCA's two safes too (p.175).
+        screen.showPage (Page::Groups);
+        expect (screen.press ("vca FADER SAFE 3") && ! ui::pro2::isVcaSafe (engine, 2, ui::pro2::kFaderSafe));
+
+        // The GUI menu (p.42, pp.285-286): home opens it; an option with an arrow opens its submenu.
+        screen.showPage (Page::Default);
+        expect (screen.press ("home") && screen.isMenuOpen());
+        expect (screen.findSpot ("menu Automation > Hardware Safe") < 0);
+        expect (screen.press ("menu Automation") && screen.getSubmenu() == 4);
+        save (screen, "pro2-screen-menu.png");
+        expect (screen.press ("menu Automation > Hardware Safe") && screen.getPage() == Page::Safes && ! screen.isMenuOpen());
+        screen.press ("home");
+        screen.press ("menu Mix & Outputs");
+        expect (screen.press ("menu Mix & Outputs > Matrix 1-8") && screen.getPage() == Page::Default);
+        expectEquals (skin.getBank (Bay::Channel), ui::pro2::kInputBanks + 3);
+        screen.press ("home");
+        expect (screen.press ("menu close") && ! screen.isMenuOpen());
+        // The Automation screen's Edit Scene Properties window (p.168): Skip is the scene's SKIP; DELETE asks first (p.169).
+        {
+            auto& show = rig.show;
+            const int before = show.getNumScenes();
+            const int a = show.addScene ("Verse"), b = show.addScene ("Chorus");
+            expect (a >= 0 && b == a + 1);
+            screen.showPage (Page::Automation);
+            screen.setCue (b);
+            expect (screen.press ("EDIT") && screen.findSpot ("edit Skip") >= 0);
+            expect (screen.press ("edit Skip") && show.getScene (b)->skip);
+            screen.rebuild();
+            save (screen, "pro2-screen-scene-edit.png");
+            expect (screen.press ("edit CLOSE") && screen.findSpot ("edit Skip") < 0);
+            expect (screen.press ("DELETE") && screen.press ("delete CANCEL") && show.getNumScenes() == before + 2);
+            expect (screen.press ("DELETE") && screen.press ("delete OK") && show.getNumScenes() == before + 1);
+            expect (show.getScene (a)->name == "Verse");
+            show.removeScene (a);
+        }
+        // The Mute Groups screen (pp.147-149): SELECT chooses the auto-mute whose members a press sets; MUTE mutes them.
+        screen.press ("home");
+        screen.press ("menu Control Groups");
+        expect (screen.press ("menu Control Groups > Mute Groups") && screen.getPage() == Page::MuteGroups);
+        expect (screen.press ("auto mute SELECT 3") && screen.press ("member IN5") && screen.press ("member MX2"));
+        expect (channels[4]->params.muteGroupMask.contains (2) && engine.getMatrices()[1]->params.muteGroupMask.contains (2));
+        expect (screen.press ("auto mute MUTE 3") && engine.muteGroups.contains (2));
+        save (screen, "pro2-screen-mutegroups-3.png");
+        screen.press ("auto mute MUTE 3");
+        screen.press ("member IN5");
+        screen.press ("member MX2");
+        expect (! channels[4]->params.muteGroupMask.contains (2) && ! engine.muteGroups.contains (2));
+        skin.setBank (Bay::Channel, 1);
 
         setShownProfile (ld::kProfileWing);
         ui::routing::setProfile (ld::kProfileWing);
@@ -2813,9 +2890,45 @@ public:
         }
         skin.getProcessing().showTab (Tab::Preamp);
         shot ("dlive-c3500-preamp.png");
+        {
+            // Channel Source: a socket waits for Apply.
+            auto& proc = skin.getProcessing();
+            const int own = channels[5]->params.inputLeft.load();
+            proc.chooseSocket (own + 2);
+            expectEquals (channels[5]->params.inputLeft.load(), own, "not before Apply");
+            expect (proc.findBox ("Socket") != nullptr);
+            proc.applySocket();
+            expectEquals (channels[5]->params.inputLeft.load(), own + 2);
+            expectEquals (proc.getPendingSocket(), -2);
+            proc.chooseSocket (own);
+            proc.applySocket();
+            expectEquals (channels[5]->params.inputLeft.load(), own);
+        }
         skin.getProcessing().showTab (Tab::Filter);
+        shot ("dlive-c3500-filter.png");
+        skin.getProcessing().showTab (Tab::InsA);
+        shot ("dlive-c3500-insert.png");
+        {
+            // Delay: every input's, 32 to a page, opened on the selected strip's.
+            auto& proc = skin.getProcessing();
+            proc.showTab (Tab::Delay);
+            expectEquals (proc.getDelayPage(), 0);
+            expect (proc.delayPages().size() >= 2);
+            auto* box = proc.findBox ("Delay lav6");
+            expect (box != nullptr && proc.findBox ("Delay lav1") != nullptr);
+            if (box != nullptr)
+                box->getBinding().set (0.5f);
+            expect (channels[5]->params.input.delay.load() > 100.0f);
+            shot ("dlive-c3500-delay.png");
+            channels[5]->params.input.delay = 0.0f;
+            proc.showDelayPage (1);
+            expect (proc.findBox ("Delay lav6") == nullptr);
+            proc.showDelayPage (0);
+        }
         skin.getProcessing().showTab (Tab::Overview);
         shot ("dlive-c3500-overview.png");
+        skin.getProcessing().showTab (Tab::Bank);
+        shot ("dlive-c3500-bank.png");
         skin.getProcessing().showTab (Tab::Peq);
 
         // Preamp: ABCD inputs. Enabled, A takes the channel's own socket; B is patched, then played.
@@ -3242,6 +3355,76 @@ public:
         io.showTab (Io::SoundCheck);
         shot ("dlive-c3500-io-vsc.png");
 
+        // Routing (the guide's chapter 6): an input's sends, its DCAs and its Direct Out.
+        {
+            using Route = ui::dl::RoutingScreen::Route;
+            skin.findKey ("Page Routing")->onClick();
+            expect (skin.getPage() == Page::Routing);
+            auto& routing = skin.getRouting();
+            expect (routing.getStrip() == channels[5].get());
+            const auto& routes = routing.getRoutes();
+            expect (! routes.empty() && routes[0].kind == Route::Main, "Main first");
+            const auto aux = std::find_if (routes.begin(), routes.end(), [] (const Route& r) { return r.kind == Route::Aux; });
+            const auto group = std::find_if (routes.begin(), routes.end(), [] (const Route& r) { return r.kind == Route::Group; });
+            expect (aux != routes.end() && group != routes.end() && aux < group, "the Aux, then the Groups");
+            const auto a = *aux;
+            auto& send = channels[5]->sends[(size_t) a.index];
+            const bool wasOn = send.enabled.load();
+            routing.toggleOn (a);
+            expect (send.enabled.load() != wasOn && routing.isOn (a) != wasOn);
+            const bool wasPre = routing.isPre (a);
+            routing.togglePre (a);
+            expect (routing.isPre (a) != wasPre);
+            routing.scrollTo ((int) (aux - routes.begin()));
+            expect (routing.findBox (a.label) != nullptr, "its level among the controls");
+            routing.findBox (a.label)->getBinding().set (0.6f);
+            expect (send.levelDb.load() > -20.0f);
+            expect (routing.findButton ("DCA 3") != nullptr);
+            routing.findButton ("DCA 3")->onClick();
+            expect (channels[5]->params.dcaMask.contains (2));
+            expect (routing.findBox ("Direct Out") != nullptr);
+            routing.scrollTo (0);
+            shot ("dlive-c3500-routing.png");
+            routing.findButton ("DCA 3")->onClick();
+            expect (! channels[5]->params.dcaMask.contains (2));
+
+            // A mix: the inputs' sends to it; Follow Main Pan's settings on a stereo Aux.
+            auto* mix = engine.getBuses()[(size_t) a.index].get();
+            routing.setStrip (mix);
+            expectEquals ((int) routing.getRoutes().size(), (int) channels.size());
+            expect (routing.getRoutes()[5].other == channels[5].get() && routing.isOn (routing.getRoutes()[5]) != wasOn);
+            shot ("dlive-c3500-routing-mix.png");
+            routing.toggleOn (routing.getRoutes()[5]);
+            expect (send.enabled.load() == wasOn);
+            Strip* stereoAux = nullptr;
+            for (const auto& b : engine.getBuses())
+                if (stereoAux == nullptr && b->params.stereo.load() && b->getLabel().containsIgnoreCase ("Aux"))
+                    stereoAux = b.get();
+            if (stereoAux == nullptr)
+                for (int i = (int) engine.getBuses().size() - 1; i >= 0; --i)
+                    if (engine.getBuses()[(size_t) i]->params.stereo.load())
+                        stereoAux = engine.getBuses()[(size_t) i].get();
+            expect (stereoAux != nullptr);
+            routing.setStrip (stereoAux);
+            expect (routing.findButton ("Follow Main Pan") != nullptr);
+            routing.findButton ("Follow Main Pan")->onClick();
+            expect (routing.isFollowOpen());
+            shot ("dlive-c3500-routing-follow.png");
+            routing.setAllFollow (0, true);
+            routing.findButton ("Discard")->onClick();
+            expect (! routing.isFollowOpen() && ! ld::ld_strip_dlive (stereoAux->getHandle())->followMainPan.load(), "Discard leaves them");
+            routing.openFollow (true);
+            routing.setAllFollow (0, true);
+            routing.applyFollow();
+            expect (ld::ld_strip_dlive (stereoAux->getHandle())->followMainPan.load(), "Apply sets them");
+            routing.openFollow (true);
+            routing.setAllFollow (0, false);
+            routing.applyFollow();
+            routing.setStrip (channels[5].get());
+            if (wasPre != routing.isPre (a))
+                routing.togglePre (a);
+        }
+
         // Scenes' other tabs; Global Safes.
         skin.findKey ("Page Scenes")->onClick();
         auto& sceneScreen = skin.getScenes();
@@ -3484,6 +3667,18 @@ public:
         shot ("dlive-c3500-scenes-cue-list.png");
         scenesPage.chooseAllCueScenes (false);
 
+        // The scenes' filter: those the list hasn't yet, those another list has.
+        scenesPage.setCueFilter (1);
+        expectEquals (scenesPage.getCueFilter(), 1);
+        scenesPage.chooseAllCueScenes (true);
+        expect (! scenesPage.isCueSceneChosen (0) && ! scenesPage.isCueSceneChosen (2), "the list has them");
+        scenesPage.setCueFilter (2);
+        scenesPage.chooseAllCueScenes (true);
+        expect (scenesPage.isCueSceneChosen (0) && scenesPage.isCueSceneChosen (1) && scenesPage.isCueSceneChosen (2), "list 1's scenes");
+        shot ("dlive-c3500-scenes-cue-filter.png");
+        scenesPage.chooseAllCueScenes (false);
+        scenesPage.setCueFilter (0);
+
         // The Scene Manager shows the list: GO and Next follow its cues, passing the spacer.
         scenesPage.showSub (0);
         scenesPage.showCueList (0);
@@ -3502,6 +3697,27 @@ public:
         expectEquals (scenesPage.getNextCue(), 2);
         scenesPage.showCueList (-1);
         expectEquals (scenesPage.getShownCueList(), -1);
+
+        // The Surface's Cue List Recall (MIDI over TCP): the cue with the ID is shown and recalled.
+        {
+            int foundList = -1, foundCue = -1;
+            expect (rig.show.findCue (12, -1, foundList, foundCue) && foundList == 0 && foundCue == 3, "cue 4 has ID 12");
+            expect (! rig.show.findCue (13, -1, foundList, foundCue));
+            rig.show.recallScene (0);
+            expect (rig.show.onCueRecall != nullptr && rig.show.onCueRecall (12), "the Scene Manager takes it");
+            expectEquals (scenesPage.getShownCueList(), 0);
+            expectEquals (scenesPage.getSelectedCue(), 3);
+            expectEquals (rig.show.getCurrentSceneIndex(), 1);
+            expect (! rig.show.onCueRecall (13), "no cue has it");
+            // The Cues side tab.
+            scenesPage.showCuesSide (true);
+            expect (scenesPage.isCuesSide() && scenesPage.findButton ("Next Cue") != nullptr);
+            shot ("dlive-c3500-scenes-cues-side.png");
+            scenesPage.setShownCueRecallId (40);
+            expectEquals (rig.show.getCueList (0).cues[3].recallId, 40);
+            scenesPage.showCuesSide (false);
+            scenesPage.showCueList (-1);
+        }
         scenesPage.showSub (2);
         scenesPage.deleteCueList();
         expectEquals (rig.show.getNumCueLists(), 0);
@@ -4381,9 +4597,10 @@ public:
         expectEquals (y.pcScene (0), 10);
         expect (rig.settings.getValue (Y02RMidi::pcKey).startsWith ("10 "));
         display.getFields()[1].set (2);
-        // Control Change Assign (MIDI's third page): CC 1 moves MIC 1's fader, then its ON.
+        // Control Change Assign (MIDI 4/5, after Bulk Dump): CC 1 moves MIC 1's fader, then its ON.
         skin.pressFunction (F::Midi);
-        expectEquals (display.getPage(), 2);
+        skin.pressFunction (F::Midi);
+        expectEquals (display.getPage(), 3);
         expectEquals (y.ccCode (1) & 7, 1, "the preset map: a fader");
         display.getFields()[1].set (2);
         expectEquals (y.ccCode (1) & 7, 2, "ON");
@@ -4658,6 +4875,149 @@ public:
         skin.pressFunction (F::Pan);
         display.getFields()[0].action();
         expectEquals (y.getState (Yamaha02R::Gang, 0), 1);
+        {
+            using Look = ui::y02r::Display::Field::Look;
+            const auto samplesOf = [&y] (int strip) { return (y.get (ui::y02r::address (strip, 6)) << 7) | y.get (ui::y02r::address (strip, 7)); };
+            // VIEW 1/2 (V2 MAN pp.44-47): ROUTING, DELAY and PAIR on the page, the groups
+            // as icons, a send's PRE / POST; ENTER on the EQ curve shows EQ.
+            skin.pressSel (4); // MIC 5
+            skin.pressFunction (F::Eq);
+            skin.pressFunction (F::View);
+            const auto& f = display.getFields();
+            expectEquals (f.back().label, juce::String ("LIB"));
+            const auto bus3 = fieldAt ("3");
+            expect (f[bus3].look == Look::Cell);
+            const int routed = f[bus3].get();
+            f[bus3].set (1 - routed);
+            expectEquals ((y.get (ui::y02r::address (4, 27)) >> 2) & 1, 1 - routed, "BUS 3");
+            f[bus3].set (routed);
+            const int delayWas = samplesOf (4);
+            f[fieldAt ("Smpl")].set (480);
+            expectEquals (samplesOf (4), 480);
+            expectEquals (f[fieldAt ("mSEC")].text (f[fieldAt ("mSEC")].get()), juce::String ("10.0"), "480 samples at 48 kHz");
+            const int switches = y.get (ui::y02r::address (4, 5));
+            f[fieldAt ("Smpl")].action(); // ENTER: the delay on or off
+            expectEquals ((y.get (ui::y02r::address (4, 5)) >> 1) & 1, 1 - ((switches >> 1) & 1));
+            f[fieldAt ("Smpl")].action();
+            f[fieldAt ("Smpl")].set (delayWas);
+            expect (f[fieldAt ("PAIR")].look == Look::Heart);
+            f[fieldAt ("PAIR")].set (1);
+            expectEquals (y.getState (Yamaha02R::Pair, 2), 1, "MIC 5/6 paired from VIEW");
+            f[fieldAt ("PAIR")].set (0);
+            f[fieldAt ("B")].set (1);
+            expectEquals (y.getState (Yamaha02R::FaderGroup, 4), 2, "fader group B");
+            f[fieldAt ("B")].set (0);
+            expectEquals (y.getState (Yamaha02R::FaderGroup, 4), 0);
+            const bool pre = f[fieldAt ("AUX3")].tagOn();
+            f[fieldAt ("AUX3")].action();
+            expect (f[fieldAt ("AUX3")].tagOn() != pre, "AUX 3 PRE / POST");
+            f[fieldAt ("AUX3")].action();
+            f[fieldAt ("EQ CURVE")].action();
+            expect (display.getFunction() == F::Eq);
+        }
+        {
+            // DYNAMICS 1/2's KEY IN map (V2 MAN p.86): MIC 6 keyed by the left channel
+            // from its icon; ENTER on MIC 7's selects it.
+            using Look = ui::y02r::Display::Field::Look;
+            skin.pressFunction (F::Dynamics);
+            const auto& f = display.getFields();
+            size_t mic6 = 0, mic7 = 0, links = 0;
+            for (size_t i = 0; i < f.size(); ++i)
+            {
+                if (f[i].look == Look::Key && f[i].strip == 5)
+                    mic6 = i;
+                if (f[i].look == Look::Key && f[i].strip == 6)
+                    mic7 = i;
+                links += f[i].label == "LINK" ? 1 : 0;
+            }
+            expect (mic6 > 0 && mic7 > 0);
+            expectEquals ((int) links, 8, "a LINK under each pair");
+            f[mic6].set (2);
+            expectEquals (y.getState (Yamaha02R::KeyIn, 5), 2, "LEFT-POST EQ");
+            f[mic6].set (0);
+            f[mic7].action();
+            expectEquals (display.getStrip(), 6, "MIC 7, selected from the map");
+            skin.pressSel (4);
+        }
+        {
+            // AUX 7 2/3, EFFECT EDIT (V2 MAN p.108): the effect's parameters as knobs.
+            using Look = ui::y02r::Display::Field::Look;
+            skin.showFunction (F::Aux7, 3);
+            int knobs = 0;
+            for (const auto& field : display.getFields())
+                knobs += field.look == Look::Knob ? 1 : 0;
+            expect (knobs >= 5, "knobs: " + juce::String (knobs));
+        }
+        {
+            // PAN's keys on a mono pair (V2 MAN p.38): R/EVEN selects MIC 6, L/ODD MIC 5;
+            // L/ODD held and R/EVEN pressed gangs the pair's pans, and again ungangs them.
+            skin.pressPanKey (1);
+            expectEquals (display.getStrip(), 5);
+            skin.pressPanKey (0);
+            expectEquals (display.getStrip(), 4);
+            const int gang = y.getState (Yamaha02R::Gang, 2);
+            skin.pressPanKey (1, true);
+            expectEquals (y.getState (Yamaha02R::Gang, 2), 1 - gang);
+            skin.pressPanKey (1, true);
+            expectEquals (y.getState (Yamaha02R::Gang, 2), gang);
+        }
+        {
+            // SCENE 1/5's CLEAR and the UNDO, U (V2 MAN pp.129-133): a scene stored over
+            // or cleared goes to U, which RECALL brings back; an empty memory can't be
+            // recalled; the memories before one stored past the show's end are empty.
+            skin.pressFunction (F::Scene);
+            const int scenes = rig.show.getNumScenes(), memoryBefore = skin.getMemory();
+            const int mic3 = ui::y02r::address (2, 0), mic3Was = y.get (mic3);
+            y.set (mic3, 77);
+            skin.setMemory (scenes + 2);
+            skin.store();
+            expectEquals (rig.show.getNumScenes(), scenes + 2);
+            expect (Y02RMidi::isEmptyScene (rig.show, scenes + 1) && ! Y02RMidi::isEmptyScene (rig.show, scenes + 2));
+            skin.setMemory (scenes + 1);
+            skin.recall();
+            expectEquals (display.getFlash(), juce::String ("Scene Memory Empty!"));
+            y.set (mic3, 50);
+            skin.setMemory (scenes + 2);
+            display.getFields()[fieldAt ("CLEAR")].action();
+            expectEquals (rig.show.getNumScenes(), scenes, "the last ones, empty, gone");
+            expect (! y.undoScene.empty() && y.undoTitle.isNotEmpty());
+            skin.setMemory (Yamaha02R::undoMemory);
+            skin.store();
+            expectEquals (display.getFlash(), juce::String ("Scene U is read only!"));
+            skin.recall();
+            expectEquals (y.get (mic3), 77, "U recalled");
+            y.set (mic3, mic3Was);
+            skin.setMemory (memoryBefore);
+        }
+        {
+            // MIDI 3/5 (V2 MAN p.161): BULK DUMP of EQ program 1 goes out, STATUS says so.
+            // MIDI 5/5 (p.167): a BUS/AUX MASTER remote puts BUS 1 on fader 1, AUX 1 on 9.
+            Y02RMidi midi (engine, rig.show, false);
+            std::vector<juce::MidiMessage> out;
+            midi.onSend = [&out] (const juce::MidiMessage& m) { out.push_back (m); };
+            rig.ctx.consoleMidi = &midi;
+            skin.showFunction (F::Midi, 2);
+            display.getFields()[0].set (5); // EQ LIBRARY
+            display.getFields()[fieldAt ("BULK DUMP")].action();
+            expect (std::any_of (out.begin(), out.end(), [] (const juce::MidiMessage& m) { return m.isSysEx() && m.getRawDataSize() > 20; }), "the dump");
+            expectEquals (display.getFields()[fieldAt ("STATUS")].text (0), juce::String ("Transmitted 1"));
+            skin.showFunction (F::Midi, 4);
+            display.getFields()[0].set (1); // REMOTE 1, BUS/AUX MASTER at first
+            skin.showFunction (F::Midi, 4);
+            expectEquals (skin.getFader (0).getAddress(), ui::y02r::address (ui::y02r::kBus, 0), "BUS 1");
+            expectEquals (skin.getFader (8).getAddress(), ui::y02r::address (ui::y02r::kAux, 0), "AUX 1");
+            if (const auto shots = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_SCREENSHOTS", {}); shots.isNotEmpty())
+            {
+                const auto file = juce::File::getCurrentWorkingDirectory().getChildFile (shots).getChildFile ("y02r-page-midi-remote-on.png");
+                file.deleteFile();
+                juce::FileOutputStream stream (file);
+                juce::PNGImageFormat().writeImageToStream (display.createComponentSnapshot (display.getLocalBounds(), true, 1.0f), stream);
+            }
+            display.getFields()[0].set (0);
+            skin.pressFunction (F::Eq);
+            expectEquals (skin.getFader (0).getAddress(), 0, "MIC 1 again");
+            rig.ctx.consoleMidi = nullptr;
+        }
         skin.pressFunction (F::DigitalIo);
         expectEquals (display.getFields()[0].label, juce::String ("WORD CLOCK"));
         skin.pressFunction (F::Eq);
@@ -4674,7 +5034,7 @@ public:
                                                               { F::Automix, 0, "automix" }, { F::View, 1, "channel-library" },
                                                               { F::Setup, 2, "setup-prefs" }, { F::Setup, 3, "setup-prefs2" }, { F::View, 0, "view" },
                                                               { F::Eq, 1, "eq-library" }, { F::Dynamics, 1, "dynamics-library" }, { F::Aux7, 3, "aux7-edit" },
-                                                              { F::Aux7, 4, "aux7-library" } };
+                                                              { F::Aux7, 4, "aux7-library" }, { F::Midi, 2, "midi-bulk" }, { F::Midi, 4, "midi-remote" } };
             for (auto [f, page, shot] : pages)
             {
                 skin.pressFunction (f == F::Utility ? F::Automix : F::Utility); // a one-page function: the next key starts at its first page

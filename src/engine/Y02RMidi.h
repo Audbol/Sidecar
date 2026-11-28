@@ -5,6 +5,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_data_structures/juce_data_structures.h>
 
+#include <array>
 #include <functional>
 
 namespace livedaw
@@ -55,6 +56,27 @@ public:
     /** Every outgoing message (tests, monitors). */
     std::function<void (const juce::MidiMessage&)> onSend;
 
+    /** The 02R's scene memories on the show (V2 MAN pp.128-134): memory `m`
+        (1-96) is the show's scene `m - 1`. One cleared stays a skipped scene
+        without a title (the show's last ones dropped), and is empty, as is one
+        past the show's end. */
+    static bool isEmptyScene (const Show&, int memory);
+    /** STORE into memory `m`, titled `title` (empty: its own, or "SCENE nn"
+        for one empty); the memories before it the show lacks added empty.
+        What it held goes to the scene UNDO, U (Yamaha02R::undoScene). */
+    static void storeScene (Show&, livedaw::Yamaha02R&, int memory, const juce::String& title);
+    /** CLEAR memory `m` (V2 MAN p.132), what it held to U; false if it was empty. */
+    static bool clearScene (Show&, livedaw::Yamaha02R&, int memory);
+    /** Memory Protect (SCENE 1/5, V2 MAN p.134): the app settings' `prefsKey`
+        bit `memoryProtectBit` (the surface's y02r::Pref). On, a scene's bulk dump
+        or store over MIDI is ignored, as STORE is refused. */
+    static constexpr const char* prefsKey = "y02r.prefs";
+    static constexpr int memoryProtectBit = 8;
+    /** Fader Start (a preference, V2 MAN p.163): MIC 9, 11, 13, 15 and LINE
+        17/18-23/24 raised from -oo send note on 37-44 (velocity 127) on the
+        MIDI channel, back to -oo the same note at velocity 0. */
+    static constexpr int faderStartBit = 9;
+
     static constexpr const char* inputKey = "y02rmidi.input";
     static constexpr const char* outputKey = "y02rmidi.output";
     /** PROGRAM CHANGE ASSIGN's table (the console's `getPcText`). */
@@ -67,8 +89,16 @@ private:
     /** Sends what livedaw-02r queued, and does what it asks (scenes). */
     void flush();
 
+    /** A preference bit on (the settings loadSettings was given). */
+    bool pref (int bit) const;
+    bool memoryProtected() const { return pref (memoryProtectBit); }
+    /** Fader Start's faders: up (1), at -oo (0), not yet seen (-1). */
+    std::array<int, 8> faderUp { -1, -1, -1, -1, -1, -1, -1, -1 };
+    void send (const juce::MidiMessage&);
+
     Show& show;
     livedaw::Yamaha02R& console;
+    juce::PropertiesFile* settings = nullptr;
     int lastScene = -1; // the current scene as last seen (a change goes out)
     MidiPorts ports;
 

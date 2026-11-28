@@ -169,6 +169,8 @@ struct Shared {
     requests: Mutex<VecDeque<(u16, u64)>>,
     /// The request taken last: its client isn't told of the recall.
     taken: Mutex<Option<(u16, u64)>>,
+    /// Cues the Surface's clients asked to recall, by Surface Recall ID (as many at most).
+    cues: Mutex<VecDeque<u16>>,
 }
 
 impl Shared {
@@ -199,6 +201,7 @@ impl Server {
             next_id: AtomicU64::new(1),
             requests: Mutex::default(),
             taken: Mutex::default(),
+            cues: Mutex::default(),
         });
         let mut status = Status::default();
         let mut threads = Vec::new();
@@ -239,6 +242,12 @@ impl Server {
         let (n, id) = lock(&self.shared.requests).pop_front()?;
         *lock(&self.shared.taken) = Some((n, id));
         Some(n)
+    }
+
+    /// The next cue a Surface client asked to recall, by its Surface Recall ID (0 to 1999).
+    /// The app finds the cue and recalls its scene; clients hear of that as of any recall.
+    pub fn take_cue(&self) -> Option<u16> {
+        lock(&self.shared.cues).pop_front()
     }
 
     /// Scene `n` was recalled on the console (from a client too): its clients hear.
@@ -338,15 +347,26 @@ fn session(sh: &Shared, mut stream: TcpStream, surface: bool, kind: Kind, client
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
             Err(_) => return, // reset
         }
-        while let Some(Event::RecallScene(n)) = proto.take_event() {
+        while let Some(event) = proto.take_event() {
             // Each recall is a whole console recall on the message thread: a client sending
             // thousands (running status makes every data byte one) would hold it up for good.
             // The last ones win anyway.
-            let mut requests = lock(&sh.requests);
-            if requests.len() >= MAX_PENDING_RECALLS {
-                requests.pop_front();
+            match event {
+                Event::RecallScene(n) => {
+                    let mut requests = lock(&sh.requests);
+                    if requests.len() >= MAX_PENDING_RECALLS {
+                        requests.pop_front();
+                    }
+                    requests.push_back((n, client.id));
+                }
+                Event::RecallCue(id) => {
+                    let mut cues = lock(&sh.cues);
+                    if cues.len() >= MAX_PENDING_RECALLS {
+                        cues.pop_front();
+                    }
+                    cues.push_back(id);
+                }
             }
-            requests.push_back((n, client.id));
         }
         let scenes: Vec<u16> = lock(&client.scenes).drain(..).collect();
         for n in scenes {

@@ -77,6 +77,7 @@ namespace y02r
         InitialNominal, // scene 0 puts the channel faders at nominal, not -oo
         TouchSelect,    // touching a fader or an encoder selects its channel
         MemoryProtect,  // SCENE 1/5's Memory Protect (V2 MAN p.134): STORE refused
+        FaderStart,     // MIDI notes as MIC 9-15 and LINE faders leave and reach -oo (V2 MAN p.163)
         kNumPrefs
     };
     constexpr const char* prefsKey = "y02r.prefs";
@@ -233,6 +234,8 @@ namespace y02r
         /** The SCENE MEMORY number (the list SCENE 1/5 shows; COPY's wheel moves it). */
         std::function<int()> memoryNumber;
         std::function<void (int)> chooseMemory;
+        /** CLEAR on SCENE 1/5: the surface empties the memory (Y02RSurface::clearScene). */
+        std::function<void (int)> clearScene;
         bool isConfirming() const noexcept { return confirmGo != nullptr; }
         /** The dialog's choice: 0 CANCEL, 1 EXECUTE. */
         int getConfirmChoice() const noexcept { return confirmChoice; }
@@ -256,6 +259,9 @@ namespace y02r
         int numPages() const;
         /** A user program was stored or cleared (the surface keeps the libraries). */
         std::function<void()> libraryChanged;
+        /** The display selects a channel (DYNAMICS' KEY IN map: ENTER on a
+            channel's icon), as its SEL key does. */
+        std::function<void (int)> selectStrip;
 
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
@@ -287,8 +293,11 @@ namespace y02r
                 column of choices with the one chosen lit (METER's meter point); a
                 check box and its name (PREFERENCES'); check boxes in a row, the
                 chosen one crossed (SOLO's Listen); a character of TITLE EDIT (the
-                cursor a block); a library page's raised icon (STORE, RECALL...). */
-            enum class Look { Tile, Knob, Row, Cell, Button, Heart, Radio, Check, Choices, Char, Icon };
+                cursor a block); a library page's raised icon (STORE, RECALL...); a
+                value over its name (VIEW's delay); a picture the page draws (VIEW's
+                curves; the cursor a frame round it); a KEY IN icon over its
+                channel's number (DYNAMICS' map). */
+            enum class Look { Tile, Knob, Row, Cell, Button, Heart, Radio, Check, Choices, Char, Icon, Value, Picture, Key };
             Look look = Look::Tile;
             /** A knob's or row's switch (ATT's NOR / REV, AUX's PRE / POST,
                 DELAY's ON): its word, lit when on; over the knob or under its value. */
@@ -342,13 +351,24 @@ namespace y02r
         void layoutSetup();
         void layoutUtility();
         void layoutDigitalIo();
-        /** VIEW 1/2 as the picture (V2 MAN p.44): ATT and PAN at the left, the
-            meter and fader, the sends, the EQ and dynamics thumbnails, LIB. */
-        void layoutView();
-        void paintViewSends (juce::Rectangle<float>) const;
+        /** VIEW 1/2 as the picture (V2 MAN pp.44-47): phase / ATT, PAN and PAIR;
+            ROUTING and DELAY; the meter, its point, the fader and the groups; the
+            sends; EQ and DYNAMICS (or the effect) with their ON and curves; LIB.
+            Its fields and places, and what it draws round them. */
+        void buildView();
+        void paintView() const;
+        /** DYNAMICS 1/2's KEY IN map (V2 MAN p.86): the selected channel's side,
+            each channel's source as an icon over its number, LINK under each pair. */
+        void buildKeyMap();
+        /** AUX 7/8 2/3, EFFECT EDIT, as the picture (V2 MAN p.108): LIB, the
+            effect's type, its picture (Sidecar's own) and its return's meter
+            along the top; its parameters as knobs, framed with its name. */
+        void layoutEffectEdit();
+        void paintEffectPicture (juce::Rectangle<float>, int slot) const;
         /** The selected channel's meter (or strip `which`'s; both sides of a stereo
-            one) on its scale; DYNAMICS' gain reduction beside it. */
-        void paintChannelMeter (juce::Rectangle<float>, bool reduction, int which = -1) const;
+            one, or with `mate` its odd / even neighbour's) on its scale; DYNAMICS'
+            gain reduction beside it. At the meter point METER sets. */
+        void paintChannelMeter (juce::Rectangle<float>, bool reduction, int which = -1, int mate = -1) const;
         /** DYNAMICS' transfer curve (input across, output up, -60 to 0 dB): the
             selected strip's, or dynamics model `model` with `program`'s values. */
         void paintTransfer (juce::Rectangle<float>, int model = -1, const std::vector<float>* program = nullptr) const;
@@ -415,6 +435,27 @@ namespace y02r
         int strip = 0, focus = 0, page = 0;
         /** MIDI 2/5's program and 4/5's controller shown. */
         int pcProgram = 0, ccNumber = 1;
+        /** MIDI 3/5, Bulk Dump & Request (V2 MAN pp.161-162): the TYPE (its
+            list's order), the NUMBER and the STATUS shown. */
+        int bulkType = 0, bulkNumber = 1;
+        juce::String bulkStatus;
+        void buildBulk();
+        /** MIDI 5/5, Remote (V2 MAN pp.165-167): REMOTE 1-4, each on or off,
+            its configuration (kRemoteNames) and MIDI channel (0-15). Not kept. */
+        struct Remote
+        {
+            bool on = false;
+            int type = 0, channel = 1;
+        };
+        std::array<Remote, 4> remotes;
+        void buildRemote();
+
+    public:
+        /** MIDI 5/5 showing with a BUS/AUX MASTER remote on: the faders are the
+            bus, aux and STEREO masters (V2 MAN p.167). */
+        bool remoteMasters() const;
+
+    private:
         /** Each library's program under the list's cursor (its UNDO the last). */
         std::array<int, 4> listPos {};
         /** TITLE EDIT's titles: the libraries' and (kSceneTitle) the scene's; the
@@ -499,9 +540,14 @@ public:
     /** The app settings' user programs (Yamaha02R::getLibraryText). */
     static constexpr const char* libraryKey = "y02r.library";
     int getMemory() const noexcept { return memory; }
-    void setMemory (int m) { memory = juce::jlimit (0, 96, m); repaint(); }
+    /** SCENE MEMORY's number: 0 the initial data, 1-96, 97 the UNDO ("U"). */
+    void setMemory (int m) { memory = juce::jlimit (0, 97, m); repaint(); }
     void store();
     void recall();
+    /** SCENE 1/5's CLEAR (V2 MAN p.132): memory `m` emptied, asked as STORE is; what it held to U. */
+    void clearScene (int m);
+    /** PAN's [L/ODD] (0) or [R/EVEN] (1) pressed; `oddHeld`: [L/ODD] held down meanwhile. */
+    void pressPanKey (int k, bool oddHeld = false);
     /** A function's page shown without its key (the AUTO ... DISPLAY preferences). */
     void showFunction (y02r::Function, int page);
 
@@ -546,7 +592,10 @@ private:
         monitor column (STUDIO, CONTROL ROOM, TALKBACK, SOLO). */
     std::vector<std::unique_ptr<universal::ToggleKey>> panKeys, darkKeys, monitorKeys;
     DisplayKnob crLevel;
+    /** A stereo channel's side PAN turns (L/ODD 0, R/EVEN 1); the edit buffer
+        item PAN turns on the selected strip (a mono one's only pan, or that side's). */
     int panSide = 0;
+    int panItem() const;
     std::unique_ptr<universal::DataWheel> wheel;
     /** The analog row (drawn), the LED readouts and the stereo meter's places, set by resized(). */
     juce::Rectangle<int> analogArea, readoutArea, meterRect, bezelArea, contrastKnob, monitorArea;
@@ -557,6 +606,8 @@ private:
     int memory = 1, selAux = 0;
     juce::uint32 lastEnter = 0;
     bool flip = false;
+    /** The faders bound to the masters (MIDI 5/5's BUS/AUX MASTER). */
+    bool mastersBound = false;
     double wheelLast = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Y02RSurface)

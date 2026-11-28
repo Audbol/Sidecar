@@ -96,6 +96,42 @@ namespace
         return n.isNotEmpty() ? n : s.getLabel();
     }
 
+    /** A dLive's mix layout (Groups, stereo Groups, Aux, stereo Aux, FX, stereo FX, Matrices,
+        stereo Matrices): what kind of mix bus slot `bus` is, and its factory label (StAux 2). */
+    RoutingScreen::Route::Kind mixKindOf (const int32_t (&layout)[8], int bus)
+    {
+        const int groups = layout[0] + layout[1], aux = layout[2] + layout[3];
+        return bus < groups ? RoutingScreen::Route::Group : bus < groups + aux ? RoutingScreen::Route::Aux : RoutingScreen::Route::Fx;
+    }
+
+    juce::String mixLabelOf (const int32_t (&layout)[8], StripKind kind, int index)
+    {
+        static const char* const names[] = { "Grp", "StGrp", "Aux", "StAux", "FX", "StFX", "Mtx", "StMtx" };
+        int at = kind == StripKind::Matrix ? 6 : 0;
+        const int last = kind == StripKind::Matrix ? 8 : 6;
+        for (; at < last; ++at)
+        {
+            if (index < layout[at])
+                return juce::String (names[at]) + " " + juce::String (index + 1);
+            index -= layout[at];
+        }
+        return juce::String (kind == StripKind::Matrix ? "Mtx " : "Mix ") + juce::String (index + 1);
+    }
+
+    /** A Group: it takes assignments, not sends, and has no Source Point. */
+    bool isGroupMix (MixerEngine& engine, const Strip& s)
+    {
+        if (s.getKind() != StripKind::Bus)
+            return false;
+        int32_t layout[8] {};
+        ld::ld_engine_dlive_layout (engine.getHandle(), layout);
+        const auto& buses = engine.getBuses();
+        for (int i = 0; i < (int) buses.size(); ++i)
+            if (buses[(size_t) i].get() == &s)
+                return mixKindOf (layout, i) == RoutingScreen::Route::Group;
+        return false;
+    }
+
     /** A dLive's PAFL bus as an input, its left side (livedaw_engine's routing::PAFL_SOURCE). */
     constexpr int kPaflSource = ld::kStripSourceBase + 0x1000;
     /** The MixRack, DX and Surface sockets Ext In and ABCD offer (as the Universal strip panel's EXT IN). */
@@ -1385,6 +1421,11 @@ void ProcessingScreen::setLayer (int l)
 
 void ProcessingScreen::setStrip (Strip* s)
 {
+    if (s != strip)
+    {
+        delayPage = -1; // Delay opens on the page with the strip
+        pendingSocket = -2;
+    }
     strip = s;
     gateModel = compModel = -1;
     graph.setStrip (s);
@@ -1522,6 +1563,12 @@ void ProcessingScreen::buildTab()
     items.clear();
     const bool withGraph = hostedPage == nullptr && strip != nullptr && (tab == Tab::Peq || tab == Tab::Filter);
     graph.setVisible (withGraph);
+    graph.handles = true; // the Overview's thumbnail has none
+    graph.onTap = nullptr;
+    graph.setBounds (129, 48, 713, 288);
+    overviewTiles.clear();
+    delayCells.clear();
+    bankColumns.clear();
     transfer.setVisible (false);
     dynPage = 0;
     scGraphArea = {};
@@ -1937,45 +1984,89 @@ void ProcessingScreen::paintDynPage (juce::Graphics& g)
 
 void ProcessingScreen::buildPreamp (Strip& s)
 {
+    // As the guide's picture (1.5): Channel Source (Source Select, its Socket box, Apply, Cancel) and
+    // Preamp Option across the top; Socket Preamp, Stereo Image, RF Info and Trim below; ABCD's
+    // inputs at the right while it's on. What Sidecar has nothing behind is drawn and dimmed: Pad,
+    // the preamp's Scene Recall Safe, Preamp On Surface, Gain Tracking, RF Info.
     auto& p = s.params;
     const int in = p.inputLeft.load();
-    addButton ({ 150, 60, 200, 40 }, in >= 0 ? "Socket " + juce::String (in + 1) : juce::String ("Unassigned"), kCyan, {}).setEnabled (false);
+    const int chosen = pendingSocket >= -1 ? pendingSocket : in;
+    static const char* const kinds[] = { "Unassigned", "Sockets" };
+    auto& kind = addButton ({ 144, 92, 176, 34 }, kinds[chosen >= 0 ? 1 : 0], kCyan, {});
+    kind.dropdown = true;
+    kind.fontSize = 14.0f;
+    kind.onClick = [this, &kind, chosen]
+    {
+        juce::PopupMenu menu;
+        menu.addItem (1, kinds[0], true, chosen < 0);
+        menu.addItem (2, kinds[1], true, chosen >= 0);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&kind),
+                            [safe = juce::Component::SafePointer<ProcessingScreen> (this)] (int r)
+                            {
+                                if (safe != nullptr && r > 0 && safe->strip != nullptr)
+                                    safe->chooseSocket (r == 1 ? -1 : juce::jmax (0, safe->strip->params.inputLeft.load()));
+                            });
+    };
+    if (chosen >= 0)
+    {
+        KnobBinding b;
+        b.label = "Socket";
+        b.steps = (float) kSockets;
+        b.get = [this] { return (float) juce::jmax (0, pendingSocket >= 0 ? pendingSocket : (strip != nullptr ? strip->params.inputLeft.load() : 0)) / (float) (kSockets - 1); };
+        b.set = [this] (float v) { pendingSocket = juce::jlimit (0, kSockets - 1, juce::roundToInt (v * (float) (kSockets - 1))); };
+        b.text = [this] { return juce::String (juce::jmax (0, pendingSocket >= 0 ? pendingSocket : (strip != nullptr ? strip->params.inputLeft.load() : 0)) + 1); };
+        addBox ({ 330, 76, 96, 54 }, std::move (b), kCyan, "Socket").showBar = false;
+    }
+    auto& apply = addButton ({ 444, 82, 112, 28 }, "Apply", juce::Colours::white, [this] { applySocket(); });
+    auto& cancel = addButton ({ 444, 116, 112, 28 }, "Cancel", juce::Colours::white, [this] { cancelSocket(); });
+    for (auto* k : { &apply, &cancel })
+    {
+        k->fontSize = 14.0f;
+        k->isOn = [this] { return pendingSocket >= -1; };
+        k->litFill = kTabOn.darker (0.3f);
+    }
+
     if (auto* src = in >= 0 && in < 128 ? ctx.engine.getSource (in) : nullptr)
     {
         auto gain = bindLinear ("Gain", src->gainDb, 0.0f, 60.0f, " dB", 0, 0.0f);
         gain.steps = 61.0f;
-        addBox ({ 150, 130, 150, 66 }, std::move (gain), kRed, "Gain");
-        addToggle ({ 320, 149, 90, 47 }, "48V", kRed, src->phantom);
+        addBox ({ 300, 250, 112, 58 }, std::move (gain), kRed, "Gain");
+        addToggle ({ 318, 210, 76, 30 }, "48V", kRed, src->phantom).fontSize = 14.0f;
+        addButton ({ 162, 210, 90, 30 }, "Safe", juce::Colours::white, {}).setEnabled (false);
+        addButton ({ 162, 266, 90, 30 }, "Pad", juce::Colours::white, {}).setEnabled (false);
     }
-    addBox ({ 150, 220, 150, 66 }, bindLinear ("Trim", p.input.trimDb, -24.0f, 24.0f, " dB", 1, 0.0f), kKnobYellow, "Trim");
-    addToggle ({ 320, 239, 90, 47 }, "Polarity", kCyan, p.input.invert);
+    addToggle ({ 452, 204, 92, 30 }, "Polarity", kCyan, p.input.invert).fontSize = 14.0f;
+    addBox ({ 450, 250, 100, 58 }, bindLinear ("Trim", p.input.trimDb, -24.0f, 24.0f, " dB", 1, 0.0f), kKnobYellow, "Trim");
+    addButton ({ 462, 344, 88, 30 }, "Gain Tracking", juce::Colours::white, {}).setEnabled (false);
     auto* d = ld::ld_strip_dlive (s.getHandle());
     if (p.stereo.load() && d != nullptr)
     {
-        // Stereo Image (the guide's Preamp page): the mode, and the width from mono to stereo.
-        addBox ({ 150, 310, 150, 66 }, bindChoice ("Mode", d->stereoImage, { "L/R", "R/L", "L-Pol/R", "R-Pol/L", "Mono", "L/L", "R/R", "M/S" }, 0), kCyan, "Stereo Image");
-        addBox ({ 320, 310, 130, 66 }, bindLinear ("Width", d->imageWidth, 0.0f, 100.0f, " %", 0, 100.0f), kCyan, "Width");
+        // Stereo Image: the mode, and the width from mono to stereo.
+        addBox ({ 150, 364, 124, 58 }, bindChoice ("Mode", d->stereoImage, { "L/R", "R/L", "L-Pol/R", "R-Pol/L", "Mono", "L/L", "R/R", "M/S" }, 0), kCyan, "Mode");
+        addBox ({ 150, 438, 124, 58 }, bindLinear ("Width", d->imageWidth, 0.0f, 100.0f, " %", 0, 100.0f), kCyan, "Width");
     }
+    addButton ({ 596, 92, 248, 30 }, "Preamp On Surface", juce::Colours::white, {}).setEnabled (false);
     if (d == nullptr || s.getKind() != StripKind::Channel)
         return;
 
-    // ABCD inputs (the guide's Preamp page): Enable ABCD, the input the channel plays, and
-    // each one's socket. The console opens ABCD Source Setup for the sockets; Sidecar keeps
-    // the four on the page, under their keys.
+    // ABCD inputs: Enable ABCD (Preamp Option), the input the channel plays and each one's
+    // socket. The console opens ABCD Source Setup for the sockets; Sidecar keeps the four at the
+    // right of the page, under their keys.
     auto* e = ctx.engine.getHandle();
     auto* h = s.getHandle();
     const bool on = d->abcdOn.load();
-    auto& enable = addButton ({ 480, 60, 174, 40 }, on ? "Disable ABCD" : "Enable ABCD", kCyan, [this, e, h, d]
+    auto& enable = addButton ({ 596, 124, 248, 28 }, on ? "Disable ABCD" : "Enable ABCD", kCyan, [this, e, h, d]
     {
         ld::ld_engine_abcd_enable (e, h, ! d->abcdOn.load());
         bindFixed();
         buildTab();
     });
+    enable.fontSize = 14.0f;
     enable.isOn = [d] { return d->abcdOn.load(); };
     enable.litFill = kCyan.darker (0.45f);
     for (int i = 0; i < 4; ++i)
     {
-        auto& k = addButton ({ 480 + i * 60, 130, 54, 47 }, juce::String::charToString ((juce::juce_wchar) ('A' + i)), kKnobGreen, [this, e, h, i]
+        auto& k = addButton ({ 604 + i * 62, 230, 54, 47 }, juce::String::charToString ((juce::juce_wchar) ('A' + i)), kKnobGreen, [this, e, h, i]
         {
             ld::ld_engine_abcd_select (e, h, i);
             bindFixed();
@@ -1986,7 +2077,7 @@ void ProcessingScreen::buildPreamp (Strip& s)
         k.litFill = kGreen;
         k.setEnabled (on);
         const int socket = d->abcdLeft[i].load();
-        auto& patch = addButton ({ 480 + i * 60, 184, 54, 32 }, socket >= 0 ? juce::String (socket + 1) : juce::String ("-"), kCyan, {});
+        auto& patch = addButton ({ 604 + i * 62, 284, 54, 32 }, socket >= 0 ? juce::String (socket + 1) : juce::String ("-"), kCyan, {});
         patch.fontSize = 13.0f;
         patch.onClick = [this, i, socket, &patch]
         {
@@ -2001,6 +2092,31 @@ void ProcessingScreen::buildPreamp (Strip& s)
                                 });
         };
     }
+}
+
+void ProcessingScreen::chooseSocket (int socket)
+{
+    pendingSocket = juce::jlimit (-1, kSockets - 1, socket);
+    if (tab == Tab::Preamp)
+        buildTab();
+}
+
+void ProcessingScreen::applySocket()
+{
+    if (strip != nullptr && strip->getKind() == StripKind::Channel && pendingSocket >= -1)
+    {
+        strip->params.inputLeft = pendingSocket;
+        strip->params.inputRight = -1; // a stereo channel takes the next socket, as on the I/O page
+    }
+    cancelSocket();
+    bindFixed();
+}
+
+void ProcessingScreen::cancelSocket()
+{
+    pendingSocket = -2;
+    if (tab == Tab::Preamp)
+        buildTab();
 }
 
 void ProcessingScreen::setAbcdPatch (int which, int socket)
@@ -2282,22 +2398,60 @@ void ProcessingScreen::buildFilter (Strip& s)
 {
     if (! s.isInput())
         return;
+    // As the guide's picture of the page (1.7): the graph over an HPF panel (Freq, In, Slope) and an
+    // LPF panel (Freq, In). Sidecar's high-pass has 6 to 24 dB slopes of one kind, not the console's
+    // Butterworth and Bessel; its low-pass is fixed at 12 dB, as the console's.
     auto& f = s.params.filter();
-    addToggle ({ 170, 370, 60, 40 }, "In", kGreen, f.lowCut);
-    addBox ({ 240, 352, 130, 62 }, asFreq (bindFreq ("HPF", f.lowCutFreq, 20.0f, 2000.0f, 20.0f), f.lowCutFreq), kGreen.brighter (0.4f), "HPF");
-    addBox ({ 380, 352, 120, 62 }, bindChoice ("Slope", f.lowCutSlope, { "6 dB", "12 dB", "18 dB", "24 dB" }, 3), kGreen.brighter (0.4f), "Slope");
-    addToggle ({ 530, 370, 60, 40 }, "In", kGreen, f.highCut);
-    addBox ({ 600, 352, 130, 62 }, asFreq (bindFreq ("LPF", f.highCutFreq, 500.0f, 20000.0f, 20000.0f), f.highCutFreq), juce::Colour (0xffc9d2da), "LPF");
+    addBox ({ 222, 374, 116, 58 }, asFreq (bindFreq ("HPF", f.lowCutFreq, 20.0f, 2000.0f, 20.0f), f.lowCutFreq), kCyan, "Freq");
+    addToggle ({ 372, 394, 64, 32 }, "In", kGreen, f.lowCut).fontSize = 14.0f;
+    static const char* const slopes[] = { "6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct" };
+    auto& slope = addButton ({ 182, 466, 210, 34 }, slopes[juce::jlimit (0, 3, (int) f.lowCutSlope.load())], kCyan, {});
+    slope.dropdown = true;
+    slope.fontSize = 14.0f;
+    slope.onClick = [this, &f, &slope]
+    {
+        juce::PopupMenu menu;
+        for (int i = 0; i < 4; ++i)
+            menu.addItem (i + 1, slopes[i], true, i == f.lowCutSlope.load());
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&slope),
+                            [safe = juce::Component::SafePointer<ProcessingScreen> (this), &f] (int r)
+                            {
+                                if (safe == nullptr || r <= 0)
+                                    return;
+                                f.lowCutSlope = r - 1;
+                                safe->buildTab();
+                            });
+    };
+    addBox ({ 596, 374, 116, 58 }, asFreq (bindFreq ("LPF", f.highCutFreq, 500.0f, 20000.0f, 20000.0f), f.highCutFreq), kCyan, "Freq");
+    addToggle ({ 746, 394, 64, 32 }, "In", kGreen, f.highCut).fontSize = 14.0f;
 }
 
 void ProcessingScreen::buildInsert (ld::InsertParams& ins)
 {
+    // The guide's picture (1.9): Insert A (or B) across the top with In, Unassign and the Operating
+    // Level; Send and Return under it, or the assigned device's controls in their place. Sidecar's
+    // inserts are its FX units and Dyn8 engines only, so the sockets' send and return are drawn
+    // with what is assigned, and the Operating Level is dimmed.
     auto* e = ctx.engine.getHandle();
     const bool post = strip != nullptr && &ins == &strip->params.postInsert();
-    addToggle ({ 170, 70, 90, 44 }, "In", kGreen, ins.on);
+    addToggle ({ 146, 74, 64, 34 }, "In", kGreen, ins.on).fontSize = 14.0f;
     const int fx = ins.fx.load();
     shownInsertFx = fx;
     const int dyn = fx >= ld::kDyn8FxBase ? fx - ld::kDyn8FxBase : -1;
+    auto& unassign = addButton ({ 564, 74, 100, 34 }, "Unassign", juce::Colours::white, [this, post]
+    {
+        if (strip == nullptr)
+            return;
+        auto& i = post ? strip->params.postInsert() : strip->params.preInsert();
+        i.fx = -1;
+        buildTab();
+    });
+    unassign.fontSize = 14.0f;
+    unassign.setEnabled (fx >= 0);
+    auto& level = addButton ({ 676, 74, 176, 34 }, "Digital", kCyan, {});
+    level.dropdown = true;
+    level.fontSize = 14.0f;
+    level.setEnabled (false);
     // A Dyn8 engine's list: 64 engines in four menus of 16; one another insert has is dimmed.
     const auto pickDyn8 = [this, post, e] (juce::Component& anchor)
     {
@@ -2325,18 +2479,20 @@ void ProcessingScreen::buildInsert (ld::InsertParams& ins)
     };
     if (dyn >= 0)
     {
-        auto& target = addButton ({ 280, 70, 240, 44 }, "Dyn8 " + juce::String (dyn + 1), kCyan, {});
+        auto& target = addButton ({ 218, 74, 200, 34 }, "Dyn8 " + juce::String (dyn + 1), kCyan, {});
         target.dropdown = true;
+        target.fontSize = 14.0f;
         target.onClick = [pickDyn8, &target] { pickDyn8 (target); };
     }
     else
-        addButton ({ 280, 70, 240, 44 }, fx >= 0 ? "FX Unit " + juce::String (fx + 1) : juce::String ("Unassigned"), kCyan, [this] { if (onFxUnit) onFxUnit(); });
+        addButton ({ 218, 74, 200, 34 }, fx >= 0 ? "FX Unit " + juce::String (fx + 1) : juce::String ("Unassigned"), kCyan, [this] { if (onFxUnit) onFxUnit(); }).fontSize = 14.0f;
     if (! ld::ld_engine_has_ufx (e))
         return;
     if (dyn < 0)
     {
-        auto& pick = addButton ({ 540, 70, 190, 44 }, "Pick Dyn8", kCyan, {});
+        auto& pick = addButton ({ 426, 74, 130, 34 }, "Pick Dyn8", kCyan, {});
         pick.dropdown = true;
+        pick.fontSize = 14.0f;
         pick.onClick = [pickDyn8, &pick] { pickDyn8 (pick); };
         return;
     }
@@ -2638,68 +2794,415 @@ void ProcessingScreen::buildUfx()
     }
 }
 
+juce::StringArray ProcessingScreen::delayPages() const
+{
+    if (strip == nullptr || strip->isInput())
+    {
+        juce::StringArray pages;
+        const int n = (int) ctx.engine.getChannels().size();
+        for (int first = 0; first < n; first += 32)
+            pages.add ("Inputs " + juce::String (first + 1) + "-" + juce::String (juce::jmin (n, first + 32)));
+        return pages;
+    }
+    return { "Group Delays", "Aux Delays", "Main Delays", "Matrix Delays" };
+}
+
+std::vector<Strip*> ProcessingScreen::delayStrips (int page) const
+{
+    std::vector<Strip*> list;
+    if (strip == nullptr || strip->isInput())
+    {
+        const auto& channels = ctx.engine.getChannels();
+        for (int i = page * 32; i < juce::jmin ((int) channels.size(), page * 32 + 32); ++i)
+            list.push_back (channels[(size_t) i].get());
+        return list;
+    }
+    const auto& source = page == 2 ? ctx.engine.getMains() : page == 3 ? ctx.engine.getMatrices() : ctx.engine.getBuses();
+    int32_t layout[8] {};
+    ld::ld_engine_dlive_layout (ctx.engine.getHandle(), layout);
+    for (int i = 0; i < (int) source.size(); ++i)
+        if (page >= 2 || mixKindOf (layout, i) == (page == 0 ? RoutingScreen::Route::Group : RoutingScreen::Route::Aux))
+            list.push_back (source[(size_t) i].get());
+    return list;
+}
+
+void ProcessingScreen::showDelayPage (int page)
+{
+    delayPage = juce::jlimit (0, juce::jmax (0, delayPages().size() - 1), page);
+    if (tab == Tab::Delay)
+        buildTab();
+    repaint();
+}
+
 void ProcessingScreen::buildDelay (Strip& s)
 {
-    auto* in = &s.params.input;
-    auto delay = bindLinear ("Delay", in->delay, 0.0f, s.isInput() ? 341.0f : 682.0f, " ms", 2, 0.0f);
-    delay.set = [in, inner = delay.set] (float v) { in->delayMode.store (2); inner (v); }; // the engine's milliseconds
-    addToggle ({ 170, 88, 90, 44 }, "In", kGreen, in->delayOn);
-    addBox ({ 280, 70, 170, 66 }, std::move (delay), kCyan, "Delay");
+    // As the guide's picture (1.13): every input's delay, or every mix's of a kind, a box and an In
+    // key each, the selected strip's box in orange; a touch on another's box turns that one. Inputs
+    // go to 340 ms, mixes to 680. Sidecar's reading: 32 inputs to a page, and FX sends have none.
+    const auto pages = delayPages();
+    if (delayPage < 0 || delayPage >= pages.size())
+    {
+        delayPage = 0;
+        for (int p = 0; p < pages.size(); ++p)
+            for (auto* st : delayStrips (p))
+                if (st == &s)
+                    delayPage = p;
+    }
+    int x = 140;
+    for (int p = 0; p < pages.size(); ++p)
+    {
+        auto& k = addButton ({ x, 54, s.isInput() ? 150 : 140, 30 }, pages[p], juce::Colours::white, [this, p] { showDelayPage (p); });
+        k.fontSize = 13.5f;
+        k.isOn = [this, p] { return delayPage == p; };
+        k.litFill = kTabOn;
+        x += (s.isInput() ? 150 : 140) + 6;
+    }
+    delayCells.clear();
+    const auto list = delayStrips (delayPage);
+    for (int i = 0; i < (int) list.size() && i < 32; ++i)
+    {
+        auto* st = list[(size_t) i];
+        auto* in = &st->params.input;
+        const juce::Rectangle<int> cell (140 + (i % 8) * 90, 92 + (i / 8) * 106, 86, 100);
+        delayCells.push_back ({ st, cell.toFloat() });
+        auto delay = bindLinear ("Delay " + nameOf (*st), in->delay, 0.0f, st->isInput() ? 341.0f : 682.0f, " ms", 1, 0.0f);
+        delay.set = [in, inner = delay.set] (float v) { in->delayMode.store (2); inner (v); }; // the engine's milliseconds
+        addBox ({ cell.getX() + 5, cell.getY() + 38, 76, 32 }, std::move (delay), st == &s ? kOrange : kCyan).showBar = false;
+        addToggle ({ cell.getX() + 18, cell.getY() + 74, 50, 22 }, "In", kGreen, in->delayOn).fontSize = 12.5f;
+    }
 }
 
 void ProcessingScreen::buildOverview (Strip& s)
 {
-    struct Tile
+    // As the guide's picture (1.4): a section a panel, its thumbnail in it, a touch opens its tab.
+    // An input: Preamp, Filter, Gate, Insert A on top; PEQ, Compressor, Insert B, Delay and Library
+    // below. A mix (no picture; the guide's list): Ext In, PEQ, Insert on top; NEQ, Compressor, Delay
+    // and Library below. Routing and UFX keep a key each, Sidecar's.
+    overviewTiles.clear();
+    const bool input = s.getKind() == StripKind::Channel;
+    const auto tile = [this] (Tab t, juce::Rectangle<float> r) { if (hasTab (t)) overviewTiles.push_back ({ t, r }); };
+    if (input)
     {
-        const char* name;
-        Tab target;
-        std::atomic<bool>* on;
-    };
-    auto& p = s.params;
-    std::vector<Tile> tiles;
-    if (s.getKind() == StripKind::Channel)
-    {
-        tiles.push_back ({ "Preamp", Tab::Preamp, nullptr });
-        tiles.push_back ({ "Filter", Tab::Filter, &p.filter().lowCut });
-        tiles.push_back ({ "Gate", Tab::Gate, &p.gate().on });
+        tile (Tab::Preamp, { 132.0f, 52.0f, 112.0f, 238.0f });
+        tile (Tab::Filter, { 250.0f, 52.0f, 172.0f, 238.0f });
+        tile (Tab::Gate, { 428.0f, 52.0f, 296.0f, 238.0f });
+        tile (Tab::InsA, { 730.0f, 52.0f, 130.0f, 238.0f });
+        tile (Tab::Peq, { 132.0f, 296.0f, 290.0f, 226.0f });
+        tile (Tab::Comp, { 428.0f, 296.0f, 296.0f, 226.0f });
+        tile (Tab::InsB, { 730.0f, 296.0f, 130.0f, 74.0f });
     }
     else
-        tiles.push_back ({ "Ext In", Tab::ExtIn, nullptr });
-    tiles.push_back ({ "Ins A", Tab::InsA, &p.preInsert().on });
-    tiles.push_back ({ "PEQ", Tab::Peq, &p.eq().on });
-    if (s.getKind() != StripKind::Channel)
-        tiles.push_back ({ "GEQ", Tab::Geq, nullptr });
-    tiles.push_back ({ "Comp", Tab::Comp, &p.dynamics().on });
-    tiles.push_back ({ "Ins B", Tab::InsB, &p.postInsert().on });
-    tiles.push_back ({ "Delay", Tab::Delay, &p.input.delayOn });
-    tiles.push_back ({ "Routing", Tab::Routing, nullptr });
-    if (ld::ld_engine_has_ufx (ctx.engine.getHandle()))
-        tiles.push_back ({ "UFX", Tab::Ufx, nullptr });
-    int n = 0;
-    for (const auto& t : tiles)
     {
-        auto& b = addButton ({ 146 + (n % 4) * 178, 60 + (n / 4) * 150, 168, 130 }, t.name, kCyan, [this, target = t.target] { showTab (target); });
-        b.fontSize = 22.0f;
-        if (t.on != nullptr)
+        tile (Tab::ExtIn, { 132.0f, 52.0f, 112.0f, 238.0f });
+        tile (Tab::Peq, { 250.0f, 52.0f, 474.0f, 238.0f });
+        tile (Tab::InsA, { 730.0f, 52.0f, 130.0f, 238.0f });
+        tile (Tab::Geq, { 132.0f, 296.0f, 290.0f, 226.0f });
+        tile (Tab::Comp, { 428.0f, 296.0f, 296.0f, 226.0f });
+    }
+    tile (Tab::Delay, { 730.0f, input ? 376.0f : 296.0f, 130.0f, input ? 66.0f : 112.0f });
+
+    // The thumbnails that are components: the PEQ's curve and the dynamics' curves.
+    for (const auto& [t, r] : overviewTiles)
+    {
+        const auto inner = r.toNearestInt().withTrimmedTop (30).reduced (8);
+        if (t == Tab::Peq)
         {
-            b.isOn = [on = t.on] { return on->load(); };
-            b.litFill = kGreen.darker (0.25f);
+            graph.handles = false;
+            graph.title = {};
+            graph.setBounds (inner);
+            graph.setVisible (true);
+            graph.onTap = [this] { if (tab == Tab::Overview) showTab (Tab::Peq); };
         }
-        ++n;
+        else if (t == Tab::Gate || t == Tab::Comp)
+        {
+            auto curve = std::make_unique<TransferGraph>();
+            curve->setDyn (t == Tab::Gate ? &s.params.gate() : &s.params.dynamics());
+            curve->setBounds (inner.withTrimmedLeft (inner.getWidth() - inner.getHeight()).reduced (4));
+            curve->setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (*curve);
+            items.push_back (std::move (curve));
+        }
+    }
+    addButton ({ 734, input ? 490 : 488, 122, 30 }, "Library", kTeal, [this] { if (onLibrary) onLibrary(); }).fontSize = 14.0f;
+    int x = 734;
+    for (auto [t, name] : { std::pair<Tab, const char*> { Tab::Routing, "Routing" }, { Tab::Ufx, "UFX" } })
+        if (t == Tab::Ufx ? ld::ld_engine_has_ufx (ctx.engine.getHandle()) : hasTab (t)) // UFX: any strip opens the engines
+        {
+            addButton ({ x, input ? 448 : 416, 58, 30 }, name, kCyan, [this, t] { showTab (t); }).fontSize = 12.5f;
+            x += 64;
+        }
+}
+
+void ProcessingScreen::paintOverview (juce::Graphics& g)
+{
+    auto& p = strip->params;
+    const auto grey = juce::Colour (0xff8a9098), yellow = kYellow, blue = juce::Colour (0xff3aa0ff);
+    const auto valueBox = [&g] (juce::Rectangle<float> r, const juce::String& v)
+    {
+        g.setColour (kNavy);
+        g.fillRoundedRectangle (r, 4.0f);
+        g.setColour (kCyan);
+        g.drawRoundedRectangle (r, 4.0f, 1.5f);
+        text (g, r, v, 13.0f, juce::Colours::white, juce::Justification::centred);
+    };
+    const auto insertText = [] (const ld::InsertParams& ins)
+    {
+        const int fx = ins.fx.load();
+        return fx < 0 ? juce::String ("Unassigned") : fx >= ld::kDyn8FxBase ? "Dyn8 " + juce::String (fx - ld::kDyn8FxBase + 1) : "FX " + juce::String (fx + 1);
+    };
+    for (const auto& [t, r] : overviewTiles)
+    {
+        juce::String title;
+        switch (t)
+        {
+            case Tab::Preamp: title = "Preamp"; break;
+            case Tab::ExtIn:  title = "Ext In"; break;
+            case Tab::Filter: title = "Filter"; break;
+            case Tab::Gate:   title = models::model (models::Dynamics, p.gate().model.load()).name; break;
+            case Tab::InsA:   title = strip->isInput() ? "Insert A" : "Insert"; break;
+            case Tab::InsB:   title = "Insert B"; break;
+            case Tab::Peq:    title = "PEQ"; break;
+            case Tab::Geq:    title = "NEQ"; break;
+            case Tab::Comp:   title = juce::String ("Compressor ") + models::model (models::Dynamics, p.dynamics().model.load()).name; break;
+            case Tab::Delay:  title = "Delay"; break;
+            default: break;
+        }
+        titledArea (g, r, title);
+        const auto in = r.withTrimmedTop (30.0f).reduced (6.0f);
+        if (t == Tab::Preamp || t == Tab::ExtIn)
+        {
+            const int source = t == Tab::Preamp ? p.inputLeft.load() : strip->mixInput().extSource.load();
+            auto* src = source >= 0 && source < 128 ? ctx.engine.getSource (source) : nullptr;
+            const auto& trim = t == Tab::Preamp ? p.input.trimDb : strip->mixInput().extTrimDb;
+            const bool pol = t == Tab::Preamp ? p.input.invert.load() : strip->mixInput().extInvert.load();
+            text (g, { in.getX(), in.getY(), in.getWidth(), 18.0f }, source < 0 ? juce::String ("Unassigned") : src != nullptr ? "Socket " + juce::String (source + 1) : juce::String ("Patched"), 12.5f, juce::Colours::white, juce::Justification::centred);
+            text (g, { in.getX(), in.getY() + 20.0f, in.getWidth(), 16.0f }, src != nullptr && src->phantom.load() ? "48V" : "", 12.5f, kRed, juce::Justification::centred, true);
+            text (g, { in.getX(), in.getY() + 38.0f, in.getWidth(), 16.0f }, "Gain", 12.5f, juce::Colours::white, juce::Justification::centred);
+            valueBox ({ in.getX() + 8.0f, in.getY() + 56.0f, in.getWidth() - 16.0f, 22.0f }, src != nullptr ? juce::String (juce::roundToInt (src->gainDb.load())) + " dB" : juce::String ("-"));
+            text (g, { in.getX(), in.getY() + 90.0f, in.getWidth(), 16.0f }, pol ? "Pol " + juce::String (juce::CharPointer_UTF8 ("\xc3\x98")) : juce::String ("Pol -"), 12.5f, pol ? yellow : yellow.withAlpha (0.6f), juce::Justification::centred);
+            text (g, { in.getX(), in.getY() + 110.0f, in.getWidth(), 16.0f }, "Trim", 12.5f, juce::Colours::white, juce::Justification::centred);
+            valueBox ({ in.getX() + 8.0f, in.getY() + 128.0f, in.getWidth() - 16.0f, 22.0f }, juce::String (trim.load(), 1) + " dB");
+        }
+        else if (t == Tab::Filter)
+        {
+            // The filters' shape: yellow when in, grey when out; their frequencies under it.
+            auto& f = p.filter();
+            const auto pic = in.withHeight (in.getHeight() - 40.0f).reduced (6.0f, 4.0f);
+            g.setColour (juce::Colour (0xff10121c));
+            g.fillRect (pic);
+            const auto xAt = [&pic] (float hz) { return pic.getX() + pic.getWidth() * std::log10 (juce::jlimit (20.0f, 20000.0f, hz) / 20.0f) / 3.0f; };
+            const float top = pic.getY() + pic.getHeight() * 0.2f;
+            juce::Path curve;
+            const float hp = xAt (f.lowCutFreq.load()), lp = xAt (f.highCutFreq.load());
+            curve.startNewSubPath (f.lowCut.load() ? juce::jmax (pic.getX(), hp - 22.0f) : pic.getX(), f.lowCut.load() ? pic.getBottom() : top);
+            curve.lineTo (f.lowCut.load() ? hp : pic.getX(), top);
+            curve.lineTo (f.highCut.load() ? lp : pic.getRight(), top);
+            curve.lineTo (f.highCut.load() ? juce::jmin (pic.getRight(), lp + 14.0f) : pic.getRight(), f.highCut.load() ? pic.getBottom() : top);
+            g.setColour (f.lowCut.load() || f.highCut.load() ? yellow : grey);
+            g.strokePath (curve, juce::PathStrokeType (1.8f));
+            valueBox ({ in.getX() + 2.0f, in.getBottom() - 28.0f, in.getWidth() * 0.5f - 6.0f, 22.0f }, freqText (f.lowCutFreq.load()));
+            valueBox ({ in.getCentreX() + 4.0f, in.getBottom() - 28.0f, in.getWidth() * 0.5f - 6.0f, 22.0f }, freqText (f.highCutFreq.load()));
+        }
+        else if (t == Tab::Gate || t == Tab::Comp)
+        {
+            // The side chain's filter (blue when the section is in, grey when out) beside the curve.
+            auto& d = t == Tab::Gate ? p.gate() : p.dynamics();
+            const auto sc = juce::Rectangle<float> (in.getX() + 4.0f, in.getY() + 20.0f, in.getWidth() - in.getHeight() - 8.0f, in.getHeight() - 60.0f);
+            g.setColour (juce::Colour (0xff10121c));
+            g.fillRect (sc);
+            const auto c = d.on.load() ? blue : grey;
+            g.setColour (c);
+            const int type = d.scFilter.load();
+            juce::Path shape;
+            shape.startNewSubPath (sc.getX(), type == 2 || type == 3 ? sc.getBottom() : sc.getY() + 10.0f);
+            shape.lineTo (sc.getX() + sc.getWidth() * 0.25f, sc.getY() + 10.0f);
+            shape.lineTo (sc.getX() + sc.getWidth() * 0.75f, sc.getY() + 10.0f);
+            shape.lineTo (sc.getRight(), type == 1 || type == 3 ? sc.getBottom() : sc.getY() + 10.0f);
+            g.strokePath (shape, juce::PathStrokeType (1.6f));
+            text (g, { sc.getX(), sc.getBottom() + 4.0f, sc.getWidth(), 16.0f }, d.on.load() ? "In" : "Out", 12.5f, c, juce::Justification::centred);
+        }
+        else if (t == Tab::InsA || t == Tab::InsB)
+        {
+            const auto& ins = t == Tab::InsA ? p.preInsert() : p.postInsert();
+            text (g, in.withHeight (juce::jmin (in.getHeight(), 60.0f)).withCentre (in.getCentre()), insertText (ins), 13.5f, juce::Colours::white, juce::Justification::centred);
+            if (ins.fx.load() >= 0)
+                text (g, { in.getX(), in.getCentreY() + 14.0f, in.getWidth(), 16.0f }, ins.on.load() ? "In" : "Bypassed", 12.0f, ins.on.load() ? kGreen.brighter (0.4f) : grey, juce::Justification::centred);
+        }
+        else if (t == Tab::Delay)
+            valueBox ({ in.getX() + 10.0f, in.getY() + (in.getHeight() - 22.0f) * 0.5f, in.getWidth() - 20.0f, 22.0f }, p.input.delayOn.load() ? juce::String (p.input.delay.load(), 2) + " ms" : juce::String ("Off"));
+        else if (t == Tab::Geq)
+        {
+            // The NEQ's sliders (a GEQ's bands), yellow when in, grey when out.
+            for (const auto& step : strip->getChain())
+            {
+                if (! step.isBlock() || step.getBlockKind() != BlockKind::Eq)
+                    continue;
+                auto block = strip->getBlock (step.uid);
+                auto* eq = block.eq();
+                if (eq == nullptr)
+                    continue;
+                const auto& m = models::model (models::BusEq, eq->model.load());
+                const int n = juce::jmin (32, (int) m.params.size());
+                const auto pic = in.reduced (6.0f, 10.0f);
+                g.setColour (juce::Colour (0xff10121c));
+                g.fillRect (pic);
+                g.setColour (eq->on.load() ? yellow : grey);
+                g.drawHorizontalLine ((int) pic.getCentreY(), pic.getX(), pic.getRight());
+                for (int i = 0; i < n; ++i)
+                {
+                    const auto& param = m.params[(size_t) i];
+                    if (param.max <= param.min)
+                        continue;
+                    const float v = (eq->values[i].load() - param.min) / (param.max - param.min);
+                    const float x = pic.getX() + pic.getWidth() * ((float) i + 0.5f) / (float) n;
+                    g.fillRect (x - 1.5f, pic.getBottom() - 4.0f - (pic.getHeight() - 8.0f) * juce::jlimit (0.0f, 1.0f, v), 3.0f, 3.0f);
+                }
+                break;
+            }
+        }
     }
 }
 
 void ProcessingScreen::buildBank()
 {
-    // Sidecar's reading: the inputs, to pick one from (no photograph of this tab).
-    const auto& list = ctx.engine.getChannels();
-    for (int i = 0; i < juce::jmin (48, (int) list.size()); ++i)
+    // As the guide's picture (1.3): a column a strip with its name, source, gain and trim, 48V and
+    // polarity, gate, filters, PEQ, compressor, pan and meter; a touch selects a strip, a touch on a
+    // block of the selected one opens its tab. Sidecar's reading: the twelve strips of the selected
+    // one's kind around it (its kind's strips in twelves), as a dLive's banks are freely assigned.
+    bankColumns.clear();
+    if (strip == nullptr)
+        return;
+    const auto& list = ctx.engine.getStrips (strip->getKind());
+    int at = 0;
+    for (int i = 0; i < (int) list.size(); ++i)
+        if (list[(size_t) i].get() == strip)
+            at = i;
+    const int first = at / 12 * 12;
+    for (int i = first; i < juce::jmin ((int) list.size(), first + 12); ++i)
     {
         auto* st = list[(size_t) i].get();
-        auto& b = addButton ({ 140 + (i % 8) * 90, 52 + (i / 8) * 78, 86, 72 }, nameOf (*st), st->getColour(), [this, st] { if (ctx.selectStrip) ctx.selectStrip (st); });
-        b.fontSize = 13.0f;
-        b.isOn = [this, st] { return strip == st; };
-        b.litFill = st->getColour().darker (0.2f);
+        const juce::Rectangle<float> column (134.0f + (float) (i - first) * 60.5f, 52.0f, 58.0f, 470.0f);
+        bankColumns.push_back ({ st, column });
+        for (int which = 0; which < 2; ++which)
+        {
+            if (which == 0 && ! st->isInput())
+                continue; // a mix has no gate
+            auto curve = std::make_unique<TransferGraph>();
+            curve->setDyn (which == 0 ? &st->params.gate() : &st->params.dynamics());
+            curve->setBounds (juce::Rectangle<float> (column.getX() + 5.0f, column.getY() + (which == 0 ? 150.0f : 296.0f), 48.0f, 48.0f).toNearestInt());
+            curve->setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (*curve);
+            items.push_back (std::move (curve));
+        }
+    }
+}
+
+void ProcessingScreen::paintBank (juce::Graphics& g)
+{
+    panel (g, { 130.0f, 48.0f, 732.0f, 478.0f }, juce::Colour (0xff2c3e50), juce::Colour (0xff1c2836));
+    const auto grey = juce::Colour (0xffb4bac0); // out: grey, bright enough for the small graphs
+    for (const auto& [st, col] : bankColumns)
+    {
+        const bool sel = st == strip;
+        auto& p = st->params;
+        g.setColour (sel ? juce::Colour (0xff3d7a3d) : juce::Colour (0xff27333f));
+        g.fillRoundedRectangle (col, 4.0f);
+        g.setColour (juce::Colours::white.withAlpha (sel ? 0.9f : 0.35f));
+        g.drawRoundedRectangle (col, 4.0f, sel ? 2.0f : 1.0f);
+        // The name in its colour, the source under it.
+        const juce::Rectangle<float> name (col.getX() + 3.0f, col.getY() + 3.0f, col.getWidth() - 6.0f, 20.0f);
+        g.setColour (st->getColour().interpolatedWith (juce::Colours::white, 0.2f));
+        g.fillRoundedRectangle (name, 3.0f);
+        text (g, name, nameOf (*st), 11.5f, juce::Colours::white, juce::Justification::centred, true);
+        const int source = st->isInput() ? p.inputLeft.load() : st->mixInput().extSource.load();
+        auto* src = source >= 0 && source < 128 ? ctx.engine.getSource (source) : nullptr;
+        text (g, { col.getX(), col.getY() + 24.0f, col.getWidth(), 12.0f }, source < 0 ? juce::String ("-") : src != nullptr ? "Socket " + juce::String (source + 1) : juce::String ("Patched"), 9.5f, juce::Colours::white.withAlpha (0.8f), juce::Justification::centred);
+        // Gain (red) and trim (yellow), 48V and polarity.
+        const auto knobRow = [&] (float y, juce::Colour c, const juce::String& v)
+        {
+            g.setColour (c);
+            g.fillEllipse (col.getX() + 5.0f, col.getY() + y, 14.0f, 14.0f);
+            text (g, { col.getX() + 21.0f, col.getY() + y - 1.0f, col.getWidth() - 22.0f, 16.0f }, v, 10.5f, juce::Colours::white);
+        };
+        if (src != nullptr)
+            knobRow (42.0f, kRed, juce::String (juce::roundToInt (src->gainDb.load())) + " dB");
+        knobRow (64.0f, kKnobYellow, juce::String (st->isInput() ? p.input.trimDb.load() : st->mixInput().extTrimDb.load(), 1) + " dB");
+        const bool phantom = src != nullptr && src->phantom.load();
+        const bool pol = st->isInput() ? p.input.invert.load() : st->mixInput().extInvert.load();
+        text (g, { col.getX() + 3.0f, col.getY() + 86.0f, 26.0f, 14.0f }, "48V", 9.5f, phantom ? kRed : grey, juce::Justification::centred, phantom);
+        text (g, { col.getX() + 29.0f, col.getY() + 86.0f, 26.0f, 14.0f }, "Pol", 9.5f, pol ? kYellow : grey, juce::Justification::centred, pol);
+        // The gate's and the compressor's curves are components; their In under them.
+        if (st->isInput())
+        {
+            text (g, { col.getX(), col.getY() + 132.0f, col.getWidth(), 14.0f }, "Gate", 9.5f, p.gate().on.load() ? juce::Colour (0xff3aa0ff) : grey, juce::Justification::centred);
+            // The filters: yellow when in.
+            auto& f = p.filter();
+            const juce::Rectangle<float> pic (col.getX() + 5.0f, col.getY() + 204.0f, 48.0f, 30.0f);
+            g.setColour (juce::Colour (0xff10121c));
+            g.fillRect (pic);
+            const auto xAt = [&pic] (float hz) { return pic.getX() + pic.getWidth() * std::log10 (juce::jlimit (20.0f, 20000.0f, hz) / 20.0f) / 3.0f; };
+            juce::Path curve;
+            const float top = pic.getY() + 8.0f, hp = xAt (f.lowCutFreq.load()), lp = xAt (f.highCutFreq.load());
+            curve.startNewSubPath (f.lowCut.load() ? juce::jmax (pic.getX(), hp - 8.0f) : pic.getX(), f.lowCut.load() ? pic.getBottom() : top);
+            curve.lineTo (f.lowCut.load() ? hp : pic.getX(), top);
+            curve.lineTo (f.highCut.load() ? lp : pic.getRight(), top);
+            curve.lineTo (f.highCut.load() ? juce::jmin (pic.getRight(), lp + 6.0f) : pic.getRight(), f.highCut.load() ? pic.getBottom() : top);
+            g.setColour (f.lowCut.load() || f.highCut.load() ? kYellow : grey);
+            g.strokePath (curve, juce::PathStrokeType (1.4f));
+        }
+        // The PEQ: a line through its bands' gains, yellow when in.
+        {
+            auto& eq = p.eq();
+            const auto& m = models::model ((models::Table) st->getEqTable(), eq.model.load());
+            const juce::Rectangle<float> pic (col.getX() + 5.0f, col.getY() + 240.0f, 48.0f, 48.0f);
+            g.setColour (juce::Colour (0xff10121c));
+            g.fillRect (pic);
+            juce::Path line;
+            for (int x = 0; x <= 24; ++x)
+            {
+                const float octave = 10.0f * (float) x / 24.0f; // 20 Hz to 20 kHz
+                float db = 0.0f;
+                for (int b = 0; b < 4; ++b)
+                {
+                    const juce::String pre (kBandPrefix[b]);
+                    const int gi = m.find (pre + "g"), fi = m.find (pre + "f");
+                    if (gi < 0 || fi < 0)
+                        continue;
+                    const float bandOct = std::log2 (juce::jmax (20.0f, eq.values[fi].load()) / 20.0f);
+                    db += eq.values[gi].load() * std::exp (-(octave - bandOct) * (octave - bandOct));
+                }
+                const float y = pic.getCentreY() - pic.getHeight() * 0.5f * juce::jlimit (-1.0f, 1.0f, db / 15.0f);
+                const float px = pic.getX() + pic.getWidth() * (float) x / 24.0f;
+                if (x == 0)
+                    line.startNewSubPath (px, y);
+                else
+                    line.lineTo (px, y);
+            }
+            g.setColour (eq.on.load() ? kYellow : grey);
+            g.strokePath (line, juce::PathStrokeType (1.4f));
+        }
+        text (g, { col.getX(), col.getY() + 344.0f, col.getWidth(), 12.0f }, models::model (models::Dynamics, p.dynamics().model.load()).name.substring (0, 8), 9.0f,
+              p.dynamics().on.load() ? juce::Colour (0xff3aa0ff) : grey, juce::Justification::centred);
+        // The pan, and the meter.
+        {
+            const juce::Rectangle<float> arc (col.getX() + 8.0f, col.getY() + 362.0f, col.getWidth() - 16.0f, 14.0f);
+            juce::Path a;
+            a.startNewSubPath (arc.getX(), arc.getBottom());
+            a.quadraticTo (arc.getCentreX(), arc.getY() - 4.0f, arc.getRight(), arc.getBottom());
+            g.setColour (grey);
+            g.strokePath (a, juce::PathStrokeType (1.2f));
+            const float v = juce::jlimit (0.0f, 1.0f, (p.pan.load() + 100.0f) / 200.0f); // -100 to 100
+            g.setColour (kRed);
+            g.fillEllipse (juce::Rectangle<float> (6.0f, 6.0f).withCentre ({ arc.getX() + arc.getWidth() * v, arc.getY() + 2.0f + 4.0f * std::abs (v - 0.5f) * 2.0f }));
+            const juce::Rectangle<float> m (col.getCentreX() - 5.0f, col.getY() + 396.0f, 10.0f, 66.0f);
+            g.setColour (juce::Colour (0xff121522));
+            g.fillRect (m);
+            const float db = juce::Decibels::gainToDecibels (ctx.meters.get (st, MeterPoint::Output, 0), -60.0f);
+            const float h = m.getHeight() * juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f);
+            g.setColour (juce::Colour (0xff30c060));
+            g.fillRect (m.getX() + 1.0f, m.getBottom() - h, m.getWidth() - 2.0f, h);
+            text (g, { col.getX(), col.getY() + 380.0f, col.getWidth(), 12.0f }, "Main", 9.0f, juce::Colours::white.withAlpha (0.7f), juce::Justification::centred);
+        }
     }
 }
 
@@ -2793,6 +3296,10 @@ void ProcessingScreen::timerCallback()
     }
     if (transfer.isVisible())
         transfer.repaint();
+    if (strip != nullptr && hostedPage == nullptr && tab == Tab::Preamp)
+        repaint (554, 194, 14, 320); // Trim's meter
+    if (strip != nullptr && hostedPage == nullptr && (tab == Tab::Overview || tab == Tab::Delay || tab == Tab::Bank))
+        repaint (124, 48, 742, 482); // the thumbnails and values follow the strip
     if (dynPage != 0 && hostedPage == nullptr)
     {
         // The gain reduction and input meters.
@@ -2800,6 +3307,42 @@ void ProcessingScreen::timerCallback()
         if (dynPage == 1)
             repaint (464, 116, 290, 256);
     }
+}
+
+void ProcessingScreen::mouseUp (const juce::MouseEvent& e)
+{
+    if (strip == nullptr || hostedPage != nullptr || e.mouseWasDraggedSinceMouseDown())
+        return;
+    if (tab == Tab::Bank)
+    {
+        // Bank: a strip's column selects it; a block of the selected one opens its tab.
+        for (const auto& [st, col] : bankColumns)
+        {
+            if (! col.contains (e.position))
+                continue;
+            if (st != strip)
+            {
+                if (ctx.selectStrip)
+                    ctx.selectStrip (st);
+                return;
+            }
+            const float y = e.position.y - col.getY();
+            const Tab t = y < 24.0f ? Tab::Overview : y < 104.0f ? (st->isInput() ? Tab::Preamp : Tab::ExtIn) : y < 200.0f ? Tab::Gate : y < 236.0f ? Tab::Filter : y < 290.0f ? Tab::Peq : y < 358.0f ? Tab::Comp : Tab::Routing;
+            if (hasTab (t))
+                showTab (t);
+            return;
+        }
+        return;
+    }
+    // The Overview: a touch on a section opens its tab.
+    if (tab != Tab::Overview)
+        return;
+    for (const auto& [t, r] : overviewTiles)
+        if (r.contains (e.position))
+        {
+            showTab (t);
+            return;
+        }
 }
 
 void ProcessingScreen::resized()
@@ -2893,7 +3436,14 @@ void ProcessingScreen::paint (juce::Graphics& g)
     }
 
     // The PEQ's panel: its side tabs and the blue field.
-    if (strip != nullptr && (tab == Tab::Peq || tab == Tab::Filter))
+    if (strip != nullptr && hostedPage == nullptr && tab == Tab::Filter)
+    {
+        titledArea (g, { 132.0f, 342.0f, 360.0f, 180.0f }, "HPF");
+        titledArea (g, { 500.0f, 342.0f, 360.0f, 180.0f }, "LPF");
+        text (g, { 182.0f, 444.0f, 210.0f, 20.0f }, "Slope", 14.0f, juce::Colours::white, juce::Justification::centred);
+        text (g, { 556.0f, 466.0f, 200.0f, 34.0f }, "12 dB/oct", 14.0f, juce::Colours::white.withAlpha (0.75f), juce::Justification::centred);
+    }
+    else if (strip != nullptr && tab == Tab::Peq)
     {
         const juce::Rectangle<float> field (162.0f, 345.0f, 701.0f, 172.0f);
         g.setColour (kPanelDeep);
@@ -2946,10 +3496,80 @@ void ProcessingScreen::paint (juce::Graphics& g)
             text (g, { 140.0f, 466.0f, 400.0f, 18.0f }, "MIDI notes for the Harmoniser and the Tuner", 11.5f, juce::Colours::white.withAlpha (0.8f));
         }
     }
-    else if (strip != nullptr && hostedPage == nullptr && tab == Tab::Preamp && strip->getKind() == StripKind::Channel)
-        text (g, { 724.0f, 184.0f, 138.0f, 32.0f }, "ABCD Source Setup", 12.5f, juce::Colours::white);
+    else if (strip != nullptr && hostedPage == nullptr && tab == Tab::Preamp)
+    {
+        auto* d = ld::ld_strip_dlive (strip->getHandle());
+        const bool abcd = d != nullptr && d->abcdOn.load();
+        titledArea (g, { 132.0f, 52.0f, 440.0f, 104.0f }, abcd ? "Channel Source " + juce::String::charToString ((juce::juce_wchar) ('A' + juce::jlimit (0, 3, (int) d->abcdActive.load()))) : juce::String ("Channel Source"));
+        titledArea (g, { 580.0f, 52.0f, 280.0f, 104.0f }, "Preamp Option");
+        titledArea (g, { 132.0f, 162.0f, 300.0f, 160.0f }, "Socket Preamp");
+        titledArea (g, { 440.0f, 162.0f, 132.0f, 360.0f }, "Trim");
+        titledArea (g, { 132.0f, 328.0f, 160.0f, 194.0f }, "Stereo Image");
+        titledArea (g, { 298.0f, 328.0f, 134.0f, 194.0f }, "RF Info");
+        titledArea (g, { 580.0f, 162.0f, 280.0f, 360.0f }, strip->getKind() == StripKind::Channel ? "ABCD Source Setup" : "");
+        const int in = strip->params.inputLeft.load();
+        if (in < 0 || in >= 128 || ctx.engine.getSource (in) == nullptr)
+            text (g, { 140.0f, 220.0f, 284.0f, 60.0f }, "No preamp on this source", 14.0f, juce::Colours::white.withAlpha (0.75f), juce::Justification::centred);
+        else
+        {
+            text (g, { 162.0f, 192.0f, 90.0f, 16.0f }, "Scene Recall", 12.0f, juce::Colours::white.withAlpha (0.8f), juce::Justification::centred);
+            text (g, { 162.0f, 248.0f, 90.0f, 16.0f }, "Pad", 12.0f, juce::Colours::white.withAlpha (0.8f), juce::Justification::centred);
+            text (g, { 318.0f, 192.0f, 76.0f, 16.0f }, "48V", 12.0f, juce::Colours::white.withAlpha (0.8f), juce::Justification::centred);
+        }
+        if (! strip->params.stereo.load())
+            text (g, { 140.0f, 400.0f, 144.0f, 40.0f }, "Mono", 14.0f, juce::Colours::white.withAlpha (0.6f), juce::Justification::centred);
+        // Trim's meter, post-trim.
+        const juce::Rectangle<float> m (556.0f, 196.0f, 10.0f, 316.0f);
+        g.setColour (juce::Colour (0xff121522));
+        g.fillRect (m);
+        const float db = juce::Decibels::gainToDecibels (ctx.meters.get (strip, MeterPoint::Trim, 0), -60.0f);
+        const float h = m.getHeight() * juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f);
+        g.setColour (juce::Colour (0xff30c060));
+        g.fillRect (m.getX() + 1.0f, m.getBottom() - h, m.getWidth() - 2.0f, h);
+        if (strip->getKind() == StripKind::Channel)
+            text (g, { 596.0f, 330.0f, 248.0f, 40.0f }, d != nullptr && d->abcdOn.load() ? "A to D play; the keys under them patch" : "Enable ABCD to use these", 12.5f, juce::Colours::white.withAlpha (0.8f), juce::Justification::centred);
+    }
     else if (strip != nullptr && hostedPage == nullptr && dynPage != 0 && (tab == Tab::Gate || tab == Tab::Comp))
         paintDynPage (g);
+    else if (strip != nullptr && hostedPage == nullptr && (tab == Tab::InsA || tab == Tab::InsB))
+    {
+        const auto& ins = tab == Tab::InsA ? strip->params.preInsert() : strip->params.postInsert();
+        panel (g, { 132.0f, 50.0f, 728.0f, 68.0f }, kPanel, kPanelDeep);
+        text (g, { 140.0f, 52.0f, 200.0f, 20.0f }, tab == Tab::InsA ? (strip->isInput() ? "Insert A" : "Insert") : "Insert B", 14.0f, juce::Colours::white);
+        text (g, { 676.0f, 52.0f, 176.0f, 20.0f }, "Operating Level", 13.0f, juce::Colours::white, juce::Justification::centred);
+        const int fx = ins.fx.load();
+        if (fx < ld::kDyn8FxBase)
+        {
+            const auto current = fx < 0 ? juce::String ("Unassigned") : "FX Unit " + juce::String (fx + 1);
+            for (int i = 0; i < 2; ++i)
+            {
+                const juce::Rectangle<float> area (132.0f, 124.0f + (float) i * 202.0f, 728.0f, 196.0f);
+                panel (g, area, kPanel, kPanelDeep);
+                text (g, { area.getX() + 8.0f, area.getY() + 4.0f, 200.0f, 20.0f }, i == 0 ? "Send" : "Return", 14.0f, juce::Colours::white);
+                text (g, { area.getX() + 40.0f, area.getY() + 36.0f, 90.0f, 20.0f }, "Current:", 13.5f, juce::Colours::white);
+                text (g, { area.getX() + 130.0f, area.getY() + 36.0f, 300.0f, 20.0f }, current, 13.5f, juce::Colours::white);
+                if (i == 0)
+                    text (g, { area.getX() + 40.0f, area.getY() + 80.0f, 640.0f, 40.0f }, fx < 0 ? "Pick a Dyn8 engine above, or assign an FX unit on the FX page" : "The FX unit's controls are on the FX page (the key above opens it)", 13.0f, juce::Colours::white.withAlpha (0.8f));
+            }
+        }
+    }
+    else if (strip != nullptr && hostedPage == nullptr && tab == Tab::Delay)
+    {
+        panel (g, { 132.0f, 88.0f, 728.0f, 434.0f }, kPanel, kPanelDeep);
+        for (const auto& [st, cell] : delayCells)
+        {
+            g.setColour (juce::Colour (0xff3f6f92));
+            g.fillRoundedRectangle (cell, 4.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.5f));
+            g.drawRoundedRectangle (cell, 4.0f, 1.0f);
+            text (g, { cell.getX(), cell.getY() + 3.0f, cell.getWidth(), 16.0f }, nameOf (*st), 12.0f, juce::Colours::white, juce::Justification::centred);
+            text (g, { cell.getX(), cell.getY() + 19.0f, cell.getWidth(), 15.0f }, juce::String (st->getLabel().retainCharacters ("0123456789")), 12.0f, juce::Colours::white, juce::Justification::centred);
+        }
+    }
+    else if (strip != nullptr && hostedPage == nullptr && tab == Tab::Overview)
+        paintOverview (g);
+    else if (strip != nullptr && hostedPage == nullptr && tab == Tab::Bank)
+        paintBank (g);
     if (strip == nullptr)
         text (g, { 124.0f, 200.0f, 742.0f, 40.0f }, "Press a strip's Sel key", 22.0f, juce::Colours::white, juce::Justification::centred);
 }
@@ -3136,6 +3756,22 @@ SceneScreen::SceneScreen (UiContext& c, Desk& d)
     loadEditors();
     buildSends();
     startTimerHz (5);
+    // The Surface's Cue List Recall (MIDI over TCP): this Scene Manager recalls the cue.
+    ctx.show.onCueRecall = [safe = juce::Component::SafePointer<SceneScreen> (this)] (int id) { return safe != nullptr && safe->recallCueId (id); };
+}
+
+bool SceneScreen::recallCueId (int id)
+{
+    // Sidecar's reading: the list the Scene Manager shows is looked in first, then the others; the
+    // cue's list is shown and the cue recalled as GO would (Next moves on from it).
+    int list = -1, cue = -1;
+    if (! ctx.show.findCue (id, managerList, list, cue))
+        return false;
+    if (list != managerList)
+        showCueList (list);
+    nextCue = cue;
+    goNext();
+    return true;
 }
 
 SceneScreen::~SceneScreen()
@@ -3688,8 +4324,27 @@ void SceneScreen::paint (juce::Graphics& g)
         text (g, juce::Rectangle<float> (r.getHeight(), r.getWidth()).withCentre (r.getCentre()), s, 15.0f, on ? kTabOnText : juce::Colours::white, juce::Justification::centred);
     };
     side ({ 470.0f, 233.0f, 30.0f, 73.0f }, "Recall", false);
-    side ({ 470.0f, 328.0f, 32.0f, 69.0f }, "Modify", true);
-    side ({ 470.0f, 398.0f, 32.0f, 70.0f }, "Cues", false);
+    side ({ 470.0f, 328.0f, 32.0f, 69.0f }, "Modify", ! cuesSide);
+    side ({ 470.0f, 398.0f, 32.0f, 70.0f }, "Cues", cuesSide);
+    if (cuesSide)
+    {
+        // The selected cue: its number and scene; its Surface Recall ID.
+        juce::String line = "All the scenes are shown: choose a cue list", idLine;
+        if (cueMode())
+        {
+            const auto list = shownList();
+            if (juce::isPositiveAndBelow (selCue, (int) list.cues.size()))
+            {
+                const auto& cue = list.cues[(size_t) selCue];
+                line = "Cue " + (cue.number > 0 ? juce::String (cue.number) : juce::String (selCue + 1)) + ": " + rowName (cue.scene);
+                idLine = cue.recallId >= 0 ? "Surface Recall ID " + juce::String (cue.recallId) : juce::String ("No Surface Recall ID");
+            }
+            else
+                line = "No cue selected";
+        }
+        text (g, { 514.0f, 392.0f, 338.0f, 30.0f }, line, 14.0f, juce::Colours::white);
+        text (g, { 514.0f, 430.0f, 168.0f, 28.0f }, idLine, 13.0f, juce::Colours::white.withAlpha (0.85f));
+    }
 }
 
 void SceneScreen::mouseDown (const juce::MouseEvent& e)
@@ -3749,12 +4404,18 @@ void SceneScreen::mouseDown (const juce::MouseEvent& e)
             if (cueRow (i).contains (e.position) && cueFirst + i < size)
                 cueDragFrom = cueFirst + i;
         for (int i = 0; i < 13; ++i)
-            if (cueSceneRow (i).contains (e.position) && firstSubRow + i < ctx.show.getNumScenes())
-                cueDragFrom = -2 - (firstSubRow + i);
+            if (const int scene = cueRowScene (firstSubRow + i); cueSceneRow (i).contains (e.position) && scene >= 0 && scene < ctx.show.getNumScenes())
+                cueDragFrom = -2 - scene;
         return;
     }
     if (sub != 0)
         return;
+    // The Modify and Cues side tabs.
+    if (juce::Rectangle<int> (470, 328, 32, 140).contains (e.getPosition()))
+    {
+        showCuesSide (e.y >= 398);
+        return;
+    }
     // Setup held and a touch anywhere on the page: its preferences (7.1).
     if (wantsAssign (isSetupHeld && isSetupHeld()))
     {
@@ -5616,6 +6277,1021 @@ void MixRackScreen::mouseWheelMove (const juce::MouseEvent& e, const juce::Mouse
 //==============================================================================
 namespace
 {
+    /** A send on the Routing page: its level as a grey knob with the level in red round it and the
+        value under it, or its pan as a small arc between L and R with the position marked. */
+    class RouteKnob final : public Touchable
+    {
+    public:
+        explicit RouteKnob (bool isPan) : pan (isPan) {}
+
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat();
+            const float v = binding.isValid() ? juce::jlimit (0.0f, 1.0f, binding.get()) : 0.0f;
+            if (pan)
+            {
+                text (g, r.removeFromLeft (10.0f), "L", 9.5f, juce::Colours::white.withAlpha (0.8f), juce::Justification::centred);
+                text (g, r.removeFromRight (10.0f), "R", 9.5f, juce::Colours::white.withAlpha (0.8f), juce::Justification::centred);
+                const auto arc = r.reduced (2.0f, 3.0f);
+                juce::Path p;
+                p.startNewSubPath (arc.getX(), arc.getBottom());
+                p.quadraticTo (arc.getCentreX(), arc.getY() - 4.0f, arc.getRight(), arc.getBottom());
+                g.setColour (touched ? juce::Colours::white : juce::Colour (0xff9aa4ae));
+                g.strokePath (p, juce::PathStrokeType (touched ? 2.0f : 1.4f));
+                const float x = arc.getX() + arc.getWidth() * v;
+                const float t = v, y = (1.0f - t) * (1.0f - t) * arc.getBottom() + 2.0f * t * (1.0f - t) * (arc.getY() - 4.0f) + t * t * arc.getBottom();
+                g.setColour (kRed);
+                g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre ({ x, y }));
+                return;
+            }
+            const auto value = r.removeFromBottom (18.0f);
+            valueTextDrawn (g, value, Touchable::valueText(), 14.0f, juce::Colours::white);
+            const float d = juce::jmin (r.getWidth(), r.getHeight()) - 4.0f;
+            const auto k = juce::Rectangle<float> (d, d).withCentre (r.getCentre());
+            constexpr float from = -0.75f * juce::MathConstants<float>::pi, span = 1.5f * juce::MathConstants<float>::pi;
+            juce::Path ring;
+            ring.addCentredArc (k.getCentreX(), k.getCentreY(), d * 0.5f, d * 0.5f, 0.0f, from, from + span * v, true);
+            g.setColour (juce::Colour (0xff2a2e36));
+            g.fillEllipse (k.expanded (1.5f));
+            g.setColour (kRed);
+            g.strokePath (ring, juce::PathStrokeType (3.0f));
+            const auto knob = k.reduced (4.0f);
+            g.setGradientFill (juce::ColourGradient (juce::Colour (0xffd4d8dc), knob.getX(), knob.getY(), juce::Colour (0xff7d838a), knob.getRight(), knob.getBottom(), false));
+            g.fillEllipse (knob);
+            g.setColour (touched ? juce::Colours::white : juce::Colour (0xff20242c));
+            g.drawEllipse (knob, touched ? 2.0f : 1.0f);
+            const float a = from + span * v;
+            const auto dir = juce::Point<float> (std::sin (a), -std::cos (a));
+            g.setColour (juce::Colour (0xff15171c));
+            g.drawLine (juce::Line<float> (knob.getCentre() + dir * (d * 0.1f), knob.getCentre() + dir * (d * 0.42f)), 2.0f);
+        }
+
+    private:
+        bool pan;
+    };
+
+    const juce::Colour kPreGreen (0xff2fcf3c), kPostPurple (0xffb21fd2);
+
+}
+
+RoutingScreen::RoutingScreen (UiContext& c, Desk& d) : ctx (c), desk (d), titleTab ("Routing", true), faders (c, d)
+{
+    addAndMakeVisible (titleTab);
+    addAndMakeVisible (sends);
+    sends.onTouched = [this] (Touchable& t) { touch (t); };
+    sends.onLayerTapped = [this] (int l) { setSoftLayer (l); };
+    addAndMakeVisible (faders);
+    buildSends();
+    rebuild();
+    startTimerHz (5);
+}
+
+RoutingScreen::~RoutingScreen() = default;
+
+bool RoutingScreen::isMixPage() const noexcept
+{
+    return strip != nullptr && ! strip->isInput();
+}
+
+void RoutingScreen::setStrip (Strip* s)
+{
+    if (s != strip)
+    {
+        tab = first = 0;
+        followOpen = false;
+    }
+    strip = s;
+    buildSends();
+    rebuild();
+}
+
+void RoutingScreen::setSoftLayer (int l)
+{
+    softLayer = juce::jlimit (0, 2, l);
+    buildSends();
+}
+
+void RoutingScreen::buildSends()
+{
+    SoftWidget::Block a, b;
+    sendBlocks (ctx.engine, strip, softLayer * 6, a, b);
+    sends.set (a, b, softLayer, 3, false);
+}
+
+void RoutingScreen::refresh()
+{
+    rebuild();
+    repaint();
+}
+
+void RoutingScreen::showTab (int t)
+{
+    tab = juce::jlimit (0, isMixPage() ? 4 : 1, t);
+    first = 0;
+    rebuild();
+    repaint();
+}
+
+int RoutingScreen::rowsShown() const noexcept
+{
+    return isMixPage() ? 7 : 5;
+}
+
+void RoutingScreen::scrollTo (int n)
+{
+    const int to = juce::jlimit (0, juce::jmax (0, (int) routes.size() - rowsShown()), n);
+    if (to == first)
+        return;
+    first = to;
+    rebuild();
+    repaint();
+}
+
+void RoutingScreen::touch (Touchable& t)
+{
+    if (touchedNow != nullptr && touchedNow.getComponent() != &t)
+        touchedNow->setTouched (false);
+    touchedNow = &t;
+    t.setTouched (true);
+    if (onTouchTurn)
+        onTouchTurn (t.getBinding());
+}
+
+void RoutingScreen::collectRoutes()
+{
+    routes.clear();
+    if (strip == nullptr)
+        return;
+    int32_t layout[8] {};
+    ld::ld_engine_dlive_layout (ctx.engine.getHandle(), layout);
+    const auto& buses = ctx.engine.getBuses();
+    const auto& matrices = ctx.engine.getMatrices();
+    const auto& mains = ctx.engine.getMains();
+    const auto make = [] (Route::Kind kind, int index, Strip* other, const juce::String& name, const juce::String& label, bool stereo)
+    {
+        Route r;
+        r.kind = kind;
+        r.index = index;
+        r.other = other;
+        r.name = name;
+        r.label = label;
+        r.stereo = stereo;
+        return r;
+    };
+
+    if (! isMixPage())
+    {
+        // An input's destinations, as the overview lists them: Main, the matrices, FX, Aux, Groups.
+        if (! mains.empty())
+            routes.push_back (make (Route::Main, 0, nullptr, nameOf (*mains[0]), "Main", true));
+        for (int i = 0; i < (int) matrices.size(); ++i)
+            routes.push_back (make (Route::Matrix, i, nullptr, nameOf (*matrices[(size_t) i]), mixLabelOf (layout, StripKind::Matrix, i), matrices[(size_t) i]->params.stereo.load()));
+        for (auto kind : { Route::Fx, Route::Aux, Route::Group })
+            for (int i = 0; i < (int) buses.size(); ++i)
+                if (mixKindOf (layout, i) == kind)
+                    routes.push_back (make (kind, i, nullptr, nameOf (*buses[(size_t) i]), mixLabelOf (layout, StripKind::Bus, i), buses[(size_t) i]->params.stereo.load()));
+        return;
+    }
+
+    // A mix: the strips of the tab that can send to it.
+    if (tab > 2)
+        return;
+    Route::Kind kind = Route::Main;
+    int index = 0;
+    const auto indexIn = [this] (const MixerEngine::StripList& list)
+    {
+        for (int i = 0; i < (int) list.size(); ++i)
+            if (list[(size_t) i].get() == strip)
+                return i;
+        return -1;
+    };
+    switch (strip->getKind())
+    {
+        case StripKind::Main:   kind = Route::Main; index = indexIn (mains); break;
+        case StripKind::Matrix: kind = Route::Matrix; index = indexIn (matrices); break;
+        case StripKind::Bus:    index = indexIn (buses); kind = mixKindOf (layout, index); break;
+        default:                return;
+    }
+    if (index < 0)
+        return;
+    const bool stereo = kind == Route::Main || strip->params.stereo.load();
+    if (tab == 0 || tab == 1)
+    {
+        for (const auto& s : tab == 0 ? ctx.engine.getChannels() : ctx.engine.getAux())
+            routes.push_back (make (kind, index, s.get(), nameOf (*s), s->getLabel(), stereo));
+        return;
+    }
+    for (int i = 0; i < (int) buses.size(); ++i)
+        if (mixKindOf (layout, i) == Route::Group && buses[(size_t) i].get() != strip)
+            routes.push_back (make (kind, index, buses[(size_t) i].get(), nameOf (*buses[(size_t) i]), mixLabelOf (layout, StripKind::Bus, i), stereo));
+}
+
+bool RoutingScreen::isOn (const Route& r) const
+{
+    auto* s = r.other != nullptr ? r.other : strip;
+    if (s == nullptr)
+        return false;
+    switch (r.kind)
+    {
+        case Route::Main:   return s->mains[(size_t) r.index].on.load();
+        case Route::Matrix: return s->matrix[(size_t) r.index].on.load();
+        case Route::Fx:
+        case Route::Aux:
+        case Route::Group:  return s->sends[(size_t) r.index].enabled.load();
+    }
+    return false;
+}
+
+void RoutingScreen::toggleOn (const Route& r)
+{
+    auto* s = r.other != nullptr ? r.other : strip;
+    if (s == nullptr)
+        return;
+    switch (r.kind)
+    {
+        case Route::Main:   s->mains[(size_t) r.index].on = ! s->mains[(size_t) r.index].on.load(); break;
+        case Route::Matrix: s->matrix[(size_t) r.index].on = ! s->matrix[(size_t) r.index].on.load(); break;
+        case Route::Fx:
+        case Route::Aux:
+        case Route::Group:  s->sends[(size_t) r.index].enabled = ! s->sends[(size_t) r.index].enabled.load(); break;
+    }
+}
+
+bool RoutingScreen::isPre (const Route& r) const
+{
+    auto* s = r.other != nullptr ? r.other : strip;
+    if (s == nullptr)
+        return false;
+    switch (r.kind)
+    {
+        case Route::Matrix: return s->matrix[(size_t) r.index].pre.load();
+        case Route::Fx:
+        case Route::Aux:    return s->sends[(size_t) r.index].mode.load() == (int) SendMode::Pre;
+        case Route::Main:
+        case Route::Group:  break;
+    }
+    return false;
+}
+
+void RoutingScreen::togglePre (const Route& r)
+{
+    auto* s = r.other != nullptr ? r.other : strip;
+    if (s == nullptr)
+        return;
+    if (r.kind == Route::Matrix)
+        s->matrix[(size_t) r.index].pre = ! s->matrix[(size_t) r.index].pre.load();
+    else if (r.kind == Route::Fx || r.kind == Route::Aux)
+        s->sends[(size_t) r.index].mode = isPre (r) ? (int) SendMode::Post : (int) SendMode::Pre;
+}
+
+KnobBinding RoutingScreen::levelOf (const Route& r) const
+{
+    auto* s = r.other != nullptr ? r.other : strip;
+    if (s == nullptr || r.kind == Route::Group)
+        return {};
+    // The input page names a level by where it goes, a mix's by where it comes from.
+    const auto& label = r.label;
+    switch (r.kind)
+    {
+        case Route::Main:   return bindFader (label, s->params.faderDb); // a channel's level to the Main mix is its fader
+        case Route::Matrix: return bindFader (label, s->matrix[(size_t) r.index].levelDb);
+        case Route::Fx:
+        case Route::Aux:    return bindFader (label, s->sends[(size_t) r.index].levelDb);
+        case Route::Group:  break;
+    }
+    return {};
+}
+
+KnobBinding RoutingScreen::panOf (const Route& r) const
+{
+    auto* s = r.other != nullptr ? r.other : strip;
+    if (s == nullptr || ! r.stereo || r.kind == Route::Group)
+        return {};
+    switch (r.kind)
+    {
+        case Route::Main:   return bindPan (r.label + " Pan", s->params.pan);
+        case Route::Matrix: return bindPan (r.label + " Pan", s->matrix[(size_t) r.index].pan);
+        case Route::Fx:
+        case Route::Aux:    return bindPan (r.label + " Pan", s->sends[(size_t) r.index].pan);
+        case Route::Group:  break;
+    }
+    return {};
+}
+
+ScreenButton& RoutingScreen::addKey (juce::Rectangle<int> r, const juce::String& name, juce::Colour edge, std::function<void()> click)
+{
+    auto b = std::make_unique<ScreenButton> (name, edge);
+    b->setBounds (r);
+    b->onClick = std::move (click);
+    addAndMakeVisible (*b);
+    auto& ref = *b;
+    items.push_back (std::move (b));
+    return ref;
+}
+
+Touchable& RoutingScreen::addKnob (juce::Rectangle<int> r, KnobBinding binding, bool pan)
+{
+    auto k = std::make_unique<RouteKnob> (pan);
+    k->setBinding (std::move (binding));
+    k->setBounds (r);
+    k->onTouched = [this] (Touchable& t) { touch (t); };
+    addAndMakeVisible (*k);
+    auto& ref = *k;
+    items.push_back (std::move (k));
+    return ref;
+}
+
+void RoutingScreen::rebuild()
+{
+    if (touchedNow != nullptr)
+        touchedNow->setTouched (false);
+    touchedNow = nullptr;
+    for (auto& i : items)
+    {
+        i->setVisible (false);
+        retired.push_back (std::move (i)); // one of them may be the key whose click is rebuilding
+    }
+    items.clear();
+    updaters.clear();
+    for (auto& t : tabs)
+    {
+        t->setVisible (false);
+        retired.push_back (std::move (t));
+    }
+    tabs.clear();
+    collectRoutes();
+    first = juce::jlimit (0, juce::jmax (0, (int) routes.size() - rowsShown()), first);
+    if (strip == nullptr)
+        return;
+    if (followOpen)
+    {
+        buildFollow();
+        return;
+    }
+
+    // The tabs: an input's DCA and Mute Group, a mix's sources and its own assignments.
+    const juce::StringArray names = isMixPage() ? juce::StringArray { "Input", "FX Return", "Group", "DCA", "Mute Group" } : juce::StringArray { "DCA", "Mute Group" };
+    int x = isMixPage() ? 24 : 576;
+    for (int i = 0; i < names.size(); ++i)
+    {
+        auto t = std::make_unique<ScreenTab> (names[i]);
+        const int w = juce::jmax (56, names[i].length() * 9 + 14);
+        t->setBounds (x, 48, w, 32);
+        x += w + 6;
+        t->isOn = [this, i] { return tab == i; };
+        t->onClick = [this, i] { showTab (i); };
+        t->refresh();
+        addAndMakeVisible (*t);
+        tabs.push_back (std::move (t));
+    }
+    if (isMixPage())
+        buildMix();
+    else
+        buildInput();
+}
+
+void RoutingScreen::buildInput()
+{
+    auto* e = ctx.engine.getHandle();
+    auto* d = ld::ld_strip_dlive (strip->getHandle());
+    static const char* const points[] = { "Post Preamp", "Post LPF", "Post Gate", "Post Insert A Return", "Post PEQ", "Post Compressor", "Post Insert B Return", "Post Delay" };
+    if (strip->getKind() == StripKind::Channel && d != nullptr)
+    {
+        // The Global Direct Out Source: every channel's Direct Out takes its signal there.
+        auto& source = addKey ({ 650, 6, 216, 30 }, points[juce::jlimit (0, 7, (int) ld::ld_engine_dlive_direct_source (e))], kCyan, {});
+        source.dropdown = true;
+        source.fontSize = 13.0f;
+        source.onClick = [this, e, &source]
+        {
+            juce::PopupMenu menu;
+            const int now = ld::ld_engine_dlive_direct_source (e);
+            for (int i = 0; i < 8; ++i)
+                menu.addItem (i + 1, points[i], true, i == now);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&source),
+                                [safe = juce::Component::SafePointer<RoutingScreen> (this)] (int r)
+                                {
+                                    if (safe == nullptr || r <= 0)
+                                        return;
+                                    ld::ld_engine_dlive_set_direct_source (safe->ctx.engine.getHandle(), r - 1);
+                                    safe->rebuild();
+                                    safe->repaint();
+                                });
+        };
+        addKnob ({ 778, 420, 76, 86 }, bindFader ("Direct Out", d->directDb), false);
+    }
+
+    // The routing controls: five destinations at a time.
+    for (int k = first; k < juce::jmin ((int) routes.size(), first + rowsShown()); ++k)
+    {
+        const auto& r = routes[(size_t) k];
+        const int y = 48 + (k - first) * 95;
+        if (r.kind != Route::Group)
+            addKnob ({ 378, y + 24, 76, 66 }, levelOf (r), false);
+        if (r.stereo && r.kind != Route::Group)
+            addKnob ({ 380, y + 4, 72, 20 }, panOf (r), true);
+        const auto route = r;
+        if (r.kind == Route::Matrix || r.kind == Route::Fx || r.kind == Route::Aux)
+        {
+            auto& pre = addKey ({ 474, y + 14, 76, 30 }, "Post", kPostPurple, [this, route] { togglePre (route); });
+            pre.isOn = [] { return true; };
+            pre.fontSize = 14.0f;
+            updaters.push_back ([this, route, &pre]
+            {
+                const bool p = isPre (route);
+                if (pre.getButtonText() != (p ? "Pre" : "Post"))
+                {
+                    pre.setButtonText (p ? "Pre" : "Post");
+                    pre.litFill = (p ? kPreGreen : kPostPurple).darker (0.35f);
+                    pre.repaint();
+                }
+            });
+        }
+        auto& on = addKey ({ 474, y + 52, 76, 30 }, "Off", kGreen, [this, route] { toggleOn (route); });
+        on.isOn = [this, route] { return isOn (route); };
+        on.litFill = kGreen.darker (0.3f);
+        on.fontSize = 14.0f;
+        updaters.push_back ([this, route, &on]
+        {
+            const juce::String word = isOn (route) ? "On" : "Off";
+            if (on.getButtonText() != word)
+                on.setButtonText (word);
+        });
+    }
+    buildGroups (*strip, tab == 1, { 578, 90, 278, 256 }, 4);
+    for (auto& u : updaters)
+        u();
+}
+
+void RoutingScreen::buildMix()
+{
+    // The Source Point: where the channels' signal leaves them for this mix (not a group's).
+    int32_t layout[8] {};
+    ld::ld_engine_dlive_layout (ctx.engine.getHandle(), layout);
+    int busIndex = -1;
+    for (int i = 0; i < (int) ctx.engine.getBuses().size(); ++i)
+        if (ctx.engine.getBuses()[(size_t) i].get() == strip)
+            busIndex = i;
+    const bool group = busIndex >= 0 && mixKindOf (layout, busIndex) == Route::Group;
+    if (! group)
+    {
+        static const char* const mixPoints[] = { "Post Preamp", "Post Insert A Return", "Post PEQ", "Post Delay" };
+        auto& source = addKey ({ 650, 6, 216, 30 }, mixPoints[juce::jlimit (0, 3, (int) strip->mixInput().mixSource.load())], kCyan, {});
+        source.dropdown = true;
+        source.fontSize = 13.0f;
+        source.onClick = [this, &source]
+        {
+            juce::PopupMenu menu;
+            const int now = strip != nullptr ? (int) strip->mixInput().mixSource.load() : -1;
+            for (int i = 0; i < 4; ++i)
+                menu.addItem (i + 1, mixPoints[i], true, i == now);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&source),
+                                [safe = juce::Component::SafePointer<RoutingScreen> (this)] (int r)
+                                {
+                                    if (safe == nullptr || r <= 0 || safe->strip == nullptr || safe->strip->isInput())
+                                        return;
+                                    safe->strip->mixInput().mixSource = r - 1;
+                                    safe->rebuild();
+                                    safe->repaint();
+                                });
+        };
+    }
+
+    // Follow Main Pan, on a stereo Aux or Matrix; its F and I show the mix's own settings.
+    auto* d = ld::ld_strip_dlive (strip->getHandle());
+    const bool stereoMix = strip->params.stereo.load() && d != nullptr && (strip->getKind() == StripKind::Matrix || (busIndex >= 0 && mixKindOf (layout, busIndex) == Route::Aux));
+    if (stereoMix)
+    {
+        addKey ({ 656, 49, 150, 30 }, "Follow Main Pan", juce::Colours::white, [this] { openFollow (true); }).fontSize = 14.0f;
+        for (int i = 0; i < 2; ++i)
+        {
+            auto& lamp = addKey ({ 812 + i * 26, 52, 24, 24 }, i == 0 ? "F" : "I", kGreen, {});
+            lamp.fontSize = 12.0f;
+            lamp.setInterceptsMouseClicks (false, false);
+            lamp.isOn = [d, i] { return i == 0 ? d->followMainPan.load() : d->followInvert.load(); };
+            lamp.litFill = kGreen.darker (0.2f);
+        }
+    }
+
+    if (tab > 2)
+    {
+        buildGroups (*strip, tab == 4, { 34, 100, 816, 410 }, 8);
+        return;
+    }
+    // The routing controls: seven strips at a time.
+    for (int k = first; k < juce::jmin ((int) routes.size(), first + rowsShown()); ++k)
+    {
+        const auto& r = routes[(size_t) k];
+        const int x = 26 + (k - first) * 120;
+        if (r.kind != Route::Group)
+            addKnob ({ x + 20, 360, 76, 70 }, levelOf (r), false);
+        if (r.stereo && r.kind != Route::Group)
+            addKnob ({ x + 22, 340, 72, 20 }, panOf (r), true);
+        const auto route = r;
+        if (r.kind == Route::Matrix || r.kind == Route::Fx || r.kind == Route::Aux)
+        {
+            auto& pre = addKey ({ x + 22, 436, 72, 28 }, "Post", kPostPurple, [this, route] { togglePre (route); });
+            pre.isOn = [] { return true; };
+            pre.fontSize = 14.0f;
+            updaters.push_back ([this, route, &pre]
+            {
+                const bool p = isPre (route);
+                if (pre.getButtonText() != (p ? "Pre" : "Post"))
+                {
+                    pre.setButtonText (p ? "Pre" : "Post");
+                    pre.litFill = (p ? kPreGreen : kPostPurple).darker (0.35f);
+                    pre.repaint();
+                }
+            });
+        }
+        auto& on = addKey ({ x + 22, 472, 72, 28 }, "Off", kGreen, [this, route] { toggleOn (route); });
+        on.isOn = [this, route] { return isOn (route); };
+        on.litFill = kGreen.darker (0.3f);
+        on.fontSize = 14.0f;
+        updaters.push_back ([this, route, &on]
+        {
+            const juce::String word = isOn (route) ? "On" : "Off";
+            if (on.getButtonText() != word)
+                on.setButtonText (word);
+        });
+    }
+    for (auto& u : updaters)
+        u();
+}
+
+void RoutingScreen::buildGroups (Strip& s, bool muteGroups, juce::Rectangle<int> area, int columns)
+{
+    const int n = muteGroups ? ctx.engine.getNumMuteGroups() : ctx.engine.getNumDcas();
+    const int w = area.getWidth() / columns, h = muteGroups ? 52 : 42;
+    for (int i = 0; i < n; ++i)
+    {
+        const juce::Rectangle<int> cell (area.getX() + (i % columns) * w, area.getY() + (i / columns) * h, w, h);
+        auto& k = addKey (cell.reduced (3), (muteGroups ? "Mute " : "DCA ") + juce::String (i + 1), kRed, [&s, muteGroups, i]
+        {
+            if (muteGroups)
+                s.params.muteGroupMask.toggle (i);
+            else
+                s.params.dcaMask.toggle (i);
+        });
+        k.fontSize = 12.5f;
+        k.isOn = [&s, muteGroups, i] { return muteGroups ? s.params.muteGroupMask.contains (i) : s.params.dcaMask.contains (i); };
+        k.litFill = kRed.darker (0.45f);
+    }
+}
+
+void RoutingScreen::openFollow (bool open)
+{
+    followOpen = open && isMixPage();
+    pending.clear();
+    int32_t layout[8] {};
+    ld::ld_engine_dlive_layout (ctx.engine.getHandle(), layout);
+    if (followOpen)
+        for (const auto* list : { &ctx.engine.getBuses(), &ctx.engine.getMatrices() })
+        {
+            for (int i = 0; i < (int) list->size(); ++i)
+            {
+                auto* m = (*list)[(size_t) i].get();
+                auto* d = ld::ld_strip_dlive (m->getHandle());
+                const bool aux = list == &ctx.engine.getMatrices() || mixKindOf (layout, i) == Route::Aux;
+                if (d != nullptr && aux && m->params.stereo.load())
+                    pending.push_back ({ m, d->followMainPan.load(), d->followInvert.load() });
+            }
+        }
+    rebuild();
+    repaint();
+}
+
+void RoutingScreen::setPendingFollow (Strip& mix, bool follow, bool invert)
+{
+    for (auto& p : pending)
+        if (p.mix == &mix)
+        {
+            p.follow = follow;
+            p.invert = invert;
+        }
+}
+
+void RoutingScreen::setAllFollow (int which, bool on)
+{
+    for (auto& p : pending)
+        (which == 0 ? p.follow : p.invert) = on;
+}
+
+void RoutingScreen::applyFollow()
+{
+    auto* e = ctx.engine.getHandle();
+    for (const auto& p : pending)
+        ld::ld_engine_set_follow_main_pan (e, p.mix->getHandle(), p.follow, p.invert);
+    openFollow (false);
+}
+
+void RoutingScreen::buildFollow()
+{
+    // Follow Main Pan Settings, as the guide's picture: the stereo Aux in a row, the stereo
+    // Matrices on the next, each with Follow and Invert; Set All, Apply and Discard below.
+    addKey ({ 756, 46, 104, 28 }, "Close", kRed, [this] { openFollow (false); }).fontSize = 14.0f;
+    int col = 0, row = 0;
+    bool matrices = false;
+    for (size_t i = 0; i < pending.size(); ++i)
+    {
+        auto* m = pending[i].mix;
+        if (m->getKind() == StripKind::Matrix && ! matrices)
+        {
+            matrices = true;
+            if (col > 0)
+            {
+                col = 0;
+                ++row;
+            }
+        }
+        if (col == 8)
+        {
+            col = 0;
+            ++row;
+        }
+        const int x = 26 + col * 104, y = 84 + row * 98;
+        for (int which = 0; which < 2; ++which)
+        {
+            auto& k = addKey ({ x + 9, y + 36 + which * 28, 80, 25 }, which == 0 ? "Follow" : "Invert", which == 0 ? kGreen : juce::Colours::white, [this, i, which]
+            {
+                auto& p = pending[i];
+                (which == 0 ? p.follow : p.invert) = ! (which == 0 ? p.follow : p.invert);
+            });
+            k.fontSize = 13.0f;
+            k.isOn = [this, i, which] { return i < pending.size() && (which == 0 ? pending[i].follow : pending[i].invert); };
+            k.litFill = (which == 0 ? kGreen : kCyan).darker (0.35f);
+        }
+        ++col;
+    }
+    for (int which = 0; which < 2; ++which)
+    {
+        auto& k = addKey ({ 100 + which * 124, 482, 116, 30 }, which == 0 ? "Follow Off" : "Invert Off", which == 0 ? kGreen : juce::Colours::white, {});
+        k.fontSize = 14.0f;
+        k.onClick = [this, which]
+        {
+            bool all = ! pending.empty();
+            for (const auto& p : pending)
+                all = all && (which == 0 ? p.follow : p.invert);
+            setAllFollow (which, ! all);
+        };
+        updaters.push_back ([this, which, &k]
+        {
+            bool all = ! pending.empty();
+            for (const auto& p : pending)
+                all = all && (which == 0 ? p.follow : p.invert);
+            const juce::String word = juce::String (which == 0 ? "Follow" : "Invert") + (all ? " On" : " Off");
+            if (k.getButtonText() != word)
+                k.setButtonText (word);
+        });
+    }
+    addKey ({ 596, 482, 120, 30 }, "Apply", juce::Colours::white, [this] { applyFollow(); }).fontSize = 14.0f;
+    addKey ({ 728, 482, 120, 30 }, "Discard", juce::Colours::white, [this] { openFollow (false); }).fontSize = 14.0f;
+    for (auto& u : updaters)
+        u();
+}
+
+juce::Rectangle<float> RoutingScreen::overviewArea() const
+{
+    return isMixPage() ? juce::Rectangle<float> (30.0f, 94.0f, 824.0f, 196.0f) : juce::Rectangle<float> (26.0f, 54.0f, 232.0f, 462.0f);
+}
+
+int RoutingScreen::routeAt (juce::Point<float> p) const
+{
+    const auto a = overviewArea();
+    if (! a.contains (p) || routes.empty())
+        return -1;
+    if (isMixPage())
+    {
+        const float w = a.getWidth() / 64.0f;
+        const int column = juce::jlimit (0, 63, (int) ((p.x - a.getX()) / w));
+        const int line = p.y < a.getCentreY() ? 0 : 1;
+        return juce::jlimit (0, (int) routes.size() - 1, line * 64 + column);
+    }
+    const float h = juce::jmin (14.0f, a.getHeight() / (float) routes.size());
+    return juce::jlimit (0, (int) routes.size() - 1, (int) ((p.y - a.getY()) / h));
+}
+
+void RoutingScreen::mouseDown (const juce::MouseEvent& e)
+{
+    if (strip == nullptr || followOpen)
+        return;
+    if (! isMixPage() && strip->getKind() == StripKind::Channel && juce::Rectangle<float> (578.0f, 392.0f, 196.0f, 124.0f).contains (e.position))
+    {
+        // The Direct Out's words: its options.
+        auto* eng = ctx.engine.getHandle();
+        juce::PopupMenu menu;
+        static const char* const follows[] = { "Follow Fader", "Follow Mute", "Follow All" };
+        const int bits = ld::ld_engine_dlive_direct_follow (eng);
+        for (int i = 0; i < 3; ++i)
+            menu.addItem (i + 1, follows[i], true, (bits & (1 << i)) != 0);
+        menu.showMenuAsync (juce::PopupMenu::Options(), [safe = juce::Component::SafePointer<RoutingScreen> (this)] (int r)
+        {
+            if (safe == nullptr || r <= 0)
+                return;
+            auto* h = safe->ctx.engine.getHandle();
+            ld::ld_engine_dlive_set_direct_follow (h, ld::ld_engine_dlive_direct_follow (h) ^ (1 << (r - 1)));
+            safe->repaint();
+        });
+        return;
+    }
+    mouseDrag (e);
+}
+
+void RoutingScreen::mouseDrag (const juce::MouseEvent& e)
+{
+    if (strip == nullptr || followOpen || (isMixPage() && tab > 2))
+        return;
+    const int at = routeAt (e.position);
+    if (at >= 0)
+        scrollTo (at - rowsShown() / 2);
+}
+
+void RoutingScreen::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
+{
+    if (strip != nullptr && ! followOpen && ! (isMixPage() && tab > 2))
+        scrollTo (first + (w.deltaY > 0 ? -1 : 1));
+}
+
+ScreenButton* RoutingScreen::findButton (const juce::String& name) const
+{
+    for (auto& i : items)
+        if (auto* b = dynamic_cast<ScreenButton*> (i.get()); b != nullptr && b->getButtonText() == name)
+            return b;
+    return nullptr;
+}
+
+Touchable* RoutingScreen::findBox (const juce::String& label) const
+{
+    for (auto& i : items)
+        if (auto* box = dynamic_cast<Touchable*> (i.get()); box != nullptr && box->getBinding().label == label)
+            return box;
+    return nullptr;
+}
+
+void RoutingScreen::timerCallback()
+{
+    retired.clear();
+    if (! isShowing())
+        return;
+    // A new layout or another console's mixes (strips made anew): the page again.
+    const auto before = routes;
+    collectRoutes();
+    bool same = before.size() == routes.size();
+    for (size_t i = 0; same && i < routes.size(); ++i)
+        same = before[i].other == routes[i].other && before[i].index == routes[i].index && before[i].kind == routes[i].kind;
+    if (! same)
+    {
+        rebuild();
+        repaint();
+        return;
+    }
+    for (auto& t : tabs)
+        t->refresh();
+    for (auto& i : items)
+    {
+        if (auto* box = dynamic_cast<Touchable*> (i.get()))
+            box->refresh();
+        else if (auto* key = dynamic_cast<ScreenButton*> (i.get()))
+            key->refresh();
+    }
+    for (auto& u : updaters)
+        u();
+    if (! followOpen)
+        repaint (overviewArea().expanded (4.0f).toNearestInt());
+    repaint (570, 360, 210, 164); // the Direct Out's words
+}
+
+void RoutingScreen::resized()
+{
+    titleTab.setBounds (14, 6, 128, 32);
+    sends.setBounds (878, 62, 120, 468);
+    faders.setBounds (0, 535, kTouchW, kTouchH - 535);
+}
+
+void RoutingScreen::paint (juce::Graphics& g)
+{
+    g.fillAll (kBack);
+    panel (g, { 14.0f, 40.0f, 856.0f, 490.0f }, kFrameLight, kFrame, 7.0f);
+
+    // The active Mix, or Main.
+    {
+        const juce::Rectangle<float> box (878.0f, 4.0f, 120.0f, 50.0f);
+        const int bus = desk.getMixOnFaders();
+        auto* mix = bus >= 0 ? stripOf (ctx.engine, { Slot::Bus, bus }) : nullptr;
+        const auto fill = mix != nullptr ? mix->getColour() : juce::Colour (0xffc9cc4a);
+        g.setColour (fill);
+        g.fillRoundedRectangle (box, 4.0f);
+        const auto pill = box.reduced (18.0f, 13.0f);
+        g.setColour (fill.darker (0.35f));
+        g.fillRoundedRectangle (pill, 5.0f);
+        text (g, pill, mix != nullptr ? nameOf (*mix) : juce::String ("Main"), 15.0f, juce::Colours::white, juce::Justification::centred, true);
+    }
+
+    if (strip == nullptr)
+    {
+        text (g, { 14.0f, 240.0f, 856.0f, 40.0f }, "Press a strip's Sel key", 22.0f, juce::Colours::white, juce::Justification::centred);
+        return;
+    }
+    // The strip's name and number at the top.
+    text (g, { 150.0f, 3.0f, 220.0f, 20.0f }, nameOf (*strip), 17.0f, juce::Colours::white, juce::Justification::centred, true);
+    text (g, { 150.0f, 22.0f, 220.0f, 15.0f }, strip->getLabel(), 12.0f, juce::Colours::white.withAlpha (0.85f), juce::Justification::centred);
+
+    if (followOpen)
+    {
+        // Follow Main Pan Settings.
+        g.setColour (juce::Colour (0xff1c2b3c));
+        g.fillRoundedRectangle (16.0f, 42.0f, 852.0f, 486.0f, 6.0f);
+        text (g, { 16.0f, 44.0f, 852.0f, 28.0f }, "Follow Main Pan Settings", 17.0f, juce::Colours::white, juce::Justification::centred);
+        int col = 0, row = 0;
+        bool matrices = false;
+        for (const auto& p : pending)
+        {
+            if (p.mix->getKind() == StripKind::Matrix && ! matrices)
+            {
+                matrices = true;
+                if (col > 0)
+                {
+                    col = 0;
+                    ++row;
+                }
+            }
+            if (col == 8)
+            {
+                col = 0;
+                ++row;
+            }
+            const juce::Rectangle<float> box ((float) (26 + col * 104), (float) (84 + row * 98), 98.0f, 92.0f);
+            g.setColour (juce::Colour (0xff2a3d52));
+            g.fillRoundedRectangle (box, 4.0f);
+            g.setColour (matrices ? kKnobViolet : kCyan);
+            g.drawRoundedRectangle (box, 4.0f, 1.6f);
+            text (g, box.withHeight (32.0f).reduced (3.0f, 2.0f), nameOf (*p.mix), 12.5f, juce::Colours::white, juce::Justification::centred);
+            ++col;
+        }
+        g.setColour (juce::Colours::white.withAlpha (0.4f));
+        g.drawRoundedRectangle (24.0f, 476.0f, 316.0f, 42.0f, 4.0f, 1.2f);
+        text (g, { 30.0f, 482.0f, 66.0f, 30.0f }, "Set All:", 13.0f, juce::Colours::white);
+        return;
+    }
+
+    const auto bar = [&g] (juce::Rectangle<float> r, bool pre, bool on)
+    {
+        const auto c = pre ? kPreGreen : kPostPurple;
+        g.setColour (c);
+        if (on)
+            g.fillRect (r);
+        else
+            g.drawRect (r, 1.0f);
+    };
+
+    if (! isMixPage())
+    {
+        text (g, { 440.0f, 8.0f, 206.0f, 26.0f }, strip->getKind() == StripKind::Channel ? "Global Ip Direct Out Source:" : "", 13.0f, juce::Colours::white, juce::Justification::centredRight);
+        // The sends overview: a row a destination, its kind's name down the side.
+        const auto a = overviewArea();
+        panel (g, a.expanded (4.0f), juce::Colour (0xff3a4e60), juce::Colour (0xff26323e));
+        g.setColour (juce::Colour (0xff0e1218));
+        g.fillRect (a.withTrimmedLeft (18.0f));
+        if (! routes.empty())
+        {
+            const float h = juce::jmin (14.0f, a.getHeight() / (float) routes.size());
+            static const char* const kinds[] = { "M", "Mtx", "FX", "Aux", "Grp" };
+            for (size_t i = 0; i < routes.size();)
+            {
+                size_t j = i;
+                while (j < routes.size() && routes[j].kind == routes[i].kind)
+                    ++j;
+                const juce::Rectangle<float> span (a.getX(), a.getY() + h * (float) i, 16.0f, h * (float) (j - i));
+                g.setColour (juce::Colours::white.withAlpha (0.25f));
+                g.drawHorizontalLine ((int) span.getBottom(), a.getX(), a.getRight());
+                juce::Graphics::ScopedSaveState state (g);
+                g.addTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi, span.getCentreX(), span.getCentreY()));
+                text (g, juce::Rectangle<float> (span.getHeight(), span.getWidth()).withCentre (span.getCentre()), kinds[(int) routes[i].kind], 10.0f, juce::Colours::white, juce::Justification::centred);
+                i = j;
+            }
+            for (size_t i = 0; i < routes.size(); ++i)
+            {
+                const auto& r = routes[i];
+                const juce::Rectangle<float> row (a.getX() + 22.0f, a.getY() + h * (float) i + 1.0f, a.getWidth() - 26.0f, juce::jmax (2.0f, h - 3.0f));
+                if (r.kind == Route::Group)
+                {
+                    const auto dot = juce::Rectangle<float> (row.getHeight(), row.getHeight()).withPosition (row.getPosition());
+                    g.setColour (kPostPurple);
+                    if (isOn (r))
+                        g.fillEllipse (dot);
+                    else
+                        g.drawEllipse (dot, 1.0f);
+                    continue;
+                }
+                const auto level = levelOf (r);
+                const float v = level.isValid() ? juce::jlimit (0.0f, 1.0f, level.get()) : 0.0f;
+                if (row.getWidth() * v >= 1.0f) // a send at -inf shows nothing
+                    bar (row.withWidth (row.getWidth() * v), isPre (r), isOn (r));
+            }
+            // Where the routing controls are.
+            g.setColour (juce::Colours::white.withAlpha (0.85f));
+            g.drawRect (juce::Rectangle<float> (a.getX() + 18.0f, a.getY() + h * (float) first, a.getWidth() - 18.0f, h * (float) juce::jmin (rowsShown(), (int) routes.size() - first)).expanded (1.0f), 2.0f);
+        }
+
+        // The routing controls' panels.
+        for (int k = first; k < juce::jmin ((int) routes.size(), first + rowsShown()); ++k)
+        {
+            const auto& r = routes[(size_t) k];
+            const juce::Rectangle<float> cell (270.0f, 48.0f + (float) (k - first) * 95.0f, 292.0f, 91.0f);
+            panel (g, cell, kPanel, kPanelDeep, 4.0f);
+            if (r.kind == Route::Main)
+                text (g, cell.withTrimmedLeft (10.0f).withWidth (96.0f), "Main", 16.0f, juce::Colours::white);
+            else
+            {
+                text (g, { cell.getX() + 10.0f, cell.getY() + 22.0f, 96.0f, 20.0f }, r.label, 15.0f, juce::Colours::white);
+                if (r.name.removeCharacters (" ") != r.label.removeCharacters (" ")) // a name of its own
+                    text (g, { cell.getX() + 10.0f, cell.getY() + 44.0f, 96.0f, 18.0f }, r.name, 12.5f, juce::Colours::white.withAlpha (0.85f));
+            }
+            if (r.kind == Route::Group)
+                text (g, { cell.getX() + 100.0f, cell.getY() + 34.0f, 100.0f, 20.0f }, "Assign", 13.0f, juce::Colours::white.withAlpha (0.7f), juce::Justification::centred);
+        }
+
+        // DCA and Mute Group assignments; the channel's Direct Out.
+        panel (g, { 570.0f, 84.0f, 292.0f, 270.0f }, kPanel, kPanelDeep, 4.0f);
+        if (strip->getKind() == StripKind::Channel)
+        {
+            titledArea (g, { 570.0f, 362.0f, 292.0f, 160.0f }, "Ip Direct Out");
+            static const char* const points[] = { "Post Preamp", "Post LPF", "Post Gate", "Post Insert A Return", "Post PEQ", "Post Compressor", "Post Insert B Return", "Post Delay" };
+            auto* eng = ctx.engine.getHandle();
+            const int bits = ld::ld_engine_dlive_direct_follow (eng);
+            text (g, { 580.0f, 394.0f, 196.0f, 20.0f }, points[juce::jlimit (0, 7, (int) ld::ld_engine_dlive_direct_source (eng))], 13.0f, juce::Colours::white);
+            static const char* const follows[] = { "Follow Fader", "Follow Mute", "Follow All" };
+            for (int i = 0; i < 3; ++i)
+                text (g, { 580.0f, 418.0f + (float) i * 22.0f, 196.0f, 20.0f }, juce::String (follows[i]) + ": " + ((bits & (1 << i)) != 0 ? "On" : "Off"), 13.0f, juce::Colours::white.withAlpha (0.9f));
+        }
+        return;
+    }
+
+    // A mix: its Source Point, the sends to it from the tab's strips, a row of their controls.
+    if (! isGroupMix (ctx.engine, *strip))
+        text (g, { 520.0f, 8.0f, 126.0f, 26.0f }, "Source Point", 13.0f, juce::Colours::white, juce::Justification::centredRight);
+    if (tab > 2)
+    {
+        panel (g, { 26.0f, 90.0f, 832.0f, 428.0f }, kPanel, kPanelDeep, 4.0f);
+        return;
+    }
+    const auto a = overviewArea();
+    panel (g, a.expanded (4.0f), juce::Colour (0xff3a4e60), juce::Colour (0xff26323e));
+    g.setColour (juce::Colour (0xff0e1218));
+    g.fillRect (a);
+    const float w = a.getWidth() / 64.0f, lineH = a.getHeight() * 0.5f;
+    for (size_t i = 0; i < routes.size() && i < 128; ++i)
+    {
+        const auto& r = routes[i];
+        const int line = (int) i / 64, column = (int) i % 64;
+        const float base = a.getY() + lineH * (float) (line + 1) - 20.0f;
+        const float x = a.getX() + w * (float) column + 2.0f;
+        if (r.kind == Route::Group)
+        {
+            const auto dot = juce::Rectangle<float> (w - 4.0f, w - 4.0f).withPosition (x, base - w);
+            g.setColour (kPostPurple);
+            if (isOn (r))
+                g.fillEllipse (dot);
+            else
+                g.drawEllipse (dot, 1.0f);
+            continue;
+        }
+        const auto level = levelOf (r);
+        const float v = level.isValid() ? juce::jlimit (0.0f, 1.0f, level.get()) : 0.0f;
+        const float hBar = (lineH - 30.0f) * v;
+        if (hBar >= 1.0f)
+            bar ({ x, base - hBar, w - 4.0f, hBar }, isPre (r), isOn (r));
+    }
+    for (int line = 0; line < 2; ++line)
+        for (int n : { 0, 16, 32, 48, 63 })
+        {
+            const int index = line * 64 + n;
+            if (index >= (int) routes.size())
+                continue;
+            text (g, { a.getX() + w * (float) n - 10.0f, a.getY() + lineH * (float) (line + 1) - 18.0f, w + 20.0f, 14.0f }, juce::String (index + 1), 10.0f, juce::Colours::white.withAlpha (0.8f), juce::Justification::centred);
+        }
+    if (! routes.empty())
+    {
+        const int line = first / 64, column = first % 64, count = juce::jmin (rowsShown(), (int) routes.size() - first, 64 - column);
+        g.setColour (juce::Colours::white.withAlpha (0.85f));
+        g.drawRect (juce::Rectangle<float> (a.getX() + w * (float) column, a.getY() + lineH * (float) line + 2.0f, w * (float) count, lineH - 4.0f), 2.0f);
+    }
+    for (int k = first; k < juce::jmin ((int) routes.size(), first + rowsShown()); ++k)
+    {
+        const auto& r = routes[(size_t) k];
+        const juce::Rectangle<float> cell ((float) (26 + (k - first) * 120), 298.0f, 116.0f, 222.0f);
+        panel (g, cell, kPanel, kPanelDeep, 4.0f);
+        text (g, { cell.getX() + 6.0f, cell.getY() + 4.0f, 104.0f, 18.0f }, juce::String (k + 1), 15.0f, juce::Colours::white);
+        text (g, { cell.getX() + 6.0f, cell.getY() + 22.0f, 104.0f, 16.0f }, r.name, 12.0f, juce::Colours::white.withAlpha (0.85f));
+        if (r.kind == Route::Group)
+            text (g, { cell.getX(), cell.getY() + 80.0f, cell.getWidth(), 20.0f }, "Assign", 13.0f, juce::Colours::white.withAlpha (0.7f), juce::Justification::centred);
+    }
+    if (routes.empty())
+        text (g, a, "Nothing on this tab sends to " + nameOf (*strip), 15.0f, juce::Colours::white.withAlpha (0.8f), juce::Justification::centred);
+}
+
+//==============================================================================
+namespace
+{
     /** A strip's factory name, Aux1 or StGrp12, in two: Aux, 1 (false: it isn't one). */
     bool splitName (const juce::String& name, juce::String& kind, juce::String& number)
     {
@@ -6326,8 +8002,48 @@ void SceneScreen::rebuildSub()
     const bool manager = sub == 0;
     for (auto* c : std::initializer_list<juce::Component*> { &goKey, &undoKey, &storeKey, &deleteKey, &filterKey, &lockKey, &copyFilterKey, &embeddedKey, &midiKey, &actionsKey, &copyKey, &pasteKey, &nameEditor, &notesEditor, &fade })
         c->setVisible (manager);
+    for (auto* c : std::initializer_list<juce::Component*> { &storeKey, &deleteKey, &filterKey, &lockKey, &copyFilterKey, &embeddedKey, &midiKey, &actionsKey })
+        c->setVisible (manager && ! cuesSide);
 
     const juce::Colour white = juce::Colours::white;
+    if (manager && cuesSide)
+    {
+        // The Cues side tab: the list shown (the All Scenes menu's choice), Edit opens it in the Cue
+        // List Editor; Prev and Next Cue move Next along it; the selected cue's Surface Recall ID.
+        auto& listChoice = addSubKey ({ 512, 322, 210, 28 }, managerList >= 0 ? shownList().name : juce::String ("All Scenes"), kTeal, [this] { openListChoice(); });
+        listChoice.dropdown = true;
+        auto& edit = addSubKey ({ 732, 322, 118, 28 }, "Edit", white, [this]
+        {
+            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<SceneScreen> (this)]
+            {
+                if (safe == nullptr)
+                    return;
+                if (safe->managerList >= 0)
+                    safe->setEditList (safe->managerList);
+                safe->showSub (2);
+            });
+        });
+        keyEnabled.push_back ({ &edit, [this] { return managerList >= 0; } });
+        auto& prev = addSubKey ({ 512, 358, 164, 28 }, "Prev Cue", white, [this] { stepNext (-1); });
+        auto& nextKey = addSubKey ({ 686, 358, 164, 28 }, "Next Cue", white, [this] { stepNext (1); });
+        auto& id = addSubKey ({ 686, 430, 164, 28 }, "Surface Recall ID", white, [this]
+        {
+            const auto list = shownList();
+            if (! juce::isPositiveAndBelow (selCue, (int) list.cues.size()))
+                return;
+            const int now = list.cues[(size_t) selCue].recallId;
+            popups::TextOptions options;
+            options.maxLength = 4;
+            popups::editText (*this, "SURFACE RECALL ID (0-1999, EMPTY: NONE)", now >= 0 ? juce::String (now) : juce::String(),
+                              [safe = juce::Component::SafePointer<SceneScreen> (this)] (const juce::String& t)
+                              {
+                                  if (safe != nullptr)
+                                      safe->setShownCueRecallId (t.trim().isEmpty() ? -1 : t.trim().getIntValue());
+                              }, options);
+        });
+        for (auto* k : { &prev, &nextKey, &id })
+            keyEnabled.push_back ({ k, [this] { return cueMode(); } });
+    }
     if (sub == 1)
     {
         addSubKey ({ 478, 72, 160, 30 }, "All", kYellow, [this]
@@ -6403,8 +8119,26 @@ void SceneScreen::rebuildSub()
         auto& add = addSubKey ({ 100, 56, 210, 28 }, "Add New Cue List", kTeal, [this] { openCueListMenu(); });
         add.dropdown = true;
         listKey = &add;
-        auto& all = addSubKey ({ 640, 56, 200, 28 }, "All Scenes", kTeal, {}, false); // drawn: every scene is listed
+        // The scenes' filter: all of them, those the edited list hasn't yet, or those another list has.
+        auto& all = addSubKey ({ 640, 56, 200, 28 }, cueFilterName(), kTeal, {});
         all.dropdown = true;
+        all.onClick = [this, &all]
+        {
+            juce::PopupMenu menu;
+            menu.addItem (1, "All Scenes", true, cueFilter == 0);
+            menu.addItem (2, "Not in This List", true, cueFilter == 1);
+            const int lists = ctx.show.getNumCueLists();
+            if (lists > 0)
+                menu.addSeparator();
+            for (int l = 0; l < lists; ++l)
+                menu.addItem (3 + l, "In " + ctx.show.getCueList (l).name, true, cueFilter == 2 + l);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&all),
+                                [safe = juce::Component::SafePointer<SceneScreen> (this)] (int r)
+                                {
+                                    if (safe != nullptr && r > 0)
+                                        safe->setCueFilter (r - 1);
+                                });
+        };
         const auto hasList = [this] { return editList < ctx.show.getNumCueLists(); };
         const auto anyChosen = [this] { return ! chosenCues.empty(); };
         auto& rename = addSubKey ({ 40, 90, 108, 28 }, "Rename", white, [this]
@@ -6650,6 +8384,32 @@ void SceneScreen::showCueList (int list)
             selected = next = shown.cues[(size_t) selCue].scene;
     }
     loadEditors();
+    if (sub == 0 && cuesSide)
+        rebuildSub(); // the Cues side's menu names the list
+    repaint();
+}
+
+void SceneScreen::showCuesSide (bool on)
+{
+    cuesSide = on;
+    if (sub == 0)
+        rebuildSub();
+    repaint();
+}
+
+void SceneScreen::setShownCueRecallId (int id)
+{
+    if (managerList < 0)
+        return;
+    auto list = ctx.show.getCueList (managerList);
+    if (! juce::isPositiveAndBelow (selCue, (int) list.cues.size()) || list.cues[(size_t) selCue].isSpacer())
+        return;
+    const int value = juce::isPositiveAndNotGreaterThan (id, 1999) ? id : -1;
+    for (auto& other : list.cues)
+        if (value >= 0 && other.recallId == value)
+            other.recallId = -1;
+    list.cues[(size_t) selCue].recallId = value;
+    ctx.show.setCueList (managerList, list);
     repaint();
 }
 
@@ -6803,6 +8563,7 @@ void SceneScreen::deleteCueList()
     if (editList >= ctx.show.getNumCueLists())
         return;
     ctx.show.removeCueList (editList);
+    cueFilter = 0; // the editor's filter may have named it
     // The Scene Manager's list follows: the deleted one goes back to all the scenes.
     if (managerList == editList)
         showCueList (-1);
@@ -6831,8 +8592,55 @@ bool SceneScreen::isCueSceneChosen (int scene) const
 void SceneScreen::chooseAllCueScenes (bool all)
 {
     cueScenes.clear();
-    for (int i = 0; all && i < ctx.show.getNumScenes(); ++i)
+    if (all && cueFilter > 0)
+        cueScenes = filteredCueScenes(); // Select All: what the filter shows
+    for (int i = 0; all && cueFilter == 0 && i < ctx.show.getNumScenes(); ++i)
         cueScenes.push_back (i);
+    repaint();
+}
+
+std::vector<int> SceneScreen::filteredCueScenes() const
+{
+    // 1: the scenes the edited list hasn't; 2 + n: those cue list n has. In scene order.
+    std::vector<int> out;
+    const int n = ctx.show.getNumScenes();
+    if (cueFilter < 1 || n <= 0 || cueFilter - 2 >= ctx.show.getNumCueLists())
+        return out;
+    std::vector<bool> in ((size_t) n, false);
+    const auto list = cueFilter == 1 ? editedList() : ctx.show.getCueList (cueFilter - 2);
+    for (const auto& c : list.cues)
+        if (juce::isPositiveAndBelow (c.scene, n))
+            in[(size_t) c.scene] = true;
+    for (int s = 0; s < n; ++s)
+        if (in[(size_t) s] != (cueFilter == 1))
+            out.push_back (s);
+    return out;
+}
+
+int SceneScreen::cueRowScene (int row) const
+{
+    if (cueFilter == 0)
+        return row;
+    const auto scenes = filteredCueScenes();
+    return juce::isPositiveAndBelow (row, (int) scenes.size()) ? scenes[(size_t) row] : -1;
+}
+
+juce::String SceneScreen::cueFilterName() const
+{
+    if (cueFilter == 1)
+        return "Not in This List";
+    if (cueFilter >= 2 && cueFilter - 2 < ctx.show.getNumCueLists())
+        return "In " + ctx.show.getCueList (cueFilter - 2).name;
+    return "All Scenes";
+}
+
+void SceneScreen::setCueFilter (int filter)
+{
+    cueFilter = juce::jlimit (0, 1 + ctx.show.getNumCueLists(), filter);
+    firstSubRow = 0;
+    cueScenes.clear();
+    if (sub == 2)
+        rebuildSub(); // the key takes the filter's name
     repaint();
 }
 
@@ -7042,10 +8850,18 @@ void SceneScreen::setAllSafe (bool on)
 void SceneScreen::paintRows (juce::Graphics& g, juce::Rectangle<float> first, float pitch, int count, int firstRow, bool marks) const
 {
     const int scenes = ctx.show.getNumScenes();
+    const auto filtered = sub == 2 && cueFilter > 0 ? filteredCueScenes() : std::vector<int>();
     for (int i = 0; i < count; ++i)
     {
-        const int row = firstRow + i;
         const auto r = first.translated (0.0f, (float) i * pitch);
+        if (sub == 2 && cueFilter > 0 && firstRow + i >= (int) filtered.size())
+        {
+            // The filter's list ends: empty rows.
+            g.setColour (kNavy.withAlpha (0.5f));
+            g.fillRoundedRectangle (r, 3.0f);
+            continue;
+        }
+        const int row = sub == 2 && cueFilter > 0 ? filtered[(size_t) (firstRow + i)] : firstRow + i;
         const bool chosen = (sub == 1 && std::find (updateRows.begin(), updateRows.end(), row) != updateRows.end()) || (sub == 2 && isCueSceneChosen (row));
         g.setColour (chosen ? kTabOnText : kNavy);
         g.fillRoundedRectangle (r, 3.0f);
@@ -8141,26 +9957,26 @@ juce::String screenHelp (const juce::String& key)
     static const std::pair<const char*, const char*> notes[] = {
         { "Status", "No screen key is lit, so this page shows how the console is: the show and scene, the audio device and what the engine has laid out. Press a screen key to work." },
         { "Processing", "The selected strip's processing. The tabs open each section; touch a value and turn the data rotary, or drag it. The panel's PEQ rotaries follow the selected strip." },
-        { "Processing/Bank", "Pick a strip here without going to its fader." },
-        { "Processing/Overview", "Each section of the strip at a glance; touch one to open it. A green section is in." },
-        { "Processing/Preamp", "The socket the strip listens to, its gain and 48V, the digital trim and polarity. Gain and 48V belong to the socket, so they follow it, not the strip. With ABCD on, the channel plays one of four sockets: A to D choose, the keys under them patch." },
-        { "Processing/Filter", "The high-pass and low-pass filters. Each has its own In." },
+        { "Processing/Bank", "The selected strip and the eleven beside it (its kind's strips in twelves), a column each: name, source, gain and trim, 48V and polarity, gate, filters, PEQ, compressor, pan and meter. Touch a strip to select it; touch a block of the selected one to open its tab." },
+        { "Processing/Overview", "Each section of the strip at a glance, as the guide's picture: the preamp, the filters, gate, PEQ and compressor as small graphs (yellow or blue when in, grey when out), the inserts and the delay. Touch a section to open it; Library opens the libraries." },
+        { "Processing/Preamp", "Channel Source: choose Sockets, touch the Socket box and turn the data rotary, then Apply (Cancel keeps the patch). Socket Preamp has the socket's gain and 48V: they belong to the socket, so they follow it, not the strip. Trim and Polarity are the channel's own, with its meter; Stereo Image on a stereo channel. With ABCD on (Preamp Option), the channel plays one of four sockets: A to D choose, the keys under them patch. Dimmed keys have nothing behind them in Sidecar." },
+        { "Processing/Filter", "The high-pass and low-pass filters over their graph. HPF: its frequency, In and slope; LPF: its frequency and In (12 dB/oct)." },
         { "Processing/Gate", "The gate or expander. Side Chain Source picks the key (the strip itself, an input or a mix) and filters it: HPF, BPF or LPF, its frequency, and In. Attack, Hold and Release sit over the curve (input to output, with the input and the cut beside it), Threshold and Depth to its right. Below: the type, the gain reduction, Library and In." },
-        { "Processing/Insert", "Sends the strip through an FX unit or a Dyn8 engine at this point. Assign an FX unit on the FX page first; pick a Dyn8 here (an engine another insert uses is dimmed) to see its multiband and dynamic EQ pages and its key source." },
+        { "Processing/Insert", "Sends the strip through an FX unit or a Dyn8 engine at this point; In puts it in circuit, Unassign clears it. Assign an FX unit on the FX page first; pick a Dyn8 here (an engine another insert uses is dimmed) to see its multiband and dynamic EQ pages and its key source. Sidecar has no socket inserts, so the Operating Level is dimmed." },
         { "Processing/Ufx", "The RackUltra engines: pick one, its device, its channel strip (pre and post PEQ and dynamics, Width), its key source and the Global Key every engine shares. The note keys play the devices that follow MIDI notes." },
         { "Processing/Peq", "Four bands with their own response; the outer bands can be shelf, bell or filter. Width on the panel makes the Freq rotaries set width. View changes what's along the bottom." },
         { "Processing/Geq", "The graphic EQ on this mix. The GEQ key puts it on the faders instead, the mix's own master on the last strip." },
         { "Processing/Comp", "The compressor. Choose its type at the top. The curve follows the settings; Gain makes up what it takes away. Parallel Path mixes the dry signal back in (Dry, Wet). SCF shows the side chain (key and filter) in place of the type's controls. Below: the gain reduction, Library and In." },
-        { "Processing/Delay", "Delay in milliseconds, set with the In key." },
+        { "Processing/Delay", "Every input's delay (32 to a page), or on a mix every Group's, Aux's, Main's or Matrix's; the selected strip's box is orange. Touch a box and turn the data rotary; In switches that delay. Inputs go to 340 ms, mixes to 680." },
         { "Processing/ExtIn", "An external input for this mix: a socket, another mix or PAFL. Choose the kind, touch the box and turn the data rotary, then Apply. It joins the mix before its inserts. SigGen and Talkback are set on Sidecar's own pages." },
         { "Processing/Routing", "A channel's Direct Out level; the source point and the Follow keys are for every channel. On a mix: where the channels' signal leaves them for it, and Follow Main Pan for a stereo mix. Sends and assignments are on the Routing page." },
         { "Processing/FxUnit", "This return's FX unit. Open it on the FX page." },
         { "Meters", "The levels of every input, FX, mix and an RTA for the selected strip. A strip's coloured key mutes it, its meter selects it. The mouse wheel moves on through the inputs." },
         { "Fx", "The FX units and what's patched to them." },
         { "Io", "Patch sockets. Patch mode must be on before a touch changes anything; in Navigate mode dragging moves the grid." },
-        { "Scenes", "Store and recall scenes. Go recalls the highlighted scene, the green one is next. Lock stops a scene being changed (until the show is closed). Copy and Paste take a scene's content and recall filter, not its name. Copy Filter To gives the scene's recall filter to one scene, a range or all of them. Embedded Recall recalls other scenes a while after this one (up to four minutes); a recall of another scene drops those still waiting. Custom MIDI is sent from Sidecar's MIDI out each time the scene is recalled. The icons: stored, locked, filtered, crossfade, embedded, last recalled. Setup held (or a right-click) and a touch on the page opens its preferences: confirmations, Go on Touch, Auto Store, Auto Increment and others. Reset held and GO is Undo Go." },
+        { "Scenes", "Store and recall scenes. Go recalls the highlighted scene, the green one is next. Lock stops a scene being changed (until the show is closed). Copy and Paste take a scene's content and recall filter, not its name. Copy Filter To gives the scene's recall filter to one scene, a range or all of them. Embedded Recall recalls other scenes a while after this one (up to four minutes); a recall of another scene drops those still waiting. Custom MIDI is sent from Sidecar's MIDI out each time the scene is recalled. The icons: stored, locked, filtered, crossfade, embedded, last recalled. Setup held (or a right-click) and a touch on the page opens its preferences: confirmations, Go on Touch, Auto Store, Auto Increment and others. Reset held and GO is Undo Go. The Cues side tab, in place of Modify's keys: the cue list shown, Edit (it opens in the Cue List Editor), Prev and Next Cue, and the selected cue's Surface Recall ID." },
         { "Scenes/Update", "Store into several scenes at once: pick them (Range picks a run of them), then Apply. Scope: Manual stores the kinds of settings chosen; Auto Tracking stores only what you change from the moment it is touched (a pop-up shows it is on; touch it to come back here), and Apply or Cancel ends it. Mode: Absolute puts the console's values in as they are; Relative moves gains, trims, faders, sends and DCA masters by as much as you moved them, so a fader 3 dB up goes 3 dB up in every scene, and puts other changes in as they are. With Manual, Relative takes only what changed since the last recalled scene." },
-        { "Scenes/Cue", "Make cue lists: the show's scenes in any order, a scene as often as you like. The menu at the top left chooses a list or adds one; Rename, Duplicate and Delete work on it. Touch scenes on the right (or Select All, Select Range) and drag them into the list: they go in where they are dropped. Touch cues to choose them, then Indent, Remove or Surface Recall ID (an ID kept with the cue for the Surface's MIDI cue recall, which Sidecar doesn't act on yet); drag a cue to move it. Spacer puts a gap after the chosen cue. Renumber numbers the cues 1, 2, 3; Auto Number and Auto Indent number or indent the cues dropped in. On the Scene Manager the All Scenes menu shows a cue list instead: Next, Prev and GO then follow its cues." },
+        { "Scenes/Cue", "Make cue lists: the show's scenes in any order, a scene as often as you like. The menu at the top left chooses a list or adds one; Rename, Duplicate and Delete work on it. Touch scenes on the right (or Select All, Select Range; the menu over them shows all the scenes, those not in this list yet, or those in another list) and drag them into the list: they go in where they are dropped. Touch cues to choose them, then Indent, Remove or Surface Recall ID (an ID kept with the cue: a Cue List Recall with it over MIDI over TCP, on the Surface's port, recalls the cue); drag a cue to move it. Spacer puts a gap after the chosen cue. Renumber numbers the cues 1, 2, 3; Auto Number and Auto Indent number or indent the cues dropped in. On the Scene Manager the All Scenes menu shows a cue list instead: Next, Prev and GO then follow its cues." },
         { "Scenes/Import", "Select Show opens another show of this console. Touch its scenes to choose them, then drag them into Local Scenes: they go in where they are dropped, and the scenes there move down. The console stays as it is." },
         { "Scenes/Safes", "Make kinds of settings, or whole strips, safe from every scene recall. The ALL column's rows make a whole strip safe." },
         { "Ganging", "Groups of strips that move together. For now this opens Sidecar's own setup page." },
@@ -8168,7 +9984,7 @@ juce::String screenHelp (const juce::String& key)
         { "Surface", "What this surface does: which strips sit on each layer, the SoftKeys and the four custom rotaries. All of it stays in Sidecar's settings, one set for each surface." },
         { "Util", "Shows and libraries." },
         { "Library", "Sidecar's preset and scene libraries." },
-        { "Routing", "Where the selected strip and the outputs are patched." },
+        { "Routing", "The selected strip's sends and assignments. An input: the overview at the left (a bar a send, green pre-fade, purple post-fade, filled when it's on; a dot a group) moves the controls beside it, which set each send's level, pan, Pre/Post and On; DCAs and mute groups at the right; the Direct Out's level under them (touch its words for its options) and the Global Direct Out Source at the top. A mix: its Source Point, the sends to it from the inputs, FX returns or groups, its own DCAs and mute groups, and Follow Main Pan's settings for every stereo Aux and Matrix (Apply sets them). Patching is on the I/O page." },
         { "Setup", "Sidecar's setup. With this key lit, a SoftKey or a rotary key 1-4 opens its assignment instead of doing its job." },
         { "Listen", "Headphone and PAFL listening." },
     };

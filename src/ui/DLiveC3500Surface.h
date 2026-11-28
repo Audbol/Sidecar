@@ -82,6 +82,7 @@ public:
     dl::ProcessingScreen& getProcessing() noexcept { return processing; }
     dl::SceneScreen& getScenes() noexcept { return scenes; }
     dl::MixRackScreen& getMixRack() noexcept { return mixRack; }
+    dl::RoutingScreen& getRouting() noexcept { return routingScreen; }
     dl::MetersScreen& getMeters() noexcept { return metersScreen; }
     dl::IoScreen& getIo() noexcept { return ioScreen; }
     dl::SurfaceScreen& getSurfaceScreen() noexcept { return surfaceScreen; }
@@ -136,7 +137,7 @@ private:
     std::unique_ptr<dl::TrackingPopup> trackingPopup; // over the right screen while Update's Auto Tracking is on
     dl::BottomBand bottomBand;
     dl::HelpPanel helpLeft, helpRight;
-    universal::RoutingView routingView;
+    dl::RoutingScreen routingScreen;
     universal::FxRackView fxRack;
     universal::MonitorView monitoring;
     universal::LibraryView library;

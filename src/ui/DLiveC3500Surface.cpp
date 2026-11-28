@@ -116,7 +116,7 @@ DLiveC3500Surface::DLiveC3500Surface (UiContext& c)
     : ctx (c), theme (Theme::dark()), universalKey ("UNIVERSAL MIXER", theme.accent, theme), c1500Key ("C1500 SURFACE", theme.accent, theme),
       assignments (c.settings, "c3500", kBanks, kLayers, kBankStrips, [] (int b, int l, int strip) { return defaultLayer (b, l)[(size_t) strip]; }),
       processing (c, *this), scenes (c, *this), mixRack (c, *this), metersScreen (c, *this), ioScreen (c, *this), surfaceScreen (c, *this), status (c), bottomBand (c),
-      routingView (c, theme), fxRack (c, theme), monitoring (c, theme), library (c, theme), setup (c, theme)
+      routingScreen (c, *this), fxRack (c, theme), monitoring (c, theme), library (c, theme), setup (c, theme)
 {
     using Shape = dl::Key::Shape;
     assignments.onChanged = [this] { bindStrips(); };
@@ -141,8 +141,7 @@ DLiveC3500Surface::DLiveC3500Surface (UiContext& c)
     addAndMakeVisible (rightHost);
     leftHost.addAndMakeVisible (processing);
     processing.setBounds (0, 0, dl::kTouchW, dl::kTouchH);
-    routingView.setDragPans (true); // drag the page to reach the whole matrix
-    for (auto* view : std::initializer_list<juce::Component*> { &scenes, &mixRack, &metersScreen, &ioScreen, &surfaceScreen, &routingView, &fxRack, &monitoring, &library, &setup, &status })
+    for (auto* view : std::initializer_list<juce::Component*> { &scenes, &mixRack, &metersScreen, &ioScreen, &surfaceScreen, &routingScreen, &fxRack, &monitoring, &library, &setup, &status })
     {
         rightHost.addChildComponent (view);
         view->setBounds (0, 0, dl::kTouchW, dl::kTouchH);
@@ -167,6 +166,7 @@ DLiveC3500Surface::DLiveC3500Surface (UiContext& c)
     scenes.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
     scenes.isSetupHeld = [this] { return litPageKey == "Setup"; };
     mixRack.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
+    routingScreen.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
     metersScreen.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
     ioScreen.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
     surfaceScreen.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
@@ -623,7 +623,7 @@ void DLiveC3500Surface::showPage (Page p)
     metersScreen.setVisible (p == Page::Meters);
     fxRack.setVisible (p == Page::Fx);
     ioScreen.setVisible (p == Page::Io);
-    routingView.setVisible (p == Page::Routing);
+    routingScreen.setVisible (p == Page::Routing);
     library.setVisible (p == Page::Util || p == Page::Library);
     mixRack.setVisible (p == Page::MixRack);
     surfaceScreen.setVisible (p == Page::Surface);
@@ -636,7 +636,7 @@ void DLiveC3500Surface::showPage (Page p)
         case Page::Meters:  metersScreen.refresh(); break;
         case Page::Fx:      fxRack.refresh(); break;
         case Page::Io:      ioScreen.refresh(); break;
-        case Page::Routing: routingView.refresh(); break;
+        case Page::Routing: routingScreen.refresh(); break;
         case Page::Scenes:  scenes.refresh(); break;
         case Page::Util:
         case Page::Library: library.refresh(); break;
@@ -667,6 +667,7 @@ void DLiveC3500Surface::selectionChanged()
         processing.setStrip (s);
         scenes.setStrip (s);
         mixRack.setStrip (s);
+        routingScreen.setStrip (s);
         metersScreen.setStrip (s);
         ioScreen.setStrip (s);
         surfaceScreen.setStrip (s);

@@ -451,6 +451,49 @@ private:
             p->handleMessage (0, juce::MidiMessage::programChange (1, paired));
             expectEquals (y.getState (Yamaha02R::Pair, 8), 1, "the scene's pair is back");
             expectEquals (y.getState (Yamaha02R::MuteGroup, 3), 2, "and its mute group");
+
+            // A scene memory's dump requested: its mix read without recalling it. Sent back
+            // in, it stores into its memory (the title too), what was there going to the
+            // scene UNDO; under Memory Protect it is ignored (V2 MAN p.134).
+            juce::PropertiesFile settings (juce::File::createTempFile ("y02r"), juce::PropertiesFile::Options());
+            p->loadSettings (settings);
+            sent.clear();
+            const uint8_t sceneRequest[] = { 0xf0, 0x43, 0x20, 0x7e, 'L', 'M', ' ', ' ', '8', 'A', '6', '7', 'M', (uint8_t) (paired + 1), 0xf7 };
+            p->handleMessage (0, juce::MidiMessage (sceneRequest, (int) sizeof (sceneRequest)));
+            expect (sent.size() == 1 && sent[0].isSysEx(), "the scene's dump");
+            expectEquals ((int) show.getY02RSceneBytes (y.getHandle(), paired + 1).size(), Yamaha02R::size);
+            const auto dump = sent[0];
+            show.setSceneName (paired, "OTHER");
+            settings.setValue (Y02RMidi::prefsKey, 1 << Y02RMidi::memoryProtectBit);
+            p->handleMessage (0, dump);
+            expectEquals (show.getScene (paired)->name, juce::String ("OTHER"), "protected");
+            settings.setValue (Y02RMidi::prefsKey, 0);
+            p->handleMessage (0, dump);
+            expectEquals (show.getScene (paired)->name, juce::String ("PAIRED"), "stored");
+            expectEquals (y.undoTitle, juce::String ("OTHER"), "what it held, in U");
+
+            // Fader Start (V2 MAN p.163): MIC 9 raised from -oo sends note 37 on, back down
+            // the note at velocity 0.
+            settings.setValue (Y02RMidi::prefsKey, 1 << Y02RMidi::faderStartBit);
+            y.set (8 * Yamaha02R::perStrip, 0);
+            p->sendFeedback();
+            sent.clear();
+            y.set (8 * Yamaha02R::perStrip, 90);
+            p->sendFeedback();
+            const auto note = [&sent] (bool on)
+            {
+                for (const auto& m : sent)
+                    if (on ? m.isNoteOn() && m.getVelocity() == 127 : m.isNoteOff())
+                        return m.getNoteNumber() == 37;
+                return false;
+            };
+            expect (note (true), "note on");
+            sent.clear();
+            y.set (8 * Yamaha02R::perStrip, 0);
+            p->sendFeedback();
+            expect (note (false), "note off");
+            settings.setValue (Y02RMidi::prefsKey, 0);
+            settings.getFile().deleteFile();
         }
         expectEquals (engine.getFaderLaw().steps, 128);
         expectEquals (engine.getFaderLaw().maxDb(), 10.0f);

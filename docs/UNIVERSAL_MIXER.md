@@ -119,7 +119,8 @@ and a block's tag follows its model (`devices::of`: foreign, else the shown cons
 Swapping loads the new model's defaults (a block's on/off stays; EQ and dynamics values
 are the model's own, since parameter ids differ between consoles). Dynamics rules
 (`may_hold`) apply to a console's own models only; a foreign model goes in any slot but a
-dLive's preamp block, which takes preamps alone. A console's own surface reads a foreign
+dLive's preamp block, which takes preamps alone. That includes an aux channel's dynamics: the
+WING's shorter aux list (`aux_dynamics`) limits its own models only (settled November 2026). A console's own surface reads a foreign
 block by token and parameter id (`models::model` resolves past-the-table indices): it
 shows the block as "WING EQ" and its controls that the model has by id, the rest stay
 inert; surface lists never offer foreign models. Under remote control of a real console

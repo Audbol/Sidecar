@@ -27,6 +27,7 @@ namespace dl
     class ProcessingScreen;
     class SceneScreen;
     class MixRackScreen;
+    class RoutingScreen;
     class MetersScreen;
     class IoScreen;
     class SurfaceScreen;
@@ -451,6 +452,7 @@ public:
     dl::ProcessingScreen& getProcessing() noexcept { return *processing; }
     dl::SceneScreen& getScenes() noexcept { return *scenes; }
     dl::MixRackScreen& getMixRack() noexcept { return *mixRack; }
+    dl::RoutingScreen& getRouting() noexcept { return *routingScreen; }
     dl::MetersScreen& getMeters() noexcept { return *metersScreen; }
     dl::IoScreen& getIo() noexcept { return *ioScreen; }
     dl::SurfaceScreen& getSurfaceScreen() noexcept { return *surfaceScreen; }
@@ -493,13 +495,13 @@ private:
     std::unique_ptr<dl::ProcessingScreen> processing;
     std::unique_ptr<dl::SceneScreen> scenes;
     std::unique_ptr<dl::MixRackScreen> mixRack;
+    std::unique_ptr<dl::RoutingScreen> routingScreen;
     std::unique_ptr<dl::MetersScreen> metersScreen;
     std::unique_ptr<dl::IoScreen> ioScreen;
     std::unique_ptr<dl::SurfaceScreen> surfaceScreen;
     std::unique_ptr<dl::StatusScreen> status;
     std::unique_ptr<dl::HelpPanel> help;
     std::unique_ptr<dl::TrackingPopup> trackingPopup; // over the screen while Update's Auto Tracking is on
-    universal::RoutingView routingView;
     universal::FxRackView fxRack;
     universal::MonitorView monitoring;
     universal::LibraryView library;

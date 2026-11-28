@@ -29,4 +29,6 @@ pub use server::{Config, Protocol, Server, Setup, Status, MAX_CLIENTS, MIXRACK_P
 pub enum Event {
     /// Recall scene `n`, from 1.
     RecallScene(u16),
+    /// Recall the cue whose Surface Recall ID is `id` (0 to 1999; the dLive Surface's port only).
+    RecallCue(u16),
 }

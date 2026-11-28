@@ -282,11 +282,22 @@ fn scenes_go_to_the_app_and_back_out_to_the_others() {
     s.scene_recalled(1);
     assert_eq!(a.wait_for(2)[..2], [vec![0xB0, 0x00, 0x00], vec![0xC0, 0x00]]);
     b.wait_for(2);
-    // The Surface: a Program Change is a cue, and the show has no cue ids.
+    // The Surface: a Program Change is a cue's Surface Recall ID (bank 1, program 5: 133), for the
+    // app to find; it isn't a scene.
     let mut c = Client::connect(surface(&s));
-    c.send(&[0xB0, 0x00, 0x00, 0xC0, 0x05]);
-    std::thread::sleep(ROUND);
+    c.send(&[0xB0, 0x00, 0x01, 0xC0, 0x05]);
+    let id = {
+        let end = Instant::now() + WAIT;
+        let mut got = None;
+        while got.is_none() && Instant::now() < end {
+            got = s.take_cue();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        got
+    };
+    assert_eq!(id, Some(133));
     assert_eq!(s.take_scene(), None);
+    assert_eq!(s.take_cue(), None);
 }
 
 #[test]

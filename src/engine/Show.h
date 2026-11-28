@@ -156,6 +156,8 @@ public:
     /** A 01V's scene memory `memory` (1-99) as scene bytes, without recalling it. */
     std::vector<uint8_t> getY01VSceneBytes (ld::LdY01V*, int memory) const;
     bool storeY01VSceneBytes (ld::LdY01V*, int memory, const std::vector<uint8_t>& bytes);
+    /** An 02R's scene memory `memory` (1-96) as scene bytes, without recalling it. */
+    std::vector<uint8_t> getY02RSceneBytes (ld::LdY02R*, int memory) const;
     void removeScene (int index);
     void moveScene (int from, int to);
 
@@ -268,6 +270,13 @@ public:
     /** Sets list `index` (out of range: a new one); its index, or -1. Calls onChanged. */
     int setCueList (int index, const CueList&);
     void removeCueList (int index);
+    /** The cue with the Surface's recall ID `recallId`: list `first` is looked in first (-1: none
+        first), then the others in order. False: no cue has it. */
+    bool findCue (int recallId, int first, int& list, int& cue) const;
+    /** A cue recalled by its Surface Recall ID (MIDI over TCP's Cue List Recall): a dLive's Scene
+        Manager takes it (true) and recalls the cue as GO would; else the app recalls the scene of the
+        first cue with it. */
+    std::function<bool (int recallId)> onCueRecall;
     /** PARTIAL LOAD: recalls only `scope` of the scene (noGlobal: NO GLOB, the
         safes are ignored). No links, auto-fire snippets or fade. */
     state::ApplyResult recallScenePartial (int index, const state::Scope&, bool noGlobal);

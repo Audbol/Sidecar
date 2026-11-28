@@ -11,12 +11,13 @@
 //! isn't an 02R.
 
 use super::guard;
+use super::promix::scene_engine;
 use super::session::{str_arg, LdShow, LdString};
 use livedaw_02r::library::{Kind, Library, CHANNEL_PROGRAMS, PROGRAMS};
 use livedaw_02r::midi::{Event, Midi, Setup};
 use livedaw_02r::state::{FADERS, MEMBERS};
 use livedaw_02r::{params, Console, State, Y2Strip};
-use livedaw_engine::{Engine, Profile};
+use livedaw_engine::{ConsoleConfig, Counts, Engine, Profile};
 use livedaw_session::FaderRecall;
 
 pub struct LdY02R {
@@ -239,6 +240,48 @@ pub unsafe extern "C" fn ld_y02r_load_scene_bytes(p: *mut LdY02R, data: *const u
     guard((), || {
         p.with_mut(|c, _, _| params::load(c, &data));
     });
+}
+
+/// Scene memory `scene` (1-96, the show's scene `scene - 1`) as scene bytes
+/// (2016) into `out`, without recalling it: a scene's bulk dump, or what the
+/// scene UNDO keeps of a scene stored over or cleared. How many were written
+/// (0: no such scene, it holds no mix, or the engine isn't an 02R).
+///
+/// # Safety
+/// `p` is from `ld_y02r_create`, `s` a show (or null); `out` holds `max` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_show_scene_bytes(p: *mut LdY02R, s: *mut LdShow, scene: i32, out: *mut u8, max: usize) -> i32 {
+    let (Some(p), Some(s)) = (p.as_mut(), s.as_mut()) else { return 0 };
+    let Some(live) = p.engine.as_ref().filter(|e| e.profile() == Profile::Yamaha02R) else { return 0 };
+    if !(1..=96).contains(&scene) {
+        return 0;
+    }
+    let config = ConsoleConfig { profile: Profile::Yamaha02R, counts: Counts::Y02R };
+    let bytes = guard(Vec::new(), || {
+        let Some(e) = scene_engine(live, &s.show, scene - 1, &config) else { return Vec::new() };
+        let text = e.console_text().0;
+        let mut state = if text.is_empty() { State::default() } else { State::from_text(&text) };
+        params::bytes(&Console::new(&e, &mut state))
+    });
+    let n = bytes.len().min(max);
+    if !out.is_null() {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, n);
+    }
+    n as i32
+}
+
+/// MIDI 3/5's BULK DUMP or BULK REQUEST (`livedaw_02r::midi::Midi::bulk`):
+/// type `kind` (a dump's letter, 'M' 'Q' 'Y' 'E' 'S' 'P' 'C'), program or
+/// memory `number` (-1: every one, DUMP ALL / REQUEST ALL). How many dumps or
+/// requests were queued (a scene's dump comes back as an `ld_y02r_event`).
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_bulk(p: *mut LdY02R, kind: i32, number: i32, request: bool) -> i32 {
+    let Some(p) = p.as_mut() else { return 0 };
+    let (Ok(kind), number) = (u8::try_from(kind), u8::try_from(number).ok()) else { return 0 };
+    guard(None, || p.with(|c, lib, midi| midi.bulk(c, lib, kind, number, request) as i32)).unwrap_or(0)
 }
 
 /// Queues a bulk dump of scene `scene` (1-96) titled `title`, holding `data`

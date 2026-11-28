@@ -21,7 +21,7 @@ use livedaw_engine::params::{
     ext, DynSlotParams, EqBlockParams, FilterParams, InsertParams, MatrixSendParams, StripParams, DELAY_FB_DEFAULT,
     DELAY_MIX_DEFAULT, FX_EXT, FX_NONE, MAX_FX,
 };
-use livedaw_engine::pro2::Pro2StripParams;
+use livedaw_engine::pro2::{flag as pro2_flag, safe as pro2_safe, Pro2StripParams};
 use livedaw_engine::profile::{DLiveLayout, HostSize};
 use livedaw_engine::routing::{bus_feeds_bus, matrix_direct, MATRIX_DIRECT_INPUTS};
 use livedaw_engine::taps::FIRST_USER_TAP;
@@ -1131,10 +1131,17 @@ fn put_strip_pro2(x: &mut Element, p: &Pro2StripParams) {
     put_i(x, "dirMode", &p.direct_mode);
     put_f(x, "dir", &p.direct_db);
     put_b(x, "dirMute", &p.direct_mute);
+    let flags = p.flags.load(Relaxed);
+    for (name, bit) in PRO2_FLAGS {
+        x.set_bool(name, flags & bit != 0);
+    }
     for (i, m) in p.mca_db.iter().enumerate() {
         put_f(x, format!("mca{i}").as_str(), m);
     }
 }
+
+/// A PRO2 strip's input switches (`pro2::flag`) as `<Pro2>`'s attributes.
+const PRO2_FLAGS: [(&str, u8); 2] = [("hp30", pro2_flag::HP30), ("zone", pro2_flag::INPUT_ZONE)];
 
 fn get_strip_pro2(x: &Element, p: &Pro2StripParams) {
     get_i(x, "mode", &p.mix_mode);
@@ -1144,6 +1151,13 @@ fn get_strip_pro2(x: &Element, p: &Pro2StripParams) {
     get_i(x, "dirMode", &p.direct_mode);
     get_f(x, "dir", &p.direct_db);
     get_b(x, "dirMute", &p.direct_mute);
+    for (name, bit) in PRO2_FLAGS.iter().filter(|(name, _)| x.has_attr(name)) {
+        if x.bool_or(name, false) {
+            p.flags.fetch_or(*bit, Relaxed);
+        } else {
+            p.flags.fetch_and(!bit, Relaxed);
+        }
+    }
     for (i, m) in p.mca_db.iter().enumerate() {
         get_f(x, format!("mca{i}").as_str(), m);
     }
@@ -1286,7 +1300,8 @@ fn capture_dcas(engine: &Engine, parent: &mut Element, names: bool) {
     }
 }
 
-fn apply_dcas(engine: &Engine, parent: &Element, fades: &mut Option<&mut Vec<FadeTarget>>) {
+/// With `respect_recall_safe`, a PRO2 VCA's MUTE and FADER safes keep its mute and level.
+fn apply_dcas(engine: &Engine, parent: &Element, fades: &mut Option<&mut Vec<FadeTarget>>, respect_recall_safe: bool) {
     let Some(d) = parent.child("Dcas") else { return };
     for x in d.children_named("Dca") {
         let i = x.int_or("i", -1);
@@ -1302,8 +1317,13 @@ fn apply_dcas(engine: &Engine, parent: &Element, fades: &mut Option<&mut Vec<Fad
         get_i(x, "icon", &dca.icon);
         get_b(x, "led", &dca.led);
         get_i(x, "mon", &dca.mon);
-        get_fadable(x, "lvl", FadeParam::Dca(i as usize), engine, fades);
-        get_b(x, "mute", &dca.mute);
+        let safes = if respect_recall_safe { engine.pro2.vca_safes(i as usize) } else { 0 };
+        if safes & pro2_safe::FADER == 0 {
+            get_fadable(x, "lvl", FadeParam::Dca(i as usize), engine, fades);
+        }
+        if safes & pro2_safe::MUTE == 0 {
+            get_b(x, "mute", &dca.mute);
+        }
     }
 }
 
@@ -1877,7 +1897,7 @@ pub fn apply(
             }
         }
         if effective & section::FADER != 0 {
-            apply_dcas(engine, state, &mut fades);
+            apply_dcas(engine, state, &mut fades, respect_recall_safe);
         }
         if effective & section::GROUPS != 0 {
             apply_mute_groups(engine, state);
@@ -1995,7 +2015,31 @@ pub fn save_console(engine: &Engine, bridge: &mut dyn PluginBridge) -> Element {
     if io.any() {
         console.add_new("IoSafes").set("sources", io.sources.to_ranges()).set("outputs", io.outputs.to_ranges());
     }
+    capture_pro2_vca_safes(engine, &mut console);
     console
+}
+
+/// `<Pro2VcaSafes>`: a PRO2's VCA safes (`pro2::Pro2Controls`), when any is on.
+fn capture_pro2_vca_safes(engine: &Engine, console: &mut Element) {
+    let safes: Vec<(usize, i32)> =
+        (0..engine.num_dcas()).map(|i| (i, engine.pro2.vca_safes(i))).filter(|&(_, safes)| safes != 0).collect();
+    if safes.is_empty() {
+        return;
+    }
+    let x = console.add_new("Pro2VcaSafes");
+    for (i, safes) in safes {
+        x.add_new("V").set("i", i).set("safes", safes);
+    }
+}
+
+fn apply_pro2_vca_safes(engine: &Engine, console: &Element) {
+    engine.pro2.reset();
+    let Some(x) = console.child("Pro2VcaSafes") else { return };
+    for v in x.children_named("V") {
+        if let Some(s) = usize::try_from(v.int_or("i", -1)).ok().and_then(|i| engine.pro2.vca_safes.get(i)) {
+            s.store(v.int_or("safes", 0) & pro2_safe::VCA, Relaxed);
+        }
+    }
 }
 
 /// `<Config>`: the console's configuration (`Engine::config`).
@@ -2138,7 +2182,7 @@ pub fn load_console(engine: &Engine, console: &Element, bridge: &mut dyn PluginB
     apply_automix(engine, console);
     apply_amm(engine, console);
     apply_dlive(engine, console);
-    apply_dcas(engine, console, &mut None);
+    apply_dcas(engine, console, &mut None, false);
     apply_mute_groups(engine, console);
     apply_console_state(engine, console);
     for i in 0..MAX_FX {
@@ -2203,6 +2247,7 @@ pub fn load_console(engine: &Engine, console: &Element, bridge: &mut dyn PluginB
         engine.io_safes().sources.set_ranges(x.str_or("sources", ""));
         engine.io_safes().outputs.set_ranges(x.str_or("outputs", ""));
     }
+    apply_pro2_vca_safes(engine, console);
     if !console.child("Solo").is_some_and(|s| s.has_attr("muteOverride")) {
         // Saved before MUTEGROUP/SIP OVERRIDE: off, as then (a new console has it on).
         engine.controls.mute_override.store(false, Relaxed);
