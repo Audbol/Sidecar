@@ -10,6 +10,8 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace livedaw
@@ -59,8 +61,7 @@ namespace y02r
         Aux8,
         DigitalIo, // CONFIGURATION's DIGITAL I/O, SETUP and AUTOMIX (read-only pages: Sidecar
         Setup,     // has no word clock, cards or automix; SETUP's solo listen points are real)
-        Automix,
-        TitleEdit // a program's title, before STORE stores it
+        Automix
     };
 
     /** SETUP's preferences (V2 MAN pp.198-202) Sidecar acts on, kept in the app
@@ -75,6 +76,7 @@ namespace y02r
         RecallConfirm,  // a scene's or a program's RECALL asks
         InitialNominal, // scene 0 puts the channel faders at nominal, not -oo
         TouchSelect,    // touching a fader or an encoder selects its channel
+        MemoryProtect,  // SCENE 1/5's Memory Protect (V2 MAN p.134): STORE refused
         kNumPrefs
     };
     constexpr const char* prefsKey = "y02r.prefs";
@@ -219,6 +221,18 @@ namespace y02r
         void confirm (bool store, const juce::String& what, std::function<void()> go);
         /** The dialog, whatever the preferences (SURROUND's, V2 MAN p.65). */
         void ask (const juce::String& what, std::function<void()> go);
+        /** A message over the page for two seconds (V2 MAN pp.251-253: "Preset is
+            read only!", "Scene Memory Protected!"...); the one showing, or "". */
+        void flash (const juce::String&);
+        juce::String getFlash() const;
+        /** SCENE 1/5's TITLE EDIT (V2 MAN p.131): the edit buffer's title when it
+            was changed there since the last store or recall; and forgetting that
+            (the current scene's title shows again). */
+        std::optional<juce::String> editedSceneTitle() const;
+        void resetSceneTitle() { sceneTitleEdited = false; }
+        /** The SCENE MEMORY number (the list SCENE 1/5 shows; COPY's wheel moves it). */
+        std::function<int()> memoryNumber;
+        std::function<void (int)> chooseMemory;
         bool isConfirming() const noexcept { return confirmGo != nullptr; }
         /** The dialog's choice: 0 CANCEL, 1 EXECUTE. */
         int getConfirmChoice() const noexcept { return confirmChoice; }
@@ -236,10 +250,11 @@ namespace y02r
         void enterAll();
         void refresh();
         /** The function's page (its key again steps to the next: SCENE MEMORY's
-            titles, recall safe and fade times; the all-channel pages...). */
+            titles, recall safe and fade times; EQ's and DYNAMICS' library; the
+            all-channel pages...). */
         int getPage() const noexcept { return page; }
         int numPages() const;
-        /** A user program was stored (the surface keeps the libraries). */
+        /** A user program was stored or cleared (the surface keeps the libraries). */
         std::function<void()> libraryChanged;
 
         void paint (juce::Graphics&) override;
@@ -271,8 +286,9 @@ namespace y02r
                 a button, PAIR's heart (whole when paired, broken when not), a
                 column of choices with the one chosen lit (METER's meter point); a
                 check box and its name (PREFERENCES'); check boxes in a row, the
-                chosen one crossed (SOLO's Listen). */
-            enum class Look { Tile, Knob, Row, Cell, Button, Heart, Radio, Check, Choices };
+                chosen one crossed (SOLO's Listen); a character of TITLE EDIT (the
+                cursor a block); a library page's raised icon (STORE, RECALL...). */
+            enum class Look { Tile, Knob, Row, Cell, Button, Heart, Radio, Check, Choices, Char, Icon };
             Look look = Look::Tile;
             /** A knob's or row's switch (ATT's NOR / REV, AUX's PRE / POST,
                 DELAY's ON): its word, lit when on; over the knob or under its value. */
@@ -286,6 +302,8 @@ namespace y02r
             bool noNumber = false;
             /** Choices' names (its values lo, lo + 1 ...). */
             juce::StringArray choices {};
+            /** A TITLE EDIT character's place (0-15). */
+            int at = -1;
         };
         const std::vector<Field>& getFields() const noexcept { return fields; }
         int getCursor() const noexcept { return focus; }
@@ -328,11 +346,44 @@ namespace y02r
             meter and fader, the sends, the EQ and dynamics thumbnails, LIB. */
         void layoutView();
         void paintViewSends (juce::Rectangle<float>) const;
-        /** The selected channel's meter (both sides of a stereo one) on its scale;
-            DYNAMICS' gain reduction beside it. */
-        void paintChannelMeter (juce::Rectangle<float>, bool reduction) const;
-        /** DYNAMICS' transfer curve (input across, output up, -60 to 0 dB). */
-        void paintTransfer (juce::Rectangle<float>) const;
+        /** The selected channel's meter (or strip `which`'s; both sides of a stereo
+            one) on its scale; DYNAMICS' gain reduction beside it. */
+        void paintChannelMeter (juce::Rectangle<float>, bool reduction, int which = -1) const;
+        /** DYNAMICS' transfer curve (input across, output up, -60 to 0 dB): the
+            selected strip's, or dynamics model `model` with `program`'s values. */
+        void paintTransfer (juce::Rectangle<float>, int model = -1, const std::vector<float>* program = nullptr) const;
+        /** The library pages, EQ 2/2, DYNAMICS 2/2, AUX 7/8 3/3 and VIEW 2/2 (V2 MAN
+            pp.48-50, 55-57, 87-89, 109-111): the library they show
+            (Yamaha02R::Library), or -1; their fields, places and picture. */
+        int libraryKind() const;
+        void buildLibrary (int library, int target);
+        void layoutLibrary();
+        void paintLibrary() const;
+        /** SCENE 1/5 (V2 MAN pp.131-134): the scenes' list, TITLE EDIT and its
+            character table, INSERT, DELETE, COPY, PASTE, Memory Protect. */
+        void buildSceneTitles();
+        void layoutSceneTitles();
+        void paintSceneTitles() const;
+        /** TITLE EDIT's sixteen character fields for title `t` (a library, or kSceneTitle). */
+        void addTitleChars (int t);
+        /** Title `t` as sixteen characters (the scene's: the current scene's until
+            changed), and setting it (cut or padded to sixteen). */
+        juce::String editText (int t) const;
+        void setEditText (int t, const juce::String&);
+        /** INS. / DEL.: a blank put in at the TITLE EDIT cursor, or its character taken out. */
+        void insertChar (int t);
+        void deleteChar (int t);
+        /** A list's line: its number and title (none: an empty bar), lit when chosen. */
+        void paintListLine (juce::Rectangle<float> line, const juce::String& number, const juce::String& name, bool chosen) const;
+        /** The character table's rows `first`.. (sixteen printable ASCII characters
+            each), the cursor's character lit. */
+        void paintCharTable (juce::Rectangle<float> area, int first, int rows) const;
+        /** Library `library`'s program `n` as its model's token and values. */
+        std::pair<juce::String, std::vector<float>> programOf (int library, int n) const;
+        /** A library list's line: "  1:Bass Drum 1", "U:..." */
+        juce::String programLine (int library, int n) const;
+        juce::String currentSceneName() const;
+        static constexpr int kSceneTitle = 4;
         /** A picture's lines, frames and words, in the page area's units (0-1). */
         struct Mark
         {
@@ -351,8 +402,8 @@ namespace y02r
         juce::Point<float> arrowAt { 1.0f, 1.0f };
         juce::String title() const;
         void paintMeters (juce::Rectangle<float>) const;
-        void paintEq (juce::Rectangle<float>) const;
-        void paintPrograms (juce::Rectangle<float>) const;
+        /** The selected strip's EQ curve, or (a library's small picture) `program`'s. */
+        void paintEq (juce::Rectangle<float>, const std::vector<float>* program = nullptr) const;
         /** ROUTING 3/4 and 4/4's pan graph: the speakers, the group's places, the trajectory. */
         void paintSurround (juce::Rectangle<float>) const;
         bool surroundGraph() const;
@@ -362,9 +413,18 @@ namespace y02r
         Yamaha02R& y;
         Function function = Function::View;
         int strip = 0, focus = 0, page = 0;
-        /** A library page's STORE: the program chosen; TITLE EDIT's program, its
-            target, its sixteen characters, and the function it came from. */
-        int storeChoice = -1, nameLibrary = 0, nameProgram = 0, nameTarget = 0, pcProgram = 0, ccNumber = 1;
+        /** MIDI 2/5's program and 4/5's controller shown. */
+        int pcProgram = 0, ccNumber = 1;
+        /** Each library's program under the list's cursor (its UNDO the last). */
+        std::array<int, 4> listPos {};
+        /** TITLE EDIT's titles: the libraries' and (kSceneTitle) the scene's; the
+            title COPY took; the character INS. and DEL. work at. */
+        std::array<juce::String, 5> edits;
+        juce::String titleClip;
+        int titleAt = 0;
+        bool sceneTitleEdited = false;
+        juce::String flashText;
+        juce::uint32 flashSince = 0;
         /** The digit the cursor is on; DELAY's unit (false samples, true ms). */
         int digit = 0;
         bool delayMs = false;
@@ -378,13 +438,10 @@ namespace y02r
         void speakerMeter (juce::Rectangle<float> box, int bus) const;
         /** METER's meter point: 0 PRE EQ (an output's PRE FADER), 1 POST EQ, 2 POST FADER. */
         int meterPoint = 2;
-        std::array<int, 16> nameChars {};
         std::function<void()> confirmGo;
         juce::String confirmText;
         int confirmChoice = 0;
         juce::uint32 confirmSince = 0;
-        Function nameFrom = Function::Eq;
-        void editTitle (int library, int n, int target);
         std::vector<Field> fields;
         float dragY = 0.0f;
         /** The page's dots (drawn at every paint), those on `screen`, and the image. */
@@ -406,7 +463,8 @@ namespace y02r
     - the encoders of TAPE 1-16 and EFF1-2, with SEL and ON;
     - the display and its function keys (CONFIGURATION: SCENE MEMORY, UTILITY,
       MIDI, GROUP, PAIR; MIXING: phase / ATT, DELAY, PAN, ROUTING, METER, VIEW,
-      EQ, DYNAMICS; AUX 1-8), the cursor keys, ENTER and the wheel;
+      EQ, DYNAMICS; AUX 1-8), the cursor keys, ENTER and the wheel; the EQ,
+      dynamics, effects and channel libraries on their own pages;
     - the SELECTED CHANNEL section: ROUTING 1-8, ST, DIRECT; AUX 1-8 with its
       SEND LEVEL and ON; PAN; EQ (the bands, Q, F, G, EQ ON);
     - SCENE MEMORY: its number, STORE, RECALL, INC, DEC (the show's scenes

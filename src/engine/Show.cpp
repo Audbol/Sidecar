@@ -773,6 +773,61 @@ void Show::storeScenePartial (int index, const state::Scope& scope)
     changed();
 }
 
+void Show::startUpdateTracking()
+{
+    ld::ld_show_update_tracking (handle, engine.getHandle(), 0);
+}
+
+void Show::cancelUpdateTracking()
+{
+    ld::ld_show_update_tracking (handle, engine.getHandle(), 1);
+}
+
+int Show::updateScenes (const std::vector<int>& scenes, const state::Scope* manual, bool relative)
+{
+    std::vector<int32_t> targets (scenes.begin(), scenes.end());
+    int n = -1;
+    if (manual != nullptr)
+    {
+        const auto refs = state::toC (manual->strips);
+        const auto c = manual->toC (refs);
+        n = ld::ld_show_update_scenes (handle, engine.getHandle(), targets.data(), (int32_t) targets.size(), &c, relative);
+    }
+    else
+        n = ld::ld_show_update_scenes (handle, engine.getHandle(), targets.data(), (int32_t) targets.size(), nullptr, relative);
+    if (n > 0)
+        changed();
+    return n;
+}
+
+Show::CueList Show::getCueList (int index) const
+{
+    CueList list;
+    list.name = takeString (ld::ld_cue_list_name (handle, index));
+    std::vector<ld::CueC> cues ((size_t) juce::jmax (0, (int) ld::ld_cue_list_cues (handle, index, nullptr, 0)));
+    const int n = juce::jmin ((int) cues.size(), (int) ld::ld_cue_list_cues (handle, index, cues.data(), (int32_t) cues.size()));
+    for (int i = 0; i < n; ++i)
+        list.cues.push_back ({ cues[(size_t) i].scene, cues[(size_t) i].indent, cues[(size_t) i].number, cues[(size_t) i].recallId });
+    return list;
+}
+
+int Show::setCueList (int index, const CueList& list)
+{
+    std::vector<ld::CueC> cues;
+    for (const auto& c : list.cues)
+        cues.push_back ({ c.scene, c.indent, c.number, c.recallId });
+    const Utf8 u (list.name);
+    const int at = ld::ld_show_set_cue_list (handle, index, u.data, u.size, cues.data(), (int32_t) cues.size());
+    changed();
+    return at;
+}
+
+void Show::removeCueList (int index)
+{
+    ld::ld_show_remove_cue_list (handle, index);
+    changed();
+}
+
 state::ApplyResult Show::recallScenePartial (int index, const state::Scope& scope, bool noGlobal)
 {
     if (recallLocked.load())

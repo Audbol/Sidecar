@@ -77,6 +77,8 @@ public:
     void chooseCopyWhat (const juce::File& source);
     void copyFrom (const juce::File& source, juce::uint32 sections, const juce::String& what, bool keepTheirs);
     RemotePanel remote;
+    /** REMOTE's page: the panel, scrolled when the window is too short for it. */
+    juce::Viewport remoteScroll;
     BenchmarkPanel benchmark;
     MixerConfigPanel mixerConfig;
 

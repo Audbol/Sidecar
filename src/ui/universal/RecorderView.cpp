@@ -2,6 +2,7 @@
 
 #include "ui/UsbRecorderPage.h"
 #include "ui/daw/RecorderPage.h"
+#include "ui/universal/ScreenTheme.h"
 
 namespace livedaw::ui::universal
 {
@@ -31,10 +32,13 @@ RecorderView::RecorderView (UiContext& c, const Theme& t)
     if (multitrack != nullptr)
         addChildComponent (*multitrack);
     addChildComponent (*usb);
-    // These two are drawn in their own colours: they keep the widgets that go with them.
+    // These two keep the widgets that go with them, drawn in this theme's colours (ScreenTheme.h).
     for (juce::Component* hosted : { (juce::Component*) multitrack.get(), (juce::Component*) usb.get() })
         if (hosted != nullptr)
+        {
             hosted->setLookAndFeel (&juce::LookAndFeel::getDefaultLookAndFeel());
+            drawInTheme (*hosted, t);
+        }
     showPage (Page::Multitrack);
 }
 
@@ -77,8 +81,8 @@ void RecorderView::resized()
     editorKey.setBounds (bar.removeFromRight (220));
     area.removeFromTop (sizes::kGap);
     if (multitrack != nullptr)
-        multitrack->setBounds (area);
-    usb->setBounds (area);
+        placeHostedPage (*multitrack, area);
+    placeHostedPage (*usb, area);
 }
 
 } // namespace livedaw::ui::universal

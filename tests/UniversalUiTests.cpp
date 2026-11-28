@@ -30,6 +30,9 @@
 #include "ui/universal/ValueControls.h"
 #include "ui/universal/Widgets.h"
 #include "ui/WingPopups.h"
+#include "ui/InterfacePage.h"
+#include "ui/universal/ScreenTheme.h"
+#include "daw/Session.h"
 
 #include <optional>
 #include <typeinfo>
@@ -4651,3 +4654,380 @@ public:
 };
 
 static SectionWindowTests sectionWindowTests;
+
+//==============================================================================
+/** The WING display's pages that the Universal Mixer hosts (the recorder's, CC EDIT, ROUTING's INTERFACE) and the
+    WING pop-ups over it, in its theme; and where you were, kept when the skin is made again (a theme change). */
+class UniversalThemeTests final : public juce::UnitTest
+{
+public:
+    UniversalThemeTests() : juce::UnitTest ("Universal Mixer hosted pages in its theme", "LiveDAW") {}
+
+    /** The mean brightness of `area` of `image` (a grid of samples). */
+    static float meanBrightness (const juce::Image& image, juce::Rectangle<int> area)
+    {
+        area = area.getIntersection (image.getBounds());
+        float sum = 0.0f;
+        int n = 0;
+        for (int y = area.getY(); y < area.getBottom(); y += 7)
+            for (int x = area.getX(); x < area.getRight(); x += 7, ++n)
+                sum += image.getPixelAt (x, y).getBrightness();
+        return n > 0 ? sum / (float) n : 0.0f;
+    }
+
+    template <typename Page>
+    static Page* findChild (juce::Component& c)
+    {
+        for (auto* child : c.getChildren())
+            if (auto* page = dynamic_cast<Page*> (child))
+                return page;
+        return nullptr;
+    }
+
+    /** Whether the check looks inside `c` (not into a hosted WING page or JUCE's device panel). */
+    static bool isOwn (juce::Component& c)
+    {
+        return themeDrawnIn (c) == nullptr && dynamic_cast<juce::AudioDeviceSelectorComponent*> (&c) == nullptr;
+    }
+
+    /** The first visible child of `c`, at any depth, that is cut off by its parent, lies over a sibling or has been
+        squeezed to nothing; empty: none. What a Viewport scrolls is checked against itself. */
+    static juce::String firstProblem (juce::Component& c)
+    {
+        const auto describe = [] (juce::Component& x)
+        {
+            juce::String text = typeid (x).name();
+            if (auto* b = dynamic_cast<juce::Button*> (&x))
+                text << " \"" << b->getButtonText() << "\"";
+            return text << " " << x.getBoundsInParent().toString();
+        };
+        juce::Array<juce::Component*> shown;
+        for (auto* child : c.getChildren())
+        {
+            if (! child->isVisible())
+                continue;
+            if (child->getBounds().isEmpty())
+                return describe (*child) + " squeezed to nothing in " + describe (c);
+            shown.add (child);
+        }
+        for (int i = 0; i < shown.size(); ++i)
+        {
+            auto& child = *shown[i];
+            if (! c.getLocalBounds().contains (child.getBoundsInParent()))
+                return describe (child) + " cut off in " + describe (c);
+            for (int j = i + 1; j < shown.size(); ++j)
+                if (child.getBoundsInParent().intersects (shown[j]->getBoundsInParent()))
+                    return describe (child) + " over " + describe (*shown[j]) + " in " + describe (c);
+            if (auto* viewport = dynamic_cast<juce::Viewport*> (&child))
+            {
+                if (auto* content = viewport->getViewedComponent(); content != nullptr && isOwn (*content))
+                    if (const auto inner = firstProblem (*content); inner.isNotEmpty())
+                        return inner;
+                continue;
+            }
+            if (! isOwn (child))
+                continue;
+            if (const auto inner = firstProblem (child); inner.isNotEmpty())
+                return inner;
+        }
+        return {};
+    }
+
+    void runTest() override
+    {
+        beginTest ("The WING screen's colours map onto a theme's: its greys by their place, the gold to the accent, the rest readable");
+        {
+            for (const auto* t : { &Theme::charcoal(), &Theme::light(), &Theme::daylight(), &Theme::midnightBlue(), &Theme::highContrast() })
+            {
+                const ScreenColours colours (*t);
+                const auto title = t->getTitle();
+                expect (colours.map (ui::Colours::screen) == t->background, title + " the page");
+                expect (colours.map (ui::Colours::screenWell) == t->well, title + " a well");
+                expect (colours.map (ui::Colours::screenPanel) == t->panel, title + " a panel");
+                expect (colours.map (ui::Colours::screenTile) == t->raised, title + " a key");
+                expect (colours.map (ui::Colours::screenLine) == t->outline, title + " a line");
+                expect (colours.map (ui::Colours::textDim) == t->textDim, title + " dim text");
+                expect (colours.map (ui::Colours::text) == t->text, title + " text");
+                expect (colours.map (ui::Colours::gold) == t->accent, title + " the gold accent");
+                expectEquals ((int) colours.map (ui::Colours::scrim).getAlpha(), (int) ui::Colours::scrim.getAlpha(), title + " alpha kept");
+                const auto row = colours.map (ui::Dark::selectedRow);
+                expect (row != t->background && row != t->accent, title + " a selected row: a tint of the accent");
+                for (auto signal : { ui::Colours::green, ui::Colours::pfl, ui::Colours::valueBlue, ui::Colours::meterRed })
+                {
+                    const auto mapped = colours.map (signal);
+                    if (t->isLight)
+                        expectGreaterOrEqual (contrastRatio (mapped, t->background), 4.5f, title + " a signal colour reads on the light page");
+                    else
+                        expect (mapped == signal, title + " a signal colour as the WING has it");
+                }
+                juce::ColourGradient gradient (juce::Colours::black, 0.0f, 0.0f, ui::Colours::gold, 0.0f, 10.0f, false);
+                const auto fill = colours.map (juce::FillType (gradient));
+                expect (fill.isGradient() && fill.gradient->getColour (0) == t->background && fill.gradient->getColour (1) == t->accent, title + " a gradient's colours");
+            }
+        }
+
+        beginTest ("The recorder's pages, CC EDIT and the INTERFACE page in the theme; the same pages alone (on the WING) as they were");
+        {
+            MixerEngine engine (0);
+            engine.configure (nullptr);
+            UiRig rig (engine);
+            ui::ConsoleLookAndFeel look;
+            juce::LookAndFeel::setDefaultLookAndFeel (&look);
+            {
+                daw::Session recording (engine.getRecorder(), &rig.settings);
+                rig.ctx.recording = &recording;
+                ui::cc::Assignments assignments (rig.show);
+                rig.ctx.customControls = &assignments;
+                for (const auto* t : { &Theme::light(), &Theme::charcoal() })
+                {
+                    const auto title = t->getTitle();
+                    const auto check = [&] (juce::Component& view, juce::Component* hosted, const juce::String& what)
+                    {
+                        expect (hosted != nullptr && hosted->isVisible(), what);
+                        if (hosted == nullptr)
+                            return;
+                        expect (themeDrawnIn (*hosted) == t, what + " drawn in " + title);
+                        const auto inView = view.createComponentSnapshot (view.getLocalBounds(), true, 1.0f);
+                        const auto alone = hosted->createComponentSnapshot (hosted->getLocalBounds(), true, 1.0f);
+                        const float themed = meanBrightness (inView, hosted->getBounds()), own = meanBrightness (alone, alone.getBounds());
+                        if (t->isLight)
+                            expectGreaterThan (themed, 0.6f, what + " light in the light theme");
+                        else
+                            expectLessThan (themed, 0.3f, what + " dark in the dark theme");
+                        expectLessThan (own, 0.3f, what + " alone: the WING's dark screen");
+                        expect (keepPicture (inView, "universal-hosted-" + what + "-" + t->getName() + ".png"));
+                    };
+                    auto recorder = std::make_unique<RecorderView> (rig.ctx, *t);
+                    recorder->setSize (1280, 640);
+                    recorder->showPage (RecorderView::Page::Multitrack);
+                    check (*recorder, recorder->getPageComponent(), "multitrack");
+                    recorder->showPage (RecorderView::Page::Usb);
+                    check (*recorder, recorder->getPageComponent(), "usb");
+                    // Narrower than the WING's page wants (beside the inspector): drawn smaller, inside the view.
+                    recorder->setSize (800, 560);
+                    auto& usb = *recorder->getPageComponent();
+                    expect (! usb.getTransform().isIdentity() && usb.getWidth() == kHostedPageMinWidth, "laid out at its width, drawn smaller");
+                    expect (recorder->getLocalBounds().contains (usb.getBoundsInParent()), "inside the view");
+                    recorder->setSize (1280, 640);
+                    expect (usb.getTransform().isIdentity() && usb.getWidth() < 1280, "as it is when there is room");
+
+                    auto controls = std::make_unique<ControlsView> (rig.ctx, *t);
+                    controls->setSize (1280, 640);
+                    controls->showEditor (true);
+                    check (*controls, findChild<ui::CustomControlsPage> (*controls), "cc-edit");
+
+                    auto routing = std::make_unique<RoutingView> (rig.ctx, *t);
+                    routing->setSize (1280, 640);
+                    routing->showPage (RoutingView::Page::Interface);
+                    auto* page = findChild<ui::InterfacePage> (*routing);
+                    expect (page != nullptr && themeDrawnIn (*page) == t, "interface page in " + title);
+                }
+                rig.ctx.customControls = nullptr;
+                rig.ctx.recording = nullptr;
+            }
+            juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+        }
+
+        beginTest ("The WING pop-ups over the skin open in its layer, in its theme; elsewhere where they did");
+        {
+            MixerEngine engine (0);
+            engine.configure (nullptr);
+            UiRig rig (engine);
+            rig.settings.setValue (Theme::kSetting, "silver");
+            rig.settings.setValue (Theme::consoleSetting ((int) engine.getProfile()), "silver"); // over the console's own theme
+            juce::Component elsewhere;
+            elsewhere.setSize (400, 300);
+            {
+                auto skin = std::make_unique<ui::UniversalSkin> (rig.ctx);
+                skin->setSize (1280, 720);
+                skin->showView (ui::UniversalSkin::View::Recorder);
+                auto& layer = skin->getPopupLayer();
+                expect (themeDrawnIn (layer) == &skin->getTheme());
+                ui::popups::confirm (skin->getRecorder(), "CLEAR", "A pop-up over the recorder", "OK", [] {});
+                expectEquals (layer.getNumChildComponents(), 1, "in the skin's layer");
+                expect (layer.getBounds() == skin->getLocalBounds() && layer.getChildComponent (0)->getBounds() == layer.getLocalBounds(), "over all of it");
+                const auto picture = skin->createComponentSnapshot (skin->getLocalBounds(), true, 1.0f);
+                expectGreaterThan (meanBrightness (picture, skin->getLocalBounds()), 0.5f, "light in the light theme");
+                expect (keepPicture (picture, "universal-popup-silver.png"));
+                ui::popups::warn (elsewhere, "ELSEWHERE", "Not in the skin");
+                expectEquals (elsewhere.getNumChildComponents(), 1, "a host outside the skin: its own window, as before");
+            } // the skin goes, with its pop-up
+            ui::popups::warn (elsewhere, "ELSEWHERE", "The skin has gone");
+            expectEquals (elsewhere.getNumChildComponents(), 2, "the provider before is back");
+            while (elsewhere.getNumChildComponents() > 0)
+                delete elsewhere.getChildComponent (0);
+            test::pumpMessages (20);
+        }
+
+        beginTest ("A theme change keeps the view, each view's page and the strips' scroll");
+        {
+            MixerEngine engine (0);
+            const Counts counts { 32, 4, 16, 4, 6, 16, 8, 16 };
+            engine.configure (&counts);
+            UiRig rig (engine);
+            rig.selected = engine.getChannels()[3].get();
+            rig.settings.setValue (Theme::kSetting, "flagship");
+            using V = ui::UniversalSkin::View;
+            {
+                auto first = std::make_unique<ui::UniversalSkin> (rig.ctx);
+                first->setSize (1280, 720);
+                first->selectionChanged();
+                first->getMixer().setScrollX (600);
+                expectEquals (first->getMixer().getScrollX(), 600, "the strips scroll at this size");
+                first->getRouting().showPage (RoutingView::Page::Outputs);
+                first->getScenes().showPage (ScenesView::Page::Safes);
+                first->getLibrary().setFilter (LibraryView::Filter::Channel);
+                first->getRecorder().showPage (RecorderView::Page::Usb);
+                first->getSetup().showPage (SetupView::Page::Remote);
+                first->getInspector().showPage (Inspector::Page::Sends);
+                first->showView (V::Setup);
+                first->setLook (Theme::Look::BrushedSilver); // kept; the window would make the skin again (made here below)
+            }
+            // As the window makes it: sized, then everything taken again.
+            auto again = std::make_unique<ui::UniversalSkin> (rig.ctx);
+            again->setSize (1280, 720);
+            again->refreshAll();
+            expect (again->getTheme().look == Theme::Look::BrushedSilver);
+            expect (again->getView() == V::Setup && again->getSetup().isVisible() && ! again->getMixer().isVisible(), "the same view");
+            expect (again->getSetup().getPage() == SetupView::Page::Remote, "SETUP's page");
+            expect (again->getRouting().getPage() == RoutingView::Page::Outputs, "ROUTING's page");
+            expect (again->getScenes().getPage() == ScenesView::Page::Safes, "SCENES' page");
+            expect (again->getLibrary().getFilter() == LibraryView::Filter::Channel, "LIBRARY's filter");
+            expect (again->getRecorder().getPage() == RecorderView::Page::Usb, "RECORDER's page");
+            expect (again->getInspector().getPage() == Inspector::Page::Sends, "the inspector's page");
+            expectEquals (again->getMixer().getScrollX(), 600, "the strips' scroll");
+            again->showView (V::Mixer);
+            expectEquals (again->getMixer().getScrollX(), 600);
+        }
+
+        beginTest ("LIBRARY, RECORDER and SETUP at 1280 x 720, 1500 x 900 and 1920 x 1080, dark and light");
+        const auto previousHome = juce::SystemStats::getEnvironmentVariable ("SIDECAR_HOME", {});
+        const auto setHome = [] (const juce::String& h)
+        {
+           #if JUCE_WINDOWS
+            _putenv_s ("SIDECAR_HOME", h.toRawUTF8());
+           #else
+            setenv ("SIDECAR_HOME", h.toRawUTF8(), 1);
+           #endif
+        };
+        const auto home = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sidecar-universal-spacing");
+        home.deleteRecursively();
+        home.createDirectory();
+        setHome (home.getFullPathName());
+        {
+            MixerEngine engine (0);
+            const Counts counts { 32, 4, 16, 4, 6, 16, 8, 16 };
+            engine.configure (&counts);
+            UiRig rig (engine);
+            ui::ConsoleLookAndFeel look;
+            juce::LookAndFeel::setDefaultLookAndFeel (&look);
+            daw::Session recording (engine.getRecorder(), &rig.settings);
+            rig.ctx.recording = &recording;
+            ui::cc::Assignments assignments (rig.show);
+            rig.ctx.customControls = &assignments;
+            static const char* names[] = { "Kick", "Snare", "Hi-hat", "Tom 1", "Tom 2", "Overhead L", "Overhead R", "Bass DI", "Bass amp", "Guitar 1",
+                                           "Guitar 2", "Keys L", "Keys R", "Lead vocal", "Backing vocal 1", "Backing vocal 2" };
+            for (size_t i = 0; i < std::size (names); ++i)
+                engine.getChannels()[i]->setName (names[i]);
+            for (auto* scene : { "Doors", "Walk-in music", "Song 1: Opener", "Song 2", "Ballad", "Encore" })
+                rig.show.addScene (scene);
+            rig.selected = engine.getChannels()[13].get();
+
+            // The Library folder's files: three scenes, a channel preset, an FX preset.
+            const auto folder = ui::ShowPanel::libraryFolder();
+            folder.createDirectory();
+            {
+                LibraryView library (rig.ctx, Theme::charcoal());
+                for (int s : { 0, 2, 4 })
+                {
+                    rig.show.recallScene (s);
+                    library.saveScene();
+                }
+            }
+            auto& vox = *engine.getChannels()[13];
+            expect (rig.show.saveChannelPreset (state::StripRef::of (vox), state::AllSections & ~(juce::uint32) state::Routing, folder.getChildFile ("Lead vocal.lchn"), "Lead vocal").wasOk());
+            expect (rig.show.saveFxPreset (0, folder.getChildFile ("Vocal hall.lfx"), "Vocal hall").wasOk());
+
+            // The pictures only when they are kept (LIVEDAW_UI_SNAPSHOTS): the checks don't need them.
+            const bool keeping = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_UI_SNAPSHOTS", {}).isNotEmpty();
+            const auto keep = [&] (juce::Component& skin, const juce::String& fileName)
+            {
+                if (keeping)
+                    expect (keepPicture (skin.createComponentSnapshot (skin.getLocalBounds(), true, 1.0f), fileName), fileName);
+            };
+            using V = ui::UniversalSkin::View;
+            const std::pair<int, int> sizes[] = { { 1280, 720 }, { 1500, 900 }, { 1920, 1080 } };
+            for (const auto* lookId : { "flagship", "silver" })
+            {
+                rig.settings.setValue (Theme::kSetting, lookId);
+                rig.settings.setValue (Theme::consoleSetting ((int) engine.getProfile()), lookId);
+                for (auto [w, h] : sizes)
+                {
+                    auto skin = std::make_unique<ui::UniversalSkin> (rig.ctx);
+                    skin->setSize (w, h);
+                    skin->selectionChanged();
+                    skin->getInspector().closeKey.onClick();
+                    const auto views = [&] (const juce::String& tag)
+                    {
+                        const auto shot = [&] (juce::Component& view, const juce::String& what)
+                        {
+                            view.resized();
+                            const auto problem = firstProblem (view);
+                            expect (problem.isEmpty(), what + " " + tag + ": " + problem);
+                            keep (*skin, "spacing-" + what + "-" + tag + ".png");
+                        };
+                        skin->showView (V::Library);
+                        skin->getLibrary().refresh();
+                        skin->getLibrary().select (1);
+                        shot (skin->getLibrary(), "library");
+                        skin->showView (V::Recorder);
+                        skin->getRecorder().showPage (RecorderView::Page::Multitrack);
+                        shot (skin->getRecorder(), "recorder-multitrack");
+                        skin->getRecorder().showPage (RecorderView::Page::Usb);
+                        shot (skin->getRecorder(), "recorder-usb");
+                        skin->showView (V::Setup);
+                        const std::pair<SetupView::Page, const char*> pages[] = { { SetupView::Page::Console, "console" }, { SetupView::Page::Audio, "audio" },
+                                                                                  { SetupView::Page::Remote, "remote" },   { SetupView::Page::Preferences, "preferences" },
+                                                                                  { SetupView::Page::Benchmark, "benchmark" } };
+                        for (auto [page, pageName] : pages)
+                        {
+                            skin->getSetup().showPage (page);
+                            shot (skin->getSetup(), juce::String ("setup-") + pageName);
+                        }
+                    };
+                    const auto tag = juce::String (w) + "x" + juce::String (h) + "-" + lookId;
+                    views (tag);
+                    if (w == 1280)
+                    {
+                        // The narrowest: the inspector open beside the view.
+                        skin->selectionChanged();
+                        expect (skin->getInspector().isVisible());
+                        views (tag + "-inspector");
+                        skin->getInspector().closeKey.onClick();
+                    }
+                    skin->getSetup().showPage (SetupView::Page::Console);
+                    if (w == 1920)
+                    {
+                        // The other hosted pages, in the theme.
+                        skin->showView (V::Controls);
+                        skin->getControls().showEditor (true);
+                        keep (*skin, "spacing-cc-edit-" + tag + ".png");
+                        skin->getControls().showEditor (false);
+                        skin->showView (V::Routing);
+                        skin->getRouting().showPage (RoutingView::Page::Interface);
+                        keep (*skin, "spacing-interface-" + tag + ".png");
+                        skin->getRouting().showPage (RoutingView::Page::Inputs);
+                        skin->showView (V::Mixer);
+                    }
+                }
+            }
+            rig.ctx.customControls = nullptr;
+            rig.ctx.recording = nullptr;
+            juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+        }
+        setHome (previousHome);
+        home.deleteRecursively();
+    }
+};
+
+static UniversalThemeTests universalThemeTests;

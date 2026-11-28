@@ -37,6 +37,7 @@
 //! recalling during a show can't cause dropouts. Message thread only.
 
 use crate::console::{self, section, ApplyResult, FadeParam, FadeTarget, PluginBridge};
+use crate::cues::{self, CueList};
 use crate::custom::CustomControls;
 use crate::layers::LayerSet;
 use crate::library;
@@ -529,6 +530,10 @@ pub struct Show {
     fader_recall: Vec<FaderRecall>,
     /// The step back from the last scene recall (never in the show's files).
     recall_undo: Option<RecallUndo>,
+    /// Cue lists (a dLive's Cue List Editor, `cues`): their cues follow the scenes' moves.
+    pub cue_lists: Vec<CueList>,
+    /// Update's Auto Tracking (a dLive's): the console when it started (never in the show's files).
+    tracking: Option<Element>,
 }
 
 impl Default for Show {
@@ -551,6 +556,8 @@ impl Default for Show {
             fade_start: Instant::now(),
             fader_recall: Vec::new(),
             recall_undo: None,
+            cue_lists: Vec::new(),
+            tracking: None,
         }
     }
 }
@@ -652,6 +659,108 @@ impl Show {
         self.partial_scope = scope.clone();
         self.current_scene = index;
         self.share_linked(index);
+    }
+
+    // ---- a dLive's Update (Firmware Reference Guide 7.4) and cue lists (7.5) ------------------
+
+    /// Auto Tracking: remembers the console, to find the parameters changed from now on (a
+    /// plug-in's own state isn't tracked).
+    pub fn start_update_tracking(&mut self, engine: &Engine) {
+        self.tracking = Some(console::capture(engine, section::ALL, None, &mut console::NoPlugins));
+    }
+
+    pub fn is_update_tracking(&self) -> bool {
+        self.tracking.is_some()
+    }
+
+    /// Cancel on the Update page: tracking ends, nothing is stored.
+    pub fn cancel_update_tracking(&mut self) {
+        self.tracking = None;
+    }
+
+    /// The values changed since Auto Tracking started (0 when it isn't on).
+    pub fn update_tracking_count(&self, engine: &Engine) -> usize {
+        self.tracking.as_ref().map_or(0, |base| {
+            scope::count_differences(base, &console::capture(engine, section::ALL, None, &mut console::NoPlugins))
+        })
+    }
+
+    /// Update's Apply into scenes `targets` (snapshot scenes; the others are passed over). `scope`
+    /// Some is Manual: Absolute stores what it covers as it is (as PARTIAL UPDATE does), Relative
+    /// only what changed since the last recalled scene (7.4's note on Manual-Relative). None is Auto
+    /// Tracking: what changed since it started, which ends it. Relative moves levels by as much as
+    /// they moved (`scope::apply_changes`). The last recalled scene stays the current one. Returns
+    /// how many scenes took it, or -1 with nothing to compare with (Manual-Relative before any
+    /// recall, Auto Tracking not on).
+    pub fn update_scenes(
+        &mut self,
+        engine: &Engine,
+        bridge: &mut dyn PluginBridge,
+        targets: &[i32],
+        scope: Option<&Scope>,
+        relative: bool,
+    ) -> i32 {
+        let mut targets: Vec<i32> =
+            targets.iter().copied().filter(|&t| self.scene(t).is_some_and(|s| s.item.is_none())).collect();
+        targets.sort_unstable();
+        targets.dedup();
+        let (base, now) = match scope {
+            Some(scope) if !relative => {
+                let partial = scope::capture_scoped(engine, scope, bridge);
+                for &t in &targets {
+                    if let Some(scene) = self.scene_mut(t) {
+                        match &mut scene.state {
+                            Some(state) => scope::merge_state(state, &partial),
+                            None => scene.state = Some(partial.clone()),
+                        }
+                    }
+                    self.share_linked(t);
+                }
+                return targets.len() as i32;
+            }
+            Some(scope) => {
+                let Some(base) = self.scene(self.current_scene).filter(|s| s.item.is_none()).and_then(|s| s.state.clone()) else {
+                    return -1;
+                };
+                (base, scope::capture_scoped(engine, scope, bridge))
+            }
+            None => {
+                let Some(base) = self.tracking.take() else { return -1 };
+                (base, console::capture(engine, section::ALL, None, &mut console::NoPlugins))
+            }
+        };
+        let mut n = 0;
+        for &t in &targets {
+            let Some(state) = self.scene_mut(t).and_then(|s| s.state.as_mut()) else { continue };
+            scope::apply_changes(state, &base, &now, relative);
+            self.share_linked(t);
+            n += 1;
+        }
+        n
+    }
+
+    /// Sets cue list `index` (the number of lists or more: a new one, while there are fewer than
+    /// `cues::MAX_CUE_LISTS`). Returns its index, or -1.
+    pub fn set_cue_list(&mut self, index: i32, list: CueList) -> i32 {
+        let list = list.sanitised(self.scenes.len());
+        let count = self.cue_lists.len();
+        match usize::try_from(index).ok().filter(|&i| i < count) {
+            Some(i) => {
+                self.cue_lists[i] = list;
+                index
+            }
+            None if count < cues::MAX_CUE_LISTS => {
+                self.cue_lists.push(list);
+                count as i32
+            }
+            None => -1,
+        }
+    }
+
+    pub fn remove_cue_list(&mut self, index: i32) {
+        if let Some(i) = usize::try_from(index).ok().filter(|&i| i < self.cue_lists.len()) {
+            self.cue_lists.remove(i);
+        }
     }
 
     // ---- scene files on their own, and scenes linked to them -----------------------------
@@ -799,6 +908,8 @@ impl Show {
         self.recall_undo = None;
         self.current_scene = -1;
         self.name = name.into();
+        self.cue_lists.clear();
+        self.tracking = None;
     }
 
     /// OPEN on the WING's LIBRARY: the name and scenes of the show file at
@@ -1016,6 +1127,8 @@ impl Show {
             scene.embedded =
                 scene.embedded.iter().filter_map(|e| map(e.scene).map(|s| EmbeddedRecall { scene: s, ..*e })).collect();
         }
+        // The cue lists' cues too.
+        cues::remap(&mut self.cue_lists, &map);
     }
 
     /// The clips of the clip scenes the last recall recalled (linked ones
@@ -1646,6 +1759,9 @@ impl Show {
         for scene in &self.scenes {
             scenes.add(scene_to_xml(scene));
         }
+        if let Some(lists) = cues::lists_to_xml(&self.cue_lists) {
+            root.add(lists);
+        }
         root
     }
 
@@ -1733,6 +1849,8 @@ impl Show {
             warnings = all;
         }
         self.current_scene = xml.int_or("currentScene", -1).clamp(-1, self.scenes.len() as i32 - 1);
+        self.cue_lists = cues::lists_from_xml(xml.child("CueLists"), self.scenes.len());
+        self.tracking = None;
         Ok(warnings)
     }
 
@@ -1792,6 +1910,8 @@ impl Show {
         self.global_safe = GlobalSafe::default();
         self.partial_scope = Scope::default();
         self.clear_recording();
+        self.cue_lists.clear();
+        self.tracking = None;
         engine.reset();
         engine.set_num_channels(num_channels);
     }

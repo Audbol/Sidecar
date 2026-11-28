@@ -133,6 +133,7 @@ private:
     dl::IoScreen ioScreen;
     dl::SurfaceScreen surfaceScreen;
     dl::StatusScreen status;
+    std::unique_ptr<dl::TrackingPopup> trackingPopup; // over the right screen while Update's Auto Tracking is on
     dl::BottomBand bottomBand;
     dl::HelpPanel helpLeft, helpRight;
     universal::RoutingView routingView;

@@ -120,6 +120,8 @@ use std::sync::Arc;
 // (Not a bump: the PRO2 profile is 9, a new value of the same enum.)
 // (Not a bump either: Pro2StripParams, ld_strip_pro2 and ld_engine_pro2_* are new; nothing changed.)
 // (Nor the DM2000's Automix, ld_dm2000_automix_*: new functions only.)
+// (Nor the 02R's library UNDO: ld_y02r_clear_program and ld_y02r_program_values are
+// new; ld_y02r_program_name and ld_y02r_recall take program 128, nothing before.)
 // ABI 56, among others: a dLive input channel's preamp block (ld_strip_preamp_block),
 // which dynamics models a slot may hold (ld_dyn_model_allowed).
 pub const LD_ABI_VERSION: i32 = 59;

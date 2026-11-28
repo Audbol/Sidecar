@@ -96,15 +96,22 @@ Console features:
 - [x] SoftKeys and the custom rotaries assignable (Setup lit and the key, or the Surface page), Strip Assign, Help, the right
       screen's View, the Scene Manager's Lock and Copy/Paste. Strip Assign and the assignments live in Sidecar's settings, per
       surface, until the show file can hold them; Lock lasts while the show is open.
-- [ ] The other processing tabs against photos (Gate, Comp, Preamp, Filter, Ins, Delay, Bank, Overview).
+- [x] Gate and Comp tabs in the console's layout, from Sound On Sound's pictures of Director: the gate's Side Chain
+      Source panel (key, filter, HPF/BPF/LPF), its times over the curve with Threshold and Depth beside it, the gain
+      reduction meter, Library and In; the comp's Parallel Path (Dry, Wet), SCF (the side chain), Library and In. The
+      emulations' faceplates aren't drawn (the maker's artwork).
+- [ ] The other processing tabs against photos (Preamp, Filter, Ins, Delay, Bank, Overview).
       They work, but no photo of them exists yet.
 - [ ] The right screen's other pages in the console's own style; they host the Universal pages for now.
 - [x] Scenes' other tabs and the I/O page from photos. Update stores into chosen scenes; Global Safes works by
       whole rows and columns; Outputs and Inputs patch for real.
 - [x] dLive routing grid: drag the page to move around the whole matrix (owner), on both surfaces. The I/O page's grids still to check.
-- [ ] Scene Manager: Undo Go, Lock, Copy/Paste, Copy Filter To, Embedded Recall, Custom MIDI (MIDI port; not over MIDI over TCP), the list's icons,
-      the Setup preferences, Reset+GO, Import from a show and Update's Range work. Still to do: Actions (no public description), cue lists (drawn
-      only), Update's Auto Tracking and Relative; Tie Lines and Virtual SoundCheck are drawn only.
+- [x] Scene Manager: Undo Go, Lock, Copy/Paste, Copy Filter To, Embedded Recall, Custom MIDI (MIDI port; not over MIDI over TCP), the list's icons,
+      the Setup preferences, Reset+GO, Import from a show and Update's Range work. Update's Auto Tracking (with its pop-up) and Relative
+      mode (`scope::apply_changes`). Cue lists (`livedaw_session::cues`, saved with the show): the Cue List Editor as photographed, and the
+      Scene Manager showing a list, with Next, Prev and GO following its cues.
+- [ ] Scenes, still to do: Actions (no public description), recalling a cue by its Surface Recall ID over MIDI, the Cues side tab;
+      Tie Lines and Virtual SoundCheck are drawn only.
 - [x] The RTA on the PEQ graph (PEQ+RTA1, purple with its peaks).
 - [ ] Help.
 
@@ -115,6 +122,10 @@ Console features:
 - [ ] ProMix 01: check the other LCD pages against the owner's console.
 - [x] 02R's colours, plates and hood, from public photos (no console to photograph).
 - [x] 02R: its LCD as dots, 320 x 240 (counted from photos of its pages, `CONSOLE_RESEARCH.md`), 4:3, in the photos' look.
+- [x] 02R: audited against Yamaha's own Version 2 Owner's Manual (`CONSOLE_RESEARCH.md`); the EQ, dynamics, effects and channel
+      libraries on their own pages with their UNDO and CLEAR, SCENE 1/5 with TITLE EDIT and Memory Protect, PAN's gang by ENTER.
+- [ ] 02R, from that audit: VIEW 1/2's ROUTING, DELAY and PAIR; EFFECT EDIT's knobs; DYNAMICS' KEY IN map; MIDI 3/5 bulk dump,
+      5/5 remote and Fader Start; the PAN keys on a mono pair; AUTOMIX (big).
 
 - [x] An accuracy pass over the 01V, ProMix 01, 02R, SQ-5 and X32, against photos and manuals.
 - [x] From that pass: the 02R's LCD is 4:3 now; the SQ-5's knobs are fluted silver with the jewel in the middle.
@@ -128,7 +139,10 @@ The owner wants a lot of work done here; what comes first is theirs to say.
       first main pinned, sends on fader, DCA spill, the show's keys beside the view keys, scene SKIP / LINK / tag / fade / notes,
       PATCH 1:1, strip copy and paste; CONTROLS (the custom controls, played here; CC EDIT embedded).
 - [x] Second pass: scene scope and recall safes, a snippet's items, banks and JUMP, FX bypass on the tiles, ROUTING's levels,
-      crosshair and range drag, light theme and MENU. Left: recorder and CC EDIT in this theme, LIBRARY / RECORDER / SETUP spacing.
+      crosshair and range drag, light theme and MENU.
+- [x] Third pass: the recorder, CC EDIT, INTERFACE pages and WING pop-ups in the Universal theme (light and dark), LIBRARY /
+      RECORDER / SETUP spacing checked at 1280 x 720, 1500 x 900 and 1920 x 1080, the view and each view's page kept when the theme
+      changes. Left: pop-ups from a section window in the WING's colours.
 - [x] Universal Mixer: a design pass so it looks and works like a professional tool (owner, November 2026): consistent type, spacing and colour across every view, polished meters, faders and keys, and every feature you would expect.
 - [x] Any console's blocks on any console (`ProfileSpec::run_models`, `UNIVERSAL_MIXER.md` "Foreign models"): lists, tags, shows, remote-mode guard. Still to do: a surface's own pages for a foreign block (today inert or by parameter id), foreign models on aux channels' dynamics lists, and trying a swapped show on a real X32 (remote control hides them).
 - [x] A built-in benchmark (owner, November 2026): measure this computer at the chosen sample rate and buffer size (DSP cost per block and per console, how many channels of each console's processing fit, effects, plug-ins, multitrack recording to disk, the interface's frame rate) and report it plainly with recommendations (buffer size, channel counts, what to switch off). Very thorough, and shows everything as it runs (owner): each test live with its progress, the measured times and loads, a log, and the full results kept and exportable.

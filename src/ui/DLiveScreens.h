@@ -398,6 +398,17 @@ private:
     void buildTab();
     void buildPeq (Strip&);
     void buildDyn (Strip&, ld::DynSlotParams&, ModelBlock, int slot);
+    /** The Gate and Comp tabs as the console's own pages have them (Sound On Sound's pictures of Director):
+        the gate's side chain panel, its times over the curve, Threshold and Depth beside it; the comp's
+        model over Parallel Path, SCF and the gain reduction meter; Library and In below. A gate model
+        without the gate's controls (the expanders) keeps the plain page. */
+    void buildGate (Strip&);
+    void buildComp (Strip&);
+    /** Side Chain Source: the key, the filter's frequency (and a band-pass's width), In and its shapes. */
+    void addSideChain (ld::DynSlotParams&, juce::Rectangle<int> area);
+    /** The model menu of the gate (slot 0) or the comp (slot 1). */
+    ScreenButton& addModelPicker (ld::DynSlotParams&, ModelBlock, int slot, juce::Rectangle<int>);
+    void paintDynPage (juce::Graphics&);
     void buildPreamp (Strip&);
     void buildFilter (Strip&);
     void buildInsert (ld::InsertParams&);
@@ -447,6 +458,11 @@ private:
     int rtaFrame = -1;
     bool rtaShowing = false;
     int gateModel = -1, compModel = -1;
+    /** The Gate or Comp page shown in the console's layout (0 none, 1 gate, 2 comp); SCF shows the comp's
+        side chain; the filter shape In brings back. */
+    int dynPage = 0, scShape = 2;
+    bool compScf = false;
+    juce::Rectangle<float> scGraphArea;
     ExtType extType = ExtType::None;
     int extNumber = 0, extShown = -2;
     int dyn8Page = 0, ufxSlot = ld::kUfxFirst, ufxPage = 0, shownInsertFx = -2, shownUfxModel = -2;
@@ -901,6 +917,7 @@ public:
 
     int getSelected() const noexcept { return selected; }
     int getNext() const noexcept { return next; }
+    /** Selects a scene (and makes it Next), or with a cue list shown, a cue. */
     void select (int row);
     /** Prev and Next: the scene GO will recall. */
     void stepNext (int delta);
@@ -940,7 +957,49 @@ public:
     void toggleUpdateScene (int row);
     int getNumUpdateScenes() const noexcept { return (int) updateRows.size(); }
     bool isUpdateScene (int row) const;
-    void applyUpdate();
+    /** Update (7.4): Apply stores into the chosen scenes (locked ones passed over). Scope: Manual (its
+        sections) or Auto Tracking (what changed since it started; Apply and Cancel end it). Mode: Absolute
+        (the values as they are) or Relative (levels by as much as they moved; Manual takes only what
+        changed since the last recalled scene). Returns how many scenes took it, or -1. */
+    int applyUpdate();
+    void cancelUpdate();
+    void startAutoTracking();
+    void setUpdateRelative (bool r) { updateRelative = r; repaint(); }
+    bool isUpdateRelative() const noexcept { return updateRelative; }
+
+    /** Cue List Editor (7.5, laid out as the owner's photos of a newer firmware have it): the edited list
+        (a menu chooses it or adds one), its cues on the left, the show's scenes on the right. Scenes chosen
+        on the right are dragged into the list (or put in with dropChosenScenes); cues are chosen with a
+        touch, then Indent, Remove or Surface Recall ID; Spacer puts a spacer after the chosen cue. */
+    int getEditList() const noexcept { return editList; }
+    void setEditList (int);
+    int addCueList();
+    void renameCueList (const juce::String&);
+    void duplicateCueList();
+    void deleteCueList();
+    void toggleCueScene (int scene);
+    bool isCueSceneChosen (int scene) const;
+    void chooseAllCueScenes (bool);
+    /** Puts the chosen scenes in at cue `at` of the edited list (a list is made if there's none); how many. */
+    int dropChosenScenes (int at);
+    void toggleCue (int cue);
+    bool isCueChosen (int cue) const;
+    void indentCues();
+    void addSpacer();
+    void removeCues();
+    void renumberCues();
+    /** The chosen cues' Surface recall ID (0-1999; -1 none). */
+    void setCueRecallId (int id);
+    void moveCue (int from, int to);
+    void setAutoNumber (bool on) { autoNumber = on; repaint(); }
+    void setAutoIndent (bool on) { autoIndent = on; repaint(); }
+    /** Scene Manager's list (7.1): all the scenes (-1) or a cue list, whose cues Next, Prev and Go then follow. */
+    void showCueList (int list);
+    int getShownCueList() const noexcept { return managerList; }
+    int getSelectedCue() const noexcept { return selCue; }
+    int getNextCue() const noexcept { return nextCue; }
+    /** Touches the row of Scene Manager's list: a scene, or in a cue list a cue. */
+    void touchRow (int row);
 
     /** The windows Scene Manager's keys open over the page (one at a time). */
     enum class Window
@@ -1054,7 +1113,33 @@ private:
     juce::Rectangle<float> importRow (int i) const noexcept;
     juce::Rectangle<float> localImportRow (int i) const noexcept;
 
-    static constexpr int kMainRows = 11, kLeftRows = 15, kSlots = 500;
+    static constexpr int kMainRows = 11, kLeftRows = 15, kSlots = 500, kCueRows = 10;
+    /** Scene Manager's rows: the 500 slots, or the shown cue list's cues. */
+    bool cueMode() const;
+    Show::CueList shownList() const;
+    int rowCount() const;
+    /** The scene at a row (a cue's; -1 a spacer or past the end). */
+    int sceneAtRow (int row) const;
+    juce::String managerRowName (int row) const;
+    bool isSelectedRow (int row) const { return cueMode() ? row == selCue : row == selected; }
+    bool isNextRow (int row) const { return cueMode() ? row == nextCue : row == next; }
+    /** A cue's line: its number, the scene (indented), or a spacer's dashes. */
+    void paintCueRow (juce::Graphics&, juce::Rectangle<float>, const Show::Cue&, juce::Colour, float fontSize) const;
+    juce::Rectangle<float> cueRow (int i) const noexcept;
+    juce::Rectangle<float> cueSceneRow (int i) const noexcept;
+    void refreshCueKeys();
+    /** After a cue's recall: the next cue is Next (Auto Increment), else the same. */
+    void cueRecalled();
+    Show::CueList editedList() const;
+    void storeEditedList (Show::CueList);
+    void openCueListMenu();
+    void openListChoice();
+    /** The Update and Cue List Editor keys that are dimmed by what is chosen. */
+    std::vector<std::pair<ScreenButton*, std::function<bool()>>> keyEnabled;
+    ScreenButton* listKey = nullptr;
+    int editList = 0, cueFirst = 0, managerList = -1, selCue = -1, nextCue = -1, cueDropRow = -1, cueDragFrom = -1;
+    std::vector<int> cueScenes, chosenCues;
+    bool autoNumber = false, autoIndent = false, draggingCue = false, updateRelative = false;
     void rebuildSub();
     void paintSub (juce::Graphics&);
     void paintRows (juce::Graphics&, juce::Rectangle<float> first, float pitch, int count, int firstRow, bool marks) const;
@@ -1098,6 +1183,22 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SceneScreen)
+};
+
+/** Update's Auto Tracking pop-up (Firmware Reference Guide 7.4): over the screen while Auto Tracking records
+    changes; a touch on it goes back to Scenes > Update to Apply or Cancel them. */
+class TrackingPopup final : public juce::Component
+{
+public:
+    explicit TrackingPopup (Show&);
+    std::function<void()> onTouched;
+    /** Shown while Auto Tracking is on, except on the Update page itself. */
+    void refresh (bool onUpdatePage);
+    void paint (juce::Graphics&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+private:
+    Show& show;
 };
 
 } // namespace livedaw::ui::dl

@@ -56,6 +56,14 @@ public:
     }
     /** CLEAR a channel program (into its UNDO); false if it held none. */
     bool clearChannel (int n) { return ld::ld_y02r_clear_channel (handle, n); }
+    /** The EQ, dynamics and effects libraries' UNDO ("U:", V2 MAN p.57): their
+        program 128 (programName, recall, programValues). A recall or a store
+        puts what was there in it. */
+    static constexpr int undo = 128;
+    /** CLEAR user program `n` of `library` (0-3) into its UNDO; false for a preset or an empty one. */
+    bool clearProgram (int library, int n) { return ld::ld_y02r_clear_program (handle, library, n); }
+    /** Program `n` of library 0-2 as its model's token and values ("TOKEN v1 v2 ..."; "" none). */
+    juce::String programValues (int library, int n) const { return takeString (ld::ld_y02r_program_values (handle, library, n)); }
     juce::String getLibraryText() const { return takeString (ld::ld_y02r_library_text (handle)); }
     /** PROGRAM CHANGE ASSIGN: the scene program `pc` (0-127) recalls (-1 none), and setting it. */
     int pcScene (int pc) const { return ld::ld_y02r_pc_scene (handle, pc); }

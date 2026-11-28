@@ -1496,11 +1496,18 @@ SURFACE** key comes back.
 - **Encoders.** TAPE 1-16 and EFF1-2, with **SEL** and **ON**: drag or scroll to turn them.
 - **The display** shows the function its key calls, for the channel SEL chose. The
   CONFIGURATION keys:
-  - **SCENE MEMORY:** the channel's fade time and recall safe. On a scene recall a
-    recall-safe fader (with ENABLE on) keeps its level, and a fader with a fade time
-    glides to the scene's level over that time; the others move at once. A recall
-    leaves these settings as they are, rather than bringing back the ones stored with
-    the scene (Sidecar's reading: the User's Guide doesn't settle it).
+  - **SCENE MEMORY:** three pages. The first lists the scenes around the SCENE MEMORY
+    number (INC and DEC scroll it) beside **TITLE EDIT**: the cursor keys pick a
+    character, the wheel changes it, and the next STORE keeps the title with the
+    scene. INSERT and DELETE work at the character under the cursor, COPY takes a
+    scene's title (its wheel picks the scene) and PASTE puts it in. **Memory
+    Protect** refuses every STORE. CLEAR is drawn only: Sidecar's scenes are the
+    show's list, with no empty places. The other two pages are the channels' recall
+    safe and fade times. On a scene recall a recall-safe fader (with ENABLE on) keeps
+    its level, and a fader with a fade time glides to the scene's level over that
+    time; the others move at once. A recall leaves these settings as they are, rather
+    than bringing back the ones stored with the scene (Sidecar's reading: the User's
+    Guide doesn't settle it).
   - **UTILITY:** the oscillator, which plays: its level (dB below 0 as dBFS), a 100 Hz,
     1 kHz or 10 kHz sine or pink noise, onto BUS 1-8, STEREO and AUX 1-8.
   - **MIDI:** MIDI SETUP.
@@ -1517,20 +1524,32 @@ SURFACE** key comes back.
 
   The MIXING keys:
   - **METER:** every strip.
-  - **VIEW:** the channel at a glance. Its second page (VIEW again) is the **CHANNEL
-    LIBRARY**: 64 programs of an input strip's settings, with RECALL, STORE, CLEAR
-    and an UNDO.
+  - **VIEW:** the channel at a glance. Its second page (VIEW again, or LIB) is the
+    **CHANNEL LIBRARY**: 64 programs of an input strip's settings.
   - **ROUTING:** BUS 1-8, ST, DIRECT.
-  - **Ø / ATT, DELAY, PAN.**
-  - **EQ:** its curve, the four bands, HPF and LPF, and its library.
-  - **DYNAMICS:** the type and its values, KEY IN, ST.LINK and IN, and its library.
+  - **Ø / ATT, DELAY, PAN.** ENTER on a channel's pan gangs it with its odd / even
+    neighbour (dotted lines join them), or ungangs it.
+  - **EQ:** its curve, the four bands, HPF and LPF. The second page (EQ again, or LIB)
+    is its library.
+  - **DYNAMICS:** the type and its values, KEY IN, ST.LINK and IN. The second page is
+    its library.
 
   **AUX 1-8:** the channel's send level, ON and PRE / POST, and the aux master. AUX 7-8
-  also hold their effect's library.
+  also have their effect's EDIT page and, after it, its library.
+
+  **The libraries** (EQ, dynamics, effects, channel) look alike: the programs' list in
+  the middle, the one under the list's cursor drawn small beside it, TITLE EDIT, and
+  the icons along the bottom. The wheel on **STORE**, **RECALL**, **CLEAR**, **COPY**
+  or **PASTE** scrolls the list; ENTER does it to the program chosen. STORE uses TITLE
+  EDIT's title; the presets refuse ("Preset is read only!"). **U:**, after the last
+  program, is the UNDO: a recall, store or clear keeps what was there in it, so
+  recalling U: takes the step back. **INS.** and **DEL.** work at TITLE EDIT's cursor.
+  **LIB** (EXIT on the channel library) goes back to the function's first page.
 
   The cursor keys move between the page's values, the wheel changes the one under the
-  cursor, and **ENTER** switches it or recalls the library program chosen. The screen
-  takes touch: tap a value to put the cursor on it, drag up or down to turn it.
+  cursor, and **ENTER** switches it or does what its icon says. The screen takes touch:
+  tap a value to put the cursor on it, drag up or down to turn it. Messages such as
+  "Scene 0 is read only!" show over the page for a moment.
 - **SELECTED CHANNEL**, for the channel SEL chose:
   - **ROUTING:** 1-8, ST, DIRECT.
   - **AUX:** an aux key picks the send, **SEND LEVEL** turns it, **ON** switches it.
@@ -1626,6 +1645,13 @@ Two surfaces with their touchscreens: the C3500 is the default, with the C1500 a
 choice. They have the processing, scenes, meters, I/O, FX and softkeys, MIDI over TCP and
 the RackUltra effects.
 
+The Processing screen's **Gate** tab is laid out as the console's: Side Chain Source on the left
+(the key, the filter's frequency, In and the HPF, BPF and LPF shapes, with its curve), the gate's
+times over its curve with Threshold and Depth beside it, and the gain reduction meter, Library and
+In below; the menu at the bottom left changes the gate's model. The **Comp** tab has the model's
+controls over Parallel Path (Dry and Wet), SCF (the side chain in place of the model), the gain
+reduction meter, Library and In.
+
 The Scenes page's Scene Manager stores, recalls, locks, copies and pastes scenes. Its other keys:
 
 - **Copy Filter To...** gives the selected scene's recall filter to one other scene, a range of
@@ -1650,7 +1676,33 @@ The Scenes page's Scene Manager stores, recalls, locks, copies and pastes scenes
 **Import** brings scenes in from another show of the same console. Press Select Show, touch the
 scenes you want (or use Select All or Select Range), then drag them into Local Scenes. They go
 in where you drop them, and the scenes below move down. The console itself doesn't change.
-**Update**'s Range key picks a run of scenes to update.
+
+**Update** stores into several scenes at once. Touch the scenes (Range picks a run of them), then
+Apply; locked scenes are passed over, and the last recalled scene stays the current one.
+
+- **Scope.** Manual stores the kinds of settings you tick. Auto Tracking stores only what you
+  change after touching it: an orange pop-up stays on the screen while it is on, and touching it
+  brings you back to Update. Apply or Cancel ends it.
+- **Mode.** Absolute puts the console's values into the scenes as they are. Relative moves the
+  gains, trims, faders, sends and DCA masters by as much as you moved them: a fader you push up
+  3 dB goes up 3 dB in every chosen scene, whatever it was in each. Other settings go in as they
+  are. A fader taken to or from -inf goes in as it is, and one that is off in a scene stays off.
+  With Manual, Relative takes only what changed since the last recalled scene, so recall one
+  first.
+
+**Cue List Editor** makes cue lists: the show's scenes in any order, a scene as often as you like.
+
+- The menu at the top left chooses the list to edit, or adds one (Add New Cue List); Rename,
+  Duplicate and Delete work on it.
+- Touch scenes on the right (or Select All, Select Range), then drag them into the list on the
+  left: they go in where you drop them. Drag a cue to move it.
+- Touch cues to choose them, then Indent, Remove or Surface Recall ID. Spacer puts a gap after
+  the chosen cue. Renumber numbers the cues 1, 2, 3...; with Auto Number or Auto Indent on, the
+  cues you drop in are numbered or indented.
+- The Scene Manager's All Scenes menu shows a cue list instead of all the scenes. Next, Prev and
+  GO then follow its cues and pass over the spacers.
+- Cue lists are saved with the show and follow its scenes: a deleted scene's cues go too. The
+  Surface Recall ID is kept with each cue, but Sidecar doesn't recall cues by it over MIDI yet.
 
 ### DM2000
 

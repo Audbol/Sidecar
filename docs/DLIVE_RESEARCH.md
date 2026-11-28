@@ -283,6 +283,49 @@ preferences behind Setup (7.1) are kept in Sidecar's settings for the computer r
 Surface; Auto Increment is on and Scene Overwrite Confirmation on unless changed (the guide gives
 no defaults); MixRack Startup Scene isn't offered (Sidecar's STARTUP folder does that job).
 
+**Update (7.4).** From the guide: Scope is Manual (a matrix of what to update) or Auto Tracking
+(the user's changes are recorded, a pop-up says so and a touch on it returns to Update to Apply
+or Cancel); Mode is Absolute (the current values overwrite the scenes') or Relative (level
+parameters, Gain/Fader/Send/Master, change relatively; other parameters absolutely; with Manual,
+only the parameters changed since the last scene recall). Sidecar's reading: the levels are the
+preamp gain, trim, faders, sends to mixes, mains and matrices, a matrix's direct level and the DCA
+masters; "changed since the last scene recall" compares the console with the last recalled scene
+as stored (so a setting its recall filter or a safe kept out counts as changed if it differs); a
+level taken to or from -inf goes in absolutely, a level at -inf in a scene stays there, results
+stay in the level's range; Manual's matrix is Sidecar's section list; Auto Tracking leaves a
+plug-in's own state out, as snippet recording does; Apply and Cancel end Auto Tracking; Update
+doesn't make a scene the current one. The pop-up's look and place are Sidecar's.
+
+**Cue lists (7.5).** The V1.9 guide describes an older editor (a current list built by dragging
+scenes, Save, Load, Clear Current, Move Up/Down, Overwrite, Manage; scenes in any order and
+repeated) and a Scene Manager that shows all scenes or the current cue list. The owner's photo of
+a newer firmware shows the editor Sidecar draws: an Add New Cue List menu, Rename, Duplicate,
+Delete, a "Drop Scenes Here" list, Indent, Spacer, Remove, Renumber, Surface Recall ID, Select
+All/Deselect All/Select Range for the scenes on the right, Auto Number and Auto Indent. The MIDI
+over TCP Protocol V2.0 gives cues 2000 Surface Recall IDs (bank and program change, Surface only).
+Sidecar's reading, with no description of the newer editor: lists are saved with the show (64 at
+most, 2000 cues each); a tap chooses cues and scenes, a drag puts scenes in (in scene order) or
+moves a cue; Indent toggles; Spacer goes after the last chosen cue; Renumber numbers every cue;
+Auto Number continues from the cue above, Auto Indent indents dropped cues; Surface Recall ID
+gives the chosen cues consecutive IDs and takes them from other cues; the Scene Manager's All
+Scenes menu is where a list is shown, and Next/Prev/Go then step through its cues, passing
+spacers; indents only show. Not done: recalling a cue by its ID over MIDI, the Scene Manager's
+Cues side tab (no description), the editor's All Scenes filter.
+
+## Gate and Comp pages (Sound On Sound's Director pictures)
+
+The review's pictures of the Processing screen's Gate tab (Side Chain Source with its key, a high-pass and a
+low-pass frequency, Filter In, the filter's curve and HPF/BPF/LPF keys; Attack, Hold and Release over the transfer
+curve with an input meter and a reduction meter; Threshold and Depth beside it; a reduction meter, Library and Gate In
+below) and of the Comp tab (the 16VU's faceplate; Parallel Path with Dry and Wet; SCF, the reduction meter, Library
+and Comp In) set Sidecar's layout. Sidecar's reading: its side chain has one filter (off, low-pass, high-pass,
+band-pass, notch: one frequency and a width) where the picture shows a high-pass and a low-pass frequency together, so
+the page shows the one frequency (green for a high-pass, red for a low-pass) and, for a band-pass, its width; In
+switches the filter off and back to its shape; the key list is the strip itself, an input or a mix; SCF shows the side
+chain in place of the comp's model; the gate's model menu (Gate, Ducker, the expanders) sits below, where the console
+has none (its Library loads them), and the expanders keep the plain page; the emulations' faceplates are the maker's
+artwork and aren't drawn, so every comp model shows its curve and controls.
+
 ## Not published anywhere we could find
 
 These need a real console, or stay Sidecar's reading:

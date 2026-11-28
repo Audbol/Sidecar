@@ -7,6 +7,7 @@
 use super::guard;
 use livedaw_engine::{Engine, GroupSet, StripKind};
 use livedaw_session::console::{CapturedInsert, InsertMode, PluginBridge, RestoreError};
+use livedaw_session::cues::{Cue, CueList};
 use livedaw_session::layers::{FaderRef, Layer, LayerSet, SpillKind};
 use livedaw_session::library::{self, FileType};
 use livedaw_session::presets::{self, PresetType};
@@ -986,6 +987,105 @@ pub unsafe extern "C" fn ld_show_snippet_rec(s: *mut LdShow, e: *const Engine, o
         5 => i32::from(s.show.recorded_changes(None).is_some_and(|c| !c.is_empty())),
         _ => 0,
     })
+}
+
+/// Update's Auto Tracking (a dLive's, Firmware Reference Guide 7.4). op: 0 start, 1 cancel,
+/// 2 tracking? (1/0), 3 the values changed since it started.
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_update_tracking(s: *mut LdShow, e: *const Engine, op: i32) -> i32 {
+    let (Some(s), Some(e)) = (show(s), eng(e)) else { return 0 };
+    guard(0, || match op {
+        0 => {
+            s.show.start_update_tracking(e);
+            0
+        }
+        1 => {
+            s.show.cancel_update_tracking();
+            0
+        }
+        2 => i32::from(s.show.is_update_tracking()),
+        3 => i32::try_from(s.show.update_tracking_count(e)).unwrap_or(i32::MAX),
+        _ => 0,
+    })
+}
+
+/// Update's Apply into scenes `scenes` (`n` of them): `scope` the Manual scope, null for Auto
+/// Tracking (which ends); `relative` the Relative mode. Returns how many scenes took it, or -1
+/// with nothing to compare with (Manual-Relative before any recall, Auto Tracking not on).
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_update_scenes(
+    s: *mut LdShow,
+    e: *const Engine,
+    scenes: *const i32,
+    n: i32,
+    scope: *const LdScope,
+    relative: bool,
+) -> i32 {
+    let (Some(s), Some(e)) = (show(s), eng(e)) else { return -1 };
+    let n = usize::try_from(n).unwrap_or(0);
+    let targets: Vec<i32> = if n == 0 || scenes.is_null() { Vec::new() } else { std::slice::from_raw_parts(scenes, n).to_vec() };
+    let scope = scope_arg(scope);
+    guard(-1, || s.show.update_scenes(e, &mut s.bridge, &targets, scope.as_ref(), relative))
+}
+
+/// A cue of a cue list (`livedaw_session::cues::Cue`): `scene` -1 is a spacer; `number` 0 none;
+/// `recall_id` -1 none.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LdCue {
+    pub scene: i32,
+    pub indent: bool,
+    pub number: i32,
+    pub recall_id: i32,
+}
+
+/// Cue lists (a dLive's Cue List Editor, 7.5): how many the show has.
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_num_cue_lists(s: *mut LdShow) -> i32 {
+    show(s).map_or(0, |s| s.show.cue_lists.len() as i32)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ld_cue_list_name(s: *mut LdShow, list: i32) -> *mut LdString {
+    let name = show(s).and_then(|s| usize::try_from(list).ok().and_then(|i| s.show.cue_lists.get(i)).map(|l| l.name.clone()));
+    LdString::new(name.unwrap_or_default())
+}
+
+/// Cue list `list`'s cues into `cues` (up to `capacity`); returns how many it has.
+#[no_mangle]
+pub unsafe extern "C" fn ld_cue_list_cues(s: *mut LdShow, list: i32, cues: *mut LdCue, capacity: i32) -> i32 {
+    let Some(l) = show(s).and_then(|s| usize::try_from(list).ok().and_then(|i| s.show.cue_lists.get(i))) else { return 0 };
+    let n = l.cues.len().min(usize::try_from(capacity).unwrap_or(0));
+    if n > 0 && !cues.is_null() {
+        for (i, c) in l.cues.iter().take(n).enumerate() {
+            *cues.add(i) = LdCue { scene: c.scene, indent: c.indent, number: c.number, recall_id: c.recall_id };
+        }
+    }
+    i32::try_from(l.cues.len()).unwrap_or(i32::MAX)
+}
+
+/// Sets cue list `list` (out of range: a new one) to `name` and `cues` (`n` of them); cues of
+/// scenes the show lacks drop out. Returns its index, or -1 (the show holds no more lists).
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_set_cue_list(s: *mut LdShow, list: i32, name: *const u8, name_len: usize, cues: *const LdCue, n: i32) -> i32 {
+    let Some(s) = show(s) else { return -1 };
+    let n = usize::try_from(n).unwrap_or(0);
+    let cues: Vec<Cue> = if n == 0 || cues.is_null() {
+        Vec::new()
+    } else {
+        std::slice::from_raw_parts(cues, n)
+            .iter()
+            .map(|c| Cue { scene: c.scene, indent: c.indent, number: c.number, recall_id: c.recall_id })
+            .collect()
+    };
+    s.show.set_cue_list(list, CueList { name: str_arg(name, name_len).into_owned(), cues })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_remove_cue_list(s: *mut LdShow, list: i32) {
+    if let Some(s) = show(s) {
+        s.show.remove_cue_list(list);
+    }
 }
 
 /// SAVE after STOP: a snippet of the recorded parameters within `focus` (null:

@@ -339,6 +339,10 @@ pub struct Library {
     /// The channel library's UNDO ("U"): the channel's settings before the
     /// last recall, or the program the last store or clear overwrote. Not kept.
     pub channel_undo: Option<ChannelProgram>,
+    /// The EQ, dynamics and effects libraries' UNDO ("U", V2 MAN pp.57, 89,
+    /// 111), by `Kind::index`: what a strip (or an effect) had before the
+    /// last recall, or the program the last store or clear overwrote. Not kept.
+    pub undo: [Option<Program>; 3],
 }
 
 impl Default for Library {
@@ -354,6 +358,7 @@ impl Default for Library {
             effects: fill(FX_PRESETS.iter().map(|(n, t, s)| fx_program(n, t, s)).collect()),
             channel: vec![None; CHANNEL_PROGRAMS],
             channel_undo: None,
+            undo: Default::default(),
         }
     }
 }
@@ -366,12 +371,31 @@ pub enum Kind {
     Effects,
 }
 
+impl Kind {
+    /// Its place in `Library::undo`.
+    pub fn index(self) -> usize {
+        match self {
+            Kind::Eq => 0,
+            Kind::Dynamics => 1,
+            Kind::Effects => 2,
+        }
+    }
+}
+
 impl Library {
     fn programs(&self, kind: Kind) -> &Vec<Option<Program>> {
         match kind {
             Kind::Eq => &self.eq,
             Kind::Dynamics => &self.dynamics,
             Kind::Effects => &self.effects,
+        }
+    }
+
+    fn programs_mut(&mut self, kind: Kind) -> &mut Vec<Option<Program>> {
+        match kind {
+            Kind::Eq => &mut self.eq,
+            Kind::Dynamics => &mut self.dynamics,
+            Kind::Effects => &mut self.effects,
         }
     }
 
@@ -394,12 +418,30 @@ impl Library {
         if n < Self::first_user(kind) || n >= PROGRAMS {
             return false;
         }
-        let list = match kind {
-            Kind::Eq => &mut self.eq,
-            Kind::Dynamics => &mut self.dynamics,
-            Kind::Effects => &mut self.effects,
-        };
-        list[n] = Some(Program { name: program.name.chars().take(16).collect(), ..program });
+        self.programs_mut(kind)[n] = Some(Program { name: program.name.chars().take(16).collect(), ..program });
+        true
+    }
+
+    /// Stores as the console's STORE does: what `n` held goes to the UNDO.
+    pub fn store_keeping_undo(&mut self, kind: Kind, n: usize, program: Program) -> bool {
+        let old = self.get(kind, n).cloned();
+        if !self.store(kind, n, program) {
+            return false;
+        }
+        if old.is_some() {
+            self.undo[kind.index()] = old;
+        }
+        true
+    }
+
+    /// Clears user program `n` into the UNDO (V2 MAN p.56); false for a
+    /// preset or an empty program.
+    pub fn clear(&mut self, kind: Kind, n: usize) -> bool {
+        if n < Self::first_user(kind) {
+            return false;
+        }
+        let Some(old) = self.programs_mut(kind).get_mut(n).and_then(Option::take) else { return false };
+        self.undo[kind.index()] = Some(old);
         true
     }
 
@@ -525,5 +567,22 @@ mod tests {
         assert_eq!(lib.get(Kind::Eq, 32).unwrap().name, "MY VERY LONG EQ ");
         let fx = lib.get(Kind::Effects, 0).unwrap().clone();
         assert!(!lib.store(Kind::Effects, 39, fx.clone()) && lib.store(Kind::Effects, 127, fx));
+    }
+
+    #[test]
+    fn store_and_clear_keep_the_undo() {
+        let mut lib = Library::default();
+        let kick = lib.get(Kind::Dynamics, 0).unwrap().clone();
+        let mine = Program { name: "MINE".into(), ..kick.clone() };
+        assert!(lib.store_keeping_undo(Kind::Dynamics, 50, mine.clone()));
+        assert!(lib.undo[1].is_none(), "nothing was overwritten");
+        assert!(lib.store_keeping_undo(Kind::Dynamics, 50, Program { name: "NEWER".into(), ..kick }));
+        assert_eq!(lib.undo[1].as_ref(), Some(&mine));
+        assert!(!lib.clear(Kind::Dynamics, 3), "a preset");
+        assert!(!lib.clear(Kind::Dynamics, 51), "an empty one");
+        assert!(lib.clear(Kind::Dynamics, 50));
+        assert!(lib.get(Kind::Dynamics, 50).is_none());
+        assert_eq!(lib.undo[1].as_ref().map(|p| p.name.as_str()), Some("NEWER"));
+        assert!(lib.undo[0].is_none() && lib.undo[2].is_none(), "each library its own");
     }
 }

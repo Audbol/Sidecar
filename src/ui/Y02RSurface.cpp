@@ -65,10 +65,14 @@ namespace
 
     juce::String utf8 (const char* s) { return juce::String (juce::CharPointer_UTF8 (s)); }
 
-    // TITLE EDIT's characters.
-    const juce::String kTitleChars = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!\"#$%&'()*+,-./:;<=>?@[]_";
-    /** The first program of each library (EQ, dynamics, effects) a user may store into (MAN p.211). */
+    /** TITLE EDIT's characters are printable ASCII, in its order (V2 MAN p.132):
+        a field's value is the character's code less 32. */
+    constexpr int kFirstChar = 32, kNumChars = 95;
+    /** The first program of each library (EQ, dynamics, effects, channel) a user may store into (MAN p.211). */
     constexpr int kFirstUser[] = { 32, 40, 40, 0 };
+    /** DYNAMICS' KEY IN sources (V2 MAN p.86). */
+    const char* const kKeyNames[] = { "SELF-POST EQ", "SELF-PRE EQ", "LEFT-POST EQ", "LEFT-PRE EQ", "AUX 1", "AUX 2", "BUS 1", "BUS 2",
+                                      "BUS 3", "BUS 4", "BUS 5", "BUS 6", "BUS 7", "BUS 8", "STEREO" };
 
     /** A model parameter's step as its value (livedaw_02r's step_param). */
     /** A value as the display prints it (V2 MAN pp.50, 81): no space before
@@ -349,26 +353,62 @@ namespace y02r
     //==========================================================================
     Display::Display (UiContext& c, const Theme& t) : ctx (c), theme (t), y (c.engine.getYamaha02R()) { build(); }
 
-    void Display::editTitle (int library, int n, int target)
+    void Display::flash (const juce::String& text)
     {
-        nameFrom = function;
-        nameLibrary = library;
-        nameProgram = n;
-        nameTarget = target;
-        const auto name = y.programName (library, n);
-        for (int k = 0; k < 16; ++k)
-            nameChars[(size_t) k] = juce::jmax (0, kTitleChars.indexOfChar (k < name.length() ? name[k] : ' '));
-        function = Function::TitleEdit;
-        page = 0;
-        focus = 0;
-        build();
+        flashText = text;
+        flashSince = juce::Time::getMillisecondCounter();
+        repaint();
+    }
+
+    juce::String Display::getFlash() const
+    {
+        return flashText.isNotEmpty() && juce::Time::getMillisecondCounter() - flashSince < 2000 ? flashText : juce::String();
+    }
+
+    std::optional<juce::String> Display::editedSceneTitle() const
+    {
+        if (! sceneTitleEdited)
+            return std::nullopt;
+        return edits[(size_t) kSceneTitle].trimEnd();
+    }
+
+    juce::String Display::currentSceneName() const
+    {
+        const int current = ctx.show.getCurrentSceneIndex();
+        const auto scene = current >= 0 ? ctx.show.getScene (current) : std::nullopt;
+        return scene.has_value() ? scene->name : juce::String ("Initial Data");
+    }
+
+    juce::String Display::editText (int t) const
+    {
+        const auto s = t == kSceneTitle && ! sceneTitleEdited ? currentSceneName() : edits[(size_t) t];
+        return s.substring (0, 16).paddedRight (' ', 16);
+    }
+
+    void Display::setEditText (int t, const juce::String& s)
+    {
+        edits[(size_t) t] = s.substring (0, 16).paddedRight (' ', 16);
+        if (t == kSceneTitle)
+            sceneTitleEdited = true;
+        repaint();
+    }
+
+    void Display::insertChar (int t)
+    {
+        const auto s = editText (t);
+        setEditText (t, s.substring (0, titleAt) + " " + s.substring (titleAt));
+    }
+
+    void Display::deleteChar (int t)
+    {
+        const auto s = editText (t);
+        setEditText (t, s.substring (0, titleAt) + s.substring (titleAt + 1));
     }
 
     void Display::show (Function f, int p)
     {
         if (function == f && page == p)
             return;
-        storeChoice = -1;
         function = f;
         page = juce::jlimit (0, numPages() - 1, p);
         focus = 0;
@@ -397,7 +437,6 @@ namespace y02r
     void Display::setFunction (Function f)
     {
         confirmGo = nullptr;
-        storeChoice = -1;
         // The function's key again: its next page.
         if (f == function)
             page = (page + 1) % numPages();
@@ -427,6 +466,8 @@ namespace y02r
             case Function::Group:
             case Function::Pair:
             case Function::View: // VIEW, the CHANNEL LIBRARY
+            case Function::Eq:   // EQ, its library (V2 MAN p.55)
+            case Function::Dynamics:
             case Function::Att:
             case Function::Delay:
             case Function::Pan:
@@ -439,14 +480,12 @@ namespace y02r
             case Function::Aux6:
             case Function::Aux7:
             case Function::Aux8:
-                // AUX 1-8: MIC/LINE, TAPE/EFF, the selected strip's; AUX 7-8 their effect's EDIT.
-                return function >= Function::Aux7 ? 4 : 3;
-            case Function::Eq:
-            case Function::Dynamics:
+                // AUX 1-8: MIC/LINE, TAPE/EFF, the selected strip's; AUX 7-8 their
+                // effect's EDIT and its library (V2 MAN pp.108-109).
+                return function >= Function::Aux7 ? 5 : 3;
             case Function::DigitalIo:
             case Function::Automix:
             case Function::Utility:
-            case Function::TitleEdit:
                 return 1;
         }
         return 1;
@@ -496,41 +535,42 @@ namespace y02r
             const float db = law.toDb ((float) step / 127.0f);
             return db <= law.minDb() - 0.5f ? utf8 ("-\xe2\x88\x9e") : juce::String (db, 1) + " dB";
         };
-        // STORE: the wheel picks a user program, ENTER opens its TITLE EDIT.
-        auto storeField = [this] (int library, int target)
-        {
-            if (storeChoice < kFirstUser[library])
-                storeChoice = kFirstUser[library];
-            Field f;
-            f.label = "STORE";
-            f.lo = kFirstUser[library];
-            f.hi = library == Yamaha02R::Channel ? 63 : 127;
-            f.get = [this] { return storeChoice; };
-            f.set = [this] (int v) { storeChoice = v; };
-            f.text = [this, library] (int n)
-            {
-                const auto name = y.programName (library, n);
-                return juce::String (n + 1).paddedLeft ('0', library == Yamaha02R::Channel ? 2 : 3) + " " + (name.isEmpty() ? juce::String ("(empty)") : name);
-            };
-            f.action = [this, library, target] { editTitle (library, storeChoice, target); };
-            fields.push_back (f);
-        };
-        auto libraryField = [this, storeField] (const juce::String& label, int library, int target)
+        // A key to another page of the function (LIB, AUX): ENTER goes there.
+        auto pageKey = [this] (const juce::String& label, const juce::String& text, int toPage)
         {
             Field f;
             f.label = label;
-            f.lo = 0;
-            f.hi = 127;
-            f.onEnter = true;
             f.get = [] { return 0; };
-            f.text = [this, library] (int n) { return juce::String (n + 1).paddedLeft ('0', 3) + " " + y.programName (library, n); };
-            f.set = [this, library, target] (int n)
+            f.text = [text] (int) { return text; };
+            f.action = [this, toPage]
             {
-                confirm (false, "Recall " + y.programName (library, n) + "?", [this, library, n, target] { y.recall (library, n, target); });
+                page = toPage;
+                focus = 0;
+                build();
             };
             fields.push_back (f);
-            storeField (library, target);
         };
+        // The library pages (EQ 2/2, DYNAMICS 2/2, AUX 7/8 3/3, VIEW 2/2) and SCENE 1/5.
+        if (const int kind = libraryKind(); kind >= 0)
+        {
+            const bool has = kind == Yamaha02R::Effects || (kind == Yamaha02R::Eq ? hasEq (s) : kind == Yamaha02R::Dynamics ? hasDynamics (s) : memberOf (s) >= 0);
+            if (has)
+            {
+                buildLibrary (kind, kind == Yamaha02R::Effects ? (int) function - (int) Function::Aux7 : s);
+                layoutLibrary();
+            }
+            focus = juce::jlimit (0, juce::jmax (0, (int) fields.size() - 1), focus);
+            repaint();
+            return;
+        }
+        if (function == Function::Scene && page == 0)
+        {
+            buildSceneTitles();
+            layoutSceneTitles();
+            focus = juce::jlimit (0, juce::jmax (0, (int) fields.size() - 1), focus);
+            repaint();
+            return;
+        }
         const auto eqModel = models::findModel (models::ChannelEq, "Y2EQ");
         // A strip's short name on an all-channel page; the strips of page 1
         // (MIC/LINE) and page 2 (TAPE, EFF and STEREO).
@@ -633,6 +673,9 @@ namespace y02r
                     f.set = [this, a] (int v) { y.set (a, v); };
                     f.hi = 32;
                     f.text = panText;
+                    // ENTER gangs a channel pair's pans, or ungangs them (V2 MAN p.37).
+                    if (const int p = pairOf (st); p >= 0)
+                        f.action = [this, p] { y.setState (Yamaha02R::Gang, p, y.getState (Yamaha02R::Gang, p) > 0 ? 0 : 1); };
                     if (isStereoStrip (st))
                     {
                         // Its two pans (V2 MAN p.36): L, and R after it.
@@ -666,71 +709,6 @@ namespace y02r
                 layoutChannels();
             focus = juce::jlimit (0, juce::jmax (0, (int) fields.size() - 1), focus);
             digit = juce::jlimit (0, juce::jmax (0, fields.empty() ? 0 : fields[(size_t) focus].digits - 1), digit);
-            repaint();
-            return;
-        }
-        if (function == Function::View && page == 1)
-        {
-            // VIEW 2/2, the CHANNEL LIBRARY (V2 MAN pp.48-50): 64 programs of an
-            // input strip's settings and the UNDO ("U"); RECALL, STORE (its
-            // TITLE EDIT), CLEAR (into the UNDO), EXIT back to VIEW 1/2.
-            if (memberOf (s) < 0)
-                fixed ("LIBRARY", "INPUT CHANNELS ONLY");
-            else
-            {
-                const auto programText = [this] (int n)
-                {
-                    if (n == 64)
-                    {
-                        const auto undo = y.programName (Yamaha02R::Channel, 64);
-                        return undo.isEmpty() ? juce::String ("U: (empty)") : undo;
-                    }
-                    const auto name = y.programName (Yamaha02R::Channel, n);
-                    return juce::String (n + 1).paddedLeft ('0', 2) + " " + (name.isEmpty() ? juce::String ("(empty)") : name);
-                };
-                Field recall;
-                recall.label = "RECALL";
-                recall.lo = 0;
-                recall.hi = 64;
-                recall.onEnter = true;
-                recall.get = [] { return 0; };
-                recall.text = programText;
-                recall.set = [this, s, programText] (int n)
-                {
-                    confirm (false, "Recall " + programText (n) + "?", [this, n, s] { y.recall (Yamaha02R::Channel, n, s); });
-                };
-                fields.push_back (recall);
-                storeField (Yamaha02R::Channel, s);
-                Field clear;
-                clear.label = "CLEAR";
-                clear.lo = 0;
-                clear.hi = 63;
-                clear.onEnter = true;
-                clear.get = [] { return 0; };
-                clear.text = programText;
-                clear.set = [this, programText] (int n)
-                {
-                    confirm (true, "Clear " + programText (n) + "?", [this, n]
-                    {
-                        if (y.clearChannel (n) && libraryChanged)
-                            libraryChanged();
-                    });
-                };
-                fields.push_back (clear);
-                Field exit;
-                exit.label = "EXIT";
-                exit.text = [] (int) { return juce::String ("VIEW 1/2"); };
-                exit.get = [] { return 0; };
-                exit.lo = exit.hi = 0;
-                exit.action = [this]
-                {
-                    page = 0;
-                    focus = 0;
-                    build();
-                };
-                fields.push_back (exit);
-            }
-            focus = juce::jlimit (0, juce::jmax (0, (int) fields.size() - 1), focus);
             repaint();
             return;
         }
@@ -992,9 +970,9 @@ namespace y02r
                 }
                 bitField ("HPF", address (s, kSwitches), kHpf);
                 bitField ("LPF", address (s, kSwitches), kLpf);
-                // ATT at the left of the knobs, as the picture has it.
+                // ATT at the left of the knobs, as the picture has it; LIB: the library, EQ 2/2.
                 byteField ("ATT", address (s, kAtt), 0, s == kStereo ? 108 : 96, [] (int v) { return juce::String (v - 96) + "dB"; });
-                libraryField ("LIBRARY", Yamaha02R::Eq, s);
+                pageKey ("LIB", "LIB", 1);
                 layoutEq();
                 break;
             }
@@ -1011,14 +989,13 @@ namespace y02r
                     const auto p = m.params[(size_t) k];
                     byteField (p.label, address (s, kDynParam + k), 0, juce::jmax (1, p.steps) - 1, [p] (int v) { return displayText (p, stepValue (p, v)); });
                 }
-                const char* keys[] = { "SELF-POST EQ", "SELF-PRE EQ", "LEFT-POST EQ", "LEFT-PRE EQ", "AUX 1", "AUX 2", "BUS 1", "BUS 2", "BUS 3", "BUS 4", "BUS 5", "BUS 6", "BUS 7", "BUS 8", "STEREO" };
-                stateField ("KEY IN", Yamaha02R::KeyIn, s, 0, s >= kBus ? 14 : 5, [keys] (int v) { return juce::String (keys[juce::jlimit (0, 14, v)]); });
+                stateField ("KEY IN", Yamaha02R::KeyIn, s, 0, s >= kBus ? 14 : 5, [] (int v) { return juce::String (kKeyNames[juce::jlimit (0, 14, v)]); });
                 if (pairOf (s) >= 0 || isStereoStrip (s))
                 {
                     stateField ("ST.LINK", Yamaha02R::StLink, s, 0, 1, onOff);
                     stateField ("IN", Yamaha02R::InMode, s, 0, 2, [] (int v) { return juce::String (v == 0 ? "BOTH" : v == 1 ? "L" : "R"); });
                 }
-                libraryField ("LIBRARY", Yamaha02R::Dynamics, s);
+                pageKey ("LIB", "LIB", 1); // the library, DYNAMICS 2/2
                 layoutDynamics();
                 break;
             }
@@ -1141,27 +1118,8 @@ namespace y02r
                 break;
             }
             case Function::Scene:
-                if (page == 0)
-                {
-                    // The scenes' titles: ENTER recalls one.
-                    auto& show = ctx.show;
-                    for (int n = 0; n < juce::jmin (24, show.getNumScenes()); ++n)
-                    {
-                        auto scene = show.getScene (n);
-                        Field f;
-                        f.label = juce::String (n + 1).paddedLeft ('0', 2);
-                        const auto name = scene.has_value() ? scene->name : juce::String();
-                        f.get = [] { return 0; };
-                        f.set = [] (int) {};
-                        f.text = [name] (int) { return name; };
-                        f.action = [this, n] { confirm (false, "Recall Scene " + juce::String (n + 1) + "?", [this, n] { ctx.show.recallScene (n); }); };
-                        fields.push_back (f);
-                    }
-                    if (fields.empty())
-                        fixed ("SCENES", "NONE STORED");
-                    break;
-                }
-                // Recall safe (with its ENABLE), or the fade times, of every fader.
+                // SCENE 2/5 and 3/5 (1/5 is built above): recall safe (with its
+                // ENABLE), or the fade times, of every fader.
                 if (page == 1)
                     stateField ("ENABLE", Yamaha02R::RecallSafeOn, 0, 0, 1, onOff);
                 for (int st = 0; st <= kBus; ++st)
@@ -1269,37 +1227,6 @@ namespace y02r
                 layoutSetup();
                 break;
             }
-            case Function::TitleEdit:
-                // Sixteen characters: the cursor keys choose one, the wheel changes it, ENTER stores the program.
-                for (int k = 0; k < 16; ++k)
-                {
-                    Field f;
-                    f.label = k == 0 ? "PROGRAM " + juce::String (nameProgram + 1) : juce::String();
-                    f.lo = 0;
-                    f.hi = kTitleChars.length() - 1;
-                    f.get = [this, k] { return nameChars[(size_t) k]; };
-                    f.set = [this, k] (int v) { nameChars[(size_t) k] = v; };
-                    f.text = [] (int v) { return juce::String::charToString (kTitleChars[v]); };
-                    f.action = [this]
-                    {
-                        juce::String title;
-                        for (int c : nameChars)
-                            title << kTitleChars[c];
-                        const auto stored = title.trimEnd();
-                        confirm (true, "Store to " + juce::String (nameProgram + 1) + "?", [this, stored, library = nameLibrary, n = nameProgram, target = nameTarget]
-                        {
-                            y.store (library, n, target, stored);
-                            if (libraryChanged)
-                                libraryChanged();
-                        });
-                        function = nameFrom;
-                        page = nameLibrary == Yamaha02R::Channel ? 1 : 0; // back to the CHANNEL LIBRARY
-                        focus = 0;
-                        build();
-                    };
-                    fields.push_back (f);
-                }
-                break;
             case Function::Automix:
                 // AUTOMIX (MAN pp.123-140): Sidecar has no timecode automation.
                 fixed ("TIME CODE", "INT");
@@ -1423,11 +1350,14 @@ namespace y02r
             case Function::Aux7:
             case Function::Aux8:
             {
-                // AUX 1-8: the strip's send, the aux master; AUX 7-8 their effect's library.
+                // AUX 1-8: the strip's send, the aux master; AUX 7-8 their effect's EDIT.
                 const int aux = (int) function - (int) Function::Aux1;
                 if (aux >= 6 && page == 3)
                 {
-                    // EFFECT EDIT (MAN pp.90-111): the effect's type and parameters.
+                    // AUX 7/8 2/3, EFFECT EDIT (V2 MAN p.108): LIB (3/3, the library)
+                    // and AUX (1/3) first, then the effect's type and parameters.
+                    pageKey ("LIB", "LIBRARY", 4);
+                    pageKey ("AUX " + juce::String (aux + 1), "SENDS", 0);
                     auto& fx = ctx.engine.getFx();
                     const int slot = aux - 6, m = fx.getModel (slot);
                     if (m <= ld::kFxExt)
@@ -1461,8 +1391,6 @@ namespace y02r
                                         1 });
                 }
                 byteField ("AUX " + juce::String (aux + 1) + " MASTER", address (kAux + aux, kLevel), 0, 127, levelText);
-                if (aux >= 6)
-                    libraryField ("EFFECT " + juce::String (aux - 5), Yamaha02R::Effects, aux - 6);
                 break;
             }
         }
@@ -1475,10 +1403,10 @@ namespace y02r
         // The function's name and its page as the manual's title bar has them
         // (V2 MAN pp.19, 32-37, 97, 104): a strip's MIC and TAPE halves aren't
         // pages (ATT 1/1, AUX 1 1/1), nor is the selected strip's AUX page;
-        // AUX 7/8's effect EDIT is 2/3.
+        // AUX 7/8's effect EDIT is 2/3, its library 3/3.
         const char* names[] = { "SCENE", "UTILITY", "MIDI", "GROUP", "PAIR", "\xce\xa6/ATT", "DELAY", "PAN", "ROUTING", "METER", "VIEW",
                                 "EQ", "DYNAMICS", "AUX 1", "AUX 2", "AUX 3", "AUX 4", "AUX 5", "AUX 6", "AUX 7", "AUX 8" };
-        const char* more[] = { "DIGITAL I/O", "SETUP", "AUTOMIX", "TITLE EDIT" };
+        const char* more[] = { "DIGITAL I/O", "SETUP", "AUTOMIX" };
         const int f = (int) function;
         const juce::String name = juce::String::fromUTF8 (f < (int) std::size (names) ? names[f] : more[f - (int) std::size (names)]);
         auto counted = [&name] (int at, int of) { return name + "  " + juce::String (at) + "/" + juce::String (of); };
@@ -1487,7 +1415,7 @@ namespace y02r
         if (function == Function::Att || function == Function::Delay || function == Function::Pan)
             return counted (1, 1);
         if (aux)
-            return effectAux ? counted (page == 3 ? 2 : 1, 3) : counted (1, 1);
+            return effectAux ? counted (page == 3 ? 2 : page == 4 ? 3 : 1, 3) : counted (1, 1);
         return numPages() > 1 ? counted (page + 1, numPages()) : name;
     }
 
@@ -1694,7 +1622,7 @@ namespace y02r
 
     void Display::layoutEq()
     {
-        // The LIBRARY and STORE at the top left; ATT and EQ ON at the bottom left;
+        // LIB at the top left (V2 MAN p.51); ATT and EQ ON at the bottom left;
         // a frame per band, its Q, F and G knobs down it (Q F G at the left), HPF
         // in LOW's and LPF in HIGH's top corner.
         const char* bands[] = { "LOW", "L-MID", "H-MID", "HIGH" };
@@ -1702,8 +1630,11 @@ namespace y02r
         for (auto& f : fields)
         {
             juce::Rectangle<float> at;
-            if (f.label == "LIBRARY" || f.label == "STORE")
-                at = { 0.0f, f.label == "LIBRARY" ? 0.02f : 0.21f, 0.19f, 0.17f };
+            if (f.label == "LIB")
+            {
+                f.look = Field::Look::Button;
+                at = { 0.02f, 0.05f, 0.14f, 0.26f };
+            }
             else if (f.label == "EQ")
             {
                 f.look = Field::Look::Button;
@@ -1746,20 +1677,23 @@ namespace y02r
 
     void Display::layoutDynamics()
     {
-        // The LIBRARY and STORE at the top left; ON, TYPE, KEY IN, ST.LINK and IN
-        // in a frame beside them; the processor's knobs along the bottom, framed
+        // LIB at the top left (V2 MAN p.83); ON, TYPE, KEY IN, ST.LINK and IN
+        // in a frame beside it; the processor's knobs along the bottom, framed
         // with its type's name.
         const int type = juce::jlimit (0, 5, y.get (address (strip, kDynType)));
         int row = 0, knob = 0;
         int knobs = 0;
         for (const auto& f : fields)
-            if (f.label != "LIBRARY" && f.label != "STORE" && f.label != "DYNAMICS" && f.label != "TYPE" && f.label != "KEY IN" && f.label != "ST.LINK" && f.label != "IN")
+            if (f.label != "LIB" && f.label != "DYNAMICS" && f.label != "TYPE" && f.label != "KEY IN" && f.label != "ST.LINK" && f.label != "IN")
                 ++knobs;
         for (auto& f : fields)
         {
             juce::Rectangle<float> at;
-            if (f.label == "LIBRARY" || f.label == "STORE")
-                at = { 0.0f, f.label == "LIBRARY" ? 0.02f : 0.21f, 0.19f, 0.17f };
+            if (f.label == "LIB")
+            {
+                f.look = Field::Look::Button;
+                at = { 0.02f, 0.05f, 0.15f, 0.26f };
+            }
             else if (f.label == "DYNAMICS" || f.label == "TYPE" || f.label == "KEY IN" || f.label == "ST.LINK" || f.label == "IN")
             {
                 f.look = Field::Look::Row;
@@ -1942,6 +1876,9 @@ namespace y02r
         focus = i;
         const int d = juce::isPositiveAndBelow (i, (int) fields.size()) ? fields[(size_t) i].digits : 0;
         digit = d > 0 ? (firstDigit ? 0 : d - 1) : 0;
+        // TITLE EDIT's cursor: where INS. and DEL. work.
+        if (juce::isPositiveAndBelow (i, (int) fields.size()) && fields[(size_t) i].look == Field::Look::Char)
+            titleAt = fields[(size_t) i].at;
     }
 
     void Display::turn (int delta)
@@ -1976,6 +1913,8 @@ namespace y02r
             confirmGo = nullptr;
             if (confirmChoice == 1)
                 go();
+            else
+                flash ("Cancelled."); // a prompt flashes (V2 MAN p.130)
             build();
             return;
         }
@@ -1984,7 +1923,8 @@ namespace y02r
         auto& f = fields[(size_t) focus];
         if (f.action)
         {
-            f.action();
+            const auto action = f.action; // it may rebuild the fields (LIB, EXIT)
+            action();
             repaint();
             return;
         }
@@ -2032,7 +1972,10 @@ namespace y02r
     {
         // A dialog left alone cancels after about ten seconds (V2 MAN p.48).
         if (confirmGo != nullptr && juce::Time::getMillisecondCounter() - confirmSince > 10000)
+        {
             confirmGo = nullptr;
+            flash ("Cancelled.");
+        }
         repaint();
     }
 
@@ -2350,6 +2293,8 @@ namespace y02r
             case Field::Look::Radio:
             case Field::Look::Check:
             case Field::Look::Choices:
+            case Field::Look::Char:
+            case Field::Look::Icon:
                 break;
         }
         return r;
@@ -2494,6 +2439,27 @@ namespace y02r
                     d.box (snap (box.expanded (1.0f)));
                 return;
             }
+            case Field::Look::Char:
+            {
+                // TITLE EDIT's character; under the cursor a block, the character pale in it.
+                if (focused)
+                    d.fill (snap (box));
+                d.type (box, text, juce::Justification::centred, ! focused, box.getHeight() >= 13.0f ? Face::Tall : Face::Small);
+                return;
+            }
+            case Field::Look::Icon:
+            {
+                // A raised key: its word boxed, a shadow along its right and bottom; the cursor's lit.
+                const auto key = snap (box.reduced (0.5f)).withTrimmedRight (1).withTrimmedBottom (1);
+                if (focused)
+                    d.fill (key);
+                else
+                    d.box (key);
+                d.hLine (key.getX() + 1, key.getRight(), key.getBottom());
+                d.vLine (key.getRight(), key.getY() + 1, key.getBottom());
+                d.type (key.toFloat(), f.label, juce::Justification::centred, ! focused);
+                return;
+            }
         }
         const auto shown = f.look == Field::Look::Tile ? value : fitted (value, text, 4.0f);
         if (invertValue)
@@ -2614,7 +2580,11 @@ namespace y02r
 
         if (function == Function::Meter)
             paintMeters (pageArea());
-        if (function == Function::Eq && ! spots.empty())
+        if (libraryKind() >= 0 && ! fields.empty())
+            paintLibrary();
+        if (function == Function::Scene && page == 0)
+            paintSceneTitles();
+        if (function == Function::Eq && page == 0 && ! spots.empty())
         {
             paintEq (toPage ({ 0.21f, 0.02f, 0.53f, 0.36f }));
             paintChannelMeter (toPage ({ 0.77f, 0.02f, 0.23f, 0.36f }), false);
@@ -2628,7 +2598,7 @@ namespace y02r
             if (hasDynamics (strip))
                 paintTransfer (toPage ({ 0.67f, 0.48f, 0.16f, 0.32f }));
         }
-        if (function == Function::Dynamics && ! spots.empty())
+        if (function == Function::Dynamics && page == 0 && ! spots.empty())
         {
             paintTransfer (toPage ({ 0.5f, 0.02f, 0.2f, 0.36f }));
             paintChannelMeter (toPage ({ 0.74f, 0.02f, 0.26f, 0.36f }), true);
@@ -2640,10 +2610,37 @@ namespace y02r
             const auto area = pageArea();
             paintSurround (area.withLeft (area.getRight() - area.getHeight()));
         }
-        if (function == Function::View && page == 1 && fields.size() > 1)
-            paintPrograms (pageArea().withTop (fieldBox (0).getBottom() + 5.0f));
         for (int i = 0; i < (int) fields.size(); ++i)
             paintField (i);
+        if (function == Function::Pan)
+        {
+            // A ganged pair's pans: dotted lines between their knobs (V2 MAN p.37).
+            const auto knobCentre = [this] (int i)
+            {
+                auto r = fieldBox (i);
+                r.removeFromBottom (kNumberH);
+                r.removeFromBottom (kValueH);
+                return r.reduced (0.0f, 1.0f).getCentre();
+            };
+            for (int i = 0; i + 1 < (int) fields.size(); ++i)
+            {
+                const int st = fields[(size_t) i].strip, p = pairOf (st);
+                if (st < 0 || p < 0 || fields[(size_t) i + 1].strip != st + 1 || pairOf (st + 1) != p || y.getState (Yamaha02R::Gang, p) <= 0)
+                    continue;
+                const auto a = knobCentre (i), b = knobCentre (i + 1);
+                for (const float dy : { -2.0f, 2.0f })
+                    d.dottedH (juce::roundToInt (a.x) + 10, juce::roundToInt (b.x) - 10, juce::roundToInt (a.y + dy));
+            }
+        }
+        if (const auto message = getFlash(); message.isNotEmpty())
+        {
+            // A message over the page, boxed twice ("Preset is read only!").
+            const juce::Rectangle<int> box (40, 104, 240, 26);
+            d.fill (box.expanded (2), false);
+            d.box (box);
+            d.box (box.reduced (2));
+            d.type (box.toFloat(), message, juce::Justification::centred, true, Face::Tall);
+        }
         if (confirmGo != nullptr)
         {
             // The confirmation dialog over the page (V2 MAN p.126): "Please Confirm."
@@ -2811,23 +2808,425 @@ namespace y02r
         lcd.fill (snap (bar.withWidth (bar.getWidth() * (level + 60.0f) / 60.0f)));
     }
 
-    void Display::paintPrograms (juce::Rectangle<float> area) const
+    int Display::libraryKind() const
     {
-        // The CHANNEL LIBRARY's scrolling list (V2 MAN p.48): the programs around
-        // the one RECALL, STORE or CLEAR has chosen (RECALL's past 64 the UNDO).
-        const auto& f = fields[(size_t) juce::jlimit (0, 2, focus)];
-        const int chosen = f.pending >= 0 ? f.pending : f.get ? f.get() : 0;
-        constexpr int kLines = 7;
-        const float h = area.getHeight() / (float) kLines;
-        const int first = juce::jlimit (0, juce::jmax (0, f.hi - kLines + 1), chosen - kLines / 2);
-        for (int k = 0; k < kLines && first + k <= f.hi; ++k)
+        if (page == 1 && (function == Function::Eq || function == Function::Dynamics || function == Function::View))
+            return function == Function::Eq ? Yamaha02R::Eq : function == Function::Dynamics ? Yamaha02R::Dynamics : Yamaha02R::Channel;
+        if (page == 4 && (function == Function::Aux7 || function == Function::Aux8))
+            return Yamaha02R::Effects;
+        return -1;
+    }
+
+    juce::String Display::programLine (int library, int n) const
+    {
+        // As the list prints it (V2 MAN p.55): the number right-aligned and a colon, the UNDO "U:".
+        const int count = library == Yamaha02R::Channel ? 65 : 129;
+        const auto name = y.programName (library, n);
+        if (n == count - 1)
+            return name.isEmpty() ? juce::String ("U:") : name;
+        return juce::String (n + 1).paddedLeft (' ', library == Yamaha02R::Channel ? 2 : 3) + ":" + name;
+    }
+
+    std::pair<juce::String, std::vector<float>> Display::programOf (int library, int n) const
+    {
+        juce::StringArray words;
+        words.addTokens (y.programValues (library, n), " ", "");
+        std::vector<float> values;
+        for (int k = 1; k < words.size(); ++k)
+            values.push_back (words[k].getFloatValue());
+        return { words[0], values };
+    }
+
+    void Display::addTitleChars (int t)
+    {
+        // Each a printable ASCII character; the wheel steps through them in their order.
+        for (int k = 0; k < 16; ++k)
         {
-            const int n = first + k;
-            const auto line = juce::Rectangle<float> (area.getX(), area.getY() + h * (float) k, area.getWidth(), h - 1.0f);
-            if (n == chosen)
-                lcd.fill (snap (line));
-            lcd.type (line.reduced (4.0f, 0.0f), f.text ? f.text (n) : juce::String (n + 1), juce::Justification::centredLeft, n != chosen);
+            Field f;
+            f.look = Field::Look::Char;
+            f.at = k;
+            f.lo = 0;
+            f.hi = kNumChars - 1;
+            f.get = [this, t, k] { return juce::jlimit (0, kNumChars - 1, (int) editText (t)[k] - kFirstChar); };
+            f.set = [this, t, k] (int v)
+            {
+                const auto s = editText (t);
+                setEditText (t, s.substring (0, k) + juce::String::charToString ((juce::juce_wchar) (kFirstChar + v)) + s.substring (k + 1));
+            };
+            f.text = [] (int v) { return juce::String::charToString ((juce::juce_wchar) (kFirstChar + v)); };
+            fields.push_back (f);
         }
+    }
+
+    void Display::buildLibrary (int kind, int target)
+    {
+        // LIB (EXIT on the channel library's) back to the function's first page;
+        // TITLE EDIT's sixteen characters; STORE, RECALL, CLEAR, COPY and PASTE,
+        // whose wheel scrolls the programs (after the last the UNDO, then the
+        // first again), ENTER doing it to the one under the list's cursor; INS.
+        // and DEL. for the title (V2 MAN pp.55-57).
+        const int count = kind == Yamaha02R::Channel ? 65 : 129, undoAt = count - 1;
+        {
+            Field lib;
+            lib.label = kind == Yamaha02R::Channel ? "EXIT" : "LIB";
+            lib.look = Field::Look::Button;
+            lib.get = [] { return 0; };
+            lib.text = [word = lib.label] (int) { return word; };
+            lib.action = [this]
+            {
+                page = 0;
+                focus = 0;
+                build();
+            };
+            fields.push_back (lib);
+        }
+        addTitleChars (kind);
+        const auto icon = [this, kind, count] (const juce::String& word, bool scrolls, std::function<void()> act)
+        {
+            Field f;
+            f.label = word;
+            f.look = Field::Look::Icon;
+            f.get = [] { return 0; };
+            if (scrolls)
+            {
+                f.lo = -1;
+                f.hi = count;
+                f.get = [this, kind] { return listPos[(size_t) kind]; };
+                f.set = [this, kind, count] (int v) { listPos[(size_t) kind] = (v % count + count) % count; };
+                f.text = [this, kind] (int n) { return programLine (kind, n); };
+            }
+            f.action = std::move (act);
+            fields.push_back (std::move (f));
+        };
+        const auto chosen = [this, kind] { return listPos[(size_t) kind]; };
+        const auto title = [this, kind] (int n)
+        {
+            const auto name = y.programName (kind, n);
+            return name.startsWith ("U:") ? name.substring (2) : name;
+        };
+        icon ("STORE", true, [this, kind, target, undoAt, chosen]
+        {
+            const int n = chosen();
+            if (n == undoAt)
+                return;
+            if (n < kFirstUser[kind])
+            {
+                flash ("Preset is read only!"); // V2 MAN p.252
+                return;
+            }
+            auto name = editText (kind).trimEnd();
+            if (name.isEmpty())
+            {
+                const char* what[] = { "EQ", "DYN", "EFFECT", "CH" };
+                name = juce::String (what[kind]) + " " + juce::String (n + 1); // as a MIDI store titles it
+            }
+            confirm (true, "Store to " + juce::String (n + 1) + "?", [this, kind, n, target, name]
+            {
+                if (y.store (kind, n, target, name) && libraryChanged)
+                    libraryChanged();
+            });
+        });
+        icon ("RECALL", true, [this, kind, target, undoAt, chosen, title]
+        {
+            const int n = chosen();
+            if (y.programName (kind, n).isEmpty())
+            {
+                if (n == undoAt)
+                    flash ("Undo Buf. is Empty!");
+                return;
+            }
+            confirm (false, "Recall " + programLine (kind, n).trim() + "?", [this, kind, n, target, name = title (n)]
+            {
+                if (y.recall (kind, n, target))
+                    setEditText (kind, name);
+            });
+        });
+        icon ("CLEAR", true, [this, kind, undoAt, chosen]
+        {
+            const int n = chosen();
+            if (n == undoAt || y.programName (kind, n).isEmpty())
+                return;
+            if (n < kFirstUser[kind])
+            {
+                flash ("Preset is read only!");
+                return;
+            }
+            confirm (true, "Clear " + juce::String (n + 1) + "?", [this, kind, n]
+            {
+                if (y.clearProgram (kind, n) && libraryChanged)
+                    libraryChanged();
+            });
+        });
+        icon ("COPY", true, [this, chosen, title]
+        {
+            const auto name = title (chosen());
+            if (name.isEmpty())
+                flash ("Cannot Copy Title!");
+            else
+                titleClip = name;
+        });
+        icon ("PASTE", true, [this, kind]
+        {
+            if (titleClip.isEmpty())
+                flash ("Cannot Paste Title!");
+            else
+                setEditText (kind, titleClip);
+        });
+        icon ("INS.", false, [this, kind] { insertChar (kind); });
+        icon ("DEL.", false, [this, kind] { deleteChar (kind); });
+    }
+
+    void Display::layoutLibrary()
+    {
+        // As the pictures (V2 MAN pp.48, 55, 87, 109): LIB at the top left over
+        // the function's picture; the programs' list at the left of the middle,
+        // the program's picture and TITLE EDIT beside it; the icons along the bottom.
+        const std::pair<const char*, juce::Rectangle<float>> icons[] = {
+            { "STORE", { 0.0f, 0.905f, 0.135f, 0.09f } }, { "RECALL", { 0.14f, 0.905f, 0.135f, 0.09f } },
+            { "CLEAR", { 0.28f, 0.905f, 0.135f, 0.09f } }, { "COPY", { 0.47f, 0.905f, 0.125f, 0.09f } },
+            { "PASTE", { 0.6f, 0.905f, 0.13f, 0.09f } },   { "INS.", { 0.735f, 0.905f, 0.12f, 0.09f } },
+            { "DEL.", { 0.86f, 0.905f, 0.135f, 0.09f } }
+        };
+        for (auto& f : fields)
+        {
+            juce::Rectangle<float> at;
+            if (f.look == Field::Look::Button)
+                at = { 0.01f, 0.04f, 0.11f, 0.24f };
+            else if (f.look == Field::Look::Char)
+                at = { 0.535f + 0.0265f * (float) f.at, 0.715f, 0.0265f, 0.075f };
+            else
+                for (const auto& [word, place] : icons)
+                    if (f.label == word)
+                        at = place;
+            spots.push_back (at);
+        }
+        marks.push_back ({ Mark::Rule, { 0.0f, 0.405f, 1.0f, 0.0f }, {} });
+        marks.push_back ({ Mark::Frame, { 0.52f, 0.67f, 0.465f, 0.215f }, "TITLE EDIT" });
+        marks.push_back ({ Mark::Frame, { 0.53f, 0.705f, 0.445f, 0.095f }, {} });
+        arrowAt = { 0.12f, 0.39f };
+    }
+
+    void Display::paintListLine (juce::Rectangle<float> line, const juce::String& number, const juce::String& name, bool chosen) const
+    {
+        auto& d = lcd;
+        if (chosen)
+            d.fill (snap (line));
+        auto rest = line.reduced (2.0f, 0.0f);
+        const float w = (float) Dots::width (number, Face::Small) + 1.0f;
+        d.type (rest.removeFromLeft (w), number, juce::Justification::centredLeft, ! chosen);
+        if (name.isNotEmpty())
+            d.type (rest, name, juce::Justification::centredLeft, ! chosen);
+        else
+            d.box (snap (rest.withSizeKeepingCentre (rest.getWidth() - 4.0f, 5.0f).withX (rest.getX() + 1.0f)), ! chosen); // an empty one: a bar
+    }
+
+    void Display::paintCharTable (juce::Rectangle<float> area, int first, int rows) const
+    {
+        auto& d = lcd;
+        const bool onChar = juce::isPositiveAndBelow (focus, (int) fields.size()) && fields[(size_t) focus].look == Field::Look::Char;
+        const int current = onChar ? kFirstChar + fields[(size_t) focus].get() : -1;
+        const float w = area.getWidth() / 16.0f, h = area.getHeight() / (float) rows;
+        for (int r = 0; r < rows; ++r)
+            for (int c = 0; c < 16; ++c)
+            {
+                const int code = kFirstChar + 16 * (first + r) + c;
+                if (code >= kFirstChar + kNumChars)
+                    continue;
+                const auto cell = juce::Rectangle<float> (area.getX() + w * (float) c, area.getY() + h * (float) r, w, h);
+                if (code == current)
+                    d.fill (snap (cell));
+                d.type (cell, juce::String::charToString ((juce::juce_wchar) code), juce::Justification::centred, code != current);
+            }
+    }
+
+    void Display::paintLibrary() const
+    {
+        auto& d = lcd;
+        const int kind = libraryKind();
+        // The top: the function's picture, as its first page has it.
+        if (kind == Yamaha02R::Eq || kind == Yamaha02R::Channel)
+        {
+            paintEq (toPage ({ 0.15f, 0.02f, 0.58f, 0.36f }));
+            paintChannelMeter (toPage ({ 0.77f, 0.02f, 0.23f, 0.36f }), false);
+        }
+        else if (kind == Yamaha02R::Dynamics)
+        {
+            // Its status (ON, KEY IN, ST.LINK), the transfer curve, the meter with GR.
+            const auto status = toPage ({ 0.14f, 0.03f, 0.3f, 0.34f });
+            d.box (snap (status));
+            const bool on = ((juce::jmax (0, y.get (address (strip, kSwitches))) >> kDynOn) & 1) != 0;
+            const int key = y.getState (Yamaha02R::KeyIn, strip), link = y.getState (Yamaha02R::StLink, strip);
+            const juce::String lines[] = { juce::String ("DYNAMICS ") + (on ? "ON" : "OFF"), "KEYIN:", juce::String (kKeyNames[juce::jlimit (0, 14, key)]),
+                                           "ST.LINK:" + juce::String (link < 0 ? "--" : link > 0 ? "ON" : "OFF") };
+            const float h = (status.getHeight() - 4.0f) / 4.0f;
+            for (int k = 0; k < 4; ++k)
+                d.type ({ status.getX() + 3.0f, status.getY() + 2.0f + h * (float) k, status.getWidth() - 5.0f, h }, lines[k],
+                        k == 2 ? juce::Justification::centredRight : juce::Justification::centredLeft);
+            paintTransfer (toPage ({ 0.47f, 0.02f, 0.22f, 0.36f }));
+            paintChannelMeter (toPage ({ 0.72f, 0.02f, 0.28f, 0.36f }), true);
+        }
+        else
+        {
+            // The effect running: its type's name (Sidecar's own lettering, not the
+            // pictures' artwork), and its return's meter.
+            const int slot = (int) function - (int) Function::Aux7;
+            const int m = ctx.engine.getFx().getModel (slot);
+            const auto box = toPage ({ 0.14f, 0.03f, 0.6f, 0.34f });
+            d.box (snap (box));
+            d.type (box.withTrimmedBottom (box.getHeight() * 0.45f), m > ld::kFxExt ? models::model (models::Fx, m).name.toUpperCase() : juce::String ("--"),
+                    juce::Justification::centred, true, Face::Tall);
+            d.type (box.withTrimmedTop (box.getHeight() * 0.6f), "EFFECT " + juce::String (slot + 1));
+            paintChannelMeter (toPage ({ 0.77f, 0.02f, 0.23f, 0.36f }), false, kEff + slot);
+        }
+        // The list: three lines before the cursor's program, four after.
+        const int count = kind == Yamaha02R::Channel ? 65 : 129, pos = listPos[(size_t) kind];
+        const auto list = toPage ({ 0.02f, 0.43f, 0.46f, 0.46f });
+        d.box (snap (list));
+        const float lineH = (list.getHeight() - 2.0f) / 8.0f;
+        for (int r = 0; r < 8; ++r)
+        {
+            const int n = ((pos - 3 + r) % count + count) % count;
+            const auto text = programLine (kind, n);
+            const auto number = text.upToFirstOccurrenceOf (":", true, false);
+            paintListLine ({ list.getX() + 1.0f, list.getY() + 1.0f + lineH * (float) r, list.getWidth() - 2.0f, lineH }, number,
+                           text.fromFirstOccurrenceOf (":", false, false), n == pos);
+        }
+        // The program under the cursor in small: its curve (EQ, dynamics with its
+        // type and times), or its effect type.
+        const auto [token, values] = programOf (kind, pos);
+        if (kind == Yamaha02R::Eq && token.isNotEmpty())
+            paintEq (toPage ({ 0.52f, 0.43f, 0.2f, 0.2f }), &values);
+        else if (kind == Yamaha02R::Dynamics && token.isNotEmpty())
+        {
+            const int model = models::findModel (models::Dynamics, token);
+            if (model >= 0)
+            {
+                paintTransfer (toPage ({ 0.51f, 0.43f, 0.13f, 0.2f }), model, &values);
+                const auto& m = models::model (models::Dynamics, model);
+                juce::String type = m.name;
+                for (int k = 0; k < 6; ++k)
+                    if (token == kDynTokens[k])
+                        type = kDynNames[k];
+                juce::StringArray lines { "[" + type + "]" };
+                for (const char* want : { "ATTACK", "HOLD", "RELEASE", "DECAY" })
+                    for (size_t k = 0; k < m.params.size() && k < values.size(); ++k)
+                        if (m.params[k].label.equalsIgnoreCase (want) && lines.size() < 3)
+                            lines.add (m.params[k].label.substring (0, 1) + m.params[k].label.substring (1).toLowerCase() + ":" + displayText (m.params[k], values[k]));
+                const auto at = toPage ({ 0.66f, 0.43f, 0.34f, 0.2f });
+                for (int k = 0; k < lines.size(); ++k)
+                    d.type ({ at.getX(), at.getY() + 11.0f * (float) k, at.getWidth(), 10.0f }, lines[k], juce::Justification::centredLeft);
+            }
+        }
+        else if (kind == Yamaha02R::Effects)
+        {
+            const auto frame = toPage ({ 0.52f, 0.45f, 0.465f, 0.17f });
+            d.box (snap (frame));
+            const auto cap = fitted ({ frame.getX(), frame.getY() - 4.0f, frame.getWidth(), 9.0f }, "EFFECT TYPE", 4.0f);
+            d.fill (snap (cap), false);
+            d.type (cap, "EFFECT TYPE");
+            const int model = token.isNotEmpty() ? models::findModel (models::Fx, token) : -1;
+            d.type (frame.withTrimmedTop (4.0f), model >= 0 ? models::model (models::Fx, model).name.toUpperCase() : juce::String ("--"));
+        }
+        // Under TITLE EDIT's characters, the table's row of the one under the cursor.
+        const bool onChar = juce::isPositiveAndBelow (focus, (int) fields.size()) && fields[(size_t) focus].look == Field::Look::Char;
+        paintCharTable (toPage ({ 0.535f, 0.805f, 0.424f, 0.07f }), onChar ? fields[(size_t) focus].get() / 16 : 0, 1);
+    }
+
+    void Display::buildSceneTitles()
+    {
+        // SCENE 1/5 (V2 MAN pp.131-134): TITLE EDIT names the edit buffer's scene
+        // (STORE keeps it); INSERT, DELETE, COPY (its wheel moves the SCENE MEMORY
+        // number, as INC and DEC do) and PASTE; Memory Protect. The list is drawn.
+        addTitleChars (kSceneTitle);
+        const auto icon = [this] (const juce::String& word, std::function<void()> act)
+        {
+            Field f;
+            f.label = word;
+            f.look = Field::Look::Icon;
+            f.get = [] { return 0; };
+            f.action = std::move (act);
+            fields.push_back (std::move (f));
+        };
+        icon ("INSERT", [this] { insertChar (kSceneTitle); });
+        icon ("DELETE", [this] { deleteChar (kSceneTitle); });
+        icon ("COPY", [this]
+        {
+            const int m = memoryNumber ? memoryNumber() : 0;
+            const auto scene = m > 0 ? ctx.show.getScene (m - 1) : std::nullopt;
+            if (m == 0)
+                titleClip = "Initial Data";
+            else if (scene.has_value())
+                titleClip = scene->name;
+            else
+                flash ("Cannot Copy Title!");
+        });
+        fields.back().lo = -1;
+        fields.back().hi = 97;
+        fields.back().get = [this] { return memoryNumber ? memoryNumber() : 0; };
+        fields.back().set = [this] (int v)
+        {
+            if (chooseMemory)
+                chooseMemory ((v % 97 + 97) % 97);
+        };
+        icon ("PASTE", [this]
+        {
+            if (titleClip.isEmpty())
+                flash ("Cannot Paste Title!");
+            else
+                setEditText (kSceneTitle, titleClip);
+        });
+        fields.push_back ({ "Memory Protect", [this] { return pref (ctx.settings, MemoryProtect) ? 1 : 0; },
+                            [this] (int v) { setPref (ctx.settings, MemoryProtect, v != 0); }, [] (int v) { return juce::String (v != 0 ? "ON" : "OFF"); }, 0, 1 });
+        fields.back().look = Field::Look::Check;
+    }
+
+    void Display::layoutSceneTitles()
+    {
+        // As the picture (V2 MAN p.131): the list down the left; the title in its
+        // box at the top right over the character table, INSERT and DELETE, COPY
+        // and PASTE, CLEAR and the memory free, Memory Protect.
+        for (auto& f : fields)
+        {
+            juce::Rectangle<float> at;
+            if (f.look == Field::Look::Char)
+                at = { 0.51f + 0.0293f * (float) f.at, 0.04f, 0.0293f, 0.1f };
+            else if (f.look == Field::Look::Check)
+                at = { 0.515f, 0.9f, 0.46f, 0.08f };
+            else
+            {
+                const int k = f.label == "INSERT" ? 0 : f.label == "DELETE" ? 1 : f.label == "COPY" ? 2 : 3;
+                at = { 0.52f + 0.24f * (float) (k % 2), 0.6f + 0.1f * (float) (k / 2), 0.21f, 0.085f };
+            }
+            spots.push_back (at);
+        }
+        marks.push_back ({ Mark::Frame, { 0.5f, 0.02f, 0.48f, 0.14f }, {} });
+        marks.push_back ({ Mark::Frame, { 0.5f, 0.885f, 0.48f, 0.11f }, {} });
+        // CLEAR: drawn, not worked (Sidecar's scenes are the show's list, no empty places).
+        marks.push_back ({ Mark::Box, { 0.52f, 0.8f, 0.21f, 0.075f }, "CLEAR" });
+        arrowAt = { 0.47f, 1.0f };
+    }
+
+    void Display::paintSceneTitles() const
+    {
+        auto& d = lcd;
+        // The scenes around the SCENE MEMORY number, 0 the initial data; one not stored an empty bar.
+        const int pos = memoryNumber ? juce::jlimit (0, 96, memoryNumber()) : 0;
+        const auto list = toPage ({ 0.02f, 0.02f, 0.44f, 0.9f });
+        d.box (snap (list));
+        constexpr int lines = 15;
+        const float lineH = (list.getHeight() - 2.0f) / (float) lines;
+        for (int r = 0; r < lines; ++r)
+        {
+            const int m = ((pos - lines / 2 + r) % 97 + 97) % 97;
+            const auto scene = m > 0 ? ctx.show.getScene (m - 1) : std::nullopt;
+            const auto name = m == 0 ? juce::String ("Initial Data") : scene.has_value() ? scene->name : juce::String();
+            paintListLine ({ list.getX() + 1.0f, list.getY() + 1.0f + lineH * (float) r, list.getWidth() - 2.0f, lineH },
+                           juce::String (m).paddedLeft (' ', 2) + ":", name, m == pos);
+        }
+        paintCharTable (toPage ({ 0.5f, 0.18f, 0.48f, 0.39f }), 0, 6);
+        const int free = juce::jlimit (0, 100, 100 * (96 - ctx.show.getNumScenes()) / 96);
+        const auto text = "Free:" + juce::String (free) + "%";
+        chip (d, fitted (toPage ({ 0.75f, 0.8f, 0.23f, 0.075f }), text, 4.0f), text, true);
     }
 
     void Display::paintMeters (juce::Rectangle<float> area) const
@@ -2905,19 +3304,20 @@ namespace y02r
         group (area.withTrimmedTop (area.getHeight() * 0.6f).withWidth (area.getWidth() * (page == 0 ? 0.48f : 0.3f)), bottom, {}, {});
     }
 
-    void Display::paintEq (juce::Rectangle<float> area) const
+    void Display::paintEq (juce::Rectangle<float> area, const std::vector<float>* program) const
     {
         // The curve of the strip's four bands (bells and shelves as the DSP's;
-        // a filter as a 12 dB/oct slope).
+        // a filter as a 12 dB/oct slope); a program's small, without the grid.
         auto& d = lcd;
         const auto frame = snap (area);
         d.box (frame);
-        for (const auto& [hz, name] : { std::pair<float, const char*> { 100.0f, "100" }, { 1000.0f, "1.0K" }, { 10000.0f, "10K" } })
-        {
-            const int x = juce::roundToInt (area.getX() + area.getWidth() * std::log10 (hz / 20.0f) / 3.0f);
-            d.dottedV (x, frame.getY() + 2, frame.getBottom() - 9);
-            d.type ({ (float) x - 10.0f, (float) frame.getBottom() - 7.0f, 20.0f, 5.0f }, name, juce::Justification::centred, true, Face::Tiny);
-        }
+        if (program == nullptr)
+            for (const auto& [hz, name] : { std::pair<float, const char*> { 100.0f, "100" }, { 1000.0f, "1.0K" }, { 10000.0f, "10K" } })
+            {
+                const int x = juce::roundToInt (area.getX() + area.getWidth() * std::log10 (hz / 20.0f) / 3.0f);
+                d.dottedV (x, frame.getY() + 2, frame.getBottom() - 9);
+                d.type ({ (float) x - 10.0f, (float) frame.getBottom() - 7.0f, 20.0f, 5.0f }, name, juce::Justification::centred, true, Face::Tiny);
+            }
         d.dottedH (frame.getX() + 1, frame.getRight() - 2, juce::roundToInt (area.getCentreY()));
         const int eqModel = models::findModel (models::ChannelEq, "Y2EQ");
         if (eqModel < 0)
@@ -2927,6 +3327,11 @@ namespace y02r
         for (int k = 0; k < (int) m.params.size(); ++k)
         {
             const auto& p = m.params[(size_t) k];
+            if (program != nullptr)
+            {
+                values.push_back (k < (int) program->size() ? (*program)[(size_t) k] : p.defaultValue);
+                continue;
+            }
             const int a = k < 12 ? address (strip, kEq + k) : address (strip, kSwitches);
             const int raw = y.get (a);
             values.push_back (k < 12 ? stepValue (p, juce::jmax (0, raw)) : (float) ((raw >> (k == 12 ? kHpf : kLpf)) & 1));
@@ -3008,12 +3413,12 @@ namespace y02r
         }
     }
 
-    void Display::paintChannelMeter (juce::Rectangle<float> r, bool reduction) const
+    void Display::paintChannelMeter (juce::Rectangle<float> r, bool reduction, int which) const
     {
         auto& e = ctx.engine;
         auto& d = lcd;
         auto pick = [] (const MixerEngine::StripList& l, int k) -> Strip* { return juce::isPositiveAndBelow (k, (int) l.size()) ? l[(size_t) k].get() : nullptr; };
-        const int s = strip;
+        const int s = which >= 0 ? which : strip;
         Strip* st = s < kEff ? pick (e.getChannels(), s) : s < kBus ? pick (e.getAux(), s - kEff) : s < kStereo ? pick (e.getBuses(), s - kBus) : pick (e.getMains(), 0);
         const bool stereo = isStereoStrip (s) || s == kStereo;
         const float marksDb[] = { 0.0f, -6.0f, -12.0f, -18.0f, -30.0f, -48.0f };
@@ -3048,18 +3453,19 @@ namespace y02r
         }
     }
 
-    void Display::paintTransfer (juce::Rectangle<float> r) const
+    void Display::paintTransfer (juce::Rectangle<float> r, int model, const std::vector<float>* program) const
     {
         const auto box = r.withSizeKeepingCentre (juce::jmin (r.getWidth(), r.getHeight()), juce::jmin (r.getWidth(), r.getHeight()));
         lcd.box (snap (box));
-        const int type = juce::jlimit (0, 5, y.get (address (strip, kDynType)));
-        const int model = models::findModel (models::Dynamics, kDynTokens[type]);
+        if (program == nullptr)
+            model = models::findModel (models::Dynamics, kDynTokens[juce::jlimit (0, 5, y.get (address (strip, kDynType)))]);
         if (model < 0)
             return;
         const auto& m = models::model (models::Dynamics, model);
         std::vector<float> values;
         for (int k = 0; k < (int) m.params.size(); ++k)
-            values.push_back (stepValue (m.params[(size_t) k], juce::jmax (0, k < 6 ? y.get (address (strip, kDynParam + k)) : 0)));
+            values.push_back (program != nullptr ? (k < (int) program->size() ? (*program)[(size_t) k] : m.params[(size_t) k].defaultValue)
+                                                 : stepValue (m.params[(size_t) k], juce::jmax (0, k < 6 ? y.get (address (strip, kDynParam + k)) : 0)));
         constexpr int n = 48;
         const auto curve = transferCurve (model, values.data(), n);
         if ((int) curve.size() < n)
@@ -3410,6 +3816,8 @@ Y02RSurface::Y02RSurface (UiContext& c)
         auto scene = current >= 0 ? ctx.show.getScene (current) : std::nullopt;
         return current >= 0 && scene.has_value() ? juce::String (current + 1) + " " + scene->name : juce::String ("0 Initial Data"); // unpadded, as p.19
     };
+    display.memoryNumber = [this] { return memory; };
+    display.chooseMemory = [this] (int m) { setMemory (m); };
     addAndMakeVisible (display);
 
     universalKey.onClick = [&context = ctx]
@@ -3598,16 +4006,32 @@ void Y02RSurface::setFlip (bool f)
 
 void Y02RSurface::store()
 {
-    // The show's scene `memory` (scene 0 is read-only); a new one appended when
-    // the show has fewer.
+    // The show's scene `memory` (scene 0 is read-only; Memory Protect refuses,
+    // V2 MAN pp.134, 252); a new one appended when the show has fewer. A title
+    // changed on SCENE 1/5 goes with it.
     if (memory < 1)
-        return;
-    display.confirm (true, "Store to Scene " + juce::String (memory) + "?", [this, index = memory - 1]
     {
+        display.flash ("Scene 0 is read only!");
+        return;
+    }
+    if (y02r::pref (ctx.settings, y02r::MemoryProtect))
+    {
+        display.flash ("Scene Memory Protected!");
+        return;
+    }
+    const auto title = display.editedSceneTitle();
+    display.confirm (true, "Store to Scene " + juce::String (memory) + "?", [this, index = memory - 1, title]
+    {
+        const bool named = title.has_value() && title->isNotEmpty();
         if (index < ctx.show.getNumScenes())
+        {
             ctx.show.storeScene (index);
+            if (named)
+                ctx.show.setSceneName (index, *title);
+        }
         else
-            ctx.show.addScene ("SCENE " + juce::String (index + 1).paddedLeft ('0', 2));
+            ctx.show.addScene (named ? *title : "SCENE " + juce::String (index + 1).paddedLeft ('0', 2));
+        display.resetSceneTitle();
         display.refresh();
     });
 }
@@ -3628,13 +4052,14 @@ void Y02RSurface::recall()
         }
         else
             ctx.show.recallScene (m - 1);
+        display.resetSceneTitle(); // the recalled scene's title in the edit buffer
         display.refresh();
     });
 }
 
 void Y02RSurface::autoDisplay (y02r::Pref p, y02r::Function f)
 {
-    if (y02r::pref (ctx.settings, p) && display.getFunction() != f && display.getFunction() != y02r::Function::TitleEdit)
+    if (y02r::pref (ctx.settings, p) && display.getFunction() != f)
         showFunction (f, 0);
 }
 

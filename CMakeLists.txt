@@ -397,6 +397,7 @@ set(LIVEDAW_UI_SOURCES
     src/ui/universal/ScopeEditor.cpp
     src/ui/universal/LibraryView.cpp
     src/ui/universal/RecorderView.cpp
+    src/ui/universal/ScreenTheme.cpp
     src/ui/universal/SetupView.cpp
     src/ui/universal/BenchmarkPanel.cpp
     src/ui/universal/MixerConfigPanel.cpp

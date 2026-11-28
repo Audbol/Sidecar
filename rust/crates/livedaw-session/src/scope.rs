@@ -490,6 +490,22 @@ fn pair_key(e: &Element) -> String {
     e.name.clone()
 }
 
+/// The children with their pairing keys: `pair_key`, and for a later child with the same key its
+/// place among them (`#1`, `#2`...), so repeated children without an index (a patch's outputs)
+/// pair in order.
+fn keyed_children(e: &Element) -> Vec<(String, &Element)> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    e.elements()
+        .map(|c| {
+            let key = pair_key(c);
+            let n = seen.entry(key.clone()).or_default();
+            let keyed = if *n == 0 { key } else { format!("{key}#{n}") };
+            *n += 1;
+            (keyed, c)
+        })
+        .collect()
+}
+
 /// How many values differ between two captures of the same thing: changed,
 /// added or removed attributes (except the bookkeeping `ref` and `sections`),
 /// recursively through children paired by their index.
@@ -506,9 +522,9 @@ pub fn count_differences(a: &Element, b: &Element) -> usize {
             n += 1;
         }
     }
-    let mut theirs: HashMap<String, &Element> = b.elements().map(|e| (pair_key(e), e)).collect();
-    for c in a.elements() {
-        match theirs.remove(&pair_key(c)) {
+    let mut theirs: HashMap<String, &Element> = keyed_children(b).into_iter().collect();
+    for (key, c) in keyed_children(a) {
+        match theirs.remove(&key) {
             Some(other) => n += count_differences(c, other),
             None => n += c.attrs.len().max(1),
         }
@@ -715,6 +731,139 @@ impl Recording {
         out.strips = order.into_iter().map(|r| (r, per_strip[&r])).collect();
         (out, counts)
     }
+}
+
+// ---- Update's changes (a dLive's Scenes > Update, Firmware Reference Guide 7.4) ------------------
+
+/// A level the Relative mode moves: its range in dB, and whether its bottom is off (-inf).
+struct Level {
+    min: f64,
+    max: f64,
+    bottom_is_off: bool,
+}
+
+/// The levels 7.4 names (gain, fader, send, master): the preamp gain, the trim, faders, sends to
+/// mixes, mains and matrices, a matrix's direct level and the DCAs.
+fn level_of(element: &str, attr: &str) -> Option<Level> {
+    let off = f64::from(livedaw_engine::sends::DEFAULT_SEND_LEVEL_DB);
+    match (element, attr) {
+        ("Fdr" | "S" | "Dca" | "Dir", "lvl") => Some(Level { min: off, max: 10.0, bottom_is_off: true }),
+        ("In", "trim") => Some(Level { min: -24.0, max: 24.0, bottom_is_off: false }),
+        ("Source", "gain") => Some(Level { min: -24.0, max: 80.0, bottom_is_off: false }),
+        _ => None,
+    }
+}
+
+/// `stored` moved by as many dB as the console moved from `base` to `now`, or None where it can't
+/// be: not numbers, or the console's level taken to or from -inf (that goes in as it is). A level
+/// off in the scene stays off.
+fn moved_level(stored: &str, base: &str, now: &str, level: &Level) -> Option<String> {
+    let (s, b, n) = (stored.parse::<f64>().ok()?, base.parse::<f64>().ok()?, now.parse::<f64>().ok()?);
+    if !(s.is_finite() && b.is_finite() && n.is_finite()) {
+        return None;
+    }
+    if level.bottom_is_off && (b <= level.min || n <= level.min) {
+        return None;
+    }
+    if level.bottom_is_off && s <= level.min {
+        return Some(stored.to_owned());
+    }
+    Some(crate::xml::fmt_f32((s + n - b).clamp(level.min, level.max) as f32))
+}
+
+/// The places in `e.children` of its children, by their keys (`keyed_children`).
+fn child_places(e: &Element) -> HashMap<String, usize> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut out = HashMap::new();
+    for (i, c) in e.children.iter().enumerate() {
+        if let Node::Element(x) = c {
+            let key = pair_key(x);
+            let n = seen.entry(key.clone()).or_default();
+            out.insert(if *n == 0 { key } else { format!("{key}#{n}") }, i);
+            *n += 1;
+        }
+    }
+    out
+}
+
+/// Update (a dLive's, 7.4): what changed from `base` to `now` goes into `stored`, value by value; the
+/// rest of `stored` stays as it was. In Relative mode a level (gain, trim, fader, send, DCA master)
+/// moves by as many dB as it moved on the console (one taken to or from -inf goes in as it is) and
+/// any other value goes in as it is now (7.4's note); Absolute puts every changed value in as it is.
+/// Children pair by their index (`ref`, `i`, `slot`...); one `stored` lacks goes in whole. A scoped
+/// capture's mute group states change only for its groups. Returns how many values changed.
+pub fn apply_changes(stored: &mut Element, base: &Element, now: &Element, relative: bool) -> usize {
+    let mut n = 0;
+    let scoped_groups =
+        (now.name == "MuteGroups" && now.has_attr(SCOPE_ATTR)).then(|| groups_attr(now, SCOPE_ATTR, GroupSet::EMPTY));
+    for (k, v) in &now.attrs {
+        if k == "ref" || k == "sections" || (k == SCOPE_ATTR && scoped_groups.is_some()) || base.attr(k) == Some(v.as_str()) {
+            continue;
+        }
+        if let (Some(scope), "on") = (scoped_groups, k.as_str()) {
+            let on = |e: &Element| groups_attr(e, "on", GroupSet::EMPTY);
+            let changed = ((on(now) & !on(base)) | (on(base) & !on(now))) & scope;
+            if !changed.is_empty() {
+                stored.set("on", ((on(stored) & !changed) | (on(now) & changed)).to_attr());
+                n += changed.count();
+            }
+            continue;
+        }
+        let moved = match (relative, level_of(&now.name, k), stored.attr(k), base.attr(k)) {
+            (true, Some(level), Some(s), Some(b)) => moved_level(s, b, v, &level),
+            _ => None,
+        };
+        stored.set(k, moved.unwrap_or_else(|| v.clone()));
+        n += 1;
+    }
+    let before: HashMap<String, &Element> = keyed_children(base).into_iter().collect();
+    let places = child_places(stored);
+    for (key, c) in keyed_children(now) {
+        let place = places.get(&key).copied();
+        match (before.get(&key), place) {
+            (Some(b), Some(i)) => {
+                if let Node::Element(s) = &mut stored.children[i] {
+                    n += apply_changes(s, b, c, relative);
+                }
+            }
+            (Some(b), None) => {
+                let d = count_differences(b, c);
+                if d > 0 {
+                    stored.add(c.clone());
+                    n += d;
+                }
+            }
+            (None, _) => {
+                // New since `base`: in whole.
+                match place {
+                    Some(i) => stored.children[i] = Node::Element(c.clone()),
+                    None => {
+                        stored.add(c.clone());
+                    }
+                }
+                n += c.attrs.len().max(1);
+            }
+        }
+    }
+    // A strip's routing parts a capture leaves out at their defaults (see `merge_strip`): back to
+    // the default on the console, gone from the scene.
+    if now.name == "Strip" && now.child("Route").is_some() {
+        for gone in ["MixInput", "DLive"] {
+            if base.child(gone).is_some() && now.child(gone).is_none() && stored.child(gone).is_some() {
+                stored.children.retain(|x| !matches!(x, Node::Element(e) if e.name == gone));
+                n += 1;
+            }
+        }
+    }
+    let text = direct_text(now);
+    if text != direct_text(base) {
+        stored.children.retain(|x| !matches!(x, Node::Text(_)));
+        if !text.is_empty() {
+            stored.children.push(Node::Text(text));
+        }
+        n += 1;
+    }
+    n
 }
 
 #[cfg(test)]

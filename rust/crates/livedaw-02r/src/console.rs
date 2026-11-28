@@ -6,7 +6,7 @@
 //!
 //! The strips (`Y2Strip`) are the engine's (see the crate).
 
-use crate::library::{ChannelProgram, Kind, Library, Program, CHANNEL_PROGRAMS};
+use crate::library::{ChannelProgram, Kind, Library, Program, CHANNEL_PROGRAMS, PROGRAMS};
 use crate::params;
 use crate::state::{self, DynSettings, KeyIn, State, SurroundPan, CHANNELS, DYN_STRIPS, LINES, MEMBERS, MICS};
 use livedaw_dsp::fader::FaderLaw;
@@ -981,6 +981,10 @@ impl Console<'_> {
     /// Recalls EQ program `n` (0-based) onto a strip (and its pair partner).
     pub fn recall_eq(&mut self, lib: &Library, s: Y2Strip, n: usize) -> bool {
         let Some(prog) = lib.get(Kind::Eq, n) else { return false };
+        self.put_eq(prog, s)
+    }
+
+    fn put_eq(&mut self, prog: &Program, s: Y2Strip) -> bool {
         for st in self.linked(s) {
             let eq = st.params.eq();
             if eq.model_spec().map(|m| m.token) != Some(prog.token) {
@@ -997,6 +1001,10 @@ impl Console<'_> {
     /// values; a linked pair's both); KEY IN, ST.LINK and IN stay (MAN p.70).
     pub fn recall_dyn(&mut self, lib: &Library, s: Y2Strip, n: usize) -> bool {
         let Some(prog) = lib.get(Kind::Dynamics, n) else { return false };
+        self.put_dyn(prog, s)
+    }
+
+    fn put_dyn(&mut self, prog: &Program, s: Y2Strip) -> bool {
         if s.dyn_index().is_none() {
             return false;
         }
@@ -1017,6 +1025,11 @@ impl Console<'_> {
     /// Recalls effects program `n` into Effect `slot` (0-1).
     pub fn recall_fx(&mut self, lib: &Library, slot: usize, n: usize) -> bool {
         let Some(prog) = lib.get(Kind::Effects, n) else { return false };
+        self.put_fx(prog, slot, Some(n))
+    }
+
+    /// Effect `slot` as `prog`; `n` the library program it is (none: the UNDO's).
+    fn put_fx(&mut self, prog: &Program, slot: usize, n: Option<usize>) -> bool {
         let Some(fx) = self.engine.controls.fx.get(slot).filter(|_| slot < 2) else { return false };
         let models = self.engine.fx_models();
         let Some(model) = livedaw_dsp::model::model_index(models, prog.token) else { return false };
@@ -1026,26 +1039,71 @@ impl Console<'_> {
         for (x, v) in fx.values.iter().zip(&prog.values) {
             x.store(*v);
         }
-        self.state.fx_programs[slot] = n.min(127) as u8;
+        if let Some(n) = n {
+            self.state.fx_programs[slot] = n.min(127) as u8;
+        }
         true
     }
 
-    /// Stores a strip's EQ as program `n` named `name`.
-    pub fn store_eq(&self, lib: &mut Library, s: Y2Strip, n: usize, name: &str) -> bool {
-        let Some(st) = self.strip(s) else { return false };
+    /// Recalls program `n` of library `kind` (`PROGRAMS`: its UNDO) onto strip
+    /// `target` (the edit buffer's numbering; the effects: Effect `target`), as
+    /// the console's RECALL does: what was there goes to the UNDO, under the
+    /// recalled program's title (V2 MAN p.57).
+    pub fn recall_keeping_undo(&mut self, lib: &mut Library, kind: Kind, target: usize, n: usize) -> bool {
+        let strip = params::strip(target);
+        let before = match kind {
+            Kind::Eq => strip.and_then(|s| self.eq_program(s, "")),
+            Kind::Dynamics => strip.and_then(|s| self.dyn_program(s, "")),
+            Kind::Effects => self.fx_program(target, ""),
+        };
+        let prog = if n == PROGRAMS { lib.undo[kind.index()].clone() } else { lib.get(kind, n).cloned() };
+        let Some(prog) = prog else { return false };
+        let done = match kind {
+            Kind::Eq => strip.is_some_and(|s| self.put_eq(&prog, s)),
+            Kind::Dynamics => strip.is_some_and(|s| self.put_dyn(&prog, s)),
+            Kind::Effects => self.put_fx(&prog, target, (n < PROGRAMS).then_some(n)),
+        };
+        if let (true, Some(before)) = (done, before) {
+            lib.undo[kind.index()] = Some(Program { name: prog.name, ..before });
+        }
+        done
+    }
+
+    /// A strip's EQ as a program titled `name`.
+    fn eq_program(&self, s: Y2Strip, name: &str) -> Option<Program> {
+        let st = self.strip(s)?;
         let eq = st.params.eq();
-        let Some(token) = eq.model_spec().map(|m| m.token) else { return false };
-        let values = eq.values.iter().take(eq.model_spec().map_or(0, |m| m.params.len())).map(|v| v.load()).collect();
-        lib.store(Kind::Eq, n, Program { name: name.into(), token, values })
+        let spec = eq.model_spec()?;
+        let values = eq.values.iter().take(spec.params.len()).map(|v| v.load()).collect();
+        Some(Program { name: name.into(), token: spec.token, values })
+    }
+
+    /// A strip's dynamics processor as a program.
+    fn dyn_program(&self, s: Y2Strip, name: &str) -> Option<Program> {
+        let st = self.strip(s).filter(|_| s.dyn_index().is_some())?;
+        let d = st.params.dynamics();
+        let spec = d.model_spec()?;
+        let values = d.values.iter().take(spec.params.len()).map(|v| v.load()).collect();
+        Some(Program { name: name.into(), token: spec.token, values })
+    }
+
+    /// Effect `slot` as a program (an 02R effect only).
+    fn fx_program(&self, slot: usize, name: &str) -> Option<Program> {
+        let fx = self.engine.controls.fx.get(slot).filter(|_| slot < 2)?;
+        let models = self.engine.fx_models();
+        let spec = models.get(fx.model_index_in(models)).filter(|m| m.token.starts_with("Y2"))?;
+        let values = fx.values.iter().take(spec.params.len()).map(|v| v.load()).collect();
+        Some(Program { name: name.into(), token: spec.token, values })
+    }
+
+    /// Stores a strip's EQ as program `n` named `name`; what `n` held goes to the UNDO.
+    pub fn store_eq(&self, lib: &mut Library, s: Y2Strip, n: usize, name: &str) -> bool {
+        self.eq_program(s, name).is_some_and(|p| lib.store_keeping_undo(Kind::Eq, n, p))
     }
 
     /// Stores a strip's dynamics processor as program `n`.
     pub fn store_dyn(&self, lib: &mut Library, s: Y2Strip, n: usize, name: &str) -> bool {
-        let Some(st) = self.strip(s).filter(|_| s.dyn_index().is_some()) else { return false };
-        let d = st.params.dynamics();
-        let Some(spec) = d.model_spec() else { return false };
-        let values = d.values.iter().take(spec.params.len()).map(|v| v.load()).collect();
-        lib.store(Kind::Dynamics, n, Program { name: name.into(), token: spec.token, values })
+        self.dyn_program(s, name).is_some_and(|p| lib.store_keeping_undo(Kind::Dynamics, n, p))
     }
 
     /// Recalls channel program `n` (0-63; 64 the UNDO) onto input strip `s`
@@ -1072,11 +1130,7 @@ impl Console<'_> {
 
     /// Stores Effect `slot` as program `n`.
     pub fn store_fx(&self, lib: &mut Library, slot: usize, n: usize, name: &str) -> bool {
-        let Some(fx) = self.engine.controls.fx.get(slot).filter(|_| slot < 2) else { return false };
-        let models = self.engine.fx_models();
-        let Some(spec) = models.get(fx.model_index_in(models)).filter(|m| m.token.starts_with("Y2")) else { return false };
-        let values = fx.values.iter().take(spec.params.len()).map(|v| v.load()).collect();
-        lib.store(Kind::Effects, n, Program { name: name.into(), token: spec.token, values })
+        self.fx_program(slot, name).is_some_and(|p| lib.store_keeping_undo(Kind::Effects, n, p))
     }
 }
 
@@ -1326,6 +1380,29 @@ mod tests {
         assert_eq!(c.eq_value(Y2Strip::Mic(4), 1, 1), 50);
         assert!(c.store_dyn(&mut lib, Y2Strip::Bus(1), 41, "BUS GATE") && c.store_fx(&mut lib, 1, 100, "MY ECHO"));
         assert_eq!(lib.get(Kind::Effects, 100).unwrap().token, "Y2ECHO");
+    }
+
+    #[test]
+    fn a_recall_keeps_what_was_there_in_the_undo() {
+        let e = y02r();
+        let mut s = State::default();
+        let mut lib = Library::default();
+        let mut c = Console::new(&e, &mut s);
+        c.set_eq_value(Y2Strip::Mic(0), 1, 1, 72); // L-MID +18 dB
+                                                   // EQ 9 onto MIC 1 (the edit buffer's strip 0): MIC 1's EQ waits in the UNDO, under EQ 9's title.
+        assert!(c.recall_keeping_undo(&mut lib, Kind::Eq, 0, 8));
+        assert_ne!(c.eq_value(Y2Strip::Mic(0), 1, 1), 72);
+        assert_eq!(lib.undo[0].as_ref().map(|p| p.name.clone()), lib.get(Kind::Eq, 8).map(|p| p.name.clone()));
+        // The UNDO recalled puts it back, and EQ 9 in the UNDO; again, EQ 9 back.
+        assert!(c.recall_keeping_undo(&mut lib, Kind::Eq, 0, PROGRAMS));
+        assert_eq!(c.eq_value(Y2Strip::Mic(0), 1, 1), 72);
+        assert!(c.recall_keeping_undo(&mut lib, Kind::Eq, 0, PROGRAMS));
+        assert_ne!(c.eq_value(Y2Strip::Mic(0), 1, 1), 72);
+        // An empty program recalls nothing; an effect keeps what it ran.
+        assert!(!c.recall_keeping_undo(&mut lib, Kind::Dynamics, 0, 100));
+        assert!(c.recall_keeping_undo(&mut lib, Kind::Effects, 1, 27) && c.recall_keeping_undo(&mut lib, Kind::Effects, 1, 0));
+        assert_eq!(lib.undo[2].as_ref().map(|p| p.token), Some("Y2ECHO"));
+        assert_eq!(c.state.fx_programs[1], 0);
     }
 
     #[test]

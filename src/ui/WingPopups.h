@@ -206,5 +206,7 @@ void notice (juce::Component& host, const juce::String& title, const juce::Strin
 /** Where pop-ups for `host` open: the main display registers its pop-up layer
     here (return nullptr for hosts it doesn't contain). */
 void setPopupLayerProvider (std::function<juce::Component* (juce::Component& host)>);
+/** The provider set (empty: none), for one that passes the hosts it doesn't contain on to it. */
+std::function<juce::Component* (juce::Component& host)> getPopupLayerProvider();
 
 } // namespace livedaw::ui::popups

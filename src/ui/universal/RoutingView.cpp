@@ -3,6 +3,7 @@
 #include "dsp/DspUtils.h"
 #include "ui/InterfacePage.h"
 #include "ui/Knobs.h"
+#include "ui/universal/ScreenTheme.h"
 
 #include <algorithm>
 
@@ -144,6 +145,9 @@ void RoutingView::showPage (Page p)
     if (p == Page::Interface && interfacePage == nullptr)
     {
         interfacePage = std::make_unique<InterfacePage> (ctx);
+        // The WING display's page with its own widgets, in this theme's colours (ScreenTheme.h).
+        interfacePage->setLookAndFeel (&juce::LookAndFeel::getDefaultLookAndFeel());
+        drawInTheme (*interfacePage, theme);
         addChildComponent (*interfacePage);
     }
     if (interfacePage != nullptr)

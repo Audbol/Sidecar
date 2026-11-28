@@ -1,11 +1,15 @@
-//! A dLive's Scene Manager: Embedded Recall (Firmware Reference Guide 7.3) and Scene Import (7.6).
+//! A dLive's Scene Manager: Embedded Recall (Firmware Reference Guide 7.3), Update's Auto Tracking
+//! and Relative mode (7.4), cue lists (7.5) and Scene Import (7.6).
 
 use livedaw_engine::config::{ConsoleConfig, Counts};
+use livedaw_engine::params::StripKind;
 use livedaw_engine::profile::{DLiveLayout, Profile};
 use livedaw_engine::Engine;
-use livedaw_session::console::NoPlugins;
+use livedaw_session::console::{section, NoPlugins};
+use livedaw_session::cues::{Cue, CueList};
 use livedaw_session::show::{read_show_scenes, EmbeddedRecall, MAX_EMBEDDED_DELAY_MS};
-use livedaw_session::Show;
+use livedaw_session::{Scope, Show};
+use std::sync::atomic::Ordering::Relaxed;
 
 fn dlive() -> Engine {
     let engine = Engine::new(0);
@@ -123,4 +127,114 @@ fn scene_import_takes_chosen_scenes_of_another_show() {
     assert!(host.import_show_scenes(&engine, &wing_path, &[0], 0).is_err());
     assert_eq!(host.num_scenes(), 4);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn fader(engine: &Engine, ch: usize) -> f32 {
+    engine.strip_at(StripKind::Channel, ch).unwrap().params.fader_db.load()
+}
+
+fn set_fader(engine: &Engine, ch: usize, db: f32) {
+    engine.strip_at(StripKind::Channel, ch).unwrap().params.fader_db.store(db);
+}
+
+/// Scene `scene`'s value of channel `ch`'s fader, read by recalling it.
+fn scene_fader(engine: &Engine, show: &mut Show, scene: i32, ch: usize) -> f32 {
+    show.recall_scene(engine, &mut NoPlugins, scene);
+    fader(engine, ch)
+}
+
+#[test]
+fn manual_relative_moves_the_changed_levels_by_as_much() {
+    let engine = dlive();
+    let mut np = NoPlugins;
+    let mut show = Show::new();
+    for (name, db0, db1) in [("A", -10.0, -4.0), ("B", -20.0, -6.0), ("C", -144.0, -8.0)] {
+        set_fader(&engine, 0, db0);
+        set_fader(&engine, 1, db1);
+        show.add_scene(&engine, &mut np, name, -1);
+    }
+    show.recall_scene(&engine, &mut np, 0);
+    // Up 3 dB and panned: the level moves by 3 dB in B, C's stays off; the pan goes in as it is.
+    set_fader(&engine, 0, -7.0);
+    engine.strip_at(StripKind::Channel, 0).unwrap().params.pan.store(0.5);
+    assert_eq!(show.update_scenes(&engine, &mut np, &[1, 2], Some(&Scope::console(section::FADER)), true), 2);
+    assert_eq!(show.current_scene(), 0, "Update recalls nothing");
+    assert_eq!(scene_fader(&engine, &mut show, 1, 0), -17.0);
+    assert_eq!(engine.strip_at(StripKind::Channel, 0).unwrap().params.pan.load(), 0.5);
+    assert_eq!(fader(&engine, 1), -6.0, "a fader not moved since the recall keeps each scene's own");
+    assert_eq!(scene_fader(&engine, &mut show, 2, 0), -144.0);
+    assert_eq!(fader(&engine, 1), -8.0);
+
+    // Absolute: the console's values as they are.
+    show.recall_scene(&engine, &mut np, 0);
+    set_fader(&engine, 0, -7.0);
+    assert_eq!(show.update_scenes(&engine, &mut np, &[1], Some(&Scope::console(section::FADER)), false), 1);
+    assert_eq!(scene_fader(&engine, &mut show, 1, 0), -7.0);
+    assert_eq!(fader(&engine, 1), -4.0, "Manual-Absolute stores every fader in its scope");
+}
+
+#[test]
+fn auto_tracking_stores_only_what_changed_and_then_ends() {
+    let engine = dlive();
+    let mut np = NoPlugins;
+    let mut show = Show::new();
+    for (name, db) in [("A", -10.0), ("B", -20.0)] {
+        set_fader(&engine, 0, db);
+        engine.controls.dcas[0].fader_db.store(db / 2.0);
+        show.add_scene(&engine, &mut np, name, -1);
+    }
+    assert_eq!(show.update_scenes(&engine, &mut np, &[0], None, false), -1, "not tracking");
+    show.recall_scene(&engine, &mut np, 0);
+    show.start_update_tracking(&engine);
+    assert!(show.is_update_tracking());
+    assert_eq!(show.update_tracking_count(&engine), 0);
+    let ch2 = engine.strip_at(StripKind::Channel, 2).unwrap();
+    ch2.params.mute.store(false, Relaxed); // channels start muted
+    engine.controls.dcas[0].fader_db.store(-9.0);
+    assert_eq!(show.update_tracking_count(&engine), 2);
+
+    // Relative: the DCA master down 4 dB in both; the unmute in as it is; channel 1's fader untouched.
+    assert_eq!(show.update_scenes(&engine, &mut np, &[0, 1], None, true), 2);
+    assert!(!show.is_update_tracking(), "Apply ends it");
+    show.recall_scene(&engine, &mut np, 1);
+    assert_eq!(engine.controls.dcas[0].fader_db.load(), -14.0);
+    assert!(!ch2.params.mute.load(Relaxed));
+    assert_eq!(fader(&engine, 0), -20.0);
+
+    // Cancel stores nothing.
+    show.start_update_tracking(&engine);
+    ch2.params.mute.store(true, Relaxed);
+    show.cancel_update_tracking();
+    assert_eq!(show.update_scenes(&engine, &mut np, &[1], None, false), -1);
+    show.recall_scene(&engine, &mut np, 1);
+    assert!(!ch2.params.mute.load(Relaxed));
+}
+
+#[test]
+fn cue_lists_are_saved_with_the_show_and_follow_its_scenes() {
+    let engine = dlive();
+    let mut show = show_of(&engine, &["A", "B", "C", "D"]);
+    let mut list = CueList {
+        name: "Act 1".into(),
+        cues: vec![Cue::of_scene(3), Cue::spacer(), Cue::of_scene(1), Cue::of_scene(3), Cue::of_scene(9)],
+    };
+    list.cues[2].indent = true;
+    list.cues[3].recall_id = 12;
+    assert_eq!(show.set_cue_list(5, list), 0, "a new list goes on the end");
+    assert_eq!(show.cue_lists[0].cues.len(), 4, "scene 10 isn't in the show");
+
+    let text = show.to_xml(&engine, &mut NoPlugins).to_document();
+    let mut loaded = Show::new();
+    loaded.load_from_text(&dlive(), &mut NoPlugins, &text, true).unwrap();
+    assert_eq!(loaded.cue_lists, show.cue_lists);
+
+    // Scene B removed: its cue goes; D's cues follow it up.
+    show.remove_scene(1);
+    assert_eq!(show.cue_lists[0].cues.iter().map(|c| c.scene).collect::<Vec<_>>(), vec![2, -1, 2]);
+    assert_eq!(show.cue_lists[0].cues[2].recall_id, 12);
+    show.add_scene(&engine, &mut NoPlugins, "New", 0);
+    assert_eq!(show.cue_lists[0].cues[0].scene, 3);
+    show.remove_cue_list(0);
+    assert!(show.cue_lists.is_empty());
+    assert!(!show.to_xml(&engine, &mut NoPlugins).to_document().contains("CueLists"), "left out while empty");
 }

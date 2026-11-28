@@ -200,7 +200,11 @@ SetupView::SetupView (UiContext& c, const Theme& t)
     for (auto* child : std::initializer_list<juce::Component*> { &interfaceChoice, &copyFromKey, &compensationKey, &protectionKey, &gainBypassKey })
         addChildComponent (child);
 
-    addChildComponent (remote);
+    // REMOTE scrolls in a window too short for its MIDI column.
+    remoteScroll.setViewedComponent (&remote, false);
+    remoteScroll.setScrollBarsShown (true, false);
+    remoteScroll.setScrollOnDragMode (juce::Viewport::ScrollOnDragMode::nonHover);
+    addChildComponent (remoteScroll);
     addChildComponent (benchmark);
     addChildComponent (mixerConfig);
     revert();
@@ -226,7 +230,7 @@ void SetupView::showPage (Page p)
     }
     if (device != nullptr)
         device->setVisible (p == Page::Audio);
-    remote.setVisible (p == Page::Remote);
+    remoteScroll.setVisible (p == Page::Remote);
     benchmark.setVisible (p == Page::Benchmark);
     for (auto* c : std::initializer_list<juce::Component*> { &interfaceChoice, &copyFromKey, &compensationKey, &protectionKey, &gainBypassKey })
         c->setVisible (p == Page::Preferences);
@@ -352,9 +356,11 @@ void SetupView::resized()
 {
     auto area = getLocalBounds().reduced (sizes::kGap, sizes::kGapSmall);
     auto tabs = area.removeFromTop (sizes::kTouch);
+    // Five tabs of one width: 170 px, narrower beside the inspector in a small window.
+    const int tabWidth = juce::jmin (170, (tabs.getWidth() - 4 * sizes::kGapSmall) / 5);
     for (auto* k : { &consoleTab, &audioTab, &remoteTab, &prefsTab, &benchmarkTab })
     {
-        k->setBounds (tabs.removeFromLeft (170));
+        k->setBounds (tabs.removeFromLeft (tabWidth));
         tabs.removeFromLeft (sizes::kGapSmall);
     }
     area.removeFromTop (sizes::kGap);
@@ -373,7 +379,9 @@ void SetupView::resized()
 
     if (device != nullptr)
         device->setBounds (area.withWidth (juce::jmin (area.getWidth(), 700)));
-    remote.setBounds (area);
+    remoteScroll.setBounds (area);
+    const bool scrolls = area.getHeight() < remote.getMinimumHeight();
+    remote.setSize (area.getWidth() - (scrolls ? remoteScroll.getScrollBarThickness() : 0), juce::jmax (area.getHeight(), remote.getMinimumHeight()));
     benchmark.setBounds (area);
     auto prefs = area.withWidth (juce::jmin (area.getWidth(), 600));
     layoutRows (prefs, { { &interfaceChoice, 40 }, { &copyFromKey, sizes::kTouch }, { &compensationKey, sizes::kTouch }, { &protectionKey, sizes::kTouch }, { &gainBypassKey, sizes::kTouch } }, sizes::kGapSmall);

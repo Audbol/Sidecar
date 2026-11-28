@@ -235,6 +235,39 @@ public:
     void setSceneRecallScope (int index, const state::Scope&);
     /** PARTIAL UPDATE: stores only `scope` into the scene. */
     void storeScenePartial (int index, const state::Scope&);
+    /** Update (a dLive's, Firmware Reference Guide 7.4). Auto Tracking remembers the console, to find what
+        changes from then on; Cancel ends it. */
+    void startUpdateTracking();
+    void cancelUpdateTracking();
+    bool isUpdateTracking() const noexcept { return ld::ld_show_update_tracking (handle, engine.getHandle(), 2) != 0; }
+    /** The values changed since Auto Tracking started. */
+    int getUpdateTrackingCount() const noexcept { return ld::ld_show_update_tracking (handle, engine.getHandle(), 3); }
+    /** Update's Apply into `scenes`: `manual` the Manual scope (nullptr: Auto Tracking, which ends); Relative moves
+        levels (gain, trim, faders, sends, DCAs) by as much as they moved, and with Manual takes only what changed
+        since the last recalled scene. How many scenes took it, or -1 with nothing to compare with. */
+    int updateScenes (const std::vector<int>& scenes, const state::Scope* manual, bool relative);
+
+    /** Cue lists (a dLive's Cue List Editor, 7.5): named lists of the scenes, a scene as often as wanted, with
+        spacers (scene -1) and indents. Their cues follow the scenes' moves; a deleted scene's cues go. */
+    struct Cue
+    {
+        int scene = -1;
+        bool indent = false;
+        int number = 0;     // 0: none
+        int recallId = -1;  // the Surface's recall ID (0-1999), -1: none
+        bool isSpacer() const noexcept { return scene < 0; }
+    };
+    struct CueList
+    {
+        juce::String name;
+        std::vector<Cue> cues;
+    };
+    static constexpr int maxCueLists = 64;
+    int getNumCueLists() const noexcept { return ld::ld_show_num_cue_lists (handle); }
+    CueList getCueList (int index) const;
+    /** Sets list `index` (out of range: a new one); its index, or -1. Calls onChanged. */
+    int setCueList (int index, const CueList&);
+    void removeCueList (int index);
     /** PARTIAL LOAD: recalls only `scope` of the scene (noGlobal: NO GLOB, the
         safes are ignored). No links, auto-fire snippets or fade. */
     state::ApplyResult recallScenePartial (int index, const state::Scope&, bool noGlobal);

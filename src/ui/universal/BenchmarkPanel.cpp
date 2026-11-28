@@ -461,14 +461,16 @@ void BenchmarkPanel::resized()
     auto area = getLocalBounds().reduced (sizes::kGap);
     auto left = area.removeFromLeft (kLeft);
     area.removeFromLeft (sizes::kGap);
-    auto key = [&] (juce::Component& c) { c.setBounds (left.removeFromTop (kKeyH)); left.removeFromTop (sizes::kGapSmall); };
+    // Sixteen rows of keys and two captions: the keys a little lower (to 24 px) in a short window, so they all fit.
+    const int keyH = juce::jlimit (24, kKeyH, (left.getHeight() - 16 * sizes::kGapSmall - 40 - sizes::kGap) / 16);
+    auto key = [&] (juce::Component& c) { c.setBounds (left.removeFromTop (keyH)); left.removeFromTop (sizes::kGapSmall); };
     key (startKey);
     key (cancelKey);
     key (quickKey);
     left.removeFromTop (20); // BUFFER SIZES
     for (size_t row = 0; row < 3; ++row)
     {
-        auto r = left.removeFromTop (kKeyH);
+        auto r = left.removeFromTop (keyH);
         sizeKeys[row * 2]->setBounds (r.removeFromLeft (r.getWidth() / 2 - 2));
         sizeKeys[row * 2 + 1]->setBounds (r.withTrimmedLeft (4));
         left.removeFromTop (sizes::kGapSmall);

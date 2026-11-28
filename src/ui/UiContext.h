@@ -278,10 +278,15 @@ struct UiContext
     /** The interface the window shows (the main component sets it from the app settings). */
     InterfaceKind interfaceKind = InterfaceKind::Wing;
     /** Where you were on the Universal Mixer (its view, the MIXER filter and scroll), kept while a
-        console's surface is shown, so the swap back returns to it. */
+        console's surface is shown, so the swap back returns to it; and when the skin is made again
+        in another theme. */
     struct UniversalMemory
     {
         int view = 0, filter = -1, scrollX = 0;
+        /** The MIXER's user layer (empty: none), and each view's page (its Page or Filter; 0: the first). */
+        juce::String layer;
+        int routingPage = 0, scenesPage = 0, libraryFilter = 0, recorderPage = 0, setupPage = 0, inspectorPage = 0;
+        bool controlsEditor = false;
     } universalMemory;
     /** Switches the interface: saves it and replaces the window's skin (the WING
         surface on a console that isn't a WING asks first). */

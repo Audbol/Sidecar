@@ -1,4 +1,5 @@
 #include "ui/universal/ControlsView.h"
+#include "ui/universal/ScreenTheme.h"
 
 namespace livedaw::ui::universal
 {
@@ -250,7 +251,8 @@ void ControlsView::showEditor (bool show)
     if (show)
     {
         editor = std::make_unique<CustomControlsPage> (ctx, *ctx.customControls, layer);
-        editor->setLookAndFeel (&juce::LookAndFeel::getDefaultLookAndFeel()); // drawn in its own colours
+        editor->setLookAndFeel (&juce::LookAndFeel::getDefaultLookAndFeel()); // its own widgets, in this theme's colours
+        drawInTheme (*editor, theme);
         addAndMakeVisible (*editor);
     }
     else
@@ -310,7 +312,7 @@ void ControlsView::resized()
     }
     area.removeFromTop (sizes::kGap);
     if (editor != nullptr)
-        editor->setBounds (area);
+        placeHostedPage (*editor, area);
     const int w = juce::jmin (kMaxColumn, (area.getWidth() - (cc::kNumControls - 1) * sizes::kGap) / cc::kNumControls);
     const int h = kTitle + kEncoder + 2 * kKey + 2 * sizes::kGap + sizes::kGap;
     for (auto& column : columns)

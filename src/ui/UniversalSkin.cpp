@@ -362,6 +362,8 @@ UniversalSkin::UniversalSkin (UiContext& c)
         inspectorOpen = false;
         resized();
     };
+    addAndMakeVisible (popupLayer);
+    popupLayer.serve (*this);
     refreshAll();
     // The sections that were in windows of their own (before a theme change, a swap, a restart).
     for (int s = 0; s < kNumSections; ++s)
@@ -371,9 +373,29 @@ UniversalSkin::UniversalSkin (UiContext& c)
     // (the selected strip is the window's, so it stays across the swap).
     if (const auto m = ctx.universalMemory; m.view >= 0 && m.view <= (int) View::Controls)
     {
+        if (m.layer.isNotEmpty())
+            mixer.setLayer (m.layer);
         if (m.filter != mixer.getFilter())
             mixer.setFilter (m.filter);
+        // Each view's page as it was (a page that isn't offered here stays on the first).
+        using RoutingPage = universal::RoutingView::Page;
+        if (m.routingPage >= 0 && m.routingPage <= (int) RoutingPage::Interface)
+            routingView.showPage ((RoutingPage) m.routingPage);
+        if (m.scenesPage >= 0 && m.scenesPage <= (int) universal::ScenesView::Page::Safes)
+            scenes.showPage ((universal::ScenesView::Page) m.scenesPage);
+        if (m.libraryFilter >= 0 && m.libraryFilter <= (int) universal::LibraryView::Filter::Fx)
+            library.setFilter ((universal::LibraryView::Filter) m.libraryFilter);
+        if (m.recorderPage >= 0 && m.recorderPage <= (int) universal::RecorderView::Page::Usb)
+            recorder.showPage ((universal::RecorderView::Page) m.recorderPage);
+        if (m.setupPage >= 0 && m.setupPage <= (int) universal::SetupView::Page::Benchmark)
+            setup.showPage ((universal::SetupView::Page) m.setupPage);
+        if (m.inspectorPage >= 0 && m.inspectorPage <= (int) universal::Inspector::Page::Strip)
+            inspector.showPage ((universal::Inspector::Page) m.inspectorPage);
+        if (m.controlsEditor)
+            controls.showEditor (true);
         showView (static_cast<View> (m.view));
+        // The strips' scroll once they are laid out (the window sizes the skin after making it).
+        restoreScrollX = m.scrollX;
         mixer.setScrollX (m.scrollX);
     }
     selectionChanged();
@@ -627,7 +649,19 @@ UniversalSkin::~UniversalSkin()
     for (auto& w : sectionWindows)
         w.reset();
     const int filter = mixer.getFilter();
-    ctx.universalMemory = { (int) view, filter > universal::MixerView::kDcas ? -1 : filter, mixer.getScrollX() };
+    auto& m = ctx.universalMemory;
+    m.view = (int) view;
+    m.filter = filter > universal::MixerView::kDcas ? -1 : filter;
+    m.scrollX = restoreScrollX >= 0 ? restoreScrollX : mixer.getScrollX();
+    m.layer = mixer.getSpilledDca() >= 0 ? juce::String() : mixer.getLayer();
+    // Each view's page, for the next skin (a theme change makes it again; so does the swap back from a surface).
+    m.routingPage = (int) routingView.getPage();
+    m.scenesPage = (int) scenes.getPage();
+    m.libraryFilter = (int) library.getFilter();
+    m.recorderPage = (int) recorder.getPage();
+    m.setupPage = (int) setup.getPage();
+    m.inspectorPage = (int) inspector.getPage();
+    m.controlsEditor = controls.isEditorShown();
 }
 
 void UniversalSkin::setBackTarget (const juce::String& keyText, const juce::String& consoleName, std::function<void()> go)
@@ -879,9 +913,15 @@ void UniversalSkin::resized()
             inspector.setBounds (area.removeFromRight (juce::jmin (460, area.getWidth() / 2)));
     }
     mixer.setBounds (area);
+    if (restoreScrollX >= 0 && mixer.getWidth() > 0)
+    {
+        mixer.setScrollX (restoreScrollX);
+        restoreScrollX = -1;
+    }
     for (int s = 0; s < kNumSections; ++s)
         if (s != (int) Section::Inspector && ! isDetached ((Section) s))
             sectionComponent ((Section) s).setBounds (area);
+    popupLayer.setBounds (getLocalBounds());
     repaint (getLocalBounds().removeFromTop (headerHeight()));
 }
 

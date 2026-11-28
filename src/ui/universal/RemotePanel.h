@@ -45,6 +45,9 @@ class RemotePanel final : public juce::Component, private juce::Timer
 public:
     RemotePanel (UiContext&, const Theme&);
 
+    /** The height its three panels need (the MIDI column's rows are the most). */
+    int getMinimumHeight() const noexcept;
+
     // WING REMOTE
     ToggleKey wingOn, discoveryOn, oscOn, nativeOn;
     TextField consoleName, discoveryPort, oscPort, nativePort;

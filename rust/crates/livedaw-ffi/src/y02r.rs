@@ -12,7 +12,7 @@
 
 use super::guard;
 use super::session::{str_arg, LdShow, LdString};
-use livedaw_02r::library::{Kind, Library, CHANNEL_PROGRAMS};
+use livedaw_02r::library::{Kind, Library, CHANNEL_PROGRAMS, PROGRAMS};
 use livedaw_02r::midi::{Event, Midi, Setup};
 use livedaw_02r::state::{FADERS, MEMBERS};
 use livedaw_02r::{params, Console, State, Y2Strip};
@@ -363,31 +363,57 @@ pub unsafe extern "C" fn ld_y02r_address_name(a: i32) -> *mut LdString {
     LdString::new(usize::try_from(a).map(params::name).unwrap_or_default())
 }
 
-/// Program `n` (0-127) of library `kind` (0 EQ, 1 dynamics, 2 effects; ABI
-/// 49: 3 the channel library, 0-63 and 64 its UNDO): its title ("" for an
-/// empty one; the UNDO's "U:" while it holds one).
+/// The EQ, dynamics and effects libraries by number (0, 1, 2).
+fn library_kind(kind: i32) -> Option<Kind> {
+    [Kind::Eq, Kind::Dynamics, Kind::Effects].get(usize::try_from(kind).ok()?).copied()
+}
+
+/// Program `n` (0-127; 128 its UNDO) of library `kind` (0 EQ, 1 dynamics, 2
+/// effects; ABI 49: 3 the channel library, 0-63 and 64 its UNDO): its title
+/// ("" for an empty one; the UNDO's "U:" and its title while it holds one).
 ///
 /// # Safety
 /// `p` is from `ld_y02r_create` (or null); the result is freed with `ld_string_free`.
 #[no_mangle]
 pub unsafe extern "C" fn ld_y02r_program_name(p: *const LdY02R, kind: i32, n: i32) -> *mut LdString {
     let name = p.as_ref().and_then(|p| {
+        let n = usize::try_from(n).ok()?;
         if kind == 3 {
-            let n = usize::try_from(n).ok()?;
             if n == CHANNEL_PROGRAMS {
                 return p.library.channel_undo.as_ref().map(|u| format!("U:{}", u.name));
             }
             return Some(p.library.channel.get(n)?.as_ref()?.name.clone());
         }
-        let kind = [Kind::Eq, Kind::Dynamics, Kind::Effects].get(usize::try_from(kind).ok()?)?;
-        Some(p.library.get(*kind, usize::try_from(n).ok()?)?.name.clone())
+        let kind = library_kind(kind)?;
+        if n == PROGRAMS {
+            return p.library.undo[kind.index()].as_ref().map(|u| format!("U:{}", u.name));
+        }
+        Some(p.library.get(kind, n)?.name.clone())
     });
     LdString::new(name.unwrap_or_default())
 }
 
-/// Recalls program `n` of library `kind` (0 EQ, 1 dynamics, 2 effects) onto
-/// strip `strip` (the edit buffer's numbering, `livedaw_02r::params::strip`)
-/// or, for the effects, Effect `strip` (0-1). False if nothing was recalled.
+/// Program `n` (0-127; 128 the UNDO) of library `kind` (0 EQ, 1 dynamics, 2
+/// effects) as its model's token and values ("TOKEN v1 v2 ..."; "" for none),
+/// for a library page's picture of it.
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null); the result is freed with `ld_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_program_values(p: *const LdY02R, kind: i32, n: i32) -> *mut LdString {
+    let text = p.as_ref().and_then(|p| {
+        let (kind, n) = (library_kind(kind)?, usize::try_from(n).ok()?);
+        let prog = if n == PROGRAMS { p.library.undo[kind.index()].as_ref() } else { p.library.get(kind, n) }?;
+        let values: Vec<String> = prog.values.iter().map(|v| format!("{v}")).collect();
+        Some(format!("{} {}", prog.token, values.join(" ")).trim_end().to_string())
+    });
+    LdString::new(text.unwrap_or_default())
+}
+
+/// Recalls program `n` of library `kind` (0 EQ, 1 dynamics, 2 effects; 128
+/// their UNDO) onto strip `strip` (the edit buffer's numbering,
+/// `livedaw_02r::params::strip`) or, for the effects, Effect `strip` (0-1);
+/// what was there goes to the UNDO. False if nothing was recalled.
 ///
 /// # Safety
 /// `p` is from `ld_y02r_create` (or null).
@@ -395,15 +421,29 @@ pub unsafe extern "C" fn ld_y02r_program_name(p: *const LdY02R, kind: i32, n: i3
 pub unsafe extern "C" fn ld_y02r_recall(p: *mut LdY02R, kind: i32, n: i32, strip: i32) -> bool {
     let (Some(p), Ok(n), Ok(strip)) = (p.as_mut(), usize::try_from(n), usize::try_from(strip)) else { return false };
     guard(None, || {
-        p.with_mut(|c, lib, _| match kind {
-            0 => params::strip(strip).is_some_and(|s| c.recall_eq(lib, s, n)),
-            1 => params::strip(strip).is_some_and(|s| c.recall_dyn(lib, s, n)),
-            2 => c.recall_fx(lib, strip, n),
-            3 => params::strip(strip).is_some_and(|s| c.recall_channel(lib, s, n)),
+        p.with_mut(|c, lib, _| match (kind, library_kind(kind)) {
+            (_, Some(k)) => c.recall_keeping_undo(lib, k, strip, n),
+            (3, _) => params::strip(strip).is_some_and(|s| c.recall_channel(lib, s, n)),
             _ => false,
         })
     })
     .unwrap_or(false)
+}
+
+/// Clears user program `n` of library `kind` (0 EQ, 1 dynamics, 2 effects, 3
+/// the channel library) into its UNDO (V2 MAN pp.49, 56); false for a preset
+/// or an empty program.
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_clear_program(p: *mut LdY02R, kind: i32, n: i32) -> bool {
+    let (Some(p), Ok(n)) = (p.as_mut(), usize::try_from(n)) else { return false };
+    match (kind, library_kind(kind)) {
+        (_, Some(k)) => p.library.clear(k, n),
+        (3, _) => p.library.clear_channel(n),
+        _ => false,
+    }
 }
 
 /// Stores what's on strip `strip` (or Effect `strip`) as program `n` of

@@ -37,6 +37,11 @@ pages were left alone, so anything from them is excerpt-only or missing, and mar
 - **SOSF**: Sound On Sound forum thread on the 02R (2023).
   https://forum.soundonsound.com/phpbb/viewtopic.php?t=55293&p=890194&embed=true
 - **AF**: Audiofanzine user reviews. https://en.audiofanzine.com/digital-mixer/yamaha/02R/user_reviews/
+- **MAN** and **V2 MAN**: Yamaha's own Owner's Manuals, version 1 (`02R1E.pdf`) and Version 2
+  (`02Rv2E.pdf`), English, each a Getting Started Guide and a User's Guide, from Yamaha's public
+  manual library (data.yamaha.com), saved 28 November 2026 outside the repository
+  (`Sidecar-reference/yamaha-02r/manuals-yamaha`, with its SOURCES.md). Pages are the User's
+  Guide's, as printed. **[Maker]**
 
 ### The photos and what each shows **[Photo]**
 
@@ -177,6 +182,83 @@ automatic calibration, it times each fader's full run up and down; the sample sc
 - EQ filter design, compressor detector type or knee curves. SM p.3 gives only the control values.
 - How the Version 2 panel differs from Version 1, if at all. No photos labelled V2 turned up.
 - Any calibrated colours or Pantone-style references.
+
+### What Sidecar has and hasn't, against V2 MAN **[Maker]**
+
+An audit of the 02R surface (`src/ui/Y02RSurface.*`) against the Version 2 User's Guide, page
+by page, November 2026, in the style of `WING_GAPS.md`. Status words: **Complete** (there and
+working as described), **Partial** (there, something missing: it says what), **Drawn** (on the
+display or panel, does nothing), **Missing** (not there; could be built without new hardware),
+**Impossible here** (needs hardware a computer doesn't have).
+
+Fixed by this audit:
+
+| Page | What | Before | Now |
+| --- | --- | --- | --- |
+| pp.55-57, 87-89, 109-111 | EQ, dynamics and effects libraries | A LIBRARY and a STORE field on EQ, DYNAMICS and the AUX 7/8 page | Their own pages as the pictures: EQ 2/2, DYNAMICS 2/2, AUX 7/8 3/3 (LIB on the first page goes there): the programs' list round its cursor, the highlighted program's small curve (EQ, dynamics with its type and times) or effect type, TITLE EDIT on the page, STORE, RECALL, CLEAR, COPY, PASTE, INS., DEL. |
+| pp.57, 89, 111 | The UNDO ("U:") and CLEAR of the EQ, dynamics and effects libraries | Only the channel library had them | All four: a recall, store or clear keeps what was there in the UNDO |
+| pp.48-50 | CHANNEL LIBRARY (VIEW 2/2) | Four tiles and a list | As the other libraries, EXIT for LIB |
+| p.131 | SCENE 1/5 | The stored scenes as tiles, ENTER recalling | The list round the SCENE MEMORY number, TITLE EDIT naming the edit buffer's scene (STORE keeps it), the character table, INSERT, DELETE, COPY, PASTE, the memory free, Memory Protect |
+| p.132 | TITLE EDIT's characters | 89, reordered, without the backslash, caret, grave accent, braces, bar and tilde | All 95 printable ASCII characters in their order |
+| p.37 | PAN gang | Only on VIEW, as a check box | ENTER on PAN gangs a pair's pans, dotted lines between them |
+| p.134, p.252 | STORE on scene 0, or with Memory Protect | Silent | "Scene 0 is read only!", "Scene Memory Protected!"; a preset: "Preset is read only!"; a cancelled dialog flashes "Cancelled." |
+| pp.104-110 | AUX 7/8's pages | EDIT titled 2/3, the library a field | 2/3 EDIT with LIB and AUX keys, 3/3 the library |
+
+Still missing or partial, most used first:
+
+1. **VIEW 1/2** (p.44): Partial. ATT and phase, pan, gang and MS, the meter, fader, ON,
+   groups, the eight sends, EQ and dynamics pictures and LIB are there; the picture's ROUTING
+   (1-8, S), DELAY (samples, ms, ON) and PAIR heart are not.
+2. **AUTOMIX 1/7 to 7/7** (pp.137-156): Missing. Timecode automation of faders, ON, pan, EQ and
+   scenes, with event editing. Sidecar shows one read-only page.
+3. **AUX 7/8 2/3, EFFECT EDIT** (p.108): Partial. The parameters are tiles, not the picture's
+   knobs over their names; the effect's picture (the manual's artwork) is not copied.
+4. **DYNAMICS 1/2's KEY IN map** (p.86): Partial. KEY IN is one field; the picture's grid of
+   the key sources with their LINK marks isn't drawn.
+5. **MIDI 3/5 Bulk Dump & Request** (p.161): Missing as a page (bulk dumps and requests
+   received over MIDI are answered). **MIDI 5/5 Remote** (pp.165-180): Missing (Bus/Aux Master,
+   MMC, other Yamaha mixers, tone generators, Pro Tools). **Fader Start** (p.163): Missing.
+   Control Change Assign is there, titled MIDI 3/3 for the manual's 4/5.
+6. **SCENE CLEAR and the scene UNDO** (pp.132-133): Drawn. Sidecar's scenes are the show's
+   list, with no empty places to clear to.
+7. **The SELECTED CHANNEL's PAN keys** (p.38): Partial. L/ODD and R/EVEN pick a stereo
+   channel's side; on a mono pair they don't pick the neighbour, and holding both doesn't gang.
+8. **PREFERENCES** (pp.198-202): Partial. AUTO EQ / PAN / ROUTING / SOLO DISPLAY, STORE and
+   RECALL CONFIRMATION, INITIAL DATA NOMINAL and TOUCH SENSE SELECT work; the rest are the
+   hardware's or the automix's.
+
+Chapter by chapter:
+
+| Chapter, pages | Item | Status | Notes |
+| --- | --- | --- | --- |
+| 1, pp.2-15 | Analog inputs (pad, phantom, A/B, gain), rear panel, analog outputs | Impossible here | The panel's analog row is drawn; the audio interface stands in |
+| 2, pp.18-24 | DISPLAY ACCESS keys, the display's title bar and encoder row, CURSOR, wheel, ENTER, SCENE MEMORY keys, SELECTED CHANNEL | Complete | |
+| 2, p.20 | Page numbers in the title bar | Partial | SCENE, MIDI, UTILITY, DIGITAL I/O and AUTOMIX count only the pages Sidecar has |
+| 3, pp.26-30 | SEL, ON, faders, FLIP | Complete | |
+| 3, pp.29-30 | Monitor selectors and levels | Partial | The keys and C-R LEVEL are there; the 2TR inputs and studio outputs are hardware |
+| 4, pp.32-35 | phase / ATT, DELAY (both halves, digit by digit, ENTER twice for all) | Complete | |
+| 4, pp.36-38 | PAN 1/1, pan gang, stereo width | Complete | |
+| 4, pp.39-40 | ROUTING 1/2, the ROUTING keys | Complete | |
+| 4, pp.41-43 | METER 1/3 to 3/3, the meter point | Complete | |
+| 4, p.44 | VIEW 1/2 | Partial | See 1 above |
+| 4, pp.48-50 | CHANNEL LIBRARY | Complete | 64 programs and the UNDO |
+| 4, pp.51-62 | EQ 1/2, the EQ keys and knobs, EQ 2/2 and its 40 presets | Complete | Programs 33-40 presets a user may overwrite (p.54) |
+| 5, pp.63-73 | Surround pan: modes, the pan graph, trajectories, ST LINK, CSR | Complete | |
+| 6, pp.76-96 | Six processor types, 40 presets, DYNAMICS 1/2 and 2/2, GR meter | Complete | KEY IN map: see 4 above |
+| 7, pp.97-102 | AUX 1-8, PRE / POST, ON, the faders as sends, monitor mixes | Complete | |
+| 8, pp.104-126 | Two effects, 40 presets, AUX 7/8 1/3 to 3/3 | Partial | EDIT as tiles: see 3 above |
+| 9, pp.128-136 | 96 scenes and scene 0, STORE and RECALL with their dialogs, titles, Memory Protect, recall safe, fade times | Complete | CLEAR and U: Drawn (6 above); Memory Protect doesn't yet refuse a scene bulk dump received over MIDI (p.134) |
+| 10, pp.137-156 | Automix | Missing | See 2 above |
+| 11, pp.158-160, 164 | MIDI SETUP, Program Change Assign, Control Change Assign | Complete | |
+| 11, pp.161-163, 165-180 | Bulk dump page, Fader Start, MIDI Remote | Missing | See 5 above |
+| 12, pp.182-186 | Fader and mute groups, pairs, aux and bus pairs, MS decoding | Complete | |
+| 13, pp.188-195 | Word clock, input select, cascade, dither, slot outputs | Impossible here | DIGITAL I/O shows Sidecar's clock and inputs, read-only |
+| 13, pp.196-197 | SETUP 1/4, solo | Complete | Mixdown solo; the solo safes aren't Sidecar's |
+| 13, pp.198-203 | SETUP 2/4 to 4/4 | Partial | See 8 above; AUX OUTPUT SELECT fixed |
+| 13, pp.204-208 | 24-bit recording, input patching (SCENE 4/5, 5/5) | Impossible here | Cards and recorder tracks |
+| 13, p.209 | UTILITY 1/4, oscillator | Complete | |
+| 13, pp.210-215 | Emphasis, channel status, battery, communication speed (UTILITY 2/4-4/4) | Impossible here | |
+| 14 | Cards, cascade kit, MB02 meter bridge | Impossible here | |
 
 ---
 

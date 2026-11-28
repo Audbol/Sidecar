@@ -32,6 +32,7 @@ namespace dl
     class SurfaceScreen;
     class StatusScreen;
     class HelpPanel;
+    class TrackingPopup;
 
     /** What a fader strip shows. */
     struct Slot
@@ -497,6 +498,7 @@ private:
     std::unique_ptr<dl::SurfaceScreen> surfaceScreen;
     std::unique_ptr<dl::StatusScreen> status;
     std::unique_ptr<dl::HelpPanel> help;
+    std::unique_ptr<dl::TrackingPopup> trackingPopup; // over the screen while Update's Auto Tracking is on
     universal::RoutingView routingView;
     universal::FxRackView fxRack;
     universal::MonitorView monitoring;

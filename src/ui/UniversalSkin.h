@@ -11,6 +11,7 @@
 #include "ui/universal/RecorderView.h"
 #include "ui/universal/RoutingView.h"
 #include "ui/universal/ScenesView.h"
+#include "ui/universal/ScreenTheme.h"
 #include "ui/universal/SetupView.h"
 
 #include <array>
@@ -134,6 +135,8 @@ public:
     /** The SHOW menu's items, as its key offers them: 1 NEW, 2 OPEN, 3 SAVE, 4 SAVE AS. */
     void runShowCommand (int item);
     universal::ToggleKey& getShowKey() noexcept { return showKey; }
+    /** Where the WING pop-ups for anything here open (over all of it, in this theme). */
+    juce::Component& getPopupLayer() noexcept { return popupLayer; }
 
     /** The theme its views are drawn in (the app setting's when it was made). */
     const universal::Theme& getTheme() const noexcept { return theme; }
@@ -216,7 +219,11 @@ private:
     universal::OutputBridge bridge;
     universal::MixerHistory history;
     bool inspectorOpen = false;
+    /** The strips' scroll to go back to once the skin has its size (-1: none). */
+    int restoreScrollX = -1;
     juce::String summary, summaryShort;
+    /** The WING pop-ups for anything here, in this theme (ScreenTheme.h). */
+    universal::PopupLayer popupLayer { theme };
     // Last, so they go before the views they hold.
     std::array<std::unique_ptr<SectionWindow>, kNumSections> sectionWindows;
 

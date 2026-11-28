@@ -348,6 +348,15 @@ void RemotePanel::paint (juce::Graphics& g)
     lines (webStatusArea, webStatus);
 }
 
+int RemotePanel::getMinimumHeight() const noexcept
+{
+    // As resized() lays the MIDI column out: the routes, the devices, DAW CONTROL and its devices, under the title.
+    const auto routeRows = (int) std::count_if (routes.begin(), routes.end(), [] (const auto& r) { return r != nullptr; });
+    const int row = kRow - 6 + sizes::kGapSmall;
+    return 4 * sizes::kGap + (kTitle - sizes::kGap) + (routeRows + (int) devices.size() + (int) dawDevices.size()) * row + 2 * sizes::kGapSmall
+           + sizes::kTouch + sizes::kGapSmall;
+}
+
 void RemotePanel::resized()
 {
     auto area = getLocalBounds().reduced (sizes::kGap);

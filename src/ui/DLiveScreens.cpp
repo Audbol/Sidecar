@@ -1523,6 +1523,8 @@ void ProcessingScreen::buildTab()
     const bool withGraph = hostedPage == nullptr && strip != nullptr && (tab == Tab::Peq || tab == Tab::Filter);
     graph.setVisible (withGraph);
     transfer.setVisible (false);
+    dynPage = 0;
+    scGraphArea = {};
     if (strip != nullptr)
     {
         const auto source = "Source: " + (strip->getKind() == StripKind::Channel ? "Input " + juce::String (strip->getLabel().retainCharacters ("0123456789")) : strip->getLabel());
@@ -1535,8 +1537,8 @@ void ProcessingScreen::buildTab()
             case Tab::Peq:      buildPeq (*strip); break;
             case Tab::Filter:   buildFilter (*strip); break;
             case Tab::Preamp:   buildPreamp (*strip); break;
-            case Tab::Gate:     buildDyn (*strip, strip->params.gate(), ModelBlock::Gate, 0); break;
-            case Tab::Comp:     buildDyn (*strip, strip->params.dynamics(), ModelBlock::Dynamics, 1); break;
+            case Tab::Gate:     buildGate (*strip); break;
+            case Tab::Comp:     buildComp (*strip); break;
             case Tab::InsA:     buildInsert (strip->params.preInsert()); break;
             case Tab::InsB:     buildInsert (strip->params.postInsert()); break;
             case Tab::Delay:    buildDelay (*strip); break;
@@ -1639,6 +1641,298 @@ void ProcessingScreen::buildDyn (Strip& s, ld::DynSlotParams& d, ModelBlock bloc
     int n = 0;
     for (int i = 0; i < (int) m.params.size() && n < 12; ++i, ++n)
         addBox ({ 440 + (n % 3) * 140, 90 + (n / 3) * 76, 132, 64 }, bindModelParam (d.values[i], m.params[(size_t) i]), kCyan, m.params[(size_t) i].label);
+}
+
+ScreenButton& ProcessingScreen::addModelPicker (ld::DynSlotParams& d, ModelBlock block, int slot, juce::Rectangle<int> at)
+{
+    auto& pick = addButton (at, models::model (models::Dynamics, d.model.load()).name, kCyan, {});
+    pick.dropdown = true;
+    pick.onClick = [this, &d, block, slot, &pick]
+    {
+        juce::PopupMenu menu;
+        const auto& list = models::table (models::Dynamics);
+        for (int i = 0; i < (int) list.size(); ++i)
+            if (ld::ld_dyn_model_allowed (i, slot))
+                menu.addItem (i + 1, list[(size_t) i].name, true, i == d.model.load());
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&pick),
+                            [safe = juce::Component::SafePointer<ProcessingScreen> (this), block] (int r)
+                            {
+                                if (safe == nullptr || r <= 0 || safe->strip == nullptr)
+                                    return;
+                                safe->strip->setModel (block, r - 1);
+                                safe->buildBlocks();
+                                safe->buildTab();
+                            });
+    };
+    return pick;
+}
+
+void ProcessingScreen::addSideChain (ld::DynSlotParams& d, juce::Rectangle<int> area)
+{
+    // The key: the strip itself, an input or a mix (as DynSlotParams::scSource codes them).
+    const auto keyName = [this] (int code) -> juce::String
+    {
+        if (code < 0)
+            return "Self";
+        const auto kind = code < ld::kKeyStripBase ? StripKind::Channel : (StripKind) (code / ld::kKeyStripBase);
+        const int index = code < ld::kKeyStripBase ? code : code % ld::kKeyStripBase;
+        const auto& list = ctx.engine.getStrips (kind);
+        return juce::isPositiveAndBelow (index, (int) list.size()) ? nameOf (*list[(size_t) index]) : juce::String ("Self");
+    };
+    const int x = area.getX(), y = area.getY(), w = area.getWidth(), h = area.getHeight();
+    auto& src = addButton ({ x + 18, y + 32, w - 36, 28 }, keyName (d.scSource.load()), juce::Colours::white, {});
+    src.dropdown = true;
+    src.onClick = [this, &d, &src]
+    {
+        juce::PopupMenu menu;
+        menu.addItem (1, "Self", true, d.scSource.load() < 0);
+        for (const auto& [name, kind, base] : { std::tuple<const char*, StripKind, int> { "Inputs", StripKind::Channel, 100 }, { "Mixes", StripKind::Bus, 1000 } })
+        {
+            const auto& list = ctx.engine.getStrips (kind);
+            juce::PopupMenu sub;
+            for (int first = 0; first < (int) list.size(); first += 16)
+            {
+                juce::PopupMenu part;
+                for (int i = first; i < juce::jmin ((int) list.size(), first + 16); ++i)
+                {
+                    const int code = kind == StripKind::Channel ? i : ld::kKeyStripBase * (int) kind + i;
+                    part.addItem (base + i, nameOf (*list[(size_t) i]), true, code == d.scSource.load());
+                }
+                sub.addSubMenu (juce::String (first + 1) + "-" + juce::String (juce::jmin ((int) list.size(), first + 16)), part);
+            }
+            if (! list.empty())
+                menu.addSubMenu (name, sub);
+        }
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&src), [safe = juce::Component::SafePointer<ProcessingScreen> (this), &d] (int r)
+        {
+            if (safe == nullptr || r <= 0)
+                return;
+            d.scSource = r >= 1000 ? ld::kKeyStripBase * (int) StripKind::Bus + r - 1000 : r >= 100 ? r - 100 : -1;
+            safe->buildTab();
+        });
+    };
+    // The filter: its frequency (green for a high-pass, red for a low-pass), a band-pass's width; In.
+    const int type = d.scFilter.load(); // 0 off, 1 LP12, 2 HP12, 3 BP, 4 notch
+    if (type != 0)
+        scShape = type;
+    const auto edge = scShape == 1 ? kRed : scShape == 2 ? kGreen : juce::Colours::white;
+    addBox ({ x + 12, y + 70, 96, 44 }, bindFreq ("Freq", d.scFreq, 20.0f, 20000.0f, 1000.0f), edge, "Freq");
+    if (scShape == 3 || scShape == 4)
+        addBox ({ x + w - 108, y + 70, 96, 44 }, bindLinear ("Width", d.scQ, 0.3f, 10.0f, "", 2, 0.7f), juce::Colours::white, "Q");
+    auto& in = addButton ({ x + w / 2 - 30, y + 84, 60, 26 }, "In", kGreen, {});
+    in.isOn = [&d] { return d.scFilter.load() != 0; };
+    in.litFill = kGreen.darker (0.5f);
+    in.onClick = [this, &d] { d.scFilter = d.scFilter.load() != 0 ? 0 : scShape; };
+    scGraphArea = juce::Rectangle<int> (x + 12, y + 122, w - 24, h - 176).toFloat();
+    // The shapes: high-pass, band-pass, low-pass.
+    const std::tuple<const char*, int, juce::Colour> shapes[] = { { "HPF", 2, kGreen }, { "BPF", 3, juce::Colours::white }, { "LPF", 1, kRed } };
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto [name, shape, colour] = shapes[i];
+        auto& k = addButton ({ x + 12 + i * ((w - 24) / 3), y + h - 46, (w - 24) / 3 - 8, 36 }, name, colour, {});
+        k.isOn = [this, shape = shape] { return scShape == shape; };
+        k.litFill = colour.withAlpha (0.35f);
+        k.onClick = [this, &d, shape = shape]
+        {
+            scShape = shape;
+            d.scFilter = shape;
+            buildTab();
+        };
+    }
+}
+
+void ProcessingScreen::buildGate (Strip& s)
+{
+    auto& d = s.params.gate();
+    const auto& m = models::model (models::Dynamics, d.model.load());
+    const int thr = m.find ("thr"), range = m.find ("range"), att = m.find ("att"), hld = m.find ("hld"), rel = m.find ("rel");
+    if (thr < 0 || range < 0 || att < 0 || hld < 0 || rel < 0)
+    {
+        buildDyn (s, d, ModelBlock::Gate, 0);
+        return;
+    }
+    dynPage = 1;
+    addSideChain (d, { 132, 50, 300, 336 });
+    const auto box = [this, &d, &m] (int i, juce::Rectangle<int> r, const char* caption)
+    {
+        addBox (r, bindModelParam (d.values[i], m.params[(size_t) i]), kCyan, caption);
+    };
+    box (att, { 466, 58, 112, 46 }, "Attack");
+    box (hld, { 590, 58, 112, 46 }, "Hold");
+    box (rel, { 714, 58, 112, 46 }, "Release");
+    transfer.setDyn (&d);
+    transfer.setBounds (484, 118, 248, 252);
+    transfer.setVisible (true);
+    box (thr, { 756, 186, 98, 46 }, "Threshold");
+    box (range, { 756, 270, 98, 46 }, "Depth");
+    // Below: the model (Sidecar's; the console's Library loads one), the gain reduction, Library, In.
+    addModelPicker (d, ModelBlock::Gate, 0, { 148, 408, 200, 32 });
+    addButton ({ 500, 474, 130, 30 }, "Library", kTeal, [this] { if (onLibrary) onLibrary(); });
+    addToggle ({ 750, 428, 80, 30 }, "In", kGreen, d.on);
+}
+
+void ProcessingScreen::buildComp (Strip& s)
+{
+    auto& d = s.params.dynamics();
+    const auto& m = models::model (models::Dynamics, d.model.load());
+    dynPage = 2;
+    const int par = m.find ("par"), dry = m.find ("dry"), wet = m.find ("wet");
+    if (compScf)
+    {
+        addSideChain (d, { 132, 50, 300, 336 });
+        transfer.setBounds (520, 84, 270, 270);
+    }
+    else
+    {
+        addModelPicker (d, ModelBlock::Dynamics, 1, { 148, 60, 240, 32 });
+        transfer.setBounds (148, 106, 240, 240);
+        int n = 0;
+        for (int i = 0; i < (int) m.params.size() && n < 12; ++i)
+            if (i != par && i != dry && i != wet)
+            {
+                addBox ({ 410 + (n % 3) * 148, 60 + (n / 3) * 78, 140, 64 }, bindModelParam (d.values[i], m.params[(size_t) i]), kCyan, m.params[(size_t) i].label);
+                ++n;
+            }
+    }
+    transfer.setDyn (&d);
+    transfer.setVisible (true);
+    // Parallel Path: the dry and wet levels (a model without one leaves it dimmed).
+    auto& path = addButton ({ 190, 422, 120, 28 }, "Off", juce::Colours::white, {});
+    path.setEnabled (par >= 0);
+    if (par >= 0)
+    {
+        auto& v = d.values[par];
+        path.isOn = [&v] { return v.load() > 0.5f; };
+        path.litFill = kTabOn;
+        path.onClick = [&v, &path]
+        {
+            v = v.load() > 0.5f ? 0.0f : 1.0f;
+            path.setButtonText (v.load() > 0.5f ? "On" : "Off");
+        };
+        path.setButtonText (v.load() > 0.5f ? "On" : "Off");
+    }
+    if (dry >= 0)
+        addBox ({ 146, 462, 100, 48 }, bindModelParam (d.values[dry], m.params[(size_t) dry]), kCyan, "Dry");
+    if (wet >= 0)
+        addBox ({ 254, 462, 100, 48 }, bindModelParam (d.values[wet], m.params[(size_t) wet]), kCyan, "Wet");
+    // SCF: the side chain in place of the model; the gain reduction, Library, In.
+    auto& scf = addButton ({ 392, 420, 56, 34 }, "SCF", juce::Colours::white, [this]
+    {
+        compScf = ! compScf;
+        buildTab();
+    });
+    scf.isOn = [this] { return compScf; };
+    scf.litFill = kTabOn;
+    addButton ({ 530, 474, 130, 30 }, "Library", kTeal, [this] { if (onLibrary) onLibrary(); });
+    addToggle ({ 750, 428, 80, 30 }, "In", kGreen, d.on);
+}
+
+void ProcessingScreen::paintDynPage (juce::Graphics& g)
+{
+    auto& d = dynPage == 1 ? strip->params.gate() : strip->params.dynamics();
+    const bool sideChain = dynPage == 1 || compScf;
+    if (sideChain)
+    {
+        titledArea (g, { 132.0f, 50.0f, 300.0f, 336.0f }, "Side Chain Source");
+        panel (g, { 440.0f, 50.0f, 420.0f, 336.0f }, kPanel, kPanelDeep);
+    }
+    else
+        panel (g, { 132.0f, 50.0f, 728.0f, 336.0f }, kPanel, kPanelDeep);
+    if (dynPage == 1)
+        panel (g, { 132.0f, 394.0f, 728.0f, 130.0f }, kPanel, kPanelDeep);
+    else
+    {
+        panel (g, { 132.0f, 394.0f, 236.0f, 130.0f }, kPanel, kPanelDeep);
+        panel (g, { 376.0f, 394.0f, 484.0f, 130.0f }, kPanel, kPanelDeep);
+        text (g, { 132.0f, 398.0f, 236.0f, 20.0f }, "Parallel Path", 14.0f, juce::Colours::white, juce::Justification::centred);
+    }
+    text (g, { 730.0f, 404.0f, 120.0f, 20.0f }, dynPage == 1 ? "Gate" : "Comp", 14.0f, juce::Colours::white, juce::Justification::centred);
+
+    // The side chain filter's response: its shape's colour under a yellow curve.
+    if (sideChain && ! scGraphArea.isEmpty())
+    {
+        const auto r = scGraphArea;
+        g.setColour (juce::Colour (0xff10121c));
+        g.fillRect (r);
+        const auto xAt = [&r] (float hz) { return r.getX() + r.getWidth() * std::log10 (hz / 20.0f) / 3.0f; };
+        const auto yAt = [&r] (float db) { return r.getY() + r.getHeight() * (3.0f - db) / 27.0f; };
+        g.setColour (juce::Colours::white.withAlpha (0.18f));
+        for (float hz : { 50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f })
+            g.drawVerticalLine ((int) xAt (hz), r.getY(), r.getBottom());
+        for (float db : { 0.0f, -6.0f, -12.0f, -20.0f })
+        {
+            g.drawHorizontalLine ((int) yAt (db), r.getX(), r.getRight());
+            text (g, { r.getX() + 3.0f, yAt (db) - 13.0f, 30.0f, 12.0f }, juce::String ((int) db), 10.0f, juce::Colours::white.withAlpha (0.7f));
+        }
+        for (auto [hz, name] : { std::pair<float, const char*> { 100.0f, "100" }, { 1000.0f, "1k" }, { 10000.0f, "10k" } })
+            text (g, { xAt (hz) - 15.0f, r.getBottom() - 13.0f, 30.0f, 12.0f }, name, 10.0f, juce::Colours::white.withAlpha (0.8f), juce::Justification::centred);
+        const int type = d.scFilter.load();
+        const float fc = juce::jlimit (20.0f, 20000.0f, d.scFreq.load()), q = juce::jmax (0.1f, type == 3 || type == 4 ? d.scQ.load() : 0.7071f);
+        const auto gainDb = [type, fc, q] (float f)
+        {
+            const float a = fc * fc - f * f, b = f * fc / q, den = std::sqrt (a * a + b * b);
+            float mag = 1.0f;
+            switch (type)
+            {
+                case 1: mag = fc * fc / den; break;
+                case 2: mag = f * f / den; break;
+                case 3: mag = b / den; break;
+                case 4: mag = std::abs (a) / den; break;
+                default: break;
+            }
+            return juce::jlimit (-24.0f, 3.0f, juce::Decibels::gainToDecibels (mag, -60.0f));
+        };
+        juce::Path curve, fill;
+        for (float px = r.getX(); px <= r.getRight(); px += 2.0f)
+        {
+            const float f = 20.0f * std::pow (10.0f, 3.0f * (px - r.getX()) / r.getWidth());
+            const float py = yAt (gainDb (f));
+            if (px == r.getX())
+            {
+                curve.startNewSubPath (px, py);
+                fill.startNewSubPath (px, r.getBottom());
+            }
+            else
+                curve.lineTo (px, py);
+            fill.lineTo (px, py);
+        }
+        fill.lineTo (r.getRight(), r.getBottom());
+        fill.closeSubPath();
+        const auto tint = type == 1 ? kRed : type == 2 ? kGreen : juce::Colours::white;
+        g.setColour (tint.withAlpha (type == 0 ? 0.08f : 0.3f));
+        g.fillPath (fill);
+        g.setColour (juce::Colour (type == 0 ? 0xff9a9a60 : 0xffe6e04a));
+        g.strokePath (curve, juce::PathStrokeType (2.0f));
+    }
+
+    // The meters: the input beside the gate's curve and its reduction; the reduction below.
+    const float reduction = juce::jlimit (0.0f, 24.0f, -(dynPage == 1 ? strip->meters.gateReductionDb.load() : strip->meters.dynReductionDb.load()));
+    if (dynPage == 1)
+    {
+        const juce::Rectangle<float> in (466.0f, 118.0f, 10.0f, 252.0f), gr (740.0f, 118.0f, 10.0f, 252.0f);
+        g.setColour (juce::Colour (0xff121522));
+        g.fillRect (in);
+        g.setColour (juce::Colour (0xff3a0a10));
+        g.fillRect (gr);
+        const float db = juce::Decibels::gainToDecibels (ctx.meters.get (strip, MeterPoint::Trim, 0), -60.0f);
+        const float hIn = in.getHeight() * juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f);
+        g.setColour (juce::Colour (0xff30c060));
+        g.fillRect (in.getX() + 1.0f, in.getBottom() - hIn, in.getWidth() - 2.0f, hIn);
+        g.setColour (kRed);
+        g.fillRect (gr.getX() + 1.0f, gr.getY(), gr.getWidth() - 2.0f, gr.getHeight() * reduction / 24.0f);
+    }
+    const juce::Rectangle<float> meter (dynPage == 1 ? 440.0f : 470.0f, 410.0f, 250.0f, 52.0f);
+    g.setColour (juce::Colour (0xff2a0a0e));
+    g.fillRoundedRectangle (meter, 3.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.6f));
+    g.drawRoundedRectangle (meter, 3.0f, 1.2f);
+    g.setColour (kRed);
+    g.fillRect (meter.getX() + 2.0f, meter.getY() + 18.0f, (meter.getWidth() - 4.0f) * reduction / 24.0f, 16.0f);
+    for (auto [y, label] : { std::pair<float, const char*> { 4.0f, "10" }, { 36.0f, "20" } })
+    {
+        text (g, { meter.getX() + 4.0f, meter.getY() + y, 20.0f, 12.0f }, label, 9.5f, juce::Colours::white.withAlpha (0.8f));
+        text (g, { meter.getRight() - 24.0f, meter.getY() + y, 20.0f, 12.0f }, label, 9.5f, juce::Colours::white.withAlpha (0.8f), juce::Justification::centredRight);
+    }
 }
 
 void ProcessingScreen::buildPreamp (Strip& s)
@@ -2499,6 +2793,13 @@ void ProcessingScreen::timerCallback()
     }
     if (transfer.isVisible())
         transfer.repaint();
+    if (dynPage != 0 && hostedPage == nullptr)
+    {
+        // The gain reduction and input meters.
+        repaint (440, 404, 290, 64);
+        if (dynPage == 1)
+            repaint (464, 116, 290, 256);
+    }
 }
 
 void ProcessingScreen::resized()
@@ -2647,6 +2948,8 @@ void ProcessingScreen::paint (juce::Graphics& g)
     }
     else if (strip != nullptr && hostedPage == nullptr && tab == Tab::Preamp && strip->getKind() == StripKind::Channel)
         text (g, { 724.0f, 184.0f, 138.0f, 32.0f }, "ABCD Source Setup", 12.5f, juce::Colours::white);
+    else if (strip != nullptr && hostedPage == nullptr && dynPage != 0 && (tab == Tab::Gate || tab == Tab::Comp))
+        paintDynPage (g);
     if (strip == nullptr)
         text (g, { 124.0f, 200.0f, 742.0f, 40.0f }, "Press a strip's Sel key", 22.0f, juce::Colours::white, juce::Justification::centred);
 }
@@ -2704,6 +3007,25 @@ void ScreenWindow::mouseDown (const juce::MouseEvent& e)
 }
 
 //==============================================================================
+namespace
+{
+    /** The cue `delta` cues on from `from` in `list` (spacers passed over); -1 past either end. */
+    int stepCue (const Show::CueList& list, int from, int delta)
+    {
+        const int dir = delta >= 0 ? 1 : -1;
+        int at = from;
+        for (int left = juce::jmax (1, std::abs (delta)); left > 0;)
+        {
+            at += dir;
+            if (! juce::isPositiveAndBelow (at, (int) list.cues.size()))
+                return -1;
+            if (! list.cues[(size_t) at].isSpacer())
+                --left;
+        }
+        return at;
+    }
+}
+
 SceneScreen::SceneScreen (UiContext& c, Desk& d)
     : goKey ("Go", kTeal), undoKey ("Undo Go", kTeal), storeKey ("Store", kYellow), deleteKey ("Delete", kRed), filterKey ("Recall Filter", kCyan), lockKey ("Lock", juce::Colours::white),
       copyFilterKey ("Copy Filter To...", kCyan), embeddedKey ("Embedded Recall", kTeal), midiKey ("Custom MIDI", kTeal), actionsKey ("Actions", kTeal), copyKey ("Copy", juce::Colours::white),
@@ -2919,6 +3241,15 @@ void SceneScreen::loadEditors()
 
 void SceneScreen::select (int row)
 {
+    if (cueMode())
+    {
+        touchRow (row);
+        const int rows = rowCount();
+        firstMain = juce::jlimit (0, juce::jmax (0, rows - kMainRows), row - kMainRows / 2);
+        firstLeft = juce::jlimit (0, juce::jmax (0, rows - kLeftRows), row - kLeftRows / 2);
+        repaint();
+        return;
+    }
     selected = juce::jlimit (0, kSlots - 1, row);
     next = selected;
     firstMain = juce::jlimit (0, kSlots - kMainRows, selected - kMainRows / 2);
@@ -2929,6 +3260,19 @@ void SceneScreen::select (int row)
 
 void SceneScreen::stepNext (int delta)
 {
+    if (cueMode())
+    {
+        // Next and Prev along the cue list, passing its spacers.
+        const auto list = shownList();
+        const int at = stepCue (list, nextCue, delta);
+        if (at >= 0)
+        {
+            nextCue = at;
+            next = list.cues[(size_t) at].scene;
+        }
+        repaint();
+        return;
+    }
     const int count = ctx.show.getNumScenes();
     if (count > 0)
         next = juce::jlimit (0, count - 1, next + delta);
@@ -2948,8 +3292,28 @@ void SceneScreen::recallRow (int row)
     next = getPref (AutoIncrement) ? juce::jmin (row + 1, juce::jmax (0, count - 1)) : row;
 }
 
+void SceneScreen::cueRecalled()
+{
+    // The cue after it is Next (Auto Increment), else this one again; the last stays.
+    const auto list = shownList();
+    const int after = getPref (AutoIncrement) ? stepCue (list, selCue, 1) : selCue;
+    nextCue = after >= 0 ? after : selCue;
+    next = sceneAtRow (nextCue);
+}
+
 void SceneScreen::go()
 {
+    if (cueMode())
+    {
+        const int scene = sceneAtRow (selCue);
+        if (scene >= 0 && scene < ctx.show.getNumScenes())
+        {
+            recallRow (scene);
+            cueRecalled();
+        }
+        repaint();
+        return;
+    }
     if (selected < ctx.show.getNumScenes())
     {
         recallRow (selected);
@@ -2974,7 +3338,7 @@ void SceneScreen::panelGo()
         undoGo();
         return;
     }
-    if (next >= ctx.show.getNumScenes())
+    if (next < 0 || next >= ctx.show.getNumScenes())
         return;
     if (getPref (RecallConfirm))
         popups::confirm (*this, "GO", "Recall scene " + juce::String (next + 1) + "?", "GO", [this] { goNext(); }, false);
@@ -2993,6 +3357,21 @@ void SceneScreen::undoGo()
 
 void SceneScreen::goNext()
 {
+    if (cueMode())
+    {
+        const int scene = sceneAtRow (nextCue);
+        if (scene < 0 || scene >= ctx.show.getNumScenes())
+            return;
+        selCue = nextCue;
+        selected = scene;
+        recallRow (scene);
+        cueRecalled();
+        loadEditors();
+        firstMain = juce::jlimit (0, juce::jmax (0, rowCount() - kMainRows), selCue - kMainRows / 2);
+        firstLeft = juce::jlimit (0, juce::jmax (0, rowCount() - kLeftRows), selCue - kLeftRows / 2);
+        repaint();
+        return;
+    }
     if (next < ctx.show.getNumScenes())
     {
         selected = next;
@@ -3104,6 +3483,23 @@ void SceneScreen::refresh()
     {
         shownShow = showName;
         lockedScenes.clear();
+        // Another show: all its scenes, its first cue list to edit.
+        managerList = selCue = nextCue = -1;
+        editList = 0;
+        chosenCues.clear();
+        cueScenes.clear();
+    }
+    if (managerList >= ctx.show.getNumCueLists())
+        showCueList (-1);
+    const auto shownCues = shownList();
+    if (cueMode())
+    {
+        // Cues go with their deleted scenes.
+        const int size = (int) shownCues.cues.size();
+        if (selCue >= size)
+            selCue = -1;
+        if (nextCue >= size)
+            nextCue = -1;
     }
     const int sceneCount = ctx.show.getNumScenes();
     lockedScenes.erase (std::remove_if (lockedScenes.begin(), lockedScenes.end(), [sceneCount] (int r) { return r >= sceneCount; }), lockedScenes.end());
@@ -3114,7 +3510,10 @@ void SceneScreen::refresh()
     pasteKey.setEnabled (hasCopiedScene() && ! isLocked (selected));
 
     juce::String signature;
-    signature << ctx.show.getNumScenes() << "|" << selected << "|" << next << "|" << firstMain << "|" << (int) lockedScenes.size() << "|" << lastRecalled;
+    signature << ctx.show.getNumScenes() << "|" << selected << "|" << next << "|" << firstMain << "|" << (int) lockedScenes.size() << "|" << lastRecalled
+              << "|" << managerList << "|" << selCue << "|" << nextCue << "|" << editList << "|" << ctx.show.getNumCueLists();
+    for (const auto& c : shownCues.cues)
+        signature << c.scene << (c.indent ? "i" : "") << c.number << rowName (juce::jmax (0, c.scene));
     for (int i = firstLeft; i < firstLeft + kLeftRows; ++i)
         signature << rowName (i);
     for (int i = firstMain; i < firstMain + kMainRows; ++i)
@@ -3130,6 +3529,7 @@ void SceneScreen::refresh()
     sends.refresh();
     for (auto* k : { &goKey, &undoKey, &storeKey, &deleteKey, &lockKey })
         k->refresh();
+    refreshCueKeys();
     for (auto& item : windowItems)
     {
         if (auto* t = dynamic_cast<Touchable*> (item.get()))
@@ -3202,24 +3602,35 @@ void SceneScreen::paint (juce::Graphics& g)
     panel (g, { 128.0f, 56.0f, 330.0f, 464.0f }, kPanel, kPanelDeep);
     panel (g, { 462.0f, 56.0f, 408.0f, 464.0f }, kPanel, kPanelDeep);
 
-    // The left column of scenes.
+    // The left column of scenes (or a cue list's cues).
+    const bool cues = cueMode();
+    const auto list = shownList();
+    const auto cueAt = [&list] (int row) { return juce::isPositiveAndBelow (row, (int) list.cues.size()) ? &list.cues[(size_t) row] : nullptr; };
     for (int i = 0; i < kLeftRows; ++i)
     {
         const int row = firstLeft + i;
         const juce::Rectangle<float> r (15.0f, 70.0f + (float) i * 30.7f, 91.0f, 27.5f);
-        g.setColour (row == selected ? selectedFill : kNavy);
+        g.setColour (isSelectedRow (row) ? selectedFill : kNavy);
         g.fillRoundedRectangle (r, 3.0f);
         g.setColour (juce::Colours::white.withAlpha (0.65f));
         g.drawRoundedRectangle (r, 3.0f, 1.2f);
-        text (g, r.reduced (5.0f, 0.0f), rowName (row), 13.0f, row == selected ? juce::Colour (0xff8a8a10) : row == next ? kKnobGreen : juce::Colours::white, juce::Justification::centredLeft);
+        const auto colour = isSelectedRow (row) ? juce::Colour (0xff8a8a10) : isNextRow (row) ? kKnobGreen : juce::Colours::white;
+        if (! cues)
+            text (g, r.reduced (5.0f, 0.0f), rowName (row), 13.0f, colour, juce::Justification::centredLeft);
+        else if (const auto* c = cueAt (row))
+            paintCueRow (g, r.reduced (1.0f, 0.0f), *c, colour, 12.5f);
     }
 
-    // The filters, drawn: every scene's shown.
-    for (auto [r, s] : { std::pair<juce::Rectangle<float>, const char*> { { 135.0f, 64.0f, 136.0f, 26.0f }, "Scene Status" }, { { 277.0f, 64.0f, 166.0f, 26.0f }, "All Scenes" } })
+    // The filters: Scene Status drawn; the list shows every scene or a cue list (7.1).
+    for (auto [r, s] : { std::pair<juce::Rectangle<float>, juce::String> { { 135.0f, 64.0f, 136.0f, 26.0f }, "Scene Status" }, { { 277.0f, 64.0f, 166.0f, 26.0f }, cues ? list.name : juce::String ("All Scenes") } })
     {
         g.setColour (kTabOnText.darker (0.2f));
         g.fillRoundedRectangle (r, 5.0f);
-        text (g, r, s, 13.5f, juce::Colours::white, juce::Justification::centred);
+        text (g, r.withTrimmedRight (16.0f), s, 13.5f, juce::Colours::white, juce::Justification::centred);
+        juce::Path arrow;
+        arrow.addTriangle (r.getRight() - 20.0f, r.getCentreY() - 4.0f, r.getRight() - 8.0f, r.getCentreY() - 4.0f, r.getRight() - 14.0f, r.getCentreY() + 4.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.9f));
+        g.fillPath (arrow);
     }
     text (g, { 148.0f, 95.0f, 140.0f, 16.0f }, "Scene Name", 12.5f, juce::Colours::white);
     text (g, { 332.0f, 95.0f, 110.0f, 16.0f }, "Scene Status", 12.5f, juce::Colours::white);
@@ -3231,13 +3642,23 @@ void SceneScreen::paint (juce::Graphics& g)
     {
         const int row = firstMain + i;
         const juce::Rectangle<float> r (141.0f, 113.0f + (float) i * 33.0f, 291.0f, 31.0f);
-        const bool sel = row == selected;
+        const bool sel = isSelectedRow (row);
         g.setColour (sel ? selectedFill : kNavy);
         g.fillRoundedRectangle (r, 3.0f);
         g.setColour (kTeal.withAlpha (0.9f));
         g.drawRoundedRectangle (r, 3.0f, 1.3f);
-        text (g, r.reduced (8.0f, 0.0f), rowName (row), 16.5f, sel ? juce::Colour (0xff8a8a10) : row == next ? kKnobGreen : juce::Colours::white);
-        paintIcons (g, r, row, sel);
+        const auto colour = sel ? juce::Colour (0xff8a8a10) : isNextRow (row) ? kKnobGreen : juce::Colours::white;
+        if (! cues)
+        {
+            text (g, r.reduced (8.0f, 0.0f), rowName (row), 16.5f, colour);
+            paintIcons (g, r, row, sel);
+        }
+        else if (const auto* c = cueAt (row))
+        {
+            paintCueRow (g, r.withTrimmedRight (c->isSpacer() ? 0.0f : 96.0f), *c, colour, 16.0f);
+            if (! c->isSpacer())
+                paintIcons (g, r, c->scene, sel);
+        }
     }
     const auto last = lastRecalled >= 0 ? rowName (lastRecalled) : juce::String();
     text (g, { 135.0f, 484.0f, 300.0f, 16.0f }, "Last Scene: " + last, 13.0f, juce::Colours::white);
@@ -3316,6 +3737,22 @@ void SceneScreen::mouseDown (const juce::MouseEvent& e)
         dragAt = e.getPosition();
         return;
     }
+    if (sub == 2)
+    {
+        // A cue (chosen by a tap, moved by a drag) or a scene on the right (chosen, or dragged in).
+        draggingCue = false;
+        cueDropRow = -1;
+        cueDragFrom = -1;
+        dragAt = e.getPosition();
+        const int size = (int) editedList().cues.size();
+        for (int i = 0; i < kCueRows; ++i)
+            if (cueRow (i).contains (e.position) && cueFirst + i < size)
+                cueDragFrom = cueFirst + i;
+        for (int i = 0; i < 13; ++i)
+            if (cueSceneRow (i).contains (e.position) && firstSubRow + i < ctx.show.getNumScenes())
+                cueDragFrom = -2 - (firstSubRow + i);
+        return;
+    }
     if (sub != 0)
         return;
     // Setup held and a touch anywhere on the page: its preferences (7.1).
@@ -3324,14 +3761,17 @@ void SceneScreen::mouseDown (const juce::MouseEvent& e)
         openPreferences();
         return;
     }
+    if (juce::Rectangle<int> (277, 64, 166, 26).contains (e.getPosition()))
+    {
+        openListChoice();
+        return;
+    }
     int row = -1;
     for (int i = 0; i < kMainRows; ++i)
         if (juce::Rectangle<int> (141, 113 + i * 33, 291, 32).contains (e.getPosition()))
         {
-            selected = row = firstMain + i;
-            next = selected;
-            loadEditors();
-            repaint();
+            row = firstMain + i;
+            touchRow (row);
         }
     for (int i = 0; i < kLeftRows && row < 0; ++i)
         if (juce::Rectangle<int> (15, 70 + (int) ((float) i * 30.7f), 91, 28).contains (e.getPosition()))
@@ -3340,11 +3780,8 @@ void SceneScreen::mouseDown (const juce::MouseEvent& e)
             select (row);
         }
     // Go on Touch: the touch recalls it, without asking.
-    if (row >= 0 && getPref (GoOnTouch))
-    {
-        recallRow (row);
-        repaint();
-    }
+    if (row >= 0 && getPref (GoOnTouch) && sceneAtRow (row) >= 0)
+        go();
 }
 
 void SceneScreen::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
@@ -3356,16 +3793,23 @@ void SceneScreen::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
         repaint();
         return;
     }
+    if (sub == 2 && e.x < 400)
+    {
+        cueFirst = juce::jlimit (0, juce::jmax (0, (int) editedList().cues.size() - kCueRows), cueFirst + step);
+        repaint();
+        return;
+    }
     if (sub != 0)
     {
         firstSubRow = juce::jmax (0, firstSubRow + step);
         repaint();
         return;
     }
+    const int rows = rowCount();
     if (e.x < 116)
-        firstLeft = juce::jlimit (0, kSlots - kLeftRows, firstLeft + step);
+        firstLeft = juce::jlimit (0, juce::jmax (0, rows - kLeftRows), firstLeft + step);
     else
-        firstMain = juce::jlimit (0, kSlots - kMainRows, firstMain + step);
+        firstMain = juce::jlimit (0, juce::jmax (0, rows - kMainRows), firstMain + step);
     repaint();
 }
 
@@ -3381,6 +3825,29 @@ juce::Rectangle<float> SceneScreen::localImportRow (int i) const noexcept
 
 void SceneScreen::mouseDrag (const juce::MouseEvent& e)
 {
+    if (sub == 2 && cueDragFrom != -1)
+    {
+        if (! draggingCue && e.getDistanceFromDragStart() > 8)
+        {
+            draggingCue = true;
+            if (cueDragFrom <= -2 && ! isCueSceneChosen (-2 - cueDragFrom))
+                cueScenes.push_back (-2 - cueDragFrom);
+        }
+        if (draggingCue)
+        {
+            // Where the drop puts them: before the row under the finger, or on the end.
+            dragAt = e.getPosition();
+            cueDropRow = -1;
+            const int size = (int) editedList().cues.size();
+            for (int i = 0; i < kCueRows; ++i)
+                if (cueRow (i).expanded (0.0f, 1.5f).contains (e.position))
+                    cueDropRow = juce::jmin (cueFirst + i, size);
+            if (cueDropRow < 0 && juce::Rectangle<float> (36.0f, 124.0f, 356.0f, 322.0f).contains (e.position))
+                cueDropRow = size;
+            repaint();
+        }
+        return;
+    }
     if (sub != 3 || importNames.isEmpty())
         return;
     const auto start = e.getMouseDownPosition().toFloat();
@@ -3409,6 +3876,33 @@ void SceneScreen::mouseDrag (const juce::MouseEvent& e)
 
 void SceneScreen::mouseUp (const juce::MouseEvent& e)
 {
+    if (sub == 2)
+    {
+        const int from = cueDragFrom;
+        cueDragFrom = -1;
+        if (draggingCue)
+        {
+            const int at = cueDropRow;
+            draggingCue = false;
+            cueDropRow = -1;
+            if (at >= 0)
+            {
+                if (from >= 0)
+                    moveCue (from, at);
+                else
+                    dropChosenScenes (at);
+            }
+            repaint();
+            return;
+        }
+        if (e.mouseWasDraggedSinceMouseDown())
+            return;
+        if (from >= 0)
+            toggleCue (from);
+        else if (from <= -2)
+            toggleCueScene (-2 - from);
+        return;
+    }
     if (sub != 3)
         return;
     if (draggingImport)
@@ -3873,11 +4367,12 @@ void SceneScreen::openRange()
 
 void SceneScreen::selectRange (int first, int last)
 {
-    auto& chosen = sub == 3 ? importChosen : updateRows;
+    auto& chosen = sub == 3 ? importChosen : sub == 2 ? cueScenes : updateRows;
     const int count = sub == 3 ? importNames.size() : ctx.show.getNumScenes();
     chosen.clear();
     for (int i = juce::jmax (0, first); i <= juce::jmin (last, count - 1); ++i)
         chosen.push_back (i);
+    refreshCueKeys();
     repaint();
 }
 
@@ -5801,6 +6296,9 @@ void SceneScreen::showSub (int s)
     importFirst = 0;
     draggingImport = false;
     dropRow = -1;
+    cueFirst = 0;
+    draggingCue = false;
+    cueDragFrom = cueDropRow = -1;
     rebuildSub();
     if (onSubChanged)
         onSubChanged();
@@ -5820,6 +6318,8 @@ ScreenButton& SceneScreen::addSubKey (juce::Rectangle<int> r, const juce::String
 
 void SceneScreen::rebuildSub()
 {
+    keyEnabled.clear();
+    listKey = nullptr;
     subKeys.clear();
     for (auto* t : { &managerTab, &updateTab, &cueTab, &importTab, &safesTab })
         t->refresh();
@@ -5835,17 +6335,31 @@ void SceneScreen::rebuildSub()
             updateRows.clear();
             for (int i = 0; i < ctx.show.getNumScenes(); ++i)
                 updateRows.push_back (i);
+            refreshCueKeys();
             repaint();
         });
-        addSubKey ({ 680, 72, 160, 30 }, "None", kYellow, [this] { updateRows.clear(); repaint(); });
+        addSubKey ({ 680, 72, 160, 30 }, "None", kYellow, [this] { updateRows.clear(); refreshCueKeys(); repaint(); });
         addSubKey ({ 578, 150, 160, 30 }, "Range", kYellow, [this] { openRange(); });
+        // Scope: Manual (its sections) or Auto Tracking (7.4).
         auto& manualKey = addSubKey ({ 478, 280, 160, 34 }, "Manual", white, {});
         manualKey.pale = true;
-        manualKey.isOn = [this] { return updateManual; };
+        manualKey.isOn = [this] { return updateManual && ! ctx.show.isUpdateTracking(); };
         manualKey.litFill = kTabOn;
         manualKey.onClick = [this, &manualKey]
         {
+            if (ctx.show.isUpdateTracking())
+            {
+                popups::confirm (*this, "MANUAL", "Stop Auto Tracking? The changes it tracked are dropped.", "STOP", [this]
+                {
+                    ctx.show.cancelUpdateTracking();
+                    updateManual = true;
+                    refreshCueKeys();
+                    repaint();
+                }, true);
+                return;
+            }
             updateManual = true;
+            refreshCueKeys();
             juce::PopupMenu menu;
             for (int i = 0; i < state::kNumSections; ++i)
             {
@@ -5858,36 +6372,101 @@ void SceneScreen::rebuildSub()
                     safe->updateSections ^= (juce::uint32) state::sectionAt (r - 1);
             });
         };
-        auto& tracking = addSubKey ({ 680, 280, 160, 34 }, "Auto Tracking", white, {}, false);
+        auto& tracking = addSubKey ({ 680, 280, 160, 34 }, "Auto Tracking", white, [this] { updateManual = false; startAutoTracking(); });
         tracking.pale = true;
-        addSubKey ({ 478, 366, 160, 32 }, "Absolute", white, {}, false);
-        addSubKey ({ 680, 366, 160, 32 }, "Relative", white, {}, false);
-        addSubKey ({ 478, 452, 160, 32 }, "Apply", white, [this]
+        tracking.litFill = kTabOn;
+        tracking.isOn = [this] { return ctx.show.isUpdateTracking(); };
+        // Mode: Absolute or Relative, once a scope is chosen (the photos have them dimmed before).
+        const auto scopeChosen = [this] { return updateManual || ctx.show.isUpdateTracking(); };
+        for (const bool relative : { false, true })
         {
-            if (! updateRows.empty())
-                popups::confirm (*this, "UPDATE", "Store the console into " + juce::String ((int) updateRows.size()) + " scenes?", "UPDATE", [this] { applyUpdate(); }, true);
+            auto& k = addSubKey ({ relative ? 680 : 478, 366, 160, 32 }, relative ? "Relative" : "Absolute", white, [this, relative] { setUpdateRelative (relative); });
+            k.litFill = kTabOn;
+            k.isOn = [this, relative, scopeChosen] { return scopeChosen() && updateRelative == relative; };
+            keyEnabled.push_back ({ &k, scopeChosen });
+        }
+        auto& apply = addSubKey ({ 478, 452, 160, 32 }, "Apply", white, [this]
+        {
+            if (updateRows.empty())
+                return;
+            const juce::String what = ctx.show.isUpdateTracking() ? "the tracked changes" : updateRelative ? "what changed since the last recall" : "the console";
+            popups::confirm (*this, "UPDATE", "Store " + what + (updateRelative ? " (Relative)" : "") + " into " + juce::String ((int) updateRows.size()) + " scenes?", "UPDATE",
+                             [this] { applyUpdate(); }, true);
         });
-        addSubKey ({ 680, 452, 160, 32 }, "Cancel", white, [this] { updateRows.clear(); repaint(); });
+        keyEnabled.push_back ({ &apply, [this, scopeChosen] { return scopeChosen() && ! updateRows.empty(); } });
+        auto& cancel = addSubKey ({ 680, 452, 160, 32 }, "Cancel", white, [this] { cancelUpdate(); });
+        keyEnabled.push_back ({ &cancel, [this, scopeChosen] { return scopeChosen() || ! updateRows.empty(); } });
     }
     else if (sub == 2)
     {
-        auto& add = addSubKey ({ 100, 56, 210, 28 }, "Add New Cue List", kTeal, {}, false);
+        // The edited list: a menu chooses one or adds one.
+        auto& add = addSubKey ({ 100, 56, 210, 28 }, "Add New Cue List", kTeal, [this] { openCueListMenu(); });
         add.dropdown = true;
-        auto& all = addSubKey ({ 640, 56, 200, 28 }, "All Scenes", kTeal, {}, false);
+        listKey = &add;
+        auto& all = addSubKey ({ 640, 56, 200, 28 }, "All Scenes", kTeal, {}, false); // drawn: every scene is listed
         all.dropdown = true;
-        const char* const top[] = { "Rename", "Duplicate", "Delete" };
-        for (int i = 0; i < 3; ++i)
-            addSubKey ({ 40 + i * 118, 90, 108, 28 }, top[i], white, {}, false);
-        const char* const bottom[] = { "Indent", "Spacer", "Remove" };
-        for (int i = 0; i < 3; ++i)
-            addSubKey ({ 40 + i * 118, 454, 108, 28 }, bottom[i], white, {}, false);
-        addSubKey ({ 40, 488, 165, 28 }, "Renumber", white, {}, false);
-        addSubKey ({ 215, 488, 165, 28 }, "Surface Recall ID", white, {}, false);
-        const char* const middle[] = { "Select All", "Deselect All", "Select Range" };
-        for (int i = 0; i < 3; ++i)
-            addSubKey ({ 412, 224 + i * 40, 100, 30 }, middle[i], kYellow, {}, false);
-        for (int i = 0; i < 2; ++i)
-            addSubKey ({ 412, 400 + i * 40, 100, 30 }, i == 0 ? "Auto Number" : "Auto Indent", white, {}, false).pale = true;
+        const auto hasList = [this] { return editList < ctx.show.getNumCueLists(); };
+        const auto anyChosen = [this] { return ! chosenCues.empty(); };
+        auto& rename = addSubKey ({ 40, 90, 108, 28 }, "Rename", white, [this]
+        {
+            if (editList < ctx.show.getNumCueLists())
+            {
+                popups::TextOptions options;
+                options.maxLength = 20;
+                popups::editText (*this, "CUE LIST NAME", editedList().name, [safe = juce::Component::SafePointer<SceneScreen> (this)] (const juce::String& name)
+                {
+                    if (safe != nullptr)
+                        safe->renameCueList (name);
+                }, options);
+            }
+        });
+        auto& duplicate = addSubKey ({ 158, 90, 108, 28 }, "Duplicate", white, [this] { duplicateCueList(); });
+        auto& del = addSubKey ({ 276, 90, 108, 28 }, "Delete", white, [this]
+        {
+            if (editList < ctx.show.getNumCueLists())
+                popups::confirm (*this, "DELETE", "Delete the cue list " + editedList().name + "?", "DELETE", [this] { deleteCueList(); }, true);
+        });
+        for (auto* k : { &rename, &duplicate, &del })
+            keyEnabled.push_back ({ k, hasList });
+        auto& indent = addSubKey ({ 40, 454, 108, 28 }, "Indent", white, [this] { indentCues(); });
+        addSubKey ({ 158, 454, 108, 28 }, "Spacer", white, [this] { addSpacer(); });
+        auto& removeKey = addSubKey ({ 276, 454, 108, 28 }, "Remove", white, [this] { removeCues(); });
+        auto& renumber = addSubKey ({ 40, 488, 165, 28 }, "Renumber", white, [this] { renumberCues(); });
+        auto& recallId = addSubKey ({ 215, 488, 165, 28 }, "Surface Recall ID", white, [this]
+        {
+            if (chosenCues.empty())
+                return;
+            const auto list = editedList();
+            const int first = *std::min_element (chosenCues.begin(), chosenCues.end());
+            const int id = first < (int) list.cues.size() ? list.cues[(size_t) first].recallId : -1;
+            popups::TextOptions options;
+            options.maxLength = 4;
+            popups::editText (*this, "SURFACE RECALL ID (0-1999, EMPTY: NONE)", id >= 0 ? juce::String (id) : juce::String(),
+                              [safe = juce::Component::SafePointer<SceneScreen> (this)] (const juce::String& t)
+                              {
+                                  if (safe != nullptr)
+                                      safe->setCueRecallId (t.trim().isEmpty() ? -1 : t.trim().getIntValue());
+                              }, options);
+        });
+        for (auto* k : { &indent, &removeKey, &recallId })
+            keyEnabled.push_back ({ k, anyChosen });
+        keyEnabled.push_back ({ &renumber, [this] { return ! editedList().cues.empty(); } });
+        addSubKey ({ 412, 224, 100, 30 }, "Select All", kYellow, [this] { chooseAllCueScenes (true); });
+        addSubKey ({ 412, 264, 100, 30 }, "Deselect All", kYellow, [this] { chooseAllCueScenes (false); });
+        addSubKey ({ 412, 304, 100, 30 }, "Select Range", kYellow, [this] { openRange(); });
+        for (const bool indentKey : { false, true })
+        {
+            auto& k = addSubKey ({ 412, indentKey ? 440 : 400, 100, 30 }, indentKey ? "Auto Indent" : "Auto Number", white, [this, indentKey]
+            {
+                if (indentKey)
+                    setAutoIndent (! autoIndent);
+                else
+                    setAutoNumber (! autoNumber);
+            });
+            k.pale = true;
+            k.litFill = kTabOn;
+            k.isOn = [this, indentKey] { return indentKey ? autoIndent : autoNumber; };
+        }
     }
     else if (sub == 3)
     {
@@ -5919,6 +6498,7 @@ void SceneScreen::rebuildSub()
         addSubKey ({ 680, 56, 84, 28 }, "Apply", white, {}, false); // a change takes effect at once here
         addSubKey ({ 772, 56, 84, 28 }, "Cancel", white, {}, false);
     }
+    refreshCueKeys();
     repaint();
 }
 
@@ -5931,18 +6511,459 @@ void SceneScreen::toggleUpdateScene (int row)
         updateRows.erase (it);
     else
         updateRows.push_back (row);
+    refreshCueKeys();
     repaint();
 }
 
-void SceneScreen::applyUpdate()
+int SceneScreen::applyUpdate()
 {
-    state::Scope scope;
     updateRows.erase (std::remove_if (updateRows.begin(), updateRows.end(), [this] (int r) { return isLocked (r); }), updateRows.end());
+    if (updateRows.empty())
+        return 0;
+    const bool tracked = ctx.show.isUpdateTracking();
+    state::Scope scope;
     scope.sections = updateManual ? updateSections : (juce::uint32) state::AllSections;
-    for (int row : updateRows)
-        ctx.show.storeScenePartial (row, scope);
-    updateRows.clear();
+    const int n = ctx.show.updateScenes (updateRows, tracked ? nullptr : &scope, updateRelative);
+    if (n < 0)
+        popups::warn (*this, "UPDATE", "Relative compares the console with the last recalled scene: recall a scene first.");
+    else
+    {
+        updateRows.clear();
+        updateManual = false;
+    }
+    refreshCueKeys();
     repaint();
+    return n;
+}
+
+void SceneScreen::cancelUpdate()
+{
+    updateRows.clear();
+    updateManual = false;
+    if (ctx.show.isUpdateTracking())
+        ctx.show.cancelUpdateTracking();
+    refreshCueKeys();
+    repaint();
+}
+
+void SceneScreen::startAutoTracking()
+{
+    if (! ctx.show.isUpdateTracking())
+        ctx.show.startUpdateTracking();
+    refreshCueKeys();
+    repaint();
+}
+
+//==============================================================================
+TrackingPopup::TrackingPopup (Show& s) : show (s)
+{
+    setInterceptsMouseClicks (true, false);
+}
+
+void TrackingPopup::refresh (bool onUpdatePage)
+{
+    const bool shown = show.isUpdateTracking() && ! onUpdatePage;
+    if (shown != isVisible())
+        setVisible (shown);
+}
+
+void TrackingPopup::paint (juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat().reduced (1.5f);
+    g.setColour (kOrange.darker (0.25f));
+    g.fillRoundedRectangle (r, 7.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.85f));
+    g.drawRoundedRectangle (r, 7.0f, 2.0f);
+    text (g, r.withHeight (r.getHeight() * 0.55f), "Auto Tracking", 17.0f, juce::Colours::white, juce::Justification::centred, true);
+    text (g, r.withTrimmedTop (r.getHeight() * 0.5f), "Touch to Apply or Cancel the changes", 12.5f, juce::Colours::white, juce::Justification::centred);
+}
+
+void TrackingPopup::mouseUp (const juce::MouseEvent& e)
+{
+    if (! e.mouseWasDraggedSinceMouseDown() && onTouched)
+        onTouched();
+}
+
+//==============================================================================
+// Cue lists (7.5) and the Scene Manager's cue list view (7.1).
+
+bool SceneScreen::cueMode() const
+{
+    return managerList >= 0 && managerList < ctx.show.getNumCueLists();
+}
+
+Show::CueList SceneScreen::shownList() const
+{
+    return cueMode() ? ctx.show.getCueList (managerList) : Show::CueList {};
+}
+
+int SceneScreen::rowCount() const
+{
+    return cueMode() ? (int) shownList().cues.size() : kSlots;
+}
+
+int SceneScreen::sceneAtRow (int row) const
+{
+    if (! cueMode())
+        return row;
+    const auto list = shownList();
+    return juce::isPositiveAndBelow (row, (int) list.cues.size()) ? list.cues[(size_t) row].scene : -1;
+}
+
+juce::String SceneScreen::managerRowName (int row) const
+{
+    if (! cueMode())
+        return rowName (row);
+    const int scene = sceneAtRow (row);
+    return scene >= 0 ? rowName (scene) : juce::String();
+}
+
+void SceneScreen::touchRow (int row)
+{
+    if (! cueMode())
+    {
+        selected = next = juce::jlimit (0, kSlots - 1, row);
+        loadEditors();
+        repaint();
+        return;
+    }
+    const int scene = sceneAtRow (row);
+    if (scene < 0)
+        return; // a spacer, or past the end
+    selCue = nextCue = row;
+    selected = next = scene;
+    loadEditors();
+    repaint();
+}
+
+void SceneScreen::showCueList (int list)
+{
+    managerList = juce::isPositiveAndBelow (list, ctx.show.getNumCueLists()) ? list : -1;
+    firstMain = firstLeft = 0;
+    selCue = nextCue = -1;
+    if (cueMode())
+    {
+        // Its first cue is selected and next.
+        const auto shown = shownList();
+        selCue = nextCue = stepCue (shown, -1, 1);
+        if (selCue >= 0)
+            selected = next = shown.cues[(size_t) selCue].scene;
+    }
+    loadEditors();
+    repaint();
+}
+
+void SceneScreen::openListChoice()
+{
+    juce::PopupMenu menu;
+    menu.addItem (1, "All Scenes", true, managerList < 0);
+    for (int i = 0; i < ctx.show.getNumCueLists(); ++i)
+        menu.addItem (i + 2, ctx.show.getCueList (i).name, true, managerList == i);
+    const auto area = localAreaToGlobal (juce::Rectangle<int> (277, 64, 166, 26));
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (area), [safe = juce::Component::SafePointer<SceneScreen> (this)] (int r)
+    {
+        if (safe != nullptr && r > 0)
+            safe->showCueList (r - 2);
+    });
+}
+
+void SceneScreen::paintCueRow (juce::Graphics& g, juce::Rectangle<float> r, const Show::Cue& cue, juce::Colour colour, float fontSize) const
+{
+    if (cue.isSpacer())
+    {
+        // A spacer: dashes across.
+        juce::Path line, dashed;
+        line.startNewSubPath (r.getX() + 8.0f, r.getCentreY());
+        line.lineTo (r.getRight() - 8.0f, r.getCentreY());
+        const float dashes[] = { 6.0f, 5.0f };
+        juce::PathStrokeType (1.5f).createDashedStroke (dashed, line, dashes, 2);
+        g.setColour (juce::Colours::white.withAlpha (0.45f));
+        g.fillPath (dashed);
+        return;
+    }
+    // Its number in a column of its own (a narrow list leaves it out), then the scene.
+    const bool narrow = r.getWidth() < 140.0f;
+    auto area = r.reduced (narrow ? 3.0f : 6.0f, 0.0f);
+    if (! narrow)
+    {
+        const auto number = area.removeFromLeft (30.0f);
+        if (cue.number > 0)
+            text (g, number, juce::String (cue.number), fontSize - 2.5f, kCyan, juce::Justification::centredLeft);
+    }
+    if (cue.indent)
+        area.removeFromLeft (narrow ? 7.0f : 18.0f);
+    text (g, area, rowName (cue.scene), fontSize, colour, juce::Justification::centredLeft);
+}
+
+juce::Rectangle<float> SceneScreen::cueRow (int i) const noexcept
+{
+    return { 40.0f, 128.0f + (float) i * 31.5f, 348.0f, 29.0f };
+}
+
+juce::Rectangle<float> SceneScreen::cueSceneRow (int i) const noexcept
+{
+    return { 520.0f, 92.0f + (float) i * 33.0f, 336.0f, 30.0f };
+}
+
+void SceneScreen::refreshCueKeys()
+{
+    for (auto& [key, enabled] : keyEnabled)
+        key->setEnabled (enabled());
+    if (listKey != nullptr)
+    {
+        const auto name = editList < ctx.show.getNumCueLists() ? editedList().name : juce::String ("Add New Cue List");
+        if (listKey->getButtonText() != name)
+            listKey->setButtonText (name);
+    }
+    for (auto& k : subKeys)
+        k->refresh();
+}
+
+Show::CueList SceneScreen::editedList() const
+{
+    return editList < ctx.show.getNumCueLists() ? ctx.show.getCueList (editList) : Show::CueList {};
+}
+
+void SceneScreen::storeEditedList (Show::CueList list)
+{
+    const bool made = editList >= ctx.show.getNumCueLists();
+    if (made && list.name.isEmpty())
+        list.name = "Cue List " + juce::String (ctx.show.getNumCueLists() + 1);
+    const int at = ctx.show.setCueList (made ? ctx.show.getNumCueLists() : editList, list);
+    if (at < 0)
+        popups::warn (*this, "CUE LIST", "A show holds " + juce::String (Show::maxCueLists) + " cue lists at most.");
+    else
+        editList = at;
+    refreshCueKeys();
+    repaint();
+}
+
+void SceneScreen::openCueListMenu()
+{
+    juce::PopupMenu menu;
+    for (int i = 0; i < ctx.show.getNumCueLists(); ++i)
+        menu.addItem (i + 1, ctx.show.getCueList (i).name, true, i == editList);
+    if (ctx.show.getNumCueLists() > 0)
+        menu.addSeparator();
+    menu.addItem (1000, "Add New Cue List", ctx.show.getNumCueLists() < Show::maxCueLists);
+    auto options = juce::PopupMenu::Options();
+    if (listKey != nullptr)
+        options = options.withTargetComponent (listKey);
+    menu.showMenuAsync (options, [safe = juce::Component::SafePointer<SceneScreen> (this)] (int r)
+    {
+        if (safe == nullptr || r <= 0)
+            return;
+        if (r == 1000)
+            safe->addCueList();
+        else
+            safe->setEditList (r - 1);
+    });
+}
+
+void SceneScreen::setEditList (int list)
+{
+    editList = juce::jlimit (0, juce::jmax (0, ctx.show.getNumCueLists() - 1), list);
+    chosenCues.clear();
+    cueFirst = 0;
+    refreshCueKeys();
+    repaint();
+}
+
+int SceneScreen::addCueList()
+{
+    const int at = ctx.show.setCueList (ctx.show.getNumCueLists(), { "Cue List " + juce::String (ctx.show.getNumCueLists() + 1), {} });
+    if (at >= 0)
+        setEditList (at);
+    return at;
+}
+
+void SceneScreen::renameCueList (const juce::String& name)
+{
+    auto list = editedList();
+    if (editList < ctx.show.getNumCueLists() && name.trim().isNotEmpty())
+    {
+        list.name = name.trim();
+        storeEditedList (list);
+    }
+}
+
+void SceneScreen::duplicateCueList()
+{
+    if (editList >= ctx.show.getNumCueLists())
+        return;
+    auto list = editedList();
+    list.name = list.name + " Copy";
+    const int at = ctx.show.setCueList (ctx.show.getNumCueLists(), list);
+    if (at >= 0)
+        setEditList (at);
+}
+
+void SceneScreen::deleteCueList()
+{
+    if (editList >= ctx.show.getNumCueLists())
+        return;
+    ctx.show.removeCueList (editList);
+    // The Scene Manager's list follows: the deleted one goes back to all the scenes.
+    if (managerList == editList)
+        showCueList (-1);
+    else if (managerList > editList)
+        --managerList;
+    setEditList (editList - 1);
+}
+
+void SceneScreen::toggleCueScene (int scene)
+{
+    if (! juce::isPositiveAndBelow (scene, ctx.show.getNumScenes()))
+        return;
+    const auto it = std::find (cueScenes.begin(), cueScenes.end(), scene);
+    if (it != cueScenes.end())
+        cueScenes.erase (it);
+    else
+        cueScenes.push_back (scene);
+    repaint();
+}
+
+bool SceneScreen::isCueSceneChosen (int scene) const
+{
+    return std::find (cueScenes.begin(), cueScenes.end(), scene) != cueScenes.end();
+}
+
+void SceneScreen::chooseAllCueScenes (bool all)
+{
+    cueScenes.clear();
+    for (int i = 0; all && i < ctx.show.getNumScenes(); ++i)
+        cueScenes.push_back (i);
+    repaint();
+}
+
+int SceneScreen::dropChosenScenes (int at)
+{
+    std::vector<int> scenes;
+    for (int sc : cueScenes)
+        if (sc < ctx.show.getNumScenes())
+            scenes.push_back (sc);
+    std::sort (scenes.begin(), scenes.end());
+    if (scenes.empty())
+        return 0;
+    auto list = editedList();
+    at = juce::jlimit (0, (int) list.cues.size(), at);
+    // Auto Number: on from the cue above; Auto Indent: under it.
+    int number = 0;
+    for (int i = at - 1; i >= 0 && number == 0; --i)
+        number = list.cues[(size_t) i].number;
+    for (int sc : scenes)
+    {
+        Show::Cue cue;
+        cue.scene = sc;
+        cue.indent = autoIndent && at > 0;
+        cue.number = autoNumber ? ++number : 0;
+        list.cues.insert (list.cues.begin() + at++, cue);
+    }
+    cueScenes.clear();
+    chosenCues.clear();
+    storeEditedList (list);
+    return (int) scenes.size();
+}
+
+void SceneScreen::toggleCue (int cue)
+{
+    if (! juce::isPositiveAndBelow (cue, (int) editedList().cues.size()))
+        return;
+    const auto it = std::find (chosenCues.begin(), chosenCues.end(), cue);
+    if (it != chosenCues.end())
+        chosenCues.erase (it);
+    else
+        chosenCues.push_back (cue);
+    refreshCueKeys();
+    repaint();
+}
+
+bool SceneScreen::isCueChosen (int cue) const
+{
+    return std::find (chosenCues.begin(), chosenCues.end(), cue) != chosenCues.end();
+}
+
+void SceneScreen::indentCues()
+{
+    auto list = editedList();
+    // In, unless every chosen cue is in already: then out.
+    bool allIn = true;
+    for (int c : chosenCues)
+        if (c < (int) list.cues.size() && ! list.cues[(size_t) c].isSpacer())
+            allIn = allIn && list.cues[(size_t) c].indent;
+    for (int c : chosenCues)
+        if (c < (int) list.cues.size() && ! list.cues[(size_t) c].isSpacer())
+            list.cues[(size_t) c].indent = ! allIn;
+    storeEditedList (list);
+}
+
+void SceneScreen::addSpacer()
+{
+    auto list = editedList();
+    const int at = chosenCues.empty() ? (int) list.cues.size() : juce::jmin ((int) list.cues.size(), *std::max_element (chosenCues.begin(), chosenCues.end()) + 1);
+    Show::Cue spacer;
+    list.cues.insert (list.cues.begin() + at, spacer);
+    chosenCues.clear();
+    storeEditedList (list);
+}
+
+void SceneScreen::removeCues()
+{
+    auto list = editedList();
+    std::vector<int> gone (chosenCues);
+    std::sort (gone.rbegin(), gone.rend());
+    for (int c : gone)
+        if (c < (int) list.cues.size())
+            list.cues.erase (list.cues.begin() + c);
+    chosenCues.clear();
+    storeEditedList (list);
+}
+
+void SceneScreen::renumberCues()
+{
+    auto list = editedList();
+    int number = 0;
+    for (auto& c : list.cues)
+        if (! c.isSpacer())
+            c.number = ++number;
+    storeEditedList (list);
+}
+
+void SceneScreen::setCueRecallId (int id)
+{
+    auto list = editedList();
+    if (chosenCues.empty() || list.cues.empty())
+        return;
+    // The first chosen cue takes the ID, the next ones the IDs after it; no other cue keeps one of them.
+    std::vector<int> cues (chosenCues);
+    std::sort (cues.begin(), cues.end());
+    for (int c : cues)
+    {
+        if (c >= (int) list.cues.size() || list.cues[(size_t) c].isSpacer())
+            continue;
+        const int value = juce::isPositiveAndNotGreaterThan (id, 1999) ? id++ : -1;
+        if (value >= 0)
+            for (auto& other : list.cues)
+                if (other.recallId == value)
+                    other.recallId = -1;
+        list.cues[(size_t) c].recallId = value;
+    }
+    storeEditedList (list);
+}
+
+void SceneScreen::moveCue (int from, int to)
+{
+    auto list = editedList();
+    if (! juce::isPositiveAndBelow (from, (int) list.cues.size()))
+        return;
+    to = juce::jlimit (0, (int) list.cues.size(), to);
+    const auto cue = list.cues[(size_t) from];
+    list.cues.erase (list.cues.begin() + from);
+    if (to > from)
+        --to;
+    list.cues.insert (list.cues.begin() + to, cue);
+    chosenCues = { to };
+    storeEditedList (list);
 }
 
 namespace
@@ -6025,11 +7046,11 @@ void SceneScreen::paintRows (juce::Graphics& g, juce::Rectangle<float> first, fl
     {
         const int row = firstRow + i;
         const auto r = first.translated (0.0f, (float) i * pitch);
-        const bool chosen = sub == 1 && std::find (updateRows.begin(), updateRows.end(), row) != updateRows.end();
+        const bool chosen = (sub == 1 && std::find (updateRows.begin(), updateRows.end(), row) != updateRows.end()) || (sub == 2 && isCueSceneChosen (row));
         g.setColour (chosen ? kTabOnText : kNavy);
         g.fillRoundedRectangle (r, 3.0f);
-        g.setColour (kTeal.withAlpha (0.9f));
-        g.drawRoundedRectangle (r, 3.0f, 1.3f);
+        g.setColour ((sub == 2 && chosen ? kYellow : kTeal).withAlpha (0.9f));
+        g.drawRoundedRectangle (r, 3.0f, sub == 2 && chosen ? 2.0f : 1.3f);
         text (g, r.reduced (8.0f, 0.0f), rowName (row), 15.5f, juce::Colours::white);
         if (row < scenes && marks)
             paintIcons (g, r, row, false);
@@ -6141,19 +7162,68 @@ void SceneScreen::paintSub (juce::Graphics& g)
         g.fillRoundedRectangle (drop, 4.0f);
         g.setColour (juce::Colours::white.withAlpha (0.5f));
         g.drawRoundedRectangle (drop, 4.0f, 1.4f);
-        juce::Path box;
-        const auto c = drop.getCentre().translated (0.0f, -40.0f);
-        box.addRoundedRectangle (c.x - 42.0f, c.y - 42.0f, 84.0f, 84.0f, 8.0f);
-        juce::PathStrokeType stroke (5.0f);
-        const float dashes[] = { 11.0f, 7.0f };
-        juce::Path dashed;
-        stroke.createDashedStroke (dashed, box, dashes, 2);
-        g.setColour (juce::Colour (0xffd0d4c0));
-        g.fillPath (dashed);
-        g.fillRect (c.x - 3.0f, c.y - 20.0f, 6.0f, 40.0f);
-        g.fillRect (c.x - 20.0f, c.y - 3.0f, 40.0f, 6.0f);
-        text (g, drop.withTrimmedTop (220.0f).withHeight (40.0f), "Drop Scenes Here", 20.0f, juce::Colours::white.withAlpha (0.85f), juce::Justification::centred);
+        const auto list = editedList();
+        if (! list.cues.empty())
+        {
+            // The edited list's cues: chosen ones lit; a recall ID at the right.
+            {
+                juce::Graphics::ScopedSaveState clip (g);
+                g.reduceClipRegion (drop.toNearestInt());
+                for (int i = 0; i < kCueRows && cueFirst + i < (int) list.cues.size(); ++i)
+                {
+                    const int at = cueFirst + i;
+                    const auto& cue = list.cues[(size_t) at];
+                    const auto r = cueRow (i);
+                    const bool chosen = isCueChosen (at);
+                    g.setColour (chosen ? kTabOnText : kNavy);
+                    g.fillRoundedRectangle (r, 3.0f);
+                    g.setColour ((chosen ? kYellow : kTeal).withAlpha (0.9f));
+                    g.drawRoundedRectangle (r, 3.0f, chosen ? 2.0f : 1.3f);
+                    paintCueRow (g, r.withTrimmedRight (cue.recallId >= 0 ? 54.0f : 0.0f), cue, juce::Colours::white, 15.0f);
+                    if (cue.recallId >= 0 && ! cue.isSpacer())
+                        text (g, r.withTrimmedRight (8.0f), "ID " + juce::String (cue.recallId), 11.5f, juce::Colours::white.withAlpha (0.65f), juce::Justification::centredRight);
+                }
+            }
+            if (draggingCue && cueDropRow >= 0)
+            {
+                const int rel = cueDropRow - cueFirst;
+                const float y = rel < 0 ? drop.getY() + 2.0f : rel < kCueRows ? cueRow (rel).getY() - 2.5f : cueRow (kCueRows - 1).getBottom() + 0.5f;
+                g.setColour (kYellow);
+                g.fillRect (drop.getX() + 4.0f, y, drop.getWidth() - 8.0f, 3.0f);
+            }
+        }
+        else
+        {
+            juce::Path box;
+            const auto c = drop.getCentre().translated (0.0f, -40.0f);
+            box.addRoundedRectangle (c.x - 42.0f, c.y - 42.0f, 84.0f, 84.0f, 8.0f);
+            juce::PathStrokeType stroke (5.0f);
+            const float dashes[] = { 11.0f, 7.0f };
+            juce::Path dashed;
+            stroke.createDashedStroke (dashed, box, dashes, 2);
+            g.setColour (juce::Colour (0xffd0d4c0));
+            g.fillPath (dashed);
+            g.fillRect (c.x - 3.0f, c.y - 20.0f, 6.0f, 40.0f);
+            g.fillRect (c.x - 20.0f, c.y - 3.0f, 40.0f, 6.0f);
+            text (g, drop.withTrimmedTop (220.0f).withHeight (40.0f), "Drop Scenes Here", 20.0f, juce::Colours::white.withAlpha (0.85f), juce::Justification::centred);
+            if (draggingCue && cueDropRow >= 0)
+            {
+                g.setColour (kYellow);
+                g.drawRoundedRectangle (drop.reduced (2.0f), 4.0f, 2.5f);
+            }
+        }
         paintRows (g, { 520.0f, 92.0f, 336.0f, 30.0f }, 33.0f, 13, firstSubRow, true);
+        if (draggingCue)
+        {
+            // What a drag carries, under the finger.
+            const juce::Rectangle<float> ghost ((float) dragAt.x - 70.0f, (float) dragAt.y - 15.0f, 140.0f, 30.0f);
+            g.setColour (kTabOnText.withAlpha (0.85f));
+            g.fillRoundedRectangle (ghost, 4.0f);
+            g.setColour (kYellow);
+            g.drawRoundedRectangle (ghost, 4.0f, 2.0f);
+            const int n = cueDragFrom >= 0 ? 1 : (int) cueScenes.size();
+            text (g, ghost, juce::String (n) + (cueDragFrom >= 0 ? " Cue" : n == 1 ? " Scene" : " Scenes"), 15.0f, juce::Colours::white, juce::Justification::centred);
+        }
     }
     else if (sub == 3)
     {
@@ -7075,12 +8145,12 @@ juce::String screenHelp (const juce::String& key)
         { "Processing/Overview", "Each section of the strip at a glance; touch one to open it. A green section is in." },
         { "Processing/Preamp", "The socket the strip listens to, its gain and 48V, the digital trim and polarity. Gain and 48V belong to the socket, so they follow it, not the strip. With ABCD on, the channel plays one of four sockets: A to D choose, the keys under them patch." },
         { "Processing/Filter", "The high-pass and low-pass filters. Each has its own In." },
-        { "Processing/Gate", "The gate or expander. The curve shows input to output; the soft widget's meters show the signal and how much is being cut. Change the type at the top." },
+        { "Processing/Gate", "The gate or expander. Side Chain Source picks the key (the strip itself, an input or a mix) and filters it: HPF, BPF or LPF, its frequency, and In. Attack, Hold and Release sit over the curve (input to output, with the input and the cut beside it), Threshold and Depth to its right. Below: the type, the gain reduction, Library and In." },
         { "Processing/Insert", "Sends the strip through an FX unit or a Dyn8 engine at this point. Assign an FX unit on the FX page first; pick a Dyn8 here (an engine another insert uses is dimmed) to see its multiband and dynamic EQ pages and its key source." },
         { "Processing/Ufx", "The RackUltra engines: pick one, its device, its channel strip (pre and post PEQ and dynamics, Width), its key source and the Global Key every engine shares. The note keys play the devices that follow MIDI notes." },
         { "Processing/Peq", "Four bands with their own response; the outer bands can be shelf, bell or filter. Width on the panel makes the Freq rotaries set width. View changes what's along the bottom." },
         { "Processing/Geq", "The graphic EQ on this mix. The GEQ key puts it on the faders instead, the mix's own master on the last strip." },
-        { "Processing/Comp", "The compressor. Choose its type at the top. The curve follows the settings; Gain makes up what it takes away." },
+        { "Processing/Comp", "The compressor. Choose its type at the top. The curve follows the settings; Gain makes up what it takes away. Parallel Path mixes the dry signal back in (Dry, Wet). SCF shows the side chain (key and filter) in place of the type's controls. Below: the gain reduction, Library and In." },
         { "Processing/Delay", "Delay in milliseconds, set with the In key." },
         { "Processing/ExtIn", "An external input for this mix: a socket, another mix or PAFL. Choose the kind, touch the box and turn the data rotary, then Apply. It joins the mix before its inserts. SigGen and Talkback are set on Sidecar's own pages." },
         { "Processing/Routing", "A channel's Direct Out level; the source point and the Follow keys are for every channel. On a mix: where the channels' signal leaves them for it, and Follow Main Pan for a stereo mix. Sends and assignments are on the Routing page." },
@@ -7089,8 +8159,8 @@ juce::String screenHelp (const juce::String& key)
         { "Fx", "The FX units and what's patched to them." },
         { "Io", "Patch sockets. Patch mode must be on before a touch changes anything; in Navigate mode dragging moves the grid." },
         { "Scenes", "Store and recall scenes. Go recalls the highlighted scene, the green one is next. Lock stops a scene being changed (until the show is closed). Copy and Paste take a scene's content and recall filter, not its name. Copy Filter To gives the scene's recall filter to one scene, a range or all of them. Embedded Recall recalls other scenes a while after this one (up to four minutes); a recall of another scene drops those still waiting. Custom MIDI is sent from Sidecar's MIDI out each time the scene is recalled. The icons: stored, locked, filtered, crossfade, embedded, last recalled. Setup held (or a right-click) and a touch on the page opens its preferences: confirmations, Go on Touch, Auto Store, Auto Increment and others. Reset held and GO is Undo Go." },
-        { "Scenes/Update", "Store the console into several scenes at once: pick them (Range picks a run of them), then Apply." },
-        { "Scenes/Cue", "Drawn from the console; Sidecar has no cue lists yet." },
+        { "Scenes/Update", "Store into several scenes at once: pick them (Range picks a run of them), then Apply. Scope: Manual stores the kinds of settings chosen; Auto Tracking stores only what you change from the moment it is touched (a pop-up shows it is on; touch it to come back here), and Apply or Cancel ends it. Mode: Absolute puts the console's values in as they are; Relative moves gains, trims, faders, sends and DCA masters by as much as you moved them, so a fader 3 dB up goes 3 dB up in every scene, and puts other changes in as they are. With Manual, Relative takes only what changed since the last recalled scene." },
+        { "Scenes/Cue", "Make cue lists: the show's scenes in any order, a scene as often as you like. The menu at the top left chooses a list or adds one; Rename, Duplicate and Delete work on it. Touch scenes on the right (or Select All, Select Range) and drag them into the list: they go in where they are dropped. Touch cues to choose them, then Indent, Remove or Surface Recall ID (an ID kept with the cue for the Surface's MIDI cue recall, which Sidecar doesn't act on yet); drag a cue to move it. Spacer puts a gap after the chosen cue. Renumber numbers the cues 1, 2, 3; Auto Number and Auto Indent number or indent the cues dropped in. On the Scene Manager the All Scenes menu shows a cue list instead: Next, Prev and GO then follow its cues." },
         { "Scenes/Import", "Select Show opens another show of this console. Touch its scenes to choose them, then drag them into Local Scenes: they go in where they are dropped, and the scenes there move down. The console stays as it is." },
         { "Scenes/Safes", "Make kinds of settings, or whole strips, safe from every scene recall. The ALL column's rows make a whole strip safe." },
         { "Ganging", "Groups of strips that move together. For now this opens Sidecar's own setup page." },

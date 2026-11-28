@@ -1460,6 +1460,14 @@ DLiveSurface::DLiveSurface (UiContext& c)
     }
     screenHost.addChildComponent (*help);
     help->setBounds (140, 70, 720, 400);
+    trackingPopup = std::make_unique<dl::TrackingPopup> (c.show);
+    screenHost.addChildComponent (*trackingPopup);
+    trackingPopup->setBounds (330, 482, 340, 48);
+    trackingPopup->onTouched = [this]
+    {
+        selectPage ("Page Scenes", Page::Scenes);
+        scenes->showSub (1);
+    };
     const auto touchTurn = [this] (const KnobBinding& b) { dataRotary->setBinding (b); };
     processing->onTouchTurn = touchTurn;
     scenes->onTouchTurn = touchTurn;
@@ -1926,6 +1934,7 @@ void DLiveSurface::timerCallback()
     phones->refresh();
     universalKey.refresh();
     c3500Key.refresh();
+    trackingPopup->refresh (page == Page::Scenes && scenes->getSub() == 1);
     if ((ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr) != boundStrip)
         selectionChanged();
     // PAFL's meters, the Assigned light, the banks' peak lights.

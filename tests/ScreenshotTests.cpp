@@ -2783,8 +2783,34 @@ public:
         expectWithinAbsoluteError (eq.values[peqModel.find ("1f")].load(), 385.0f, 0.01f);
         skin.getProcessing().showTab (Tab::Gate);
         shot ("dlive-c3500-gate.png");
+        // The gate's page as the console's: the side chain's shapes set its filter; Library and In below.
+        {
+            auto& proc = skin.getProcessing();
+            auto& gate = channels[5]->params.gate();
+            expect (proc.findBox ("Freq") != nullptr && proc.findBox ("DEPTH") != nullptr && proc.findButton ("Library") != nullptr);
+            const int filterWas = gate.scFilter.load();
+            proc.findButton ("LPF")->onClick();
+            expectEquals ((int) gate.scFilter.load(), 1);
+            proc.findButton ("BPF")->onClick();
+            expectEquals ((int) gate.scFilter.load(), 3);
+            expect (proc.findBox ("Width") != nullptr);
+            shot ("dlive-c3500-gate-bpf.png");
+            proc.findButton ("In")->onClick(); // the first In: the filter's
+            expectEquals ((int) gate.scFilter.load(), 0);
+            gate.scFilter = filterWas;
+        }
         skin.getProcessing().showTab (Tab::Comp);
         shot ("dlive-c3500-comp.png");
+        {
+            // Parallel Path and SCF.
+            auto& proc = skin.getProcessing();
+            expect (proc.findButton ("SCF") != nullptr && proc.findBox ("DRY") != nullptr && proc.findBox ("WET") != nullptr);
+            proc.findButton ("SCF")->onClick();
+            expect (proc.findBox ("Freq") != nullptr);
+            shot ("dlive-c3500-comp-scf.png");
+            proc.findButton ("SCF")->onClick();
+            expect (proc.findBox ("Freq") == nullptr);
+        }
         skin.getProcessing().showTab (Tab::Preamp);
         shot ("dlive-c3500-preamp.png");
         skin.getProcessing().showTab (Tab::Filter);
@@ -3401,6 +3427,85 @@ public:
         skin.findKey ("GO")->onClick();
         expectEquals (rig.show.getCurrentSceneIndex(), 1);
         expect (skin.getLatch() == ui::dl::Desk::Latch::None);
+
+        // Update (7.4): Relative moves a fader by as much in each chosen scene; Auto Tracking stores only
+        // what changes after it starts, and Apply ends it.
+        channels[0]->params.faderDb = -10.0f;
+        rig.show.storeScene (0);
+        channels[0]->params.faderDb = -20.0f;
+        rig.show.storeScene (1);
+        rig.show.recallScene (0);
+        channels[0]->params.faderDb = -7.0f;
+        scenesPage.showSub (1);
+        scenesPage.cancelUpdate(); // the Range chosen above
+        expectEquals (scenesPage.getNumUpdateScenes(), 0);
+        scenesPage.setUpdateRelative (true);
+        scenesPage.toggleUpdateScene (1);
+        expectEquals (scenesPage.applyUpdate(), 1);
+        rig.show.recallScene (1);
+        expectEquals (channels[0]->params.faderDb.load(), -17.0f);
+        scenesPage.setUpdateRelative (false);
+        scenesPage.startAutoTracking();
+        expect (rig.show.isUpdateTracking());
+        channels[1]->params.faderDb = -5.0f;
+        scenesPage.toggleUpdateScene (0);
+        shot ("dlive-c3500-scenes-update-tracking.png");
+        expectEquals (scenesPage.applyUpdate(), 1);
+        expect (! rig.show.isUpdateTracking());
+        rig.show.recallScene (0);
+        expectEquals (channels[1]->params.faderDb.load(), -5.0f);
+        expectEquals (channels[0]->params.faderDb.load(), -10.0f);
+
+        // Cue lists (7.5): scenes dropped in in any order, a spacer, an indent, numbers.
+        scenesPage.showSub (2);
+        expectEquals (scenesPage.addCueList(), 0);
+        scenesPage.toggleCueScene (2);
+        expectEquals (scenesPage.dropChosenScenes (0), 1);
+        scenesPage.toggleCueScene (0);
+        scenesPage.toggleCueScene (1);
+        scenesPage.setAutoNumber (true);
+        expectEquals (scenesPage.dropChosenScenes (1), 2);
+        scenesPage.setAutoNumber (false);
+        scenesPage.toggleCue (0);
+        scenesPage.addSpacer();
+        scenesPage.toggleCue (3);
+        scenesPage.indentCues();
+        auto cueList = rig.show.getCueList (0);
+        expectEquals ((int) cueList.cues.size(), 4);
+        expect (cueList.cues[1].isSpacer() && cueList.cues[3].indent && ! cueList.cues[2].indent);
+        expectEquals (cueList.cues[2].number, 1);
+        scenesPage.renumberCues();
+        scenesPage.setCueRecallId (12);
+        cueList = rig.show.getCueList (0);
+        expectEquals (cueList.cues[0].number, 1);
+        expectEquals (cueList.cues[3].number, 3);
+        expectEquals (cueList.cues[3].recallId, 12);
+        scenesPage.toggleCueScene (1);
+        shot ("dlive-c3500-scenes-cue-list.png");
+        scenesPage.chooseAllCueScenes (false);
+
+        // The Scene Manager shows the list: GO and Next follow its cues, passing the spacer.
+        scenesPage.showSub (0);
+        scenesPage.showCueList (0);
+        expectEquals (scenesPage.getSelectedCue(), 0);
+        skin.findKey ("GO")->onClick();
+        expectEquals (rig.show.getCurrentSceneIndex(), 2);
+        expectEquals (scenesPage.getNextCue(), 2);
+        skin.findKey ("Next")->onClick();
+        expectEquals (scenesPage.getNextCue(), 3);
+        shot ("dlive-c3500-scenes-manager-cues.png");
+        skin.findKey ("GO")->onClick();
+        expectEquals (rig.show.getCurrentSceneIndex(), 1);
+        expectEquals (scenesPage.getSelectedCue(), 3);
+        expectEquals (scenesPage.getNextCue(), 3);
+        skin.findKey ("Prev")->onClick();
+        expectEquals (scenesPage.getNextCue(), 2);
+        scenesPage.showCueList (-1);
+        expectEquals (scenesPage.getShownCueList(), -1);
+        scenesPage.showSub (2);
+        scenesPage.deleteCueList();
+        expectEquals (rig.show.getNumCueLists(), 0);
+        scenesPage.showSub (0);
 
         // The Surface page and SoftKeys; the status page; Help on each screen.
         skin.findKey ("Page Surface")->onClick();
@@ -4212,7 +4317,7 @@ public:
         y.setState (Yamaha02R::Ms, 3, 0);
         expect (! engine.getChannels()[7]->params.msSide.load());
         y.set (6 * Yamaha02R::perStrip, 100);
-        // The display on the selected channel (CH 5): the EQ's fields, LIBRARY by ENTER.
+        // The display on the selected channel (CH 5): EQ 1/2's fields; LIB (the last) opens EQ 2/2.
         skin.selectionChanged();
         auto& display = skin.getDisplay();
         expectEquals (display.getStrip(), 4);
@@ -4220,19 +4325,54 @@ public:
         expectEquals (display.getFields()[0].label, juce::String ("EQ"));
         y.set (ui::y02r::address (4, 5), y.get (ui::y02r::address (4, 5)) | (1 << 2)); // EQ ON
         y.set (ui::y02r::address (4, 8 + 4), 60); // L-MID G +12 dB
-        const int library = (int) display.getFields().size() - 2;
-        expectEquals (display.getFields()[(size_t) library].label, juce::String ("LIBRARY"));
-        // STORE (the last field): a user program titled, kept in the settings.
         display.cursor (-1);
-        expectEquals (display.getFields()[(size_t) display.getCursor()].label, juce::String ("STORE"));
-        const auto was = y.programName (Yamaha02R::Eq, 32); // 33, the first a user may store into
+        expectEquals (display.getFields()[(size_t) display.getCursor()].label, juce::String ("LIB"));
         display.enter();
-        expect (display.getFunction() == F::TitleEdit);
-        display.turn (1); // its title's first character, the next one
-        display.enter();
-        expect (display.getFunction() == F::Eq);
-        expect (y.programName (Yamaha02R::Eq, 32) != was && y.programName (Yamaha02R::Eq, 32).substring (1) == was.substring (1).trimEnd());
-        expect (rig.settings.getValue (ui::Y02RSurface::libraryKey).contains ("eq.33="));
+        expectEquals (display.getPage(), 1, "EQ 2/2, the library");
+        const auto fieldAt = [&display] (const char* label)
+        {
+            for (size_t i = 0; i < display.getFields().size(); ++i)
+                if (display.getFields()[i].label == label)
+                    return i;
+            return (size_t) 0;
+        };
+        {
+            // V2 MAN pp.55-57: LIB, TITLE EDIT's sixteen characters, STORE ... DEL.; the
+            // icons' wheel scrolls the programs. A title typed, STORE into 33 (the first a
+            // user may), kept in the settings; a preset refuses.
+            const auto& f = display.getFields();
+            expectEquals (f[0].label, juce::String ("LIB"));
+            expect (f[16].look == ui::y02r::Display::Field::Look::Char && f[17].label == "STORE");
+            for (int k = 0; k < 4; ++k)
+                f[(size_t) k + 1].set (juce::String ("Mine")[k] - 32);
+            f[fieldAt ("STORE")].set (32);
+            f[fieldAt ("STORE")].action();
+            expectEquals (y.programName (Yamaha02R::Eq, 32), juce::String ("Mine"));
+            expect (rig.settings.getValue (ui::Y02RSurface::libraryKey).contains ("eq.33=Mine"));
+            f[fieldAt ("STORE")].set (3);
+            f[fieldAt ("STORE")].action();
+            expectEquals (display.getFlash(), juce::String ("Preset is read only!"));
+            // RECALL a preset: CH 5's EQ waits in the UNDO ("U:"), and comes back from it.
+            f[fieldAt ("RECALL")].set (0);
+            f[fieldAt ("RECALL")].action();
+            expect (y.get (ui::y02r::address (4, 8 + 4)) != 60 && y.programName (Yamaha02R::Eq, Yamaha02R::undo).startsWith ("U:"));
+            f[fieldAt ("RECALL")].set (-1); // back past 1: the UNDO, after 128
+            expectEquals (f[fieldAt ("RECALL")].get(), Yamaha02R::undo);
+            f[fieldAt ("RECALL")].action();
+            expectEquals (y.get (ui::y02r::address (4, 8 + 4)), 60, "the UNDO recalled");
+            // CLEAR 33 into the UNDO; then COPY can't take its title; INS. and DEL.
+            f[fieldAt ("CLEAR")].set (32);
+            f[fieldAt ("CLEAR")].action();
+            expect (y.programName (Yamaha02R::Eq, 32).isEmpty() && y.programName (Yamaha02R::Eq, Yamaha02R::undo) == "U:Mine");
+            f[fieldAt ("COPY")].action();
+            expectEquals (display.getFlash(), juce::String ("Cannot Copy Title!"));
+            const auto first = f[1].text (f[1].get()); // the title the last recall brought
+            expect (first != " ");
+            f[fieldAt ("INS.")].action(); // at the first character
+            expect (f[1].text (f[1].get()) == " " && f[2].text (f[2].get()) == first);
+            f[fieldAt ("DEL.")].action();
+            expectEquals (f[1].text (f[1].get()), first);
+        }
         // MIDI's second page, Program Change Assign; AUX 7's fourth, its effect's EDIT.
         skin.pressFunction (F::Midi);
         skin.pressFunction (F::Midi);
@@ -4255,24 +4395,27 @@ public:
         expectEquals (display.getFields()[(size_t) display.getCursor()].label, juce::String ("LIB"));
         display.enter();
         expectEquals (display.getPage(), 1);
-        expectEquals (display.getFields()[0].label, juce::String ("RECALL"));
         const int mic5 = ui::y02r::address (4, 0);
-        y.set (mic5, 77);
-        display.cursor (1);
-        display.enter(); // STORE: its TITLE EDIT
-        expect (display.getFunction() == F::TitleEdit);
-        display.turn (1);
-        display.enter();
-        expect (display.getFunction() == F::View && display.getPage() == 1, "back in the library");
-        expectEquals (y.programName (Yamaha02R::Channel, 0), juce::String ("A"));
-        expect (rig.settings.getValue (ui::Y02RSurface::libraryKey).contains ("ch.1=A"));
-        y.set (mic5, 20);
-        display.getFields()[0].set (0); // RECALL program 1
-        expectEquals (y.get (mic5), 77);
-        display.getFields()[0].set (64); // the UNDO
-        expectEquals (y.get (mic5), 20);
-        display.getFields()[2].set (0); // CLEAR
-        expect (y.programName (Yamaha02R::Channel, 0).isEmpty() && y.programName (Yamaha02R::Channel, 64) == "U:A");
+        {
+            // As the other libraries (V2 MAN pp.48-50): EXIT, TITLE EDIT, STORE...
+            const auto& f = display.getFields();
+            expectEquals (f[0].label, juce::String ("EXIT"));
+            y.set (mic5, 77);
+            f[1].set ('A' - 32);
+            f[fieldAt ("STORE")].set (0);
+            f[fieldAt ("STORE")].action();
+            expectEquals (y.programName (Yamaha02R::Channel, 0), juce::String ("A"));
+            expect (rig.settings.getValue (ui::Y02RSurface::libraryKey).contains ("ch.1=A"));
+            y.set (mic5, 20);
+            f[fieldAt ("RECALL")].action(); // program 1
+            expectEquals (y.get (mic5), 77);
+            f[fieldAt ("RECALL")].set (64); // the UNDO
+            f[fieldAt ("RECALL")].action();
+            expectEquals (y.get (mic5), 20);
+            f[fieldAt ("CLEAR")].set (0);
+            f[fieldAt ("CLEAR")].action();
+            expect (y.programName (Yamaha02R::Channel, 0).isEmpty() && y.programName (Yamaha02R::Channel, 64) == "U:A");
+        }
         y.set (mic5, 101);
         // SETUP 3/4, PREFERENCES 1: STORE CONFIRMATION asks; CANCEL (ENTER at once) doesn't store.
         for (int k = 0; k < 3; ++k)
@@ -4476,12 +4619,50 @@ public:
         }
         display.getFields()[1].set (0);
         display.getFields()[0].set (0);
+        // SCENE 1/5 (V2 MAN pp.131-134): TITLE EDIT shows the scene recalled; a title
+        // typed goes with STORE; Memory Protect refuses STORE; scene 0 is read-only.
         skin.pressFunction (F::Scene);
-        expectEquals (display.getFields()[0].text (0), rig.show.getScene (0)->name, "the titles");
+        {
+            const auto& f = display.getFields();
+            const int memoryWas = skin.getMemory();
+            skin.setMemory (1);
+            skin.recall();
+            expectEquals (f[0].text (f[0].get()), rig.show.getScene (0)->name.substring (0, 1), "the recalled scene's title");
+            const auto verse = juce::String ("Verse").paddedRight (' ', 16);
+            for (int k = 0; k < 16; ++k)
+                f[(size_t) k].set (verse[k] - 32);
+            expect (display.editedSceneTitle() == juce::String ("Verse"));
+            skin.store();
+            expectEquals (rig.show.getScene (0)->name, juce::String ("Verse"));
+            expect (! display.editedSceneTitle().has_value(), "stored");
+            f[fieldAt ("Memory Protect")].set (1);
+            const int stored = rig.show.getNumScenes();
+            skin.setMemory (stored + 1);
+            skin.store();
+            expectEquals (display.getFlash(), juce::String ("Scene Memory Protected!"));
+            expectEquals (rig.show.getNumScenes(), stored);
+            f[fieldAt ("Memory Protect")].set (0);
+            skin.setMemory (0);
+            skin.store();
+            expectEquals (display.getFlash(), juce::String ("Scene 0 is read only!"));
+            // COPY: its wheel moves the SCENE MEMORY number; PASTE puts the title in.
+            f[fieldAt ("COPY")].set (1);
+            expectEquals (skin.getMemory(), 1);
+            f[fieldAt ("COPY")].action();
+            f[fieldAt ("PASTE")].action();
+            expect (display.editedSceneTitle() == juce::String ("Verse"));
+            display.resetSceneTitle();
+            skin.setMemory (memoryWas);
+        }
+        // PAN: ENTER gangs MIC 1 and 2's pans (V2 MAN p.37).
+        skin.pressFunction (F::Pan);
+        display.getFields()[0].action();
+        expectEquals (y.getState (Yamaha02R::Gang, 0), 1);
         skin.pressFunction (F::DigitalIo);
         expectEquals (display.getFields()[0].label, juce::String ("WORD CLOCK"));
         skin.pressFunction (F::Eq);
         skin.refreshAll();
+        display.flash ({}); // the last message gone
         // Each page's look, for review (not the docs).
         if (const auto shots = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_SCREENSHOTS", {}); shots.isNotEmpty())
         {
@@ -4491,10 +4672,12 @@ public:
                                                               { F::Meter, 2, "meter-outputs" }, { F::Meter, 0, "meter-inputs" }, { F::Eq, 0, "eq" }, { F::Dynamics, 0, "dynamics" }, { F::Pair, 1, "pair-aux" }, { F::Aux1, 0, "aux1" }, { F::Aux7, 2, "aux7" },
                                                               { F::Utility, 0, "utility" }, { F::DigitalIo, 0, "digital-io" }, { F::Setup, 0, "setup" },
                                                               { F::Automix, 0, "automix" }, { F::View, 1, "channel-library" },
-                                                              { F::Setup, 2, "setup-prefs" }, { F::Setup, 3, "setup-prefs2" }, { F::View, 0, "view" } };
+                                                              { F::Setup, 2, "setup-prefs" }, { F::Setup, 3, "setup-prefs2" }, { F::View, 0, "view" },
+                                                              { F::Eq, 1, "eq-library" }, { F::Dynamics, 1, "dynamics-library" }, { F::Aux7, 3, "aux7-edit" },
+                                                              { F::Aux7, 4, "aux7-library" } };
             for (auto [f, page, shot] : pages)
             {
-                skin.pressFunction (F::Eq);
+                skin.pressFunction (f == F::Utility ? F::Automix : F::Utility); // a one-page function: the next key starts at its first page
                 for (int k = 0; k <= page; ++k)
                     skin.pressFunction (f);
                 const auto lcd = display.createComponentSnapshot (display.getLocalBounds(), true, 1.0f);

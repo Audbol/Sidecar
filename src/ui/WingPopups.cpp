@@ -174,6 +174,11 @@ void setPopupLayerProvider (std::function<juce::Component* (juce::Component&)> p
     layerProvider() = std::move (provider);
 }
 
+std::function<juce::Component* (juce::Component&)> getPopupLayerProvider()
+{
+    return layerProvider();
+}
+
 //==============================================================================
 // The keyboard (D2, D9): the field band, the suggestion band and the key band,
 // #202020 with black gaps between them; keys #101010 with a #484848 outline.

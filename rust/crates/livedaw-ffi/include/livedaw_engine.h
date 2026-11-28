@@ -1211,6 +1211,15 @@ struct ScopeC
     int32_t numStrips;
 };
 
+/// A cue of a cue list (ld_cue_list_cues): `scene` -1 is a spacer.
+struct CueC
+{
+    int32_t scene;
+    bool indent;
+    int32_t number;   // 0: none
+    int32_t recallId; // the Surface's recall ID, 0-1999; -1: none
+};
+
 /** Writes the <PLUGIN> description XML and base64 state of FX slot `slot`; false if empty. */
 using CaptureFxFn = bool (*) (void* ctx, int32_t slot, LdSink* description, LdSink* state);
 /** mode 0 = restore state into the plugin already loaded, 1 = create the plugin.
@@ -1739,6 +1748,21 @@ extern "C"
     int32_t ld_show_snippet_rec (Show*, const Engine*, int32_t op);
     /** SAVE after STOP: a snippet of the recorded parameters within `focus` (null: all); -1 if none. */
     int32_t ld_show_add_recorded_snippet (Show*, const Engine*, int32_t scene, const char* name, size_t len, const ScopeC* focus);
+    /** Update's Auto Tracking (a dLive's, Firmware Reference Guide 7.4). op: 0 start, 1 cancel, 2 tracking?,
+        3 the values changed since it started. */
+    int32_t ld_show_update_tracking (Show*, const Engine*, int32_t op);
+    /** Update's Apply into `scenes` (`n`): `scope` the Manual scope, null for Auto Tracking (which ends);
+        `relative` moves levels by as much as they moved. How many scenes took it, or -1 with nothing to
+        compare with (Manual-Relative before any recall, Auto Tracking not on). */
+    int32_t ld_show_update_scenes (Show*, const Engine*, const int32_t* scenes, int32_t n, const ScopeC* scope, bool relative);
+    /** Cue lists (a dLive's Cue List Editor, 7.5). A cue's scene -1 is a spacer; number 0 and recallId -1: none. */
+    int32_t ld_show_num_cue_lists (Show*);
+    LdString* ld_cue_list_name (Show*, int32_t list);
+    /** The list's cues into `cues` (up to `capacity`); returns how many it has. */
+    int32_t ld_cue_list_cues (Show*, int32_t list, CueC* cues, int32_t capacity);
+    /** Sets list `list` (out of range: a new one); cues of scenes the show lacks drop out. Its index, or -1. */
+    int32_t ld_show_set_cue_list (Show*, int32_t list, const char* name, size_t nameLen, const CueC* cues, int32_t n);
+    void ld_show_remove_cue_list (Show*, int32_t list);
 
     // LIBRARY presets: FX (.lfx) and channel (.lchn) files
     bool ld_preset_info (const char* path, size_t len, PresetInfoC* out);
@@ -2376,6 +2400,12 @@ extern "C"
         named "U:..."): recall and store work an input strip's settings. Clearing a
         channel program puts it in the UNDO; false if it held none. */
     bool ld_y02r_clear_channel (LdY02R*, int32_t n);
+    /** Program 128 of libraries 0-2 is their UNDO ("U:..."): a recall or store puts
+        what was there in it. Clearing user program `n` of library `kind` (0-3) puts
+        it in the UNDO; false for a preset or an empty one. Program `n` (128 the UNDO)
+        of libraries 0-2 as "TOKEN v1 v2 ..." (caller frees; "" none). */
+    bool ld_y02r_clear_program (LdY02R*, int32_t kind, int32_t n);
+    LdString* ld_y02r_program_values (const LdY02R*, int32_t kind, int32_t n);
     /** ABI 47: Program Change Assign: the scene program `pc` (0-127) recalls (-1 none), and setting it. */
     int32_t ld_y02r_pc_scene (const LdY02R*, int32_t pc);
     void ld_y02r_set_pc_scene (LdY02R*, int32_t pc, int32_t scene);

@@ -1679,8 +1679,21 @@ the view keys; SCENES' SKIP, LINK, tag, fade and notes; ROUTING's PATCH 1:1; str
 Second pass: SCENES' SCOPE and SAFES pages and a snippet's ITEMS (`ScopeEditor`); MIXER's bank keys, JUMP list and keyboard; FX RACK's bypass on
 the tiles; ROUTING's levels, crosshair and drag across a 1:1 range (mouse only: a touch drag scrolls); the light theme and the top bar's MENU.
 
-Still to do: the recorder and CC EDIT pages in this theme rather than the WING's (they stay dark in the light theme, as do the hosted INTERFACE page
-and the pop-ups); LIBRARY, RECORDER and SETUP spacing checked at 1280 x 720, 1500 x 900 and 1920 x 1080; the view kept when the theme changes.
+Third pass: the WING display's pages a view hosts (the recorder's MULTITRACK and USB, CC EDIT, ROUTING's INTERFACE) and the WING
+pop-ups over the skin are drawn in this theme (`ScreenTheme.h`): as such a page paints, a graphics context maps its WING colours onto the
+theme's (its greys by their place on the WING's ramp to background, well, panel, raised, outline, dim text and text; the gold and its tints to
+the accent; other colours keep their hue, darker on a light theme until they read), so the pages' code is untouched and the WING's own
+surface looks as it did. The pop-ups open in a layer over the skin (`PopupLayer`, through `popups::getPopupLayerProvider` it passes the
+rest on). A hosted page narrower than 1000 px (beside the inspector in a small window) is laid out at 1000 px and drawn smaller instead of
+squeezed. LIBRARY, RECORDER and SETUP (every page) checked at 1280 x 720, 1500 x 900 and 1920 x 1080, dark and light, and at 1280 x 720
+beside the inspector (`UniversalThemeTests`: nothing cut off, over another or squeezed to nothing; LIVEDAW_UI_SNAPSHOTS keeps the
+pictures): SETUP's tabs share the width, REMOTE scrolls when the window is too short for its MIDI column, BENCHMARK's keys get lower to
+fit. A theme change (the skin made again) keeps the view, each view's page (ROUTING, SCENES, LIBRARY's filter, RECORDER, SETUP, the
+inspector's, CC EDIT shown), the MIXER's user layer and the strips' scroll (`UiContext::UniversalMemory`).
+
+Still to do: pop-ups from a view in a window of its own (a section window) stay in the WING's colours; the hosted pages' own type follows
+the WING screen's size, not the window's, so the USB page's PAUSE and NEW FILE keys still cut their words beside the inspector at
+1280 x 720 (as on the WING's 800 px screen).
 
 ## Still open from the WING work
 
