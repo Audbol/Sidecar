@@ -281,8 +281,16 @@ pub struct DLiveControls {
     pub direct_follow_mute_group: AtomicBool,
     /// An SQ's Input to PAFL Source Point (p.94): [`pafl_source`].
     pub pafl_source: AtomicI32,
+    /// An SQ's PAFL Ext In (p.94): an input socket (-1: Unassigned) into both monitor paths at
+    /// its trim while Ext In to PAFL is on, whatever else they monitor.
+    pub pafl_ext_source: AtomicI32,
+    pub pafl_ext_on: AtomicBool,
+    pub pafl_ext_trim_db: AtomicF32,
     pub selectors: [SourceSelector; NUM_SOURCE_SELECTORS],
 }
+
+/// An SQ's PAFL Ext In trim's range (Sidecar's: the input channels' trim).
+pub const PAFL_EXT_TRIM_DB: (f32, f32) = (-24.0, 24.0);
 
 /// An SQ's Input to PAFL Source Point (Reference Guide p.94): where an input channel's PFL
 /// leaves it.
@@ -317,6 +325,9 @@ impl Default for DLiveControls {
             direct_follow_dca_mute: AtomicBool::new(false),
             direct_follow_mute_group: AtomicBool::new(false),
             pafl_source: AtomicI32::new(pafl_source::POST_DELAY),
+            pafl_ext_source: AtomicI32::new(-1),
+            pafl_ext_on: AtomicBool::new(false),
+            pafl_ext_trim_db: AtomicF32::new(0.0),
             selectors: Default::default(),
         }
     }
@@ -332,6 +343,9 @@ impl DLiveControls {
         self.direct_follow_dca_mute.store(false, Relaxed);
         self.direct_follow_mute_group.store(false, Relaxed);
         self.pafl_source.store(pafl_source::POST_DELAY, Relaxed);
+        self.pafl_ext_source.store(-1, Relaxed);
+        self.pafl_ext_on.store(false, Relaxed);
+        self.pafl_ext_trim_db.store(0.0);
         self.reset_selectors();
     }
 

@@ -201,6 +201,7 @@ public:
         proMixSurface();
         universalOnEveryConsole();
         y02rSurface();
+        y02rAutomix();
         sq5Surface();
         consoleLayers();
         y01vSurface();
@@ -2510,7 +2511,8 @@ public:
         expectEquals (skin.getBank (Bay::Channel), ui::pro2::kInputBanks + 3);
         screen.press ("home");
         expect (screen.press ("menu close") && ! screen.isMenuOpen());
-        // The Automation screen's Edit Scene Properties window (p.168): Skip is the scene's SKIP; DELETE asks first (p.169).
+        // The Automation screen's Edit Scene Properties window (p.168): Skip is the scene's SKIP; DELETE asks first (p.169)
+        // and won't take the scene last recalled (p.324).
         {
             auto& show = rig.show;
             const int before = show.getNumScenes();
@@ -2518,15 +2520,179 @@ public:
             expect (a >= 0 && b == a + 1);
             screen.showPage (Page::Automation);
             screen.setCue (b);
+            expect (screen.getCue() == b);
             expect (screen.press ("EDIT") && screen.findSpot ("edit Skip") >= 0);
             expect (screen.press ("edit Skip") && show.getScene (b)->skip);
             screen.rebuild();
             save (screen, "pro2-screen-scene-edit.png");
             expect (screen.press ("edit CLOSE") && screen.findSpot ("edit Skip") < 0);
             expect (screen.press ("DELETE") && screen.press ("delete CANCEL") && show.getNumScenes() == before + 2);
+            expect (screen.press ("DELETE") && screen.press ("delete OK") && show.getNumScenes() == before + 2, "Chorus is the current scene");
+            expect (screen.getAutomationMessage().isNotEmpty());
+            screen.setCue (a);
             expect (screen.press ("DELETE") && screen.press ("delete OK") && show.getNumScenes() == before + 1);
-            expect (show.getScene (a)->name == "Verse");
-            show.removeScene (a);
+            expect (show.getScene (0)->name == "Chorus");
+            show.removeScene (0);
+        }
+        // The Store Scene window (pp.84-85), point scenes, COPY / PASTE, REORDER SCENES and REHEARSAL (pp.164-173).
+        {
+            auto& show = rig.show;
+            while (show.getNumScenes() > 0)
+                show.removeScene (0);
+            screen.showPage (Page::Automation);
+            screen.setCueRow (0);
+            skin.storePressed();
+            expect (skin.isStorePending() && screen.findSpot ("store window") >= 0);
+            expect (screen.getStoreOption() == ld::kPro2StoreToEmpty, "an empty row: store to it");
+            expect (screen.findSpot ("store Overwrite scene") < 0, "nothing to overwrite");
+            screen.setStoreText ("Act 1", "House open");
+            skin.okPressed();
+            expect (! skin.isStorePending() && show.getNumScenes() == 1 && show.getScene (0)->name == "Act 1" && show.getScene (0)->notes == "House open");
+            expectEquals (show.getPro2Number (0), 100);
+            // Store to next scene, from the scene: 2.00.
+            screen.setCue (0);
+            skin.storePressed();
+            expect (screen.getStoreOption() == ld::kPro2StoreToNext);
+            screen.setStoreText ("Act 2", {});
+            expect (screen.press ("store OK") && show.getNumScenes() == 2 && show.getPro2Number (1) == 200);
+            // Insert before 2.00: point scene 1.10.
+            screen.setCue (1);
+            skin.storePressed();
+            expect (screen.getStoreOption() == ld::kPro2StoreToNext);
+            expect (screen.press ("store Insert before scene") && screen.getStoreOption() == ld::kPro2StoreInsertBefore);
+            screen.setStoreText ("Act 1 encore", {});
+            screen.rebuild();
+            save (screen, "pro2-screen-store.png");
+            expect (screen.press ("store OK") && show.getNumScenes() == 3 && show.getPro2Number (1) == 110);
+            expect (show.getCurrentSceneIndex() == 1 && screen.getCue() == 1);
+            // From 1.00, with 1.10 after it, nothing is chosen for you: OK waits.
+            screen.setCue (0);
+            skin.storePressed();
+            expect (screen.getStoreOption() < 0);
+            skin.okPressed();
+            expect (skin.isStorePending(), "OK waits for a choice");
+            skin.cancelPressed();
+            expect (! skin.isStorePending() && show.getNumScenes() == 3);
+            // EXPAND 2.00: its point scenes 2.10 to 2.90 appear empty; UNEXPAND closes them.
+            screen.setCue (2);
+            expect (screen.press ("EXPAND") && screen.findSpot ("scene 2.50") >= 0);
+            expect (screen.press ("UNEXPAND") && screen.findSpot ("scene 2.50") < 0);
+            expect (screen.findSpot ("scene 1.20") >= 0, "1.00 holds 1.10: it stays open");
+            // COPY Act 1 and PASTE it into the empty 3.00.
+            screen.setCue (0);
+            expect (screen.press ("COPY") && show.hasPro2CopiedScene());
+            expect (screen.press ("scene 3.00") && screen.press ("PASTE") && show.getNumScenes() == 4);
+            expect (show.getScene (3)->name == "Act 1" && show.getPro2Number (3) == 300 && screen.getCue() == 3);
+            // REORDER SCENES: the picked scenes go, in the order picked, where the first of them was.
+            expect (screen.press ("REORDER SCENES") && screen.isReordering());
+            expect (screen.press ("reorder 2.00") && screen.press ("reorder 3.00"));
+            expect (screen.getReorderPicks() == std::vector<int> { 2, 3 });
+            screen.rebuild();
+            save (screen, "pro2-screen-automation-reorder.png");
+            expect (screen.press ("REORDER SCENES") && screen.press ("reorder OK") && ! screen.isReordering());
+            expect (show.getScene (2)->name == "Act 2" && show.getPro2Number (3) == 300, "already in that order: nothing moves");
+            expect (screen.press ("REORDER SCENES") && screen.press ("reorder 2.00") && screen.press ("reorder 1.10"));
+            expect (screen.press ("REORDER SCENES") && screen.press ("reorder OK"));
+            expect (show.getScene (1)->name == "Act 2" && show.getPro2Number (1) == 110, "the numbers stay with the places");
+            expect (show.getScene (2)->name == "Act 1 encore" && show.getPro2Number (2) == 200);
+            // REHEARSAL: the skipped scene is missed out only then.
+            show.setSceneSkip (1, true);
+            show.recallScene (0);
+            expect (screen.press ("NEXT") && show.getCurrentSceneIndex() == 1);
+            expect (screen.press ("REHEARSAL") && show.isPro2Rehearsal());
+            show.recallScene (0);
+            expect (screen.press ("NEXT") && show.getCurrentSceneIndex() == 2);
+            screen.setCue (3);
+            save (screen, "pro2-screen-automation-points.png");
+            expect (screen.press ("REHEARSAL") && ! show.isPro2Rehearsal());
+            while (show.getNumScenes() > 0)
+                show.removeScene (0);
+        }
+        // Recall Scope and Store Scope (pp.177-183): the function buttons decide what a press selects.
+        {
+            auto& show = rig.show;
+            using Mode = ui::pro2::Screen::ScopeMode;
+            const auto ref = [] (Strip& x) { return state::StripRef::of (x); };
+            screen.press ("home");
+            screen.press ("menu Automation");
+            expect (screen.press ("menu Automation > Recall Scope") && screen.getPage() == Page::RecallScope);
+            expect (screen.findSpot ("AR1 DYN") < 0 && screen.findSpot ("AS1 RTE") < 0 && screen.findSpot ("MX1 BUS") < 0, "the sections each type has");
+            expect (screen.press ("IN3 EQ") && show.getPro2Scope (false, ref (*channels[2])) == ld::kPro2PartEq);
+            screen.setScopeMode (Mode::ByType);
+            expect (screen.press ("IN1 FDR"));
+            expect ((show.getPro2Scope (false, ref (*channels[40])) & ld::kPro2PartFader) != 0 && (show.getPro2Scope (false, ref (*engine.getAux()[0])) & ld::kPro2PartFader) == 0);
+            screen.setScopeMode (Mode::Channel);
+            expect (screen.press ("AS2 MTE"));
+            expect (show.getPro2Scope (false, ref (*engine.getBuses()[1])) == (ld::kPro2PartAll | ld::kPro2PartEq | ld::kPro2PartDyn | ld::kPro2PartBusses | ld::kPro2PartMute | ld::kPro2PartFader));
+            screen.setScopeMode (Mode::ConsoleWide);
+            expect (screen.press ("VCA2 MTE") && (show.getPro2VcaScope (false, 5) & ld::kPro2PartMute) != 0 && (show.getPro2Scope (false, ref (*engine.getMains()[0])) & ld::kPro2PartMute) != 0);
+            screen.setScopeMode (Mode::Single);
+            expect (screen.press ("FX2") && show.getPro2FxScope (false) == 2u);
+            save (screen, "pro2-screen-recallscope.png");
+            expect (screen.press ("KEY") && screen.isKeyShown());
+            save (screen, "pro2-screen-recallscope-key.png");
+            expect (screen.press ("CLOSE") && ! screen.isKeyShown());
+            // A scene stored now takes the selection; the Store Scope screen's is its own.
+            screen.showPage (Page::Automation);
+            screen.setCueRow (0);
+            skin.storePressed();
+            skin.okPressed();
+            expect (show.getNumScenes() == 1 && (show.getScenePro2Scope (0, ref (*channels[2])) & ld::kPro2PartEq) != 0);
+            screen.showPage (Page::StoreScope);
+            expect (show.getPro2Scope (true, ref (*channels[2])) == 0);
+            expect (screen.press ("IN5 MIC") && screen.press ("VCA1 FDR"));
+            save (screen, "pro2-screen-storescope.png");
+            expect (screen.press ("NONE") && show.getPro2Scope (true, ref (*channels[4])) == 0 && show.getPro2VcaScope (true, 0) == 0);
+            screen.showPage (Page::RecallScope);
+            expect (screen.press ("ALL") && show.getPro2Scope (false, ref (*engine.getAux()[0])) == (ld::kPro2PartAll | ld::kPro2PartRouting | ld::kPro2PartMic | ld::kPro2PartEq
+                                                                                                         | ld::kPro2PartBusses | ld::kPro2PartMute | ld::kPro2PartFader));
+            expect (screen.press ("NONE") && show.getPro2FxScope (false) == 0);
+            show.removeScene (0);
+        }
+        // copy and paste (p.87): the selected channel's detail area onto another; right-click for Copy All, Paste To All.
+        {
+            auto& one = *channels[0];
+            auto& two = *channels[1];
+            auto& three = *channels[2];
+            screen.showPage (Page::Default);
+            rig.selected = &one;
+            skin.selectionChanged();
+            skin.setArea (Area::Eq);
+            const bool eqWas = two.params.eq().on.load();
+            const float trimWas = two.params.input.trimDb.load();
+            const auto nameWas = one.getName();
+            one.setName ("Kick");
+            one.params.eq().on = ! eqWas;
+            one.params.input.trimDb = 4.0f;
+            expect (screen.press ("copy") && screen.hasClip() && screen.getClipText() == "EQ  IN1");
+            rig.selected = &two;
+            skin.selectionChanged();
+            expect (screen.press ("paste") && two.params.eq().on.load() == one.params.eq().on.load());
+            expectEquals (two.params.input.trimDb.load(), trimWas, "only the EQ area");
+            rig.selected = engine.getAux()[0].get();
+            skin.selectionChanged();
+            expect (! screen.pasteChannel (false), "not onto another type");
+            rig.selected = &one;
+            skin.selectionChanged();
+            expect (screen.pressSecondary ("copy") && screen.getStatusMenu() == 1);
+            expect (screen.press ("menu Copy All") && screen.getClipText() == "All  IN1");
+            rig.selected = &three;
+            skin.selectionChanged();
+            expect (screen.pressSecondary ("paste") && screen.getStatusMenu() == 2);
+            save (screen, "pro2-screen-paste-menu.png");
+            expect (screen.press ("menu Paste To All") && screen.getStatusMenu() == 0);
+            expectEquals (two.params.input.trimDb.load(), 4.0f);
+            expectEquals (channels[55]->params.input.trimDb.load(), 4.0f);
+            expect (two.getName() != "Kick", "names stay");
+            for (const auto& c : channels)
+            {
+                c->params.input.trimDb = trimWas;
+                c->params.eq().on = eqWas;
+            }
+            one.setName (nameWas);
+            skin.setArea (Area::Overview);
+            rig.selected = &one;
+            skin.selectionChanged();
         }
         // The Mute Groups screen (pp.147-149): SELECT chooses the auto-mute whose members a press sets; MUTE mutes them.
         screen.press ("home");
@@ -4406,6 +4572,25 @@ public:
         expectWithinAbsoluteError (ld::ld_monitor_delay_ms (engine.monitorPath (true).delayM.load()), 500.0f, 0.5f);
         display.getRotaryBinding().set (0.0f);
         expect (! engine.monitorPath (false).delayOn.load(), "0 ms: off");
+        // PAFL's Ext In (p.95): a socket into the PAFL, its trim; the engine's, kept with the show.
+        {
+            int32_t source = -2;
+            bool on = false;
+            float trim = 1.0f;
+            ld::ld_engine_sq_pafl_ext (h, &source, &on, &trim);
+            expect (source == -1 && ! on && trim == 0.0f, "a new SQ's: Unassigned, off");
+            display.touchField (display.findField ("Ext In to PAFL"));
+            display.touchField (display.findField ("Ext In Source"));
+            display.getRotaryBinding().set (5.0f / (float) ui::sq5::kLocalSockets);
+            display.touchField (display.findField ("Ext In Trim"));
+            display.getRotaryBinding().set (0.25f);
+            ld::ld_engine_sq_pafl_ext (h, &source, &on, &trim);
+            expect (on && source == 4, "Ext In to PAFL, Local 5");
+            expectWithinAbsoluteError (trim, -12.0f, 0.01f);
+            expectEquals (field ("Ext In Gain").binding.text(), juce::String (juce::roundToInt (engine.getSource (4)->gainDb.load())) + " dB");
+            shot ("sq5-pafl-extin.png");
+            ld::ld_engine_sq_set_pafl_ext (h, -1, false, 0.0f);
+        }
         display.touchField (display.findField ("SigGen"));
         display.touchField (display.findField ("Signal Type"));
         display.getRotaryBinding().set (1.0f);
@@ -4420,7 +4605,147 @@ public:
         skin.findKey ("Meters")->onClick();
         display.touchField (display.findField ("RTA"));
         expect (field ("RTA").enabled && display.findField ("RTA Source") >= 0);
+        // Its settings (p.55): kept in the app settings; Stereo is dim (Sidecar's RTA is mono).
+        expect (! field ("Mono/Stereo").enabled && field ("Max-Off-Peak").enabled);
+        display.touchField (display.findField ("Average"));
+        display.getRotaryBinding().set (1.0f);
+        expectEquals (rig.settings.getIntValue ("sq5.rta0.average", 1), 2, "Fast");
+        display.touchField (display.findField ("LF Damping"));
+        expectEquals (rig.settings.getIntValue ("sq5.rta0.lf", 0), 1);
         shot ("sq5-rta.png");
+        for (const char* key : { "sq5.rta0.average", "sq5.rta0.lf" })
+            rig.settings.removeValue (key);
+
+        // The Channel RTA's settings (pp.56-57), in place of the PEQ's bands.
+        rig.selected = channels[0].get();
+        skin.findKey ("Processing")->onClick();
+        display.showBlock (Block::Peq);
+        display.touchField (display.findField ("RTA"));
+        expect (display.findField ("LF Width") < 0 && display.findField ("Bar-Line") >= 0 && display.findField ("Fixed Channel") >= 0, "the RTA's page");
+        display.touchField (display.findField ("RTA On"));
+        display.touchField (display.findField ("Bar-Line"));
+        display.getRotaryBinding().set (1.0f);
+        expectEquals (rig.settings.getIntValue ("sq5.rta1.line", 0), 1, "Line");
+        shot ("sq5-peq-rta.png");
+        display.touchField (display.findField ("RTA On"));
+        display.touchField (display.findField ("PEQ"));
+        expect (display.findField ("LF Width") >= 0, "back to the PEQ");
+        rig.settings.removeValue ("sq5.rta1.line");
+
+        // A mix's Ext In (p.33): its socket, the socket's preamp, its trim and polarity.
+        {
+            auto* mix = engine.getBuses()[0].get();
+            rig.selected = mix;
+            display.showBlock (Block::Preamp);
+            display.touchField (display.findField ("Ext In Source"));
+            display.getRotaryBinding().set (3.0f / (float) ui::sq5::kLocalSockets);
+            expectEquals ((int) mix->mixInput().extSource.load(), 2, "Local 3");
+            // The Trim value (the column's header has its name too).
+            for (int i = 0; i < (int) display.getFields().size(); ++i)
+                if (display.getFields()[(size_t) i].title == "Trim" && display.getFields()[(size_t) i].kind == Field::Value)
+                    display.touchField (i);
+            display.getRotaryBinding().set (0.75f);
+            expectWithinAbsoluteError (mix->mixInput().extTrimDb.load(), 12.0f, 0.1f);
+            const bool invertWas = mix->mixInput().extInvert.load();
+            display.touchField (display.findField ("Polarity"));
+            expect (mix->mixInput().extInvert.load() != invertWas, "the Ext In's polarity");
+            const float gainWas = engine.getSource (2)->gainDb.load();
+            display.touchField (display.findField ("Gain"));
+            display.getRotaryBinding().set (0.5f);
+            expectWithinAbsoluteError (engine.getSource (2)->gainDb.load(), 30.0f, 0.6f, "the socket's gain");
+            display.touchField (display.findField ("Pad"));
+            expect (ld::ld_engine_source_pad (h, ld::ld_source_index (2)), "the socket's pad");
+            shot ("sq5-mix-extin.png");
+            ld::ld_engine_set_source_pad (h, ld::ld_source_index (2), false);
+            engine.getSource (2)->gainDb = gainWas;
+            mix->mixInput().extSource = -1;
+            mix->mixInput().extTrimDb = 0.0f;
+            mix->mixInput().extInvert = invertWas;
+            rig.selected = channels[0].get();
+        }
+
+        // Scenes: the Cue List (pp.69, 72-73) and the recall filters (pp.71, 74-77).
+        {
+            auto& show = rig.show;
+            while (show.getNumScenes() < 3)
+                show.addScene ("Bridge");
+            skin.findKey ("Scenes")->onClick();
+            expect (field ("Cue List Editor").enabled && field ("Global Filter").enabled);
+            display.touchField (display.findField ("Cue List Editor"));
+            const auto numbers = [&show]
+            {
+                juce::StringArray v;
+                for (const auto& c : show.getCueList (0).cues)
+                    v.add (juce::String (c.scene) + ":" + juce::String (c.number));
+                return v.joinIntoString (" ");
+            };
+            // Three cues: after the first, then between the two (11.2's numbering).
+            display.touchField (display.findField ("Scene 2"));
+            display.touchField (display.findField ("Add"));
+            display.touchField (display.findField ("Scene 1"));
+            display.touchField (display.findField ("Add"));
+            display.touchField (display.findField ("Cue 1"));
+            display.touchField (display.findField ("Scene 3"));
+            display.touchField (display.findField ("Add"));
+            expectEquals (numbers(), juce::String ("1:100 2:110 0:200"));
+            shot ("sq5-cuelist.png");
+            // Renumber cues 2-3 from 5.00: a clash greys Apply out.
+            display.touchField (display.findField ("Renumber"));
+            display.touchField (display.findField ("Cue 3"));
+            display.touchField (display.findField ("Start at"));
+            display.getRotaryBinding().set (99.0f / 99998.0f);
+            expect (! field ("Apply").enabled, "1.00 is taken");
+            display.getRotaryBinding().set (499.0f / 99998.0f);
+            expect (field ("Apply").enabled);
+            shot ("sq5-renumber.png");
+            display.touchField (display.findField ("Apply"));
+            expectEquals (numbers(), juce::String ("1:100 2:500 0:600"));
+            display.touchField (display.findField ("Cue 2"));
+            display.touchField (display.findField ("Remove"));
+            expectEquals (numbers(), juce::String ("1:100 0:600"));
+            display.touchField (display.findField ("Remove All"));
+            expectEquals (show.getCueList (0).cues.size(), (size_t) 2, "touched again to confirm");
+            display.touchField (display.findField ("Remove All"));
+            expect (show.getCueList (0).cues.empty() && show.getNumScenes() == 3, "the cues go, the scenes stay");
+
+            // The Scene Manager in Cue List mode: Add New stores a scene and its cue; Go recalls it.
+            display.touchField (display.findField ("Scene Manager"));
+            display.touchField (display.findField ("Cue List"));
+            expect (show.isSqCueMode(), "the show's mode");
+            display.touchField (display.findField ("Add New"));
+            display.touchField (display.findField ("Add New"));
+            expectEquals (show.getNumScenes(), 5);
+            expectEquals (numbers(), juce::String ("3:100 4:200"));
+            channels[6]->params.faderDb = -5.0f;
+            display.touchField (display.findField ("Cue Row 1"));
+            display.touchField (display.findField ("Store"));
+            channels[6]->params.faderDb = -30.0f;
+            // The Global Filter blocks the inputs' faders: Go leaves channel 7's.
+            display.touchField (display.findField ("Global Filter"));
+            display.touchField (display.findField ("Inputs Fader"));
+            expect ((show.getSqFilter (-1, sqfilter::Inputs) & sqfilter::Fader) != 0);
+            expect (field ("Inputs Fader").lit && field ("Inputs Fader").lit(), "lit: blocked");
+            shot ("sq5-globalfilter.png");
+            display.touchField (display.findField ("Filter Other"));
+            expect (! field ("Control SoftKeys").enabled && ! field ("Output Sockets USB Patch").enabled && field ("Output Sockets Local Patch").enabled);
+            shot ("sq5-globalfilter-other.png");
+            display.touchField (display.findField ("Scene Manager"));
+            display.touchField (display.findField ("Cue Row 1"));
+            display.touchField (display.findField ("Go"));
+            expectWithinAbsoluteError (channels[6]->params.faderDb.load(), -30.0f, 0.01f, "blocked");
+            // The cue's scene's own Recall Filter, the pop-up over the Scene Manager.
+            display.touchField (display.findField ("Recall Filter"));
+            display.touchField (display.findField ("Filter Mix"));
+            display.touchField (display.findField ("Aux Sends to Aux"));
+            expect ((show.getSqFilter (4, sqfilter::Aux) & sqfilter::Sends) != 0 && show.getSqFilter (-1, sqfilter::Aux) == 0, "Auto Increment went on to the next cue: its scene's");
+            shot ("sq5-recallfilter.png");
+            display.touchField (display.findField ("Close"));
+            shot ("sq5-scenes-cuelist.png");
+            for (int k = 0; k < sqfilter::kNumKinds; ++k)
+                show.setSqFilter (-1, k, 0);
+            show.setSqCueMode (false);
+            show.removeCueList (0);
+        }
 
         // The Input Channel library (p.79): Store New, then Recall.
         {
@@ -4469,6 +4794,243 @@ public:
         expect (rig.selected == nullptr);
         setShownProfile (ld::kProfileWing);
         ui::fader::setLaw (FaderLaw::wing());
+    }
+
+    /** The 02R's AUTOMIX (V2 MAN pp.137-156): its seven pages, a take of a fader
+        armed with [SEL] played back, the memories, the event lists and editors,
+        and the show keeping it. */
+    void y02rAutomix()
+    {
+        beginTest ("The 02R's AUTOMIX");
+        MixerEngine engine (0);
+        engine.configureProfile (ld::kProfileYamaha02R);
+        ShotRig rig (engine);
+        setShownProfile (ld::kProfileYamaha02R);
+        auto& y = engine.getYamaha02R();
+        for (int i = 0; i < 36; ++i)
+            y.set (i * Yamaha02R::perStrip, 70 + (i * 7) % 50);
+        y.set (54 * Yamaha02R::perStrip, 110);
+        ui::Y02RSurface skin (rig.ctx);
+        skin.setSize (1920, 1080);
+        skin.refreshAll();
+        auto& display = skin.getDisplay();
+        using F = ui::y02r::Function;
+        using Look = ui::y02r::Display::Field::Look;
+        const auto fieldAt = [&display] (const char* label)
+        {
+            const auto& f = display.getFields();
+            for (int i = 0; i < (int) f.size(); ++i)
+                if (f[(size_t) i].label == label)
+                    return i;
+            return -1;
+        };
+        const auto act = [&display, &fieldAt] (const char* label)
+        {
+            const int i = fieldAt (label);
+            if (i >= 0 && display.getFields()[(size_t) i].action)
+                display.getFields()[(size_t) i].action();
+            return i >= 0;
+        };
+        const auto setField = [&display, &fieldAt] (const char* label, int v)
+        {
+            const int i = fieldAt (label);
+            if (i >= 0)
+                display.getFields()[(size_t) i].set (v);
+            return i >= 0;
+        };
+        const auto execute = [&display]
+        {
+            // A dialog: EXECUTE.
+            display.cursor (1);
+            display.enter();
+        };
+        const auto shot = [&display] (const char* page)
+        {
+            if (const auto shots = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_SCREENSHOTS", {}); shots.isNotEmpty())
+            {
+                const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (shots).getChildFile (juce::String ("y02r-page-") + page + ".png");
+                out.deleteFile();
+                juce::FileOutputStream stream (out);
+                juce::PNGImageFormat().writeImageToStream (display.createComponentSnapshot (display.getLocalBounds(), true, 1.0f), stream);
+            }
+        };
+
+        // AUTOMIX: seven pages (p.143), its key lit.
+        skin.pressFunction (F::Automix);
+        expect (display.getFunction() == F::Automix && display.numPages() == 7);
+        expect (display.getFields().size() > 10, "Automix Main's fields");
+        expectEquals (y.automixGet (Yamaha02R::AmReference), 2.0, "INT (Sidecar has no SMPTE input)");
+        // ENABLE and Overwrite FADER on; a double ENTER on CH ON leaves it alone on (Getting Started p.76).
+        expect (setField ("ENABLE", 1) && setField ("FADER", 1));
+        expectEquals (y.automixLit (Yamaha02R::AmEnable), 1);
+        expectEquals (y.automixLit (Yamaha02R::AmOverFader), 1);
+        setField ("FADER", 1); // the wheel past on: still on
+        expectEquals (y.automixLit (Yamaha02R::AmOverFader), 1);
+        // INT Start Time's minutes digit: the wheel moves a minute.
+        {
+            const int i = fieldAt ("INT START");
+            expect (i >= 0 && display.getFields()[(size_t) i].look == Look::Text);
+            expectEquals (display.getFields()[(size_t) i].text (display.getFields()[(size_t) i].get()), juce::String ("00:00:00.00"));
+            for (int k = 0; k < 40 && display.getCursor() != i; ++k)
+                display.cursor (1);
+            display.cursor (1); // past the hours' digits: the minutes
+            display.turn (2);
+            expectEquals (y.automixGet (Yamaha02R::AmIntStart), 120.0, "two minutes");
+            display.turn (-2);
+            expectEquals (y.automixGet (Yamaha02R::AmIntStart), 0.0);
+        }
+        // Memory Management: NEW, asked (p.150).
+        skin.pressFunction (F::Automix);
+        expectEquals (display.getPage(), 1);
+        expect (act ("NEW"));
+        expect (display.isConfirming());
+        execute();
+        expectEquals (y.automixText (1), juce::String ("New Mix"));
+        expectEquals (y.automixGet (Yamaha02R::AmEvents), 1.0, "the scene at 00:00:00.00");
+        // A take on the internal timecode: REC, PLAY; [SEL] arms MIC 1, its fader moves.
+        y.set (0, 100);
+        expect (act ("REC"));
+        expectEquals (y.automixLit (Yamaha02R::AmRec), 2, "REC ready flashes");
+        expect (act ("PLAY"));
+        skin.automixTick();
+        expectEquals (y.automixGet (Yamaha02R::AmRecording), 1.0);
+        skin.pressSel (0);
+        expect (y.automixArmed (0), "[SEL] armed MIC 1");
+        expectEquals (display.getStrip(), 0, "and selected it");
+        y.set (0, 64);
+        skin.automixTick();
+        for (int i = 1; i < 36; ++i)
+            y.set (i * Yamaha02R::perStrip, 60 + (i * 11) % 60); // not armed: not recorded
+        skin.automixTick();
+        // Fader Edit while the take runs: the bars, MIC 1's number lit.
+        skin.pressFunction (F::Automix);
+        expectEquals (display.getPage(), 2);
+        display.refresh();
+        shot ("automix-fader-edit");
+        expect (act ("STOP"));
+        expectEquals (y.automixGet (Yamaha02R::AmRunning), 0.0);
+        expect (! y.automixArmed (0), "armed no more");
+        expectEquals (y.automixGet (Yamaha02R::AmEvents), 2.0, "the scene and the fader's move");
+        // Played back: the fader goes where the take had it.
+        y.set (0, 100);
+        expect (act ("PLAY"));
+        juce::Thread::sleep (30);
+        skin.automixTick();
+        expectEquals (y.get (0), 64, "the take plays");
+        expect (act ("STOP"));
+        // MOTOR (p.151).
+        expect (act ("MOTOR"));
+        expectEquals (y.automixGet (Yamaha02R::AmMotorOn), 0.0);
+        expect (act ("MOTOR"));
+        // Store it as memory 1, titled (pp.148-149).
+        for (int k = 0; k < 6; ++k)
+            skin.pressFunction (F::Automix); // round to 2/7
+        expectEquals (display.getPage(), 1);
+        y.setAutomixTitle ("Chorus take");
+        expect (setField ("STORE", 0));
+        expect (act ("STORE"));
+        execute();
+        expectEquals (y.automixText (2, 0), juce::String ("Chorus take"));
+        expect (y.automixGet (Yamaha02R::AmMemorySize, 0) >= 1.0);
+        shot ("automix-memory");
+        // Event Edit (Scene/Lib.): the scene at 00:00:00.00, its number changed.
+        for (int k = 0; k < 3; ++k)
+            skin.pressFunction (F::Automix);
+        expectEquals (display.getPage(), 4);
+        {
+            const int number = fieldAt ("NUMBER");
+            expect (number >= 0 && display.getFields()[(size_t) number].listRow);
+            display.getFields()[(size_t) number].set (12);
+            ld::LdY02RAutomixEvent e {};
+            expectEquals (y.automixList (true, 0, -1), 1);
+            expect (y.automixEvent (0, e));
+            expectEquals (e.number, 12);
+        }
+        shot ("automix-event-scene");
+        // Event Edit (CH ON, PAN, FADER): FADER lists MIC 1's move; its time moved re-sorts it.
+        skin.pressFunction (F::Automix);
+        expectEquals (display.getPage(), 5);
+        expect (setField ("KIND", 2));
+        display.refresh();
+        expect (fieldAt ("VALUE") >= 0, "the move's value cell");
+        expectEquals (display.getFields()[(size_t) fieldAt ("VALUE")].get(), 64);
+        display.getFields()[(size_t) fieldAt ("VALUE")].set (90);
+        ld::LdY02RAutomixEvent e {};
+        expectEquals (y.automixList (false, 1, -1), 1);
+        expect (y.automixEvent (0, e));
+        expectEquals ((int) e.value, 90);
+        // INSERT a move at the captured address (5 s): two on the list.
+        y.automixSet (Yamaha02R::AmCapture, 5.0, 0);
+        skin.pressSel (0);
+        expect (act ("INSERT"));
+        expectEquals (y.automixList (false, 1, -1), 2);
+        display.refresh();
+        shot ("automix-event-moves");
+        // Event Copy: MIC 1's FADER erased from 0 to 10 s, asked; UNDO brings it back.
+        skin.pressFunction (F::Automix);
+        expectEquals (display.getPage(), 6);
+        skin.pressFunction (F::Automix);
+        skin.pressFunction (F::Automix);
+        skin.pressFunction (F::Automix);
+        skin.pressFunction (F::Automix); // round to 4/7
+        expectEquals (display.getPage(), 3);
+        {
+            // The channel cells: TAPE 1's first; MIC 1's after the 19 of the tape row.
+            const auto& f = display.getFields();
+            int mic1 = -1;
+            for (int i = 0; i < (int) f.size(); ++i)
+                if (f[(size_t) i].look == Look::Cell && f[(size_t) i].at == 0)
+                    mic1 = i;
+            expect (mic1 >= 0);
+            f[(size_t) mic1].set (1);
+            f[(size_t) fieldAt ("FADER")].set (1);
+            f[(size_t) fieldAt ("OUT")].set (10 * 30);
+        }
+        expect (act ("ERASE"));
+        execute();
+        expectEquals (y.automixList (false, 1, -1), 0, "erased");
+        shot ("automix-event-copy");
+        expect (act ("UNDO"));
+        execute();
+        expectEquals (y.automixList (false, 1, -1), 2, "undone");
+        // A double ENTER on a channel: ONE or ALL (p.153).
+        {
+            int tape1 = -1;
+            const auto& f = display.getFields();
+            for (int i = 0; i < (int) f.size(); ++i)
+                if (f[(size_t) i].look == Look::Cell && f[(size_t) i].at == ui::y02r::kTape)
+                    tape1 = i;
+            for (int k = 0; k < 200 && display.getCursor() != tape1; ++k)
+                display.cursor (1);
+            display.enterAll();
+            expect (display.isConfirming());
+            execute(); // ALL
+            int lit = 0;
+            for (const auto& c : display.getFields())
+                lit += c.look == Look::Cell && c.get() != 0 ? 1 : 0;
+            expectEquals (lit, Yamaha02R::automixChannels);
+        }
+        // Time Signature, then Automix Main again.
+        skin.pressFunction (F::Automix);
+        skin.pressFunction (F::Automix);
+        skin.pressFunction (F::Automix);
+        expectEquals (display.getPage(), 6);
+        expect (setField ("BEATS", 3));
+        expectEquals (y.automixGet (Yamaha02R::AmBeats), 3.0);
+        shot ("automix-time-signature");
+        skin.pressFunction (F::Automix);
+        expectEquals (display.getPage(), 0);
+        shot ("automix-main");
+        // The show keeps it (not its scenes): saved and loaded again, the memory's there.
+        const auto xml = rig.show.toXmlString();
+        expect (xml.contains ("ConsoleData") && xml.contains ("Chorus%20take"), "the show's file");
+        expect (y.automixData().contains ("memory 0 Chorus%20take"));
+        y.automixMemory (3, 0); // A.CLR
+        expect (y.automixText (2, 0).isEmpty());
+        auto parsed = juce::XmlDocument::parse (xml);
+        expect (parsed != nullptr && rig.show.loadFromXml (*parsed).wasOk());
+        expectEquals (y.automixText (2, 0), juce::String ("Chorus take"), "back with the show");
+        setShownProfile (ld::kProfileWing);
     }
 
     /** The 02R surface (Phase 6 step 7) on an 02R, at 1920x1080. */

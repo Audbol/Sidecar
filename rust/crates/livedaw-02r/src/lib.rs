@@ -17,6 +17,8 @@
 //! * [`panel`]: its own state as numbered values, for the host's panel.
 //! * [`midi`]: its MIDI: program changes, control changes, SysEx parameter
 //!   changes, recall / store, fader remote, bulk dumps.
+//! * [`automix`]: its AUTOMIX: the takes against timecode (Sidecar's shared
+//!   automix), its transport and clocks, its memories and its editors.
 //!
 //! The console's strips are the engine's: MIC/LINE 1-16 channels 1-16, LINE
 //! 17/18-23/24 channels 17-20, TAPE 1-16 channels 21-36, EFF1-2 aux 1-2, BUS
@@ -25,6 +27,7 @@
 //! Clean-room: built from Yamaha's public 02R User's Guides (Version 1 and
 //! 2); no Yamaha firmware or software is used.
 
+pub mod automix;
 pub mod console;
 pub mod library;
 pub mod midi;

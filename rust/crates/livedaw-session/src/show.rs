@@ -43,8 +43,11 @@ use crate::layers::LayerSet;
 use crate::library;
 use crate::legacy::{self, Converter};
 use crate::presets;
+use crate::pro2_scenes::Pro2Automation;
+use crate::pro2_scope::{self, Pro2Scope};
 use crate::refs::{refs_from_string, refs_to_string, StripRef};
 use crate::scope::{self, ChangeCounts, GlobalSafe, RecordedChanges, Recording, Scope};
+use crate::sq_scenes::{Filter as SqFilter, SqScenes};
 use crate::xml::{self, Element, Node};
 use livedaw_engine::params::MAX_FX;
 use livedaw_engine::{Engine, GroupSet, Profile, Strip};
@@ -301,6 +304,14 @@ pub struct Scene {
     /// and UPDATE, PARTIAL UPDATE and EDIT SCOPE write them to the file too.
     /// The name, tag, SKIP, LINK, MIDI, fade and snippets are the show's.
     pub file: Option<PathBuf>,
+    /// A PRO2's scene number, in hundredths (200: scene 2.00, 210: point scene 2.10); 0: none
+    /// (`pro2_scenes::numbers` gives it one).
+    pub number: i32,
+    /// A PRO2's recall scope saved with the scene: what a recall of it leaves as it is
+    /// (`pro2_scope`).
+    pub pro2_scope: Pro2Scope,
+    /// An SQ's Recall Filter (`sq_scenes`, Reference Guide 11.1): what recalling it leaves.
+    pub sq_filter: SqFilter,
 }
 
 impl Default for Scene {
@@ -326,6 +337,9 @@ impl Default for Scene {
             item: None,
             origin: String::new(),
             file: None,
+            number: 0,
+            pro2_scope: Pro2Scope::default(),
+            sq_filter: SqFilter::default(),
         }
     }
 }
@@ -534,6 +548,10 @@ pub struct Show {
     pub cue_lists: Vec<CueList>,
     /// Update's Auto Tracking (a dLive's): the console when it started (never in the show's files).
     tracking: Option<Element>,
+    /// A PRO2's Automation screen: its scopes, expanded scenes, copied scene and rehearsal.
+    pub pro2: Pro2Automation,
+    /// An SQ's Scene Manager mode and global filter (`sq_scenes`).
+    pub sq: SqScenes,
 }
 
 impl Default for Show {
@@ -558,6 +576,8 @@ impl Default for Show {
             recall_undo: None,
             cue_lists: Vec::new(),
             tracking: None,
+            pro2: Pro2Automation::default(),
+            sq: SqScenes::default(),
         }
     }
 }
@@ -603,6 +623,11 @@ impl Show {
     pub fn add_scene(&mut self, engine: &Engine, bridge: &mut dyn PluginBridge, name: &str, index: i32) -> i32 {
         let scene =
             Scene { name: name.into(), state: Some(console::capture(engine, section::ALL, None, bridge)), ..Scene::default() };
+        self.insert_current(scene, index)
+    }
+
+    /// Adds a scene just stored (appended, or inserted at `index`); it becomes the current one.
+    pub(crate) fn insert_current(&mut self, scene: Scene, index: i32) -> i32 {
         let n = self.scenes.len() as i32;
         let index = if (0..=n).contains(&index) { index } else { n };
         self.remap_embedded(|s| Some(if s >= index { s + 1 } else { s }));
@@ -613,6 +638,13 @@ impl Show {
             undo.scene += 1;
         }
         index
+    }
+
+    /// Scene `index` (stored into) is the current one.
+    pub(crate) fn set_current_scene(&mut self, index: i32) {
+        if self.scene(index).is_some() {
+            self.current_scene = index;
+        }
     }
 
     /// Adds a scene made elsewhere (a scene file): appended, or inserted at
@@ -990,7 +1022,7 @@ impl Show {
         self.pending_midi.clear();
         self.pending_embedded.clear();
         self.pending_clips.clear();
-        let chain = self.recall_chain(index);
+        let chain = self.recall_chain(engine, index);
         let parts = chain.iter().flat_map(|&i| self.recall_parts(engine, i)).collect();
         self.mark_undo(engine, bridge, parts);
         for i in chain {
@@ -1002,10 +1034,10 @@ impl Show {
 
     /// The scenes a recall of `index` recalls: it, then the ones it is linked
     /// to, each at most once (indices only grow), up to a skipped one.
-    fn recall_chain(&self, index: i32) -> Vec<i32> {
+    fn recall_chain(&self, engine: &Engine, index: i32) -> Vec<i32> {
         let mut chain = Vec::new();
         for i in index.. {
-            let Some(scene) = self.scene(i).filter(|s| !s.skip) else { break };
+            let Some(scene) = self.scene(i).filter(|s| !self.skipped(engine, s)) else { break };
             chain.push(i);
             if !scene.link_next {
                 break;
@@ -1167,7 +1199,13 @@ impl Show {
             let fade_seconds = scene.fade_seconds;
             return self.recall_item(engine, bridge, index, &item, fade_seconds);
         }
-        let Some(state) = scene.state.clone() else { return result };
+        let Some(state) = scene.state.as_ref() else { return result };
+        // A PRO2's recall scope saved with the scene leaves its sections as they are.
+        let mut state = pro2_scope::filter_recall(engine, state, &scene.pro2_scope);
+        // An SQ's Recall Filter and Global Filter (Reference Guide 11.1, 11.3).
+        if engine.profile() == Profile::AhSq5 {
+            state = crate::sq_scenes::filtered(engine, &state, &self.sq.global.union(&scene.sq_filter), self.sq.groups);
+        }
         let (scope, fade_seconds) = (scene.recall_scope(), scene.fade_seconds);
         let glide_seconds = if scene.glide { fade_seconds } else { 0.0 };
         let snippets: Vec<Snippet> = scene.snippets.iter().filter(|s| s.fire_with_scene && s.state.is_some()).cloned().collect();
@@ -1247,8 +1285,9 @@ impl Show {
     pub fn apply_scene(&mut self, engine: &Engine, bridge: &mut dyn PluginBridge, scene: &Scene) -> ApplyResult {
         self.cancel_fade(engine);
         let Some(state) = &scene.state else { return ApplyResult::default() };
+        let state = pro2_scope::filter_recall(engine, state, &scene.pro2_scope);
         let safe = self.global_safe.clone();
-        let mut result = scope::apply_scoped(engine, state, &scene.recall_scope(), Some(&safe), true, None, bridge);
+        let mut result = scope::apply_scoped(engine, &state, &scene.recall_scope(), Some(&safe), true, None, bridge);
         for sn in scene.snippets.iter().filter(|s| s.fire_with_scene) {
             result.merge(Self::apply_snippet(engine, bridge, sn));
         }
@@ -1310,10 +1349,16 @@ impl Show {
         result
     }
 
+    /// Whether a recall passes over `scene`: its SKIP, and on a PRO2 only in a rehearsal
+    /// (OM p.173: the skipped scenes "are missed out during the show's rehearsal").
+    pub fn skipped(&self, engine: &Engine, scene: &Scene) -> bool {
+        scene.skip && (self.pro2.rehearsal || engine.profile() != Profile::MidasPro2)
+    }
+
     /// GO NEXT: the next scene that isn't skipped (at the end, the last one again).
     pub fn recall_next(&mut self, engine: &Engine, bridge: &mut dyn PluginBridge) -> ApplyResult {
         let n = self.scenes.len() as i32;
-        let playable = |i: &i32| !self.scenes[*i as usize].skip;
+        let playable = |i: &i32| !self.skipped(engine, &self.scenes[*i as usize]);
         let index = ((self.current_scene + 1).max(0)..n).find(playable).or_else(|| (0..n).rev().find(playable));
         index.map_or_else(ApplyResult::default, |i| self.recall_scene(engine, bridge, i))
     }
@@ -1321,7 +1366,7 @@ impl Show {
     /// GO PREV: the previous scene that isn't skipped (at the start, the first one again).
     pub fn recall_previous(&mut self, engine: &Engine, bridge: &mut dyn PluginBridge) -> ApplyResult {
         let n = self.scenes.len() as i32;
-        let playable = |i: &i32| !self.scenes[*i as usize].skip;
+        let playable = |i: &i32| !self.skipped(engine, &self.scenes[*i as usize]);
         let index = (0..self.current_scene.min(n)).rev().find(playable).or_else(|| (0..n).find(playable));
         index.map_or_else(ApplyResult::default, |i| self.recall_scene(engine, bridge, i))
     }
@@ -1762,6 +1807,12 @@ impl Show {
         if let Some(lists) = cues::lists_to_xml(&self.cue_lists) {
             root.add(lists);
         }
+        if let Some(pro2) = self.pro2.to_xml() {
+            root.add(pro2);
+        }
+        if !self.sq.is_default() {
+            root.add(self.sq.to_xml());
+        }
         root
     }
 
@@ -1850,7 +1901,9 @@ impl Show {
         }
         self.current_scene = xml.int_or("currentScene", -1).clamp(-1, self.scenes.len() as i32 - 1);
         self.cue_lists = cues::lists_from_xml(xml.child("CueLists"), self.scenes.len());
+        self.sq = SqScenes::from_xml(xml.child("SqScenes"), self.sq.groups);
         self.tracking = None;
+        self.pro2 = Pro2Automation::from_xml(xml.child("Pro2Automation"));
         Ok(warnings)
     }
 
@@ -1911,7 +1964,9 @@ impl Show {
         self.partial_scope = Scope::default();
         self.clear_recording();
         self.cue_lists.clear();
+        self.sq = SqScenes { groups: self.sq.groups, ..SqScenes::default() };
         self.tracking = None;
+        self.pro2 = Pro2Automation::default();
         engine.reset();
         engine.set_num_channels(num_channels);
     }
@@ -1932,6 +1987,9 @@ pub(crate) fn scene_to_xml(scene: &Scene) -> Element {
     if !scene.embedded.is_empty() {
         sx.set("embedded", embedded_to_attr(&scene.embedded));
     }
+    if !scene.sq_filter.is_empty() {
+        sx.set("sqFilter", scene.sq_filter.to_attr());
+    }
     if let Some(st) = &scene.state {
         sx.add(st.clone());
     }
@@ -1940,6 +1998,12 @@ pub(crate) fn scene_to_xml(scene: &Scene) -> Element {
     }
     if let Some(file) = &scene.file {
         sx.set("file", file.display());
+    }
+    if scene.number != 0 {
+        sx.set("number", scene.number);
+    }
+    if !scene.pro2_scope.is_empty() {
+        sx.add(scene.pro2_scope.to_xml("Pro2Scope"));
     }
     let snippets = sx.add_new("Snippets");
     for sn in &scene.snippets {
@@ -2000,6 +2064,9 @@ pub(crate) fn read_scene(
         item: None,
         origin: String::new(),
         file: Some(sx.str_or("file", "")).filter(|f| !f.is_empty()).map(PathBuf::from),
+        number: sx.int_or("number", 0).clamp(0, crate::pro2_scenes::MAX_NUMBER),
+        pro2_scope: sx.child("Pro2Scope").map(Pro2Scope::from_xml).unwrap_or_default(),
+        sq_filter: SqFilter::from_attr(sx.str_or("sqFilter", "")),
     };
     if let Some(x) = sx.child("Item") {
         scene.item = SceneItem::read(x, state_of, refs_of);

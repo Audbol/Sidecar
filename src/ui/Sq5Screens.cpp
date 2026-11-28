@@ -804,11 +804,11 @@ void Display::buildMeters()
         fields[(size_t) i].enabled = false; // USB and the chromatic thresholds: not yet
     if (meterTab == 4)
     {
-        // As p.55: the Source, PAFL or a fixed channel (any input or mix), over the bars.
-        // Sidecar's is the mono 1/6th octave view; Trim, the ballistics and LF Damping are
-        // the engine's RTA settings, not shown here.
+        // As p.55: the Source, PAFL or a fixed channel (any input or mix), then its settings,
+        // over the bars. Sidecar's is the mono 1/6th octave view.
         const auto body = bodyArea();
-        addValue ({ body.getX(), body.getY(), 180, 44 }, "RTA Source",
+        buildRtaSettings ({ body.getX() + 120.0f, body.getY(), body.getWidth() - 120.0f, 44.0f }, 0);
+        addValue ({ body.getX(), body.getY(), 114, 44 }, "RTA Source",
                   choiceBinding ("RTA Source", 1 + soft::kChannels, [this] { return rtaSource; }, [this] (int v) { rtaSource = v; },
                                  [this] (int v)
                                  {
@@ -847,7 +847,7 @@ void Display::paintMeters (juce::Graphics& g)
             g.drawVerticalLine ((int) x, area.getY(), area.getBottom());
             text (g, { x - 24.0f, scale.getY(), 48.0f, 14.0f }, name, 9.0f, juce::Colours::white.withAlpha (0.8f));
         }
-        paintRta (g, area.reduced (2.0f, 2.0f), 2, false, 0.95f);
+        paintRta (g, area.reduced (2.0f, 2.0f), 2, false, 0);
         return;
     }
     if (meterTab == 0 || meterTab == 2)
@@ -1026,16 +1026,27 @@ void Display::buildChannelLibrary (Strip& s)
 
 void Display::stepSceneSelection (int delta)
 {
-    sceneSelected = juce::jlimit (0, juce::jmax (0, ctx.show.getNumScenes() - 1), sceneSelected + delta);
+    // In Cue List mode the Scene Manager steps through the cues (p.70).
+    if (ctx.show.isSqCueMode())
+        cueSelected = juce::jlimit (0, juce::jmax (0, (int) sqCues().size() - 1), cueSelected + delta);
+    else
+        sceneSelected = juce::jlimit (0, juce::jmax (0, ctx.show.getNumScenes() - 1), sceneSelected + delta);
     rebuild();
 }
 
 void Display::recallSelectedScene (bool autoIncrementAfter)
 {
-    if (ctx.show.getNumScenes() == 0)
+    const int scene = pickedScene();
+    if (scene < 0)
         return;
-    ctx.show.recallScene (sceneSelected);
-    if (autoIncrementAfter)
+    ctx.show.recallScene (scene);
+    if (ctx.show.isSqCueMode())
+    {
+        cueCurrent = cueSelected;
+        if (autoIncrementAfter)
+            cueSelected = juce::jmin (cueSelected + 1, juce::jmax (0, (int) sqCues().size() - 1));
+    }
+    else if (autoIncrementAfter)
         sceneSelected = juce::jmin (sceneSelected + 1, juce::jmax (0, ctx.show.getNumScenes() - 1));
     rebuild();
 }
@@ -1141,106 +1152,487 @@ void Display::buildFx()
     }
 }
 
+namespace sqfilter
+{
+    juce::String tabName (int tab) { return juce::StringArray ({ "Input/FX", "Mix", "Other" })[juce::jlimit (0, 2, tab)]; }
+
+    const std::vector<Column>& columns (int tab)
+    {
+        // pp.74-77's tables, their words as the guide prints them.
+        using Items = std::vector<std::pair<juce::uint32, juce::String>>;
+        const auto mix = [] (const char* sends, bool pan)
+        {
+            Items v { { Patch, "Patch" }, { Preamp, "Ext In Preamp" }, { NameColour, "Name/Colour" }, { Insert, "Processing/Insert" }, { Eq, "Processing/EQ" },
+                      { Dynamics, "Processing/Dynamics" }, { Other, "Processing/Other" }, { Fader, "Fader" } };
+            if (pan)
+                v.push_back ({ Pan, "Pan/Balance" });
+            v.push_back ({ Mute, "Mute" });
+            if (sends != nullptr)
+                v.push_back ({ Sends, sends });
+            return v;
+        };
+        static const std::array<std::vector<Column>, 3> tabs {
+            std::vector<Column> {
+                { Inputs, "Inputs", { { Patch, "Patch" }, { Preamp, "Preamp" }, { NameColour, "Name/Colour" }, { Insert, "Processing/Insert" }, { Eq, "Processing/EQ" },
+                                      { Dynamics, "Processing/Dynamics" }, { Other, "Processing/Other" }, { Fader, "Fader" }, { Pan, "Pan/Balance" }, { Mute, "Mute" }, { Amm, "AMM" } } },
+                { Fx, "FX", { { Patch, "Patch" }, { NameColour, "Name/Colour" }, { Parameters, "Parameters" }, { Fader, "Fader" }, { Pan, "Return Balance" }, { Mute, "Mute" }, { Sends, "Sends to FX" } } },
+            },
+            std::vector<Column> {
+                { Group, "Group", mix ("Assigns to Group", true) },
+                { Aux, "Aux", mix ("Sends to Aux", false) },
+                { Main, "Main", mix (nullptr, false) },
+                { Matrix, "Matrix", mix ("Sends to Matrix", false) },
+            },
+            std::vector<Column> {
+                { DcaMute, "DCA/Mute Group", { { 1u << 0, "DCA Name/Colour" }, { 1u << 1, "Mute Group Name" }, { 1u << 2, "DCA Fader" }, { 1u << 3, "DCA Mute" },
+                                               { 1u << 4, "Mute Group Mute" }, { 1u << 5, "DCA Assign" }, { 1u << 6, "Mute Group Assign" } } },
+                { InputSockets, "Input Sockets", { { 1u << 0, "Tie Line Only Preamps" } } },
+                { OutputSockets, "Output Sockets", { { 1u << 0, "Local Patch" }, { 1u << 1, "SLink Patch" }, { 1u << 2, "USB Patch" }, { 1u << 3, "ME Patch" }, { 1u << 4, "I/O Port Patch" } } },
+                { Control, "Control", { { 1u << 0, "SoftKeys" }, { 1u << 1, "Strip Assign" }, { 1u << 2, "Soft Rotaries" }, { 1u << 3, "Footswitches" }, { 1u << 4, "Ganging" }, { 1u << 5, "SQ-Control" } } },
+                { MixerConfig, "Mixer Config", { { 1u << 0, "Input Stereo" }, { 1u << 1, "Mix Stereo" } } },
+            },
+        };
+        return tabs[(size_t) juce::jlimit (0, 2, tab)];
+    }
+} // namespace sqfilter
+
 //==============================================================================
 // Scenes
 
 void Display::buildScenes()
 {
     addSideTabs ({ "Scene Manager", "Cue List Editor", "Global Filter", "Safes" }, sceneTab);
-    fields[1].enabled = false; // the Cue List Editor and Global Filter: not yet
-    fields[2].enabled = false;
-    if (sceneTab == 3)
+    if (sceneTab != 0)
+        recallFilterOpen = false;
+    if (sceneTab != 1)
+        renumbering = removeAllArmed = false;
+    switch (sceneTab)
     {
-        buildSafes();
-        return;
+        case 1:  buildCueEditor(); break;
+        case 2:  buildFilter (-1); break;
+        case 3:  buildSafes(); break;
+        default:
+            if (recallFilterOpen && pickedScene() >= 0)
+                buildFilter (pickedScene());
+            else
+            {
+                recallFilterOpen = false;
+                buildSceneManager();
+            }
+            break;
     }
+}
 
-    // All Scenes as p.67: All Scenes / Cue List over the list; Recall and Modify at its
-    // right, with the name field over them.
+std::vector<Show::Cue> Display::sqCues() const
+{
+    return ctx.show.getNumCueLists() > 0 ? ctx.show.getCueList (0).cues : std::vector<Show::Cue> {};
+}
+
+void Display::setSqCues (std::vector<Show::Cue> cues)
+{
+    ctx.show.setCueList (0, { "Cue List", std::move (cues) });
+}
+
+int Display::pickedScene() const
+{
+    if (! ctx.show.isSqCueMode())
+        return sceneSelected < ctx.show.getNumScenes() ? sceneSelected : -1;
+    const auto cues = sqCues();
+    return juce::isPositiveAndBelow (cueSelected, (int) cues.size()) ? cues[(size_t) cueSelected].scene : -1;
+}
+
+namespace
+{
+    juce::String cueNumberText (int hundredths) { return juce::String (hundredths / 100) + "." + juce::String (hundredths % 100).paddedLeft ('0', 2); }
+
+    /** A cue number on the rotary (Renumber's Start at and Increment by): 0.01 steps. */
+    KnobBinding cueNumberBinding (const juce::String& label, int& value, int lo, int hi, std::function<void()> changed)
+    {
+        KnobBinding b;
+        b.label = label;
+        b.steps = (float) (hi - lo + 1);
+        auto* v = &value;
+        b.get = [v, lo, hi] { return (float) (*v - lo) / (float) (hi - lo); };
+        b.set = [v, lo, hi, changed] (float f)
+        {
+            *v = lo + juce::roundToInt (juce::jlimit (0.0f, 1.0f, f) * (float) (hi - lo));
+            changed();
+        };
+        b.text = [v] { return cueNumberText (*v); };
+        return b;
+    }
+} // namespace
+
+void Display::buildSceneManager()
+{
+    // As pp.67 and 69: All Scenes / Cue List over the list; the name field at the top right,
+    // Recall and Modify under it. The mode is the show's (it affects the remote apps too).
     auto& show = ctx.show;
-    const int count = show.getNumScenes();
+    const bool cueMode = show.isSqCueMode();
+    const auto cues = sqCues();
+    const int count = cueMode ? (int) cues.size() : show.getNumScenes();
     const auto body = bodyArea();
     const auto list = body.withTrimmedTop (32.0f).withWidth (284.0f);
-    sceneSelected = juce::jlimit (0, juce::jmax (0, count - 1), sceneSelected);
+    int& picked = cueMode ? cueSelected : sceneSelected;
+    int& first = cueMode ? cueFirst : sceneFirst;
+    picked = juce::jlimit (0, juce::jmax (0, count - 1), picked);
     const int visible = (int) ((list.getHeight() - 4.0f) / 30.0f);
-    sceneFirst = juce::jlimit (0, juce::jmax (0, count - visible), sceneFirst);
-    addTab ({ body.getX() + 34, body.getY(), 106, 26 }, "All Scenes", sceneTab, 0);
-    auto& cue = add (Field::Tab, { body.getX() + 142, body.getY(), 106, 26 }, "Cue List");
-    cue.enabled = false;
-    for (int i = 0; i < visible && sceneFirst + i < count; ++i)
+    first = juce::jlimit (0, juce::jmax (0, count - visible), first);
+    lists.push_back ({ list, &first, false });
+    const auto mode = [this, &show] (juce::Rectangle<float> r, const char* name, bool cue)
     {
-        const int at = sceneFirst + i;
-        auto& f = add (Field::Area, { list.getX(), list.getY() + 2.0f + (float) i * 30.0f, list.getWidth(), 28.0f }, {});
-        f.press = [this, at]
+        auto& f = add (Field::Tab, r, name);
+        f.lit = [&show, cue] { return show.isSqCueMode() == cue; };
+        f.press = [this, &show, cue]
         {
-            sceneSelected = at;
+            show.setSqCueMode (cue);
+            rebuild();
+        };
+    };
+    mode ({ body.getX() + 34, body.getY(), 106, 26 }, "All Scenes", false);
+    mode ({ body.getX() + 142, body.getY(), 106, 26 }, "Cue List", true);
+    for (int i = 0; i < visible && first + i < count; ++i)
+    {
+        const int at = first + i;
+        auto& f = add (Field::Area, { list.getX(), list.getY() + 2.0f + (float) i * 30.0f, list.getWidth(), 28.0f }, (cueMode ? "Cue Row " : "Scene Row ") + juce::String (at + 1));
+        f.press = [this, &picked, at]
+        {
+            picked = at;
             rebuild();
         };
     }
+    const int scene = pickedScene();
     const float x = body.getX() + 300.0f, w = body.getWidth() - 300.0f;
     {
-        // The scene name field, across the top (p.67).
-        const auto scene = show.getScene (sceneSelected);
-        add (Field::Button, { x, body.getY(), w, 26 }, scene.has_value() ? scene->name : juce::String ("No Scene")).enabled = false;
+        // The scene name field, across the top (p.67): a cue's is its scene's (p.69).
+        const auto s = show.getScene (scene);
+        add (Field::Button, { x, body.getY(), w, 26 }, s.has_value() ? s->name : juce::String ("No Scene")).enabled = false;
     }
     add (Field::Header, { x, body.getY() + 40, w, 18 }, "Recall");
     auto& go = add (Field::Button, { x + 14, body.getY() + 66, 88, 34 }, "Go");
-    go.enabled = count > 0;
-    go.press = [this, &show]
-    {
-        show.recallScene (sceneSelected);
-        if (autoIncrement)
-            sceneSelected = juce::jmin (sceneSelected + 1, juce::jmax (0, show.getNumScenes() - 1));
-        rebuild();
-    };
+    go.enabled = scene >= 0;
+    go.press = [this] { recallSelectedScene (autoIncrement); };
     auto& inc = add (Field::Button, { x + 170, body.getY() + 66, 110, 34 }, "Auto Increment");
     inc.lit = [this] { return autoIncrement; };
     inc.press = [this] { autoIncrement = ! autoIncrement; };
-    add (Field::Button, { x + 14, body.getY() + 116, 88, 34 }, "Recall Filter").enabled = false;
-    add (Field::Value, { x + 186, body.getY() + 108, 80, 44 }, "Crossfade Time").enabled = false;
-    add (Field::Header, { x, body.getY() + 176, w, 18 }, "Modify");
-    auto& store = add (Field::Button, { x + 14, body.getY() + 208, 80, 34 }, "Store");
-    store.enabled = count > 0;
-    store.press = [this, &show] { show.storeScene (sceneSelected); };
-    auto& addNew = add (Field::Button, { x + 108, body.getY() + 208, 80, 34 }, "Add New");
-    addNew.press = [this, &show]
+    auto& filter = add (Field::Button, { x + 14, body.getY() + 116, 88, 34 }, "Recall Filter");
+    filter.enabled = scene >= 0;
+    filter.press = [this]
     {
-        sceneSelected = show.addScene ("Scene " + juce::String (show.getNumScenes() + 1));
+        recallFilterOpen = true;
         rebuild();
     };
-    auto& del = add (Field::Button, { x + 202, body.getY() + 208, 80, 34 }, "Delete");
-    del.enabled = count > 0;
+    add (Field::Value, { x + 186, body.getY() + 108, 80, 44 }, "Crossfade Time").enabled = false;
+    add (Field::Header, { x, body.getY() + 176, w, 18 }, "Modify");
+    const float bw = cueMode ? 62.0f : 80.0f, step = cueMode ? 70.0f : 94.0f;
+    float bx = x + (cueMode ? 8.0f : 14.0f);
+    const auto key = [&] (const char* name) -> Field&
+    {
+        auto& f = add (Field::Button, { bx, body.getY() + 208, bw, 34 }, name);
+        bx += step;
+        return f;
+    };
+    auto& store = key ("Store");
+    store.enabled = scene >= 0;
+    store.press = [this, &show]
+    {
+        show.storeScene (pickedScene());
+        rebuild();
+    };
+    auto& addNew = key ("Add New");
+    if (cueMode)
+    {
+        // p.69: the console stored into a new scene, and a cue for it after the picked one.
+        const int after = cues.empty() ? -1 : cueSelected;
+        addNew.enabled = show.sqCueNumberAfter (after) >= 0;
+        addNew.press = [this, &show, after]
+        {
+            const int s = show.addScene ("Scene " + juce::String (show.getNumScenes() + 1));
+            if (const int at = show.sqAddCue (after, s); at >= 0)
+                cueSelected = at;
+            rebuild();
+        };
+        auto& remove = key ("Remove");
+        remove.enabled = ! cues.empty();
+        remove.press = [this]
+        {
+            // The cue goes; its scene stays (p.69).
+            auto c = sqCues();
+            if (juce::isPositiveAndBelow (cueSelected, (int) c.size()))
+                c.erase (c.begin() + cueSelected);
+            setSqCues (std::move (c));
+            rebuild();
+        };
+    }
+    else
+        addNew.press = [this, &show]
+        {
+            sceneSelected = show.addScene ("Scene " + juce::String (show.getNumScenes() + 1));
+            rebuild();
+        };
+    auto& del = key ("Delete");
+    del.enabled = scene >= 0;
     del.press = [this, &show]
     {
-        show.removeScene (sceneSelected);
+        // The scene goes, and in the Cue List its cues with it (p.69).
+        show.removeScene (pickedScene());
         rebuild();
     };
 }
 
-void Display::paintScenes (juce::Graphics& g)
+void Display::buildCueEditor()
 {
-    if (sceneTab != 0)
-        return;
+    // As p.72: the stored scenes at the left, the Cue List at the right with Renumber over it,
+    // Add, Remove and Remove All under them; Renumber's pop-up in their place (p.73).
     auto& show = ctx.show;
+    const auto cues = sqCues();
+    const int scenes = show.getNumScenes(), count = (int) cues.size();
     const auto body = bodyArea();
-    const auto list = body.withTrimmedTop (32.0f).withWidth (284.0f);
-    const int count = show.getNumScenes(), current = show.getCurrentSceneIndex();
-    const int visible = (int) ((list.getHeight() - 4.0f) / 30.0f);
-    g.setColour (kWell.withAlpha (0.55f));
-    g.fillRoundedRectangle (list.expanded (2.0f, 0.0f), 3.0f);
-    for (int i = 0; i < visible && sceneFirst + i < count; ++i)
+    const float bottom = body.getBottom() - 46.0f;
+    const juce::Rectangle<float> left (body.getX(), body.getY() + 22.0f, 250.0f, bottom - body.getY() - 26.0f);
+    const juce::Rectangle<float> right (left.getRight() + 12.0f, left.getY(), body.getRight() - left.getRight() - 12.0f, left.getHeight());
+    add (Field::Header, left.withY (body.getY()).withHeight (18.0f), "All Scenes");
+    add (Field::Header, right.withY (body.getY()).withHeight (18.0f).withTrimmedRight (104.0f), "Cue List");
+    addList (left, "Scene ", scenes, editSceneFirst, editScenePicked, [&show] (int i)
+             {
+                 const auto s = show.getScene (i);
+                 return juce::String (i + 1) + ")  " + (s.has_value() ? s->name : juce::String());
+             });
+
+    // The Cue List's rows: lit while picked, or (Renumber) inside the range.
+    constexpr float pitch = 34.0f;
+    const int visible = juce::jmax (1, (int) (right.getHeight() / pitch));
+    editCuePicked = juce::jlimit (0, juce::jmax (0, count - 1), editCuePicked);
+    editCueFirst = juce::jlimit (0, juce::jmax (0, count - visible), editCueFirst);
+    renumberFirst = juce::jlimit (0, juce::jmax (0, count - 1), renumberFirst);
+    renumberLast = juce::jlimit (0, juce::jmax (0, count - 1), renumberLast);
+    lists.push_back ({ right, &editCueFirst, false });
+    for (int i = 0; i < visible && editCueFirst + i < count; ++i)
     {
-        const int at = sceneFirst + i;
-        juce::Rectangle<float> row (list.getX(), list.getY() + 2.0f + (float) i * 30.0f, list.getWidth(), 28.0f);
-        const auto colour = at == sceneSelected ? kNext : at == current ? kCurrent.withAlpha (0.7f) : juce::Colour (0xff102a40);
-        g.setColour (colour);
-        g.fillRoundedRectangle (row, 3.0f);
-        const auto scene = show.getScene (at);
-        text (g, row.reduced (8.0f, 0.0f), juce::String (at + 1) + ")  " + (scene.has_value() ? scene->name : juce::String()), 12.0f,
-              at == sceneSelected ? juce::Colours::black : juce::Colours::white, juce::Justification::centredLeft, true);
+        const int at = editCueFirst + i;
+        const auto s = show.getScene (cues[(size_t) at].scene);
+        auto& row = add (Field::Button, { right.getX() + 2.0f, right.getY() + 2.0f + (float) i * pitch, right.getWidth() - 4.0f, pitch - 4.0f }, "Cue " + juce::String (at + 1));
+        row.row = true;
+        row.caption = cueNumberText (cues[(size_t) at].number) + "   " + (s.has_value() ? s->name : juce::String());
+        row.lit = [this, at]
+        {
+            return renumbering ? at >= juce::jmin (renumberFirst, renumberLast) && at <= juce::jmax (renumberFirst, renumberLast) : at == editCuePicked;
+        };
+        row.press = [this, at]
+        {
+            if (renumbering)
+            {
+                // The first cue of the range, then the last (p.73).
+                if (renumberPickLast)
+                    renumberLast = at;
+                else
+                    renumberFirst = renumberLast = at;
+                renumberPickLast = ! renumberPickLast;
+            }
+            editCuePicked = at;
+            removeAllArmed = false;
+            rebuild();
+        };
     }
     if (count == 0)
-        text (g, list.withHeight (40.0f).translated (0.0f, 40.0f), "No scenes: touch Add New", 13.0f, juce::Colours::white);
+        add (Field::Label, right.withHeight (40.0f).translated (0.0f, 30.0f), {}).caption = "No cues: pick a scene, then Add";
+
+    auto& renumber = add (Field::Button, { right.getRight() - 100.0f, body.getY() - 2.0f, 100.0f, 22.0f }, "Renumber");
+    renumber.enabled = count > 0;
+    renumber.colour = juce::Colours::white;
+    renumber.lit = [this] { return renumbering; };
+    renumber.press = [this, cues]
+    {
+        renumbering = ! renumbering;
+        if (renumbering && ! cues.empty())
+        {
+            renumberFirst = renumberLast = editCuePicked;
+            renumberPickLast = true;
+            renumberStart = cues[(size_t) editCuePicked].number;
+            renumberIncrement = 100;
+        }
+        rebuild();
+    };
+
+    const float y = bottom + 4.0f;
+    if (renumbering)
+    {
+        // Start at, Increment by and Apply, greyed out while the numbers would clash (p.73).
+        add (Field::Label, { body.getX(), y, 120, 40 }, {}).caption = "Cues " + juce::String (juce::jmin (renumberFirst, renumberLast) + 1) + " to " + juce::String (juce::jmax (renumberFirst, renumberLast) + 1);
+        const auto refresh = [this]
+        {
+            const int apply = findField ("Apply");
+            if (apply >= 0)
+                fields[(size_t) apply].enabled = ctx.show.sqRenumberCues (renumberFirst, renumberLast, renumberStart, renumberIncrement, false);
+            repaint();
+        };
+        addValue ({ body.getX() + 130, y - 4, 100, 44 }, "Start at", cueNumberBinding ("Start at", renumberStart, 1, 99999, refresh));
+        addValue ({ body.getX() + 240, y - 4, 100, 44 }, "Increment by", cueNumberBinding ("Increment by", renumberIncrement, 1, 10000, refresh));
+        auto& apply = add (Field::Button, { body.getX() + 360, y + 2, 100, 34 }, "Apply");
+        apply.enabled = show.sqRenumberCues (renumberFirst, renumberLast, renumberStart, renumberIncrement, false);
+        apply.press = [this, &show]
+        {
+            if (show.sqRenumberCues (renumberFirst, renumberLast, renumberStart, renumberIncrement, true))
+                renumbering = false;
+            rebuild();
+        };
+        add (Field::Button, { body.getX() + 470, y + 2, 100, 34 }, "Cancel").press = [this]
+        {
+            renumbering = false;
+            rebuild();
+        };
+        return;
+    }
+    const int after = count == 0 ? -1 : editCuePicked;
+    auto& addCue = add (Field::Button, { body.getX() + 10, y + 2, 110, 34 }, "Add");
+    addCue.enabled = scenes > 0 && show.sqCueNumberAfter (after) >= 0;
+    addCue.press = [this, &show, after]
+    {
+        // A cue of the picked scene after the picked cue, numbered between its neighbours.
+        if (const int at = show.sqAddCue (after, editScenePicked); at >= 0)
+            editCuePicked = at;
+        removeAllArmed = false;
+        rebuild();
+    };
+    auto& remove = add (Field::Button, { body.getX() + 262, y + 2, 110, 34 }, "Remove");
+    remove.enabled = count > 0;
+    remove.press = [this]
+    {
+        auto c = sqCues();
+        if (juce::isPositiveAndBelow (editCuePicked, (int) c.size()))
+            c.erase (c.begin() + editCuePicked);
+        setSqCues (std::move (c));
+        removeAllArmed = false;
+        rebuild();
+    };
+    auto& all = add (Field::Button, { body.getX() + 384, y + 2, 110, 34 }, "Remove All");
+    all.enabled = count > 0;
+    all.caption = removeAllArmed ? "Confirm" : "Remove All";
+    all.colour = juce::Colours::red;
+    all.lit = [this] { return removeAllArmed; };
+    all.press = [this]
+    {
+        // Touched again to confirm (Sidecar's: the guide has none); the scenes stay.
+        if (removeAllArmed)
+            setSqCues ({});
+        removeAllArmed = ! removeAllArmed;
+        rebuild();
+    };
+}
+
+void Display::buildFilter (int scene)
+{
+    // As pp.71 and 74-77: the Input/FX, Mix and Other tabs, a column per type, a key per kind
+    // of setting: touched, it goes between Allow and Block (red). The Recall Filter is the
+    // picked scene's pop-up over the Scene Manager; the Global Filter overrides it.
+    auto& show = ctx.show;
+    const auto body = bodyArea();
+    float x = body.getX();
+    if (scene >= 0)
+    {
+        const auto s = show.getScene (scene);
+        add (Field::Label, { x, body.getY(), 220, 24 }, {}).caption = "Recall Filter: " + (s.has_value() ? s->name : juce::String());
+        add (Field::Button, { body.getRight() - 84.0f, body.getY(), 84, 24 }, "Close").press = [this]
+        {
+            recallFilterOpen = false;
+            rebuild();
+        };
+        x += 224.0f;
+    }
+    const float tabW = scene >= 0 ? 88.0f : 120.0f;
+    for (int t = 0; t < 3; ++t)
+    {
+        auto& tab = addTab ({ x + (float) t * (tabW + 4.0f), body.getY(), tabW, 24 }, "Filter " + sqfilter::tabName (t), filterTab, t);
+        tab.caption = sqfilter::tabName (t);
+    }
+    const auto& columns = sqfilter::columns (filterTab);
+    const float top = body.getY() + 32.0f, cw = body.getWidth() / (float) juce::jmax (2, (int) columns.size());
+    int rows = 0;
+    for (const auto& c : columns)
+        rows = juce::jmax (rows, (int) c.items.size());
+    const float rh = juce::jmin (34.0f, (body.getBottom() - top - 20.0f) / (float) juce::jmax (1, rows));
+    for (int c = 0; c < (int) columns.size(); ++c)
+    {
+        const auto& col = columns[(size_t) c];
+        const float cx = body.getX() + (float) c * cw;
+        add (Field::Header, { cx + 2.0f, top, cw - 4.0f, 18.0f }, col.name);
+        for (int i = 0; i < (int) col.items.size(); ++i)
+        {
+            const auto [bit, words] = col.items[(size_t) i];
+            auto& f = add (Field::Button, { cx + 4.0f, top + 22.0f + (float) i * rh, cw - 8.0f, rh - 4.0f }, col.name + " " + words);
+            f.caption = words;
+            f.colour = juce::Colour (0xffe0402a);
+            f.enabled = ld::ld_sq_filter_item_modelled (col.kind, bit);
+            const int kind = col.kind;
+            f.lit = [&show, scene, kind, bit] { return (show.getSqFilter (scene, kind) & bit) != 0; };
+            f.press = [&show, scene, kind, bit] { show.setSqFilter (scene, kind, show.getSqFilter (scene, kind) ^ bit); };
+        }
+    }
+}
+
+void Display::paintSceneMarks (juce::Graphics& g)
+{
+    if (! (sceneTab == 2 || (sceneTab == 0 && recallFilterOpen)))
+        return;
+    // "Filter active on tab": a red dot on a tab where something is blocked (p.74), over it.
+    const int scene = sceneTab == 2 ? -1 : pickedScene();
+    for (int t = 0; t < 3; ++t)
+    {
+        bool any = false;
+        for (const auto& c : sqfilter::columns (t))
+            any |= ctx.show.getSqFilter (scene, c.kind) != 0;
+        const int f = findField ("Filter " + sqfilter::tabName (t));
+        if (any && f >= 0)
+        {
+            const auto r = fields[(size_t) f].area;
+            g.setColour (juce::Colour (0xffe0402a));
+            g.fillEllipse (r.getRight() - 14.0f, r.getCentreY() - 4.5f, 9.0f, 9.0f);
+        }
+    }
+}
+
+void Display::paintScenes (juce::Graphics& g)
+{
+    auto& show = ctx.show;
+    const auto body = bodyArea();
+    if (sceneTab != 0 || recallFilterOpen)
+        return;
+    const bool cueMode = show.isSqCueMode();
+    const auto cues = sqCues();
+    const auto list = body.withTrimmedTop (32.0f).withWidth (284.0f);
+    const int count = cueMode ? (int) cues.size() : show.getNumScenes(), current = show.getCurrentSceneIndex();
+    const int visible = (int) ((list.getHeight() - 4.0f) / 30.0f);
+    const int picked = cueMode ? cueSelected : sceneSelected, first = cueMode ? cueFirst : sceneFirst;
+    // The current cue: the one last recalled here, while its scene is the current one; else the
+    // first cue of the current scene.
+    int currentCue = juce::isPositiveAndBelow (cueCurrent, count) && cues[(size_t) cueCurrent].scene == current ? cueCurrent : -1;
+    for (int i = 0; cueMode && currentCue < 0 && i < count; ++i)
+        if (cues[(size_t) i].scene == current)
+            currentCue = i;
+    g.setColour (kWell.withAlpha (0.55f));
+    g.fillRoundedRectangle (list.expanded (2.0f, 0.0f), 3.0f);
+    for (int i = 0; i < visible && first + i < count; ++i)
+    {
+        const int at = first + i;
+        const int scene = cueMode ? cues[(size_t) at].scene : at;
+        const bool isCurrent = cueMode ? at == currentCue : at == current;
+        juce::Rectangle<float> row (list.getX(), list.getY() + 2.0f + (float) i * 30.0f, list.getWidth(), 28.0f);
+        const auto colour = at == picked ? kNext : isCurrent ? kCurrent.withAlpha (0.7f) : juce::Colour (0xff102a40);
+        g.setColour (colour);
+        g.fillRoundedRectangle (row, 3.0f);
+        const auto s = show.getScene (scene);
+        const auto number = cueMode ? cueNumberText (cues[(size_t) at].number) : juce::String (at + 1) + ")";
+        const auto ink = at == picked ? juce::Colours::black : juce::Colours::white;
+        text (g, row.reduced (8.0f, 0.0f), number + "  " + (s.has_value() ? s->name : juce::String()), 12.0f, ink, juce::Justification::centredLeft, true);
+        // "Scene filter active" (p.67): a mark at the row's right.
+        bool filtered = false;
+        for (int k = 0; k < sqfilter::kNumKinds && ! filtered; ++k)
+            filtered = show.getSqFilter (scene, k) != 0;
+        if (filtered)
+            text (g, row.removeFromRight (26.0f), "F", 11.0f, at == picked ? juce::Colours::black : juce::Colour (0xffe0402a), juce::Justification::centred, true);
+    }
+    if (count == 0)
+        text (g, list.withHeight (40.0f).translated (0.0f, 40.0f), cueMode ? "No cues: touch Add New" : "No scenes: touch Add New", 13.0f, juce::Colours::white);
 }
 
 void Display::buildSafes()
@@ -1386,13 +1778,36 @@ void Display::buildAudioSetup()
         const float px = kx + 72.0f, pw = right - px;
         add (Field::Header, { px, top, pw * 0.5f - 2.0f, 18 }, "Ext In Source Select");
         add (Field::Header, { px + pw * 0.5f + 2.0f, top, pw * 0.5f - 2.0f, 18 }, "Ext In Preamp/Trim");
-        add (Field::Button, { px + 30, top + 30, 130, 28 }, "Ext In to PAFL").enabled = false;
-        add (Field::Button, { px + 30, top + 72, 130, 28 }, "Unassigned").enabled = false;
-        add (Field::Value, { px + pw * 0.5f + 40, top + 30, 74, 44 }, "Gain").enabled = false;
-        add (Field::Value, { px + pw * 0.5f + 40, top + 84, 74, 44 }, "Trim").enabled = false;
+        // p.95: a socket straight into the PAFL bus, heard even while channels are listened to;
+        // its preamp while it's a local socket. The engine's PAFL Ext In, kept with the show.
+        const auto* h = e.getHandle();
+        struct ExtIn
+        {
+            int32_t source = -1;
+            bool on = false;
+            float trim = 0.0f;
+        };
+        const auto ext = [h] { ExtIn x; ld::ld_engine_sq_pafl_ext (h, &x.source, &x.on, &x.trim); return x; };
+        auto& toPafl = add (Field::Button, { px + 30, top + 30, 130, 28 }, "Ext In to PAFL");
+        toPafl.colour = kGreenBar;
+        toPafl.lit = [ext] { return ext().on; };
+        toPafl.press = [h, ext] { const auto x = ext(); ld::ld_engine_sq_set_pafl_ext (h, x.source, ! x.on, x.trim); };
+        addValue ({ px + 30, top + 66, 130, 44 }, "Ext In Source",
+                  choiceBinding ("Ext In Source", 1 + kLocalSockets, [ext] { return juce::jlimit (0, kLocalSockets, (int) ext().source + 1); },
+                                 [h, ext] (int v) { const auto x = ext(); ld::ld_engine_sq_set_pafl_ext (h, v - 1, x.on, x.trim); },
+                                 [] (int v) { return v <= 0 ? juce::String ("Unassigned") : "Local " + juce::String (v); }));
+        addValue ({ px + pw * 0.5f + 40, top + 30, 74, 44 }, "Ext In Gain", socketGainBinding (e, [ext] { return (int) ext().source; })).caption = "Gain";
+        {
+            KnobBinding trim;
+            trim.label = "Trim";
+            trim.get = [ext] { return (ext().trim + 24.0f) / 48.0f; };
+            trim.set = [h, ext] (float v) { const auto x = ext(); ld::ld_engine_sq_set_pafl_ext (h, x.source, x.on, juce::jlimit (-24.0f, 24.0f, std::round ((v * 48.0f - 24.0f) * 2.0f) / 2.0f)); };
+            trim.text = [ext] { return juce::String (ext().trim, 1) + " dB"; };
+            trim.steps = 97.0f;
+            addValue ({ px + pw * 0.5f + 40, top + 84, 74, 44 }, "Ext In Trim", std::move (trim)).caption = "Trim";
+        }
 
         const float y = body.getBottom() - 56.0f, w = pw / 4.0f;
-        const auto* h = e.getHandle();
         addValue ({ px, y, w * 1.4f - 2.0f, 48 }, "Input to PAFL Source",
                   choiceBinding ("Input to PAFL Source", 4, [h] { return (int) ld::ld_engine_sq_pafl_source (h); },
                                  [h] (int v) { ld::ld_engine_sq_set_pafl_source (h, v); },
@@ -2396,6 +2811,7 @@ void Display::applyBusConfig (int groups)
     }
     setGroupCount (groups);
     ctx.settings.setValue ("sq5.groups", groups);
+    ctx.show.setSqGroups (groups);
     if (auto* midi = SqMidi::current())
         midi->setGroups (groups);
     if (onSurfaceChanged)

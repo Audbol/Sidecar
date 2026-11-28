@@ -16,10 +16,14 @@ pub mod legacy;
 pub mod library;
 pub mod model;
 pub mod presets;
+pub mod pro2_copy;
 pub mod pro2_safes;
+pub mod pro2_scenes;
+pub mod pro2_scope;
 pub mod refs;
 pub mod scope;
 pub mod show;
+pub mod sq_scenes;
 pub mod xml;
 
 pub use console::{section, ApplyResult, CapturedInsert, InsertMode, NoPlugins, PluginBridge, RestoreError};

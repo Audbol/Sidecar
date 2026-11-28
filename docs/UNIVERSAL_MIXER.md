@@ -1295,9 +1295,38 @@ strips and on any Universal strip from the start:
      an octave wide (the width is Sidecar's reading), at the white noise's level.
    - **RTAs** (pp.55-57): the Meters RTA, from PAFL (the monitor path) or a fixed channel, in
      the mono 1/6th-octave view with its most prominent frequency in red; the PEQ's RTA key
-     lays the selected channel's RTA over the graph, scaled to its loudest band. Both are the
-     engine's analysis; their settings pages (trim, ballistics, LF Damping, opacity) aren't
-     drawn.
+     opens the Channel RTA's settings page, which lays the selected (or a fixed) channel's RTA
+     over the graph, scaled to its loudest band. Both are the engine's analysis. Their settings
+     (the Meters RTA's row, the PEQ's page; kept in the app settings, `sq5.rta0.*` and
+     `sq5.rta1.*`): Average is the engine's RTA decay in its three steps; Trim, Opacity,
+     Bar-Line, Max/Peak (the peaks fall 3, 10 or 30 dB a second), Max-Off-Peak and LF Damping
+     (the bands under 250 Hz settle up to 0.6 s at 20 Hz) are the display's, Sidecar's reading.
+     The peaks follow the bars, so Max and Peak draw alike. Stereo is dim (the RTA is mono).
+   - **The Cue List** (pp.69-73): the show's first cue list, its numbers in hundredths (1.00 is
+     100) and kept in order (`cues::CueList::sq_*`). The Scene Manager's All Scenes / Cue List
+     mode is the show's; in Cue List mode Go, Auto Increment and the SoftKeys' Scene Next,
+     Previous and Go step through the cues, Add New stores a new scene with a cue after the
+     picked one, Remove takes the cue and Delete the scene (and its cues). The Cue List Editor
+     adds a scene's cue after the picked cue, numbered between its neighbours (the next whole
+     number, else tenth, else hundredth: Sidecar's reading; no room, no Add), removes one or all
+     (Remove All touched twice, Sidecar's), and Renumber gives a range Start at and Increment by,
+     moving it to keep the order, Apply dim on a clash. Cue numbers run 0.01 to 999.99.
+   - **Scene filters** (pp.71, 74-77; `livedaw_session::sq_scenes`): the Global Filter (the
+     show's) and each scene's Recall Filter (its Recall Filter pop-up), the guide's three tabs and
+     every type's items; a recall leaves what either blocks as the console has it. An SQ's scenes
+     now hold every section (as the plug-in host's), so Patch, Preamp and the output sockets mean
+     something; its PAFL and Listen settings, the signal generator and the PAFL Ext In's preamp
+     are the show's and never recalled. Readings: an input's polarity is Processing/Other, a
+     mix's Ext In trim and polarity Ext In Preamp, an Aux's, Main's and Matrix's balance their
+     Fader, a Group's LR assign its Fader. Dim: the Control filters and the USB and ME patches
+     (nothing of theirs is in a scene here). Bus Config (the app's) tells Groups from Auxes.
+   - **Ext In** (pp.33, 95): a mix's Ext In on its Preamp page (a local socket, its preamp,
+     trim and polarity: the engine's mix external input) and PAFL's (a local socket into both
+     monitor paths at its trim, heard whatever they monitor; `DLiveControls::pafl_ext_*`, kept
+     with the show). One socket, on both sides, is Sidecar's reading.
+   - **The Pad** (p.30): -20 dB before a source's gain (`SourceTable::pad`, outside the shared
+     `SourceParams`; saved with the show and in scenes with the sources), on the Preamp pages
+     and the bank view's PAD.
    - **Channel libraries** (pp.78-79): the Library key on Processing's overview opens the Input
      Channel or Mix Channel library: Recall, Store New, Overwrite and Delete (touched twice) on
      Sidecar's channel presets in the data folder, an item holding the processing and the name
@@ -1309,12 +1338,11 @@ strips and on any Universal strip from the start:
      magenta for a DCA, SQ Drive green to start, red to arm or record, blue otherwise:
      Sidecar's reading).
 
-   Drawn dim until they have something to run: the Pad (the engine's sources have no pad, and
-   their gain stops at -2.5 dB), the Cue List, the Global Filter (it blocks a kind of setting
-   on one type of channel; the show's global safes block a section on every strip), Ext In,
-   Digital I/O's choices, I/O Port, Network's address settings, Users' permissions, Sync, USB
-   Format, Calibration, the RTA settings pages, Soft Keys' DAW Control (without the app's DAW
-   remote). Talkback's source is a channel (the SQ-5's Talk socket isn't a port here). Its HPF
+   Drawn dim until they have something to run: Crossfade Time (the SQ fades sends and pans only;
+   Sidecar's scene fade moves the faders too), the scene name field, the Control and the USB and
+   ME patch filters, the RTA's Stereo view, Digital I/O's choices, I/O Port, Network's address
+   settings, Users' permissions, Sync, USB Format, Calibration, Soft Keys' DAW Control (without
+   the app's DAW remote). Talkback's source is a channel (the SQ-5's Talk socket isn't a port here). Its HPF
    is dim: the guide's is talkback's own.
 
 Sidecar's reading until measured on a console: the compressor's ratio steps, the soft
@@ -1583,7 +1611,8 @@ Channel's FB.GAIN or MIX (`InputParams::delay_mix`, `delay_fb`: the delay line's
 pages pair vertically as well; a Direct Out PRE EQ is a `routing::DirectTap` on the channel's tap 2; the
 CONTROL ROOM keys play the 2TR inputs as a monitor SOURCE of their own (`params::PORT_SOURCE_BASE`), STEREO
 or the Output Channels on ASSIGN 1 and 2. AUTOMIX's takes are `livedaw_dm2000::automix` (tested in Rust,
-reached by `ld_dm2000_automix_*`): AUTO-REC, TOUCH SENSE by TOUCH or LATCH, the Fader Edit modes ABSOLUTE and
+reached by `ld_dm2000_automix_*`; since November 2026 over Sidecar's automix, `livedaw-automix`, which the
+02R's AUTOMIX shares): AUTO-REC, TOUCH SENSE by TOUCH or LATCH, the Fader Edit modes ABSOLUTE and
 RELATIVE (a dB offset on the existing data), and the Edit Out modes OFF, TAKEOVER and RETURN with its TIME.
 The Delay pages' DELAY SCALE shows meters, feet (340 m/s), samples, beats (a NOTE at a BPM, the effects'
 NOTE x 4 x 60 / TEMPO) or frames (30 a second); their GANG moves a pair's delays by the same amount, and the

@@ -56,6 +56,8 @@ void SqMidi::setSetupText (const juce::String& text)
 void SqMidi::setGroups (int n)
 {
     ld::ld_sq_set_groups (handle, n);
+    // The scene filters tell Groups from Auxes by it too.
+    show.setSqGroups (n);
 }
 
 void SqMidi::sendMessage (const juce::MidiMessage& m)

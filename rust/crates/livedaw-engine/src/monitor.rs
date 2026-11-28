@@ -542,6 +542,9 @@ pub(crate) struct MonitorPathDsp {
     /// DIRECT IN's gain and source of the last block.
     pub direct_gain: f32,
     pub direct_source: i32,
+    /// An SQ's PAFL Ext In's gain and socket of the last block.
+    pub ext_gain: f32,
+    pub ext_port: i32,
     /// BAND SOLO's gain of the last block.
     pub band_gain: f32,
 }
@@ -557,6 +560,8 @@ impl Default for MonitorPathDsp {
             limiter: Limiter::default(),
             direct_gain: 0.0,
             direct_source: -1,
+            ext_gain: 0.0,
+            ext_port: -1,
             band_gain: 1.0,
         };
         d.prepare(48000.0, 512);

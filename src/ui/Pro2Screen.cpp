@@ -1,8 +1,8 @@
-// The PRO2's GUI screen: the status bar with the GUI menu, the eight fast strips with the channel strip's
-// detail area, and the Console Overview, Automation, Effects, Graphic EQ, Patching, VCA Groups, Mute Groups and Hardware
-// Safe screens. Sidecar's own drawing of what the Owner's Manual's pictures show (DOC02-DL2: pp.38-42,
-// 121-124, 127-146, 163, 174-175, 239-262, 283-286) and of the screen in the maker's press render; nothing of
-// the console's software is used. The Effects screen puts the selected unit's controls beside the rack, where
+// The PRO2's GUI screen: the status bar with the GUI menu and copy and paste, the eight fast strips with the channel
+// strip's detail area, and the Console Overview, Automation (with its Store Scene window), Effects, Graphic EQ, Patching,
+// VCA Groups, Mute Groups, Hardware Safe, Recall Scope and Store Scope screens. Sidecar's own drawing of what the Owner's
+// Manual's pictures show (DOC02-DL2: pp.38-42, 84-87, 121-124, 127-146, 163-184, 239-262, 283-286) and of the screen in
+// the maker's press render; nothing of the console's software is used. The Effects screen puts the selected unit's controls beside the rack, where
 // the console opens a window over it.
 
 #include "ui/Pro2Surface.h"
@@ -90,12 +90,97 @@ namespace
         return b;
     }
 
-    const char* const kPageNames[] = { "", "Console Overview", "Automation", "Effects", "Graphic EQs", "Patching", "VCA Groups", "Hardware Safe", "Mute Groups" };
+    const char* const kPageNames[] = { "", "Console Overview", "Automation", "Effects", "Graphic EQs", "Patching", "VCA Groups", "Hardware Safe", "Mute Groups",
+                                       "Recall Scope", "Store Scope" };
+
+    /** The scope screens' sections (p.179), in the screen's order, with their rows' names. */
+    struct ScopePart
+    {
+        int32_t bit;
+        const char* row;
+        const char* name;
+    };
+    const ScopePart kScopeParts[] = { { ld::kPro2PartRouting, "RTE", "Routing" }, { ld::kPro2PartAll, "ALL", "All" },
+                                      { ld::kPro2PartMic, "MIC", "Mic Amp (config)" }, { ld::kPro2PartEq, "EQ", "EQ" },
+                                      { ld::kPro2PartDyn, "DYN", "Dynamics" }, { ld::kPro2PartBusses, "BUS", "Bus Sends" },
+                                      { ld::kPro2PartMute, "MTE", "Mute" }, { ld::kPro2PartFader, "FDR", "Fader" } };
+
+    /** The sections a strip has on the scope screens (p.179): returns no dynamics; the outputs no routing or mic amp;
+        the matrices no bus sends. A VCA's: All, Mute and Fader. */
+    int32_t scopePartsOf (StripKind kind)
+    {
+        constexpr int32_t every = ld::kPro2PartEq | ld::kPro2PartDyn | ld::kPro2PartMic | ld::kPro2PartMute | ld::kPro2PartFader
+                                  | ld::kPro2PartRouting | ld::kPro2PartBusses | ld::kPro2PartAll;
+        switch (kind)
+        {
+            case StripKind::Channel: return every;
+            case StripKind::Aux:     return every & ~ld::kPro2PartDyn;
+            case StripKind::Bus:
+            case StripKind::Main:    return every & ~(ld::kPro2PartRouting | ld::kPro2PartMic);
+            case StripKind::Matrix:  break;
+        }
+        return every & ~(ld::kPro2PartRouting | ld::kPro2PartMic | ld::kPro2PartBusses);
+    }
+    constexpr int32_t kVcaScopeParts = ld::kPro2PartAll | ld::kPro2PartMute | ld::kPro2PartFader;
+
+    /** The copy and paste area of a detail area (Appendix I, p.431): none for the insert; the overview copies all. */
+    int32_t copyAreaOf (Area a)
+    {
+        switch (a)
+        {
+            case Area::Overview: return ld::kPro2AreaAll;
+            case Area::Config:   return ld::kPro2AreaConfig;
+            case Area::Comp:     return ld::kPro2AreaComp;
+            case Area::Gate:     return ld::kPro2AreaGate;
+            case Area::Eq:       return ld::kPro2AreaEq;
+            case Area::Aux:
+            case Area::Matrix:   return ld::kPro2AreaSends;
+            case Area::Masters:  return ld::kPro2AreaMaster;
+            case Area::Insert:   break;
+        }
+        return 0;
+    }
+
+    juce::String copyAreaName (int32_t areas)
+    {
+        if (areas == ld::kPro2AreaAll)
+            return "All";
+        const std::pair<int32_t, const char*> names[] = { { ld::kPro2AreaConfig, "Config" }, { ld::kPro2AreaComp, "Comp" }, { ld::kPro2AreaGate, "Gate" },
+                                                          { ld::kPro2AreaEq, "EQ" }, { ld::kPro2AreaSends, "Sends" }, { ld::kPro2AreaMaster, "Fader" } };
+        juce::StringArray parts;
+        for (const auto& [bit, name] : names)
+            if ((areas & bit) != 0)
+                parts.add (name);
+        return parts.joinIntoString ("+");
+    }
 } // namespace
 
 Screen::Screen (UiContext& c, Pro2Surface& s) : ctx (c), surface (s)
 {
     setOpaque (true);
+    // The windows' name and notes (Sidecar's text boxes: the console has a USB keyboard for them, p.42).
+    for (auto* e : { &nameEditor, &notesEditor })
+    {
+        e->setColour (juce::TextEditor::backgroundColourId, juce::Colours::white);
+        e->setColour (juce::TextEditor::textColourId, kInk);
+        e->setColour (juce::TextEditor::outlineColourId, kInk.withAlpha (0.5f));
+        e->setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xff3a48c8));
+        e->setFont (universal::type::font (13.0f, false));
+        addChildComponent (*e);
+    }
+    notesEditor.setMultiLine (true, true);
+    notesEditor.setReturnKeyStartsNewLine (true);
+    notesEditor.setFont (universal::type::font (12.0f, false));
+    nameEditor.onTextChange = [this]
+    {
+        if (editing == 2 && getCue() >= 0)
+            ctx.show.setSceneName (getCue(), nameEditor.getText());
+    };
+    notesEditor.onTextChange = [this]
+    {
+        if (editing == 2 && getCue() >= 0)
+            ctx.show.setSceneNotes (getCue(), notesEditor.getText());
+    };
 }
 
 //==============================================================================
@@ -160,9 +245,158 @@ void Screen::setKeyShown (bool shown)
     rebuild();
 }
 
-void Screen::setCue (int c)
+void Screen::setCue (int scene)
 {
-    cue = juce::jlimit (0, juce::jmax (0, ctx.show.getNumScenes()), c);
+    const auto rows = ctx.show.getPro2Rows();
+    int row = (int) rows.size() - 1; // past the scenes: the empty one after the last
+    for (int i = 0; i < (int) rows.size(); ++i)
+        if (rows[(size_t) i].scene == scene && scene >= 0)
+            row = i;
+    setCueRow (row);
+}
+
+void Screen::setCueRow (int row)
+{
+    cueRow = juce::jlimit (0, juce::jmax (0, (int) ctx.show.getPro2Rows().size() - 1), row);
+    rebuild();
+}
+
+int Screen::getCue() const
+{
+    const auto rows = ctx.show.getPro2Rows();
+    return juce::isPositiveAndBelow (cueRow, (int) rows.size()) ? rows[(size_t) cueRow].scene : -1;
+}
+
+void Screen::keepCue (int number)
+{
+    const auto rows = ctx.show.getPro2Rows();
+    int row = 0;
+    for (int i = 0; i < (int) rows.size(); ++i)
+        if (rows[(size_t) i].number <= number)
+            row = i;
+    setCueRow (row);
+}
+
+void Screen::sceneOp (Show::Pro2Op op, int row)
+{
+    const auto rows = ctx.show.getPro2Rows();
+    const int number = juce::isPositiveAndBelow (row, (int) rows.size()) ? rows[(size_t) row].number : 0;
+    juce::String error;
+    const int result = ctx.show.pro2SceneOp (op, row, error);
+    automationMessage = result < 0 ? error : juce::String();
+    if (result >= 0 && op == Show::Pro2Op::Paste)
+        setCue (result);
+    else
+        keepCue (number);
+}
+
+//==============================================================================
+void Screen::openStore()
+{
+    // Sidecar's reading: the window opens with the highlighted scene's name and notes (a new one's "Scene 2.10"), and
+    // with the option an empty row takes (into it, else into the next one); overwriting is never chosen for you.
+    const auto rows = ctx.show.getPro2Rows();
+    const auto row = juce::isPositiveAndBelow (cueRow, (int) rows.size()) ? rows[(size_t) cueRow] : Show::Pro2Row {};
+    const auto scene = row.scene >= 0 ? ctx.show.getScene (row.scene) : std::optional<Show::Scene>();
+    const int options = ctx.show.getPro2StoreOptions (cueRow);
+    storeOption = (options & (1 << ld::kPro2StoreToEmpty)) != 0 ? ld::kPro2StoreToEmpty : (options & (1 << ld::kPro2StoreToNext)) != 0 ? ld::kPro2StoreToNext : -1;
+    int number = row.number;
+    if (storeOption == ld::kPro2StoreToNext && juce::isPositiveAndBelow (cueRow + 1, (int) rows.size()))
+        number = rows[(size_t) cueRow + 1].number;
+    storeWhole = false;
+    storeError = {};
+    sceneWindow = 0;
+    editing = 1;
+    nameEditor.setText (scene ? scene->name : "Scene " + Show::pro2NumberText (number), false);
+    notesEditor.setText (scene ? scene->notes : juce::String(), false);
+    rebuild();
+}
+
+void Screen::closeStore()
+{
+    if (editing == 1)
+        editing = 0;
+    storeError = {};
+    rebuild();
+}
+
+void Screen::setStoreOption (int option)
+{
+    storeOption = (ctx.show.getPro2StoreOptions (cueRow) & (1 << option)) != 0 ? option : -1;
+    rebuild();
+}
+
+void Screen::setStoreWhole (bool whole)
+{
+    storeWhole = whole;
+    rebuild();
+}
+
+void Screen::setStoreText (const juce::String& name, const juce::String& notes)
+{
+    nameEditor.setText (name, false);
+    notesEditor.setText (notes, false);
+}
+
+bool Screen::confirmStore()
+{
+    if (storeOption < 0 || (ctx.show.getPro2StoreOptions (cueRow) & (1 << storeOption)) == 0)
+    {
+        storeError = "Choose where to store the scene";
+        rebuild();
+        return false;
+    }
+    juce::String error;
+    const int index = ctx.show.pro2Store (cueRow, storeOption, nameEditor.getText(), notesEditor.getText(), storeWhole, error);
+    if (index < 0)
+    {
+        storeError = error;
+        rebuild();
+        return false;
+    }
+    editing = 0;
+    storeError = {};
+    automationMessage = {};
+    setCue (index);
+    return true;
+}
+
+//==============================================================================
+void Screen::copyChannel (bool all)
+{
+    auto* s = surface.selected();
+    const int32_t areas = all ? ld::kPro2AreaAll : copyAreaOf (surface.getArea());
+    statusMenu = 0;
+    if (s == nullptr || areas == 0)
+    {
+        rebuild();
+        return;
+    }
+    channelClip.reset (ld::ld_pro2_copy (ctx.engine.getHandle(), state::StripRef::of (*s).toC(), areas));
+    const auto id = s->getKind() == StripKind::Main ? "MST" + juce::String (s->getNumber()) : kindId (*s);
+    clipText = channelClip != nullptr ? copyAreaName (ld::ld_pro2_clip_areas (channelClip.get())) + "  " + id : juce::String();
+    rebuild();
+}
+
+bool Screen::pasteChannel (bool toAll)
+{
+    auto* s = surface.selected();
+    statusMenu = 0;
+    bool done = false;
+    if (channelClip != nullptr && s != nullptr)
+    {
+        const auto r = state::StripRef::of (*s).toC();
+        done = toAll ? ld::ld_pro2_paste_to_all (ctx.engine.getHandle(), channelClip.get(), r) > 0 : ld::ld_pro2_paste (ctx.engine.getHandle(), channelClip.get(), r);
+    }
+    if (done)
+        surface.refreshAll();
+    rebuild();
+    return done;
+}
+
+void Screen::setScopeMode (ScopeMode m)
+{
+    scopeMode = m;
     rebuild();
 }
 
@@ -221,6 +455,16 @@ bool Screen::press (const juce::String& name)
     return true;
 }
 
+bool Screen::pressSecondary (const juce::String& name)
+{
+    const int i = findSpot (name);
+    if (i < 0 || ! spots[(size_t) i].secondary)
+        return false;
+    const auto f = spots[(size_t) i].secondary;
+    f();
+    return true;
+}
+
 void Screen::paint (juce::Graphics& graphics)
 {
     g = &graphics;
@@ -249,8 +493,14 @@ void Screen::setCursor (juce::Point<float> p)
 
 void Screen::moveCursor (float dx, float dy) { setCursor (cursor.translated (dx, dy)); }
 
-void Screen::cursorDown()
+void Screen::cursorDown (bool secondary)
 {
+    if (secondary)
+    {
+        pointerSecondary (cursor);
+        repaint();
+        return;
+    }
     cursorHeld = true;
     cursorPressedAt = cursor;
     pointerDown (cursor);
@@ -263,7 +513,32 @@ void Screen::cursorUp()
     repaint();
 }
 
-void Screen::mouseDown (const juce::MouseEvent& e) { pointerDown (e.position); }
+void Screen::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu())
+        pointerSecondary (e.position);
+    else
+        pointerDown (e.position);
+}
+
+void Screen::pointerSecondary (juce::Point<float> position)
+{
+    // The topmost spot under the pointer: its menu, or (none) a press as a left click would.
+    for (int i = (int) spots.size(); --i >= 0;)
+    {
+        const auto& s = spots[(size_t) i];
+        if (! s.area.contains (position))
+            continue;
+        if (s.secondary)
+        {
+            const auto f = s.secondary;
+            f();
+            return;
+        }
+        break;
+    }
+    pointerDown (position);
+}
 
 void Screen::pointerDown (juce::Point<float> position)
 {
@@ -635,6 +910,7 @@ void Screen::select (Strip& s, Area a)
 void Screen::render()
 {
     spots.clear();
+    nameArea = notesArea = {};
     fill ({ 0.0f, 0.0f, (float) kWidth, (float) kHeight }, kBack);
     switch (page)
     {
@@ -647,16 +923,36 @@ void Screen::render()
         case Page::Groups:     pageGroups(); break;
         case Page::Safes:      pageSafes(); break;
         case Page::MuteGroups: pageMuteGroups(); break;
+        case Page::RecallScope: pageScope (false); break;
+        case Page::StoreScope: pageScope (true); break;
         case Page::kCount:     break;
     }
+    if (surface.isStorePending())
+        storeWindow();
+    else if (editing == 1)
+        editing = 0;
     statusBar();
+    if (statusMenu != 0)
+        statusMenus();
     if (menuOpen)
         guiMenu();
+    if (menuOpen || statusMenu != 0)
+        nameArea = notesArea = {}; // under a menu
+    if (g == nullptr)
+    {
+        // The text boxes where a window wants them (moved only on a layout pass, so that typing keeps its focus).
+        for (auto [e, r] : { std::pair { &nameEditor, nameArea }, std::pair { &notesEditor, notesArea } })
+        {
+            if (! r.isEmpty())
+                e->setBounds (r.toNearestInt());
+            e->setVisible (! r.isEmpty());
+        }
+    }
 }
 
 void Screen::statusBar()
 {
-    // home (the GUI menu, p.42), the screen's name, the current scene (p.39). Copy and paste are drawn only.
+    // home (the GUI menu, p.42), the screen's name, the current scene (p.39), copy and paste (p.87).
     const juce::Rectangle<float> status (0.0f, 0.0f, (float) kWidth, 44.0f);
     if (g != nullptr)
     {
@@ -683,12 +979,50 @@ void Screen::statusBar()
     if (surface.isStorePending())
         text (scene, "Store Scene?  ok / cancel", kRed.brighter (0.3f), 13.0f, juce::Justification::centred, true);
     else
-        text (scene.reduced (8.0f, 0.0f), now ? juce::String (current + 1) + "  " + now->name : juce::String ("no scene"), now ? kYellow : kDim, 14.0f, juce::Justification::centredLeft, true);
+        text (scene.reduced (8.0f, 0.0f), now ? Show::pro2NumberText (ctx.show.getPro2Number (current)) + "  " + now->name : juce::String ("no scene"), now ? kYellow : kDim, 14.0f, juce::Justification::centredLeft, true);
+    // copy and paste (p.87): a click copies the selected channel's detail area, or pastes onto the selected channel;
+    // a right-click opens their menus (Copy All, Paste To All).
+    auto* sel = surface.selected();
+    const bool canCopy = sel != nullptr && copyAreaOf (surface.getArea()) != 0;
+    const bool canPaste = channelClip != nullptr && sel != nullptr && ld::ld_pro2_clip_kind (channelClip.get()) == (int) sel->getKind();
     for (int i = 0; i < 2; ++i)
     {
-        const juce::Rectangle<float> r (850.0f + (float) i * 84.0f, 9.0f, 78.0f, 26.0f);
-        fill (r, juce::Colour (0xff2c2f37), 3.0f);
-        text (r, i == 0 ? "copy" : "paste", kDim, 12.0f);
+        const juce::Rectangle<float> r (850.0f + (float) i * 84.0f, 7.0f, 78.0f, 30.0f);
+        const bool live = i == 0 ? canCopy : canPaste;
+        fill (r, statusMenu == i + 1 ? juce::Colour (0xff3a48c8) : live ? juce::Colour (0xff3b3f4a) : juce::Colour (0xff2c2f37), 3.0f);
+        text (i == 1 && channelClip != nullptr ? r.withHeight (19.0f) : r, i == 0 ? "copy" : "paste", live ? kText : kDim, 12.0f, juce::Justification::centred, live);
+        if (i == 1 && channelClip != nullptr)
+            text (r.withTrimmedTop (17.0f), clipText, kYellow, 8.5f);
+        auto& sp = spot (i == 0 ? "copy" : "paste", r, [this, i] { i == 0 ? copyChannel (false) : (void) pasteChannel (false); });
+        sp.secondary = [this, i]
+        {
+            statusMenu = statusMenu == i + 1 ? 0 : i + 1;
+            rebuild();
+        };
+    }
+}
+
+void Screen::statusMenus()
+{
+    // copy's menu: Copy (the detail area) and Copy All; paste's: Paste and Paste To All (p.87).
+    spot ("status menu close", { 0.0f, 0.0f, (float) kWidth, (float) kHeight }, [this]
+    {
+        statusMenu = 0;
+        rebuild();
+    });
+    const bool copying = statusMenu == 1;
+    const juce::Rectangle<float> box (copying ? 850.0f : 934.0f - 40.0f, 40.0f, 118.0f, 62.0f);
+    fill (box.expanded (1.5f), kLilac, 3.0f);
+    fill (box, juce::Colour (0xffeef0f6), 2.0f);
+    const std::pair<const char*, std::function<void()>> items[] = {
+        { copying ? "Copy" : "Paste", [this, copying] { copying ? copyChannel (false) : (void) pasteChannel (false); } },
+        { copying ? "Copy All" : "Paste To All", [this, copying] { copying ? copyChannel (true) : (void) pasteChannel (true); } },
+    };
+    for (int i = 0; i < 2; ++i)
+    {
+        const juce::Rectangle<float> r (box.getX() + 3.0f, box.getY() + 3.0f + 28.0f * (float) i, box.getWidth() - 6.0f, 28.0f);
+        text (r.withTrimmedLeft (8.0f), items[i].first, kInk, 13.0f, juce::Justification::centredLeft, true);
+        spot (juce::String ("menu ") + items[i].first, r, items[i].second);
     }
 }
 
@@ -1305,113 +1639,236 @@ void Screen::pageOverview()
 
 void Screen::pageAutomation()
 {
-    // The scene cue list (pp.163-166): the current scene in yellow, the next in green, the last in red.
+    // The scene cue list (pp.163-170): its rows are the scenes and point scenes in number order, the empty point scenes
+    // of the expanded ones and an empty scene after each; the current scene in yellow, the next in green, the last in
+    // red (in a rehearsal, past the skipped ones), the highlighted row framed. The function buttons down the left.
     auto& show = ctx.show;
+    const auto rows = show.getPro2Rows();
     const int count = show.getNumScenes(), current = show.getCurrentSceneIndex();
+    const bool rehearsal = show.isPro2Rehearsal();
+    cueRow = juce::jlimit (0, juce::jmax (0, (int) rows.size() - 1), cueRow);
+    const auto highlighted = rows.empty() ? Show::Pro2Row {} : rows[(size_t) cueRow];
+    const auto passes = [&show, rehearsal] (int i)
+    {
+        const auto sc = show.getScene (i);
+        return rehearsal && sc && sc->skip;
+    };
+    int next = -1, last = -1;
+    for (int i = current + 1; i < count && next < 0; ++i)
+        if (! passes (i))
+            next = i;
+    for (int i = current - 1; i >= 0 && last < 0; --i)
+        if (! passes (i))
+            last = i;
+
     const juce::Rectangle<float> head (6.0f, 50.0f, 1012.0f, 78.0f);
     fill (head, kTile, 3.0f);
     const auto now = current >= 0 ? show.getScene (current) : std::optional<Show::Scene>();
-    fill ({ 12.0f, 56.0f, 380.0f, 66.0f }, juce::Colour (0xfff5e88a), 2.0f);
-    text ({ 20.0f, 58.0f, 364.0f, 22.0f }, now ? juce::String (current + 1) + "   " + now->name : juce::String ("no scene recalled"), kInk, 16.0f, juce::Justification::centredLeft, true);
-    text ({ 20.0f, 82.0f, 364.0f, 36.0f }, now ? now->notes : juce::String(), kInk, 11.0f, juce::Justification::topLeft);
-    fill ({ 404.0f, 56.0f, 200.0f, 66.0f }, juce::Colour (0xff04050f), 2.0f);
-    text ({ 404.0f, 56.0f, 200.0f, 40.0f }, juce::Time::getCurrentTime().formatted ("%H:%M:%S"), juce::Colour (0xff5cf0e0), 24.0f, juce::Justification::centred, true);
-    button ({ 412.0f, 100.0f, 56.0f, 18.0f }, "LAST", "LAST", true, kRed, [this]
+    fill ({ 12.0f, 56.0f, 360.0f, 66.0f }, juce::Colour (0xfff5e88a), 2.0f);
+    text ({ 20.0f, 58.0f, 344.0f, 22.0f }, now ? Show::pro2NumberText (show.getPro2Number (current)) + "   " + now->name : juce::String ("no scene recalled"), kInk, 16.0f,
+          juce::Justification::centredLeft, true);
+    text ({ 20.0f, 82.0f, 344.0f, 36.0f }, now ? now->notes : juce::String(), kInk, 11.0f, juce::Justification::topLeft);
+    fill ({ 380.0f, 56.0f, 184.0f, 66.0f }, juce::Colour (0xff04050f), 2.0f);
+    text ({ 380.0f, 56.0f, 184.0f, 40.0f }, juce::Time::getCurrentTime().formatted ("%H:%M:%S"), juce::Colour (0xff5cf0e0), 24.0f, juce::Justification::centred, true);
+    button ({ 386.0f, 100.0f, 54.0f, 18.0f }, "LAST", "LAST", true, kRed, [this]
     {
         ctx.show.recallPrevious();
         setCue (ctx.show.getCurrentSceneIndex());
     });
-    button ({ 476.0f, 100.0f, 56.0f, 18.0f }, "NOW", "NOW", true, kYellow, [this]
+    button ({ 445.0f, 100.0f, 54.0f, 18.0f }, "NOW", "NOW", true, kYellow, [this]
     {
-        if (juce::isPositiveAndBelow (cue, ctx.show.getNumScenes()))
-            ctx.show.recallScene (cue);
+        if (const int sc = getCue(); sc >= 0)
+            ctx.show.recallScene (sc);
         rebuild();
     });
-    button ({ 540.0f, 100.0f, 56.0f, 18.0f }, "NEXT", "NEXT", true, kGreen, [this]
+    button ({ 504.0f, 100.0f, 54.0f, 18.0f }, "NEXT", "NEXT", true, kGreen, [this]
     {
         ctx.show.recallNext();
         setCue (ctx.show.getCurrentSceneIndex());
     });
-    button ({ 620.0f, 62.0f, 120.0f, 24.0f }, "STORE SCENE", "STORE SCENE", surface.isStorePending(), kYellow, [this] { surface.storePressed(); });
-    button ({ 620.0f, 94.0f, 56.0f, 22.0f }, "OK", "OK", surface.isStorePending(), kGreen, [this] { surface.okPressed(); });
-    button ({ 684.0f, 94.0f, 56.0f, 22.0f }, "CANCEL", "CANCEL", surface.isStorePending(), kRed, [this] { surface.cancelPressed(); });
-    text ({ 752.0f, 58.0f, 260.0f, 30.0f }, juce::String (count) + (count == 1 ? " scene" : " scenes") + " in " + (show.getName().isNotEmpty() ? show.getName() : juce::String ("the show")), kDim, 12.0f, juce::Justification::centredLeft);
-    // EDIT (the Edit Scene Properties window, p.168) and DELETE (p.169) work on the highlighted scene.
-    const bool real = juce::isPositiveAndBelow (cue, count);
-    button ({ 752.0f, 94.0f, 60.0f, 22.0f }, "EDIT", "EDIT", real, kLilac, [this, real] { if (real) { sceneWindow = 1; rebuild(); } });
-    button ({ 820.0f, 94.0f, 60.0f, 22.0f }, "DELETE", "DELETE", real, kLilac, [this, real] { if (real) { sceneWindow = 2; rebuild(); } });
-
-    const juce::Rectangle<float> columns (6.0f, 134.0f, 1012.0f, 20.0f);
-    fill (columns, juce::Colour (0xff2c3070));
-    text ({ 14.0f, 134.0f, 40.0f, 20.0f }, "No.", kText, 11.0f, juce::Justification::centredLeft, true);
-    text ({ 64.0f, 134.0f, 300.0f, 20.0f }, "Name", kText, 11.0f, juce::Justification::centredLeft, true);
-    text ({ 330.0f, 134.0f, 44.0f, 20.0f }, "Skip", kText, 11.0f, juce::Justification::centred, true);
-    text ({ 380.0f, 134.0f, 500.0f, 20.0f }, "Notes", kText, 11.0f, juce::Justification::centredLeft, true);
-    constexpr int rows = 23;
-    const int first = juce::jlimit (0, juce::jmax (0, count + 1 - rows), cue - rows / 2);
-    for (int row = 0; row < rows; ++row)
+    button ({ 574.0f, 62.0f, 116.0f, 24.0f }, "STORE SCENE", "STORE SCENE", surface.isStorePending(), kYellow, [this] { surface.storePressed(); });
+    button ({ 574.0f, 94.0f, 54.0f, 22.0f }, "OK", "OK", surface.isStorePending(), kGreen, [this] { surface.okPressed(); });
+    button ({ 636.0f, 94.0f, 54.0f, 22.0f }, "CANCEL", "CANCEL", surface.isStorePending(), kRed, [this] { surface.cancelPressed(); });
+    // REHEARSAL (p.173), and the scope screens (p.163).
+    button ({ 702.0f, 62.0f, 104.0f, 24.0f }, "REHEARSAL", "REHEARSAL", rehearsal, kOrange, [this]
     {
-        const int i = first + row;
-        const juce::Rectangle<float> r (6.0f, 156.0f + (float) row * 26.0f, 1012.0f, 24.0f);
-        const auto scene = i < count ? show.getScene (i) : std::optional<Show::Scene>();
-        const auto ground = i == current ? juce::Colour (0xfff5e88a) : i == current + 1 && current >= 0 && i < count ? juce::Colour (0xffbfe9c4)
-                            : i == current - 1 ? juce::Colour (0xfff0c6c0) : row % 2 == 0 ? juce::Colour (0xffe9f0ee) : juce::Colour (0xffd6e4df);
-        fill (r, i <= count ? ground : ground.withAlpha (0.25f));
-        if (i == cue)
-            frame (r, juce::Colour (0xff1c3cc0), 0.0f, 2.0f);
-        if (i > count)
-            continue;
-        text ({ 14.0f, r.getY(), 40.0f, r.getHeight() }, juce::String (i + 1), kInk, 12.0f, juce::Justification::centredLeft, true);
-        text ({ 64.0f, r.getY(), 300.0f, r.getHeight() }, scene ? scene->name : juce::String ("<empty scene>"), scene ? kInk : kInk.withAlpha (0.45f), 12.0f, juce::Justification::centredLeft, scene.has_value());
-        text ({ 380.0f, r.getY(), 630.0f, r.getHeight() }, scene ? scene->notes : juce::String(), kInk, 11.0f, juce::Justification::centredLeft);
-        if (scene && scene->skip)
-            text ({ 330.0f, r.getY(), 44.0f, r.getHeight() }, juce::String::charToString ((juce::juce_wchar) 0x21b7), kInk, 15.0f, juce::Justification::centred, true);
-        spot ("scene " + juce::String (i + 1), r, [this, i] { setCue (i); });
+        ctx.show.setPro2Rehearsal (! ctx.show.isPro2Rehearsal());
+        rebuild();
+    });
+    button ({ 818.0f, 62.0f, 94.0f, 24.0f }, "RECALL SCOPE", "RECALL SCOPE", false, kLilac, [this] { showPage (Page::RecallScope); });
+    button ({ 918.0f, 62.0f, 94.0f, 24.0f }, "STORE SCOPE", "STORE SCOPE", false, kLilac, [this] { showPage (Page::StoreScope); });
+    const auto info = automationMessage.isNotEmpty() ? automationMessage
+                      : rehearsal                    ? juce::String ("Rehearsal: the skipped scenes are missed out")
+                                                     : juce::String (count) + (count == 1 ? " scene" : " scenes") + " in " + (show.getName().isNotEmpty() ? show.getName() : juce::String ("the show"));
+    text ({ 702.0f, 94.0f, 312.0f, 22.0f }, info, automationMessage.isNotEmpty() ? kRed.brighter (0.4f) : rehearsal ? kOrange : kDim, 11.5f, juce::Justification::centredLeft,
+          automationMessage.isNotEmpty());
+
+    // The function buttons (p.164): they work on the highlighted row.
+    const bool stored = highlighted.scene >= 0, copied = show.hasPro2CopiedScene();
+    const auto fn = [this] (float y, const juce::String& name, bool live, bool lit, std::function<void()> f)
+    {
+        button ({ 6.0f, y, 86.0f, 24.0f }, name, name, live && lit, live ? kLilac : kDim, live ? std::move (f) : std::function<void()> {});
+    };
+    fn (160.0f, "EDIT", stored, true, [this]
+    {
+        sceneWindow = 1;
+        editing = 2;
+        const auto sc = ctx.show.getScene (getCue());
+        nameEditor.setText (sc ? sc->name : juce::String(), false);
+        notesEditor.setText (sc ? sc->notes : juce::String(), false);
+        rebuild();
+    });
+    fn (190.0f, "COPY", stored, true, [this] { sceneOp (Show::Pro2Op::Copy, cueRow); });
+    fn (220.0f, "PASTE", copied, true, [this] { sceneOp (Show::Pro2Op::Paste, cueRow); });
+    fn (250.0f, "DELETE", stored, true, [this]
+    {
+        sceneWindow = 2;
+        rebuild();
+    });
+    fn (292.0f, "EXPAND", highlighted.number % 10 == 0, true, [this] { sceneOp (Show::Pro2Op::Expand, cueRow); });
+    fn (322.0f, "UNEXPAND", true, true, [this] { sceneOp (Show::Pro2Op::Unexpand, cueRow); });
+    button ({ 6.0f, 364.0f, 86.0f, 36.0f }, "REORDER SCENES", "REORDER", reordering, kOrange, [this]
+    {
+        // Again with scenes picked: the message window asks (p.170); with none, the picking ends.
+        if (reordering && ! reorderPicks.empty())
+            sceneWindow = 3;
+        else
+        {
+            reordering = ! reordering;
+            reorderPicks.clear();
+        }
+        rebuild();
+    });
+    if (reordering && g != nullptr)
+    {
+        g->setColour (kOrange);
+        g->setFont (universal::type::font (9.5f, false));
+        g->drawFittedText ("Pick the scenes in their new order, then REORDER again", juce::Rectangle<int> (6, 404, 86, 60), juce::Justification::centredTop, 5, 1.0f);
     }
-    if (sceneWindow != 0 && juce::isPositiveAndBelow (cue, count))
+
+    // The cue list (pp.166-167): No., Skip, Name, Notes and the Edit column (the reorder picks).
+    const juce::Rectangle<float> columns (96.0f, 134.0f, 922.0f, 20.0f);
+    fill (columns, juce::Colour (0xff2c3070));
+    text ({ 102.0f, 134.0f, 60.0f, 20.0f }, "No.", kText, 11.0f, juce::Justification::centredLeft, true);
+    text ({ 166.0f, 134.0f, 36.0f, 20.0f }, "Skip", kText, 11.0f, juce::Justification::centred, true);
+    text ({ 208.0f, 134.0f, 260.0f, 20.0f }, "Name", kText, 11.0f, juce::Justification::centredLeft, true);
+    text ({ 474.0f, 134.0f, 400.0f, 20.0f }, "Notes", kText, 11.0f, juce::Justification::centredLeft, true);
+    text ({ 962.0f, 134.0f, 52.0f, 20.0f }, "Edit", kText, 11.0f, juce::Justification::centred, true);
+    constexpr int shownRows = 23;
+    const int first = juce::jlimit (0, juce::jmax (0, (int) rows.size() - shownRows), cueRow - shownRows / 2);
+    for (int line = 0; line < shownRows; ++line)
+    {
+        const int row = first + line;
+        const juce::Rectangle<float> r (96.0f, 156.0f + (float) line * 26.0f, 922.0f, 24.0f);
+        if (row >= (int) rows.size())
+        {
+            fill (r, juce::Colour (0xffe9f0ee).withAlpha (0.12f));
+            continue;
+        }
+        const auto& rw = rows[(size_t) row];
+        const int i = rw.scene;
+        const auto scene = i >= 0 ? show.getScene (i) : std::optional<Show::Scene>();
+        const auto ground = i >= 0 && i == current ? juce::Colour (0xfff5e88a)
+                            : i >= 0 && i == next  ? juce::Colour (0xffbfe9c4)
+                            : i >= 0 && i == last  ? juce::Colour (0xfff0c6c0)
+                            : line % 2 == 0        ? juce::Colour (0xffe9f0ee)
+                                                   : juce::Colour (0xffd6e4df);
+        fill (r, scene ? ground : ground.withAlpha (0.55f));
+        if (row == cueRow)
+            frame (r, juce::Colour (0xff1c3cc0), 0.0f, 2.0f);
+        // A point scene's number is set in by its level (2.10, then 2.11).
+        const int level = rw.number % 100 == 0 ? 0 : rw.number % 10 == 0 ? 1 : 2;
+        text ({ 102.0f + 12.0f * (float) level, r.getY(), 64.0f, r.getHeight() }, Show::pro2NumberText (rw.number), scene ? kInk : kInk.withAlpha (0.5f), 12.0f,
+              juce::Justification::centredLeft, level == 0);
+        text ({ 208.0f, r.getY(), 260.0f, r.getHeight() }, scene ? scene->name : juce::String (level == 0 ? "<empty scene>" : "<empty point scene>"),
+              scene ? kInk : kInk.withAlpha (0.45f), 12.0f, juce::Justification::centredLeft, scene.has_value());
+        text ({ 474.0f, r.getY(), 480.0f, r.getHeight() }, scene ? scene->notes : juce::String(), kInk, 11.0f, juce::Justification::centredLeft);
+        if (scene && scene->skip)
+            text ({ 166.0f, r.getY(), 36.0f, r.getHeight() }, juce::String::charToString ((juce::juce_wchar) 0x21b7), rehearsal ? kRed : kInk, 15.0f, juce::Justification::centred, true);
+        spot ("scene " + Show::pro2NumberText (rw.number), r, [this, row] { setCueRow (row); });
+        if (reordering && scene)
+        {
+            // The Edit column's box: a double arrowhead, or its place in the new order.
+            const juce::Rectangle<float> box (976.0f, r.getY() + 3.0f, 24.0f, 18.0f);
+            fill (box, juce::Colours::white);
+            frame (box, kInk.withAlpha (0.6f));
+            const auto at = std::find (reorderPicks.begin(), reorderPicks.end(), i);
+            text (box, at != reorderPicks.end() ? juce::String ((int) (at - reorderPicks.begin()) + 1) : juce::String::charToString ((juce::juce_wchar) 0x00bb),
+                  at != reorderPicks.end() ? kRed : kInk.withAlpha (0.45f), 12.0f, juce::Justification::centred, true);
+            spot ("reorder " + Show::pro2NumberText (rw.number), box.expanded (2.0f), [this, i]
+            {
+                const auto it = std::find (reorderPicks.begin(), reorderPicks.end(), i);
+                if (it != reorderPicks.end())
+                    reorderPicks.erase (it);
+                else
+                    reorderPicks.push_back (i);
+                rebuild();
+            });
+        }
+    }
+    if (sceneWindow != 0 && (sceneWindow == 3 || stored))
         sceneProperties();
     else
+    {
         sceneWindow = 0;
+        if (editing == 2)
+            editing = 0;
+    }
 }
 
 void Screen::sceneProperties()
 {
-    // The Edit Scene Properties window (p.168): the name and notes, Skip (Sidecar's SKIP: LAST, NEXT and the
-    // jog pass over it, in a rehearsal or not; Sidecar's reading), and the delete question (p.169).
+    // The Edit Scene Properties window (p.168): the name and notes (typed in Sidecar's boxes), Skip (missed out in a
+    // rehearsal, p.173); the delete question (p.169); REORDER SCENES' question (p.170).
     auto& show = ctx.show;
-    const auto scene = show.getScene (cue);
-    spot ("scene window close", { 0.0f, 44.0f, (float) kWidth, (float) kHeight - 44.0f }, [this]
+    const int index = getCue();
+    const auto scene = show.getScene (index);
+    const auto close = [this]
     {
         sceneWindow = 0;
+        editing = 0;
         rebuild();
-    });
-    const bool del = sceneWindow == 2;
-    const juce::Rectangle<float> w (312.0f, 220.0f, 400.0f, del ? 130.0f : 260.0f);
+    };
+    spot ("scene window close", { 0.0f, 44.0f, (float) kWidth, (float) kHeight - 44.0f }, close);
+    const bool small = sceneWindow != 1;
+    const juce::Rectangle<float> w (312.0f, 220.0f, 400.0f, small ? 130.0f : 260.0f);
     fill (w.expanded (2.0f), kLilac, 3.0f);
     fill (w, juce::Colour (0xffeef0f6), 2.0f);
     fill (w.withHeight (22.0f), juce::Colour (0xff3a48c8), 2.0f);
-    text (w.withHeight (22.0f).reduced (8.0f, 0.0f), del ? "Delete Scene" : "Edit Scene Properties", juce::Colours::white, 12.0f, juce::Justification::centredLeft, true);
+    text (w.withHeight (22.0f).reduced (8.0f, 0.0f), sceneWindow == 2 ? "Delete Scene" : sceneWindow == 3 ? "Reorder Scenes" : "Edit Scene Properties", juce::Colours::white, 12.0f,
+          juce::Justification::centredLeft, true);
     spot ("scene window", w, [] {});
-    const auto name = juce::String (cue + 1) + "   " + (scene ? scene->name : juce::String());
-    const int index = cue;
-    if (del)
+    const auto name = Show::pro2NumberText (show.getPro2Number (index)) + "   " + (scene ? scene->name : juce::String());
+    if (sceneWindow == 3)
     {
-        text ({ w.getX() + 16.0f, w.getY() + 34.0f, w.getWidth() - 32.0f, 40.0f }, "Delete scene " + name + "?", kInk, 13.0f, juce::Justification::centredLeft, true);
-        button ({ w.getCentreX() - 70.0f, w.getBottom() - 34.0f, 64.0f, 22.0f }, "delete OK", "OK", true, kGreen, [this, index]
+        text ({ w.getX() + 16.0f, w.getY() + 34.0f, w.getWidth() - 32.0f, 40.0f }, "Reorder the " + juce::String ((int) reorderPicks.size()) + " scenes picked?", kInk, 13.0f,
+              juce::Justification::centredLeft, true);
+        button ({ w.getCentreX() - 70.0f, w.getBottom() - 34.0f, 64.0f, 22.0f }, "reorder OK", "OK", true, kGreen, [this]
         {
-            ctx.show.removeScene (index);
-            sceneWindow = 0;
-            setCue (juce::jmax (0, juce::jmin (index, ctx.show.getNumScenes() - 1)));
-        });
-        button ({ w.getCentreX() + 6.0f, w.getBottom() - 34.0f, 64.0f, 22.0f }, "delete CANCEL", "CANCEL", true, kRed, [this]
-        {
+            ctx.show.pro2Reorder (reorderPicks);
+            reordering = false;
+            reorderPicks.clear();
             sceneWindow = 0;
             rebuild();
         });
+        button ({ w.getCentreX() + 6.0f, w.getBottom() - 34.0f, 64.0f, 22.0f }, "reorder CANCEL", "CANCEL", true, kRed, close);
         return;
     }
-    text ({ w.getX() + 16.0f, w.getY() + 30.0f, 250.0f, 16.0f }, "Scene Name", kDim.darker (0.4f), 11.0f, juce::Justification::centredLeft, true);
-    text ({ w.getX() + 16.0f, w.getY() + 48.0f, 250.0f, 20.0f }, name, kInk, 13.0f, juce::Justification::centredLeft, true);
+    if (sceneWindow == 2)
+    {
+        text ({ w.getX() + 16.0f, w.getY() + 34.0f, w.getWidth() - 32.0f, 40.0f }, "Delete scene " + name + "?", kInk, 13.0f, juce::Justification::centredLeft, true);
+        button ({ w.getCentreX() - 70.0f, w.getBottom() - 34.0f, 64.0f, 22.0f }, "delete OK", "OK", true, kGreen, [this]
+        {
+            sceneWindow = 0;
+            sceneOp (Show::Pro2Op::Delete, cueRow);
+        });
+        button ({ w.getCentreX() + 6.0f, w.getBottom() - 34.0f, 64.0f, 22.0f }, "delete CANCEL", "CANCEL", true, kRed, close);
+        return;
+    }
+    text ({ w.getX() + 16.0f, w.getY() + 30.0f, 250.0f, 16.0f }, "Scene Name  " + Show::pro2NumberText (show.getPro2Number (index)), kDim.darker (0.4f), 11.0f,
+          juce::Justification::centredLeft, true);
+    nameArea = { w.getX() + 16.0f, w.getY() + 48.0f, 250.0f, 22.0f };
+    fill (nameArea, juce::Colours::white);
     const bool skip = scene && scene->skip;
     text ({ w.getRight() - 120.0f, w.getY() + 30.0f, 50.0f, 16.0f }, "Skip", kDim.darker (0.4f), 11.0f, juce::Justification::centred, true);
     const juce::Rectangle<float> box (w.getRight() - 104.0f, w.getY() + 50.0f, 18.0f, 18.0f);
@@ -1421,14 +1878,350 @@ void Screen::sceneProperties()
         text (box, "X", kRed, 15.0f, juce::Justification::centred, true);
     spot ("edit Skip", box.expanded (4.0f), [this, index, skip] { ctx.show.setSceneSkip (index, ! skip); });
     text ({ w.getX() + 16.0f, w.getY() + 78.0f, 100.0f, 16.0f }, "Notes", kDim.darker (0.4f), 11.0f, juce::Justification::centredLeft, true);
-    const juce::Rectangle<float> notes (w.getX() + 16.0f, w.getY() + 96.0f, w.getWidth() - 32.0f, 120.0f);
-    fill (notes, juce::Colour (0xfffbf6c8));
-    text (notes.reduced (6.0f), scene ? scene->notes : juce::String(), kInk, 11.0f, juce::Justification::topLeft);
-    button ({ w.getCentreX() - 32.0f, w.getBottom() - 32.0f, 64.0f, 22.0f }, "edit CLOSE", "CLOSE", true, kGreen, [this]
+    notesArea = { w.getX() + 16.0f, w.getY() + 96.0f, w.getWidth() - 32.0f, 120.0f };
+    fill (notesArea, juce::Colour (0xfffbf6c8));
+    if (g != nullptr && ! notesEditor.isVisible())
+        text (notesArea.reduced (6.0f), scene ? scene->notes : juce::String(), kInk, 11.0f, juce::Justification::topLeft);
+    button ({ w.getCentreX() - 32.0f, w.getBottom() - 32.0f, 64.0f, 22.0f }, "edit CLOSE", "CLOSE", true, kGreen, close);
+}
+
+void Screen::storeWindow()
+{
+    // The Store Scene window (pp.84-85): the name and notes, the four ways to store (those the highlighted row doesn't
+    // allow are greyed), Overwrite Safe parameters? (p.170: the Store Scope ignored for this store), OK once a way is
+    // chosen. It sits over the right of the page, so that the cue list stays to pick another row.
+    auto& show = ctx.show;
+    const auto rows = show.getPro2Rows();
+    const int options = show.getPro2StoreOptions (cueRow);
+    if (storeOption >= 0 && (options & (1 << storeOption)) == 0)
+        storeOption = -1;
+    editing = 1;
+    const juce::Rectangle<float> w (606.0f, 160.0f, 400.0f, 372.0f);
+    fill (w.expanded (2.0f), kLilac, 3.0f);
+    fill (w, juce::Colour (0xffeef0f6), 2.0f);
+    fill (w.withHeight (22.0f), juce::Colour (0xff3a48c8), 2.0f);
+    text (w.withHeight (22.0f).reduced (8.0f, 0.0f), "Store Scene", juce::Colours::white, 12.0f, juce::Justification::centredLeft, true);
+    spot ("store window", w, [] {});
+    const auto row = juce::isPositiveAndBelow (cueRow, (int) rows.size()) ? rows[(size_t) cueRow] : Show::Pro2Row {};
+    const auto scene = row.scene >= 0 ? show.getScene (row.scene) : std::optional<Show::Scene>();
+    text ({ w.getX() + 16.0f, w.getY() + 28.0f, w.getWidth() - 32.0f, 16.0f },
+          "Highlighted: " + Show::pro2NumberText (row.number) + "  " + (scene ? scene->name : juce::String ("(empty)")), kInk, 11.0f, juce::Justification::centredLeft, true);
+    text ({ w.getX() + 16.0f, w.getY() + 48.0f, 120.0f, 16.0f }, "Scene Name", kDim.darker (0.4f), 11.0f, juce::Justification::centredLeft, true);
+    nameArea = { w.getX() + 16.0f, w.getY() + 66.0f, w.getWidth() - 32.0f, 22.0f };
+    fill (nameArea, juce::Colours::white);
+    text ({ w.getX() + 16.0f, w.getY() + 94.0f, 120.0f, 16.0f }, "Notes", kDim.darker (0.4f), 11.0f, juce::Justification::centredLeft, true);
+    notesArea = { w.getX() + 16.0f, w.getY() + 112.0f, w.getWidth() - 32.0f, 70.0f };
+    fill (notesArea, juce::Colour (0xfffbf6c8));
+
+    static const char* const names[] = { "Insert before scene", "Store to empty scene", "Store to next scene", "Overwrite scene" };
+    for (int o = 0; o < 4; ++o)
     {
-        sceneWindow = 0;
+        const bool live = (options & (1 << o)) != 0;
+        const juce::Rectangle<float> r (w.getX() + 16.0f, w.getY() + 194.0f + 26.0f * (float) o, w.getWidth() - 32.0f, 22.0f);
+        const juce::Rectangle<float> dot (r.getX(), r.getY() + 3.0f, 16.0f, 16.0f);
+        if (g != nullptr)
+        {
+            g->setColour (juce::Colours::white);
+            g->fillEllipse (dot);
+            g->setColour (kInk.withAlpha (live ? 0.7f : 0.25f));
+            g->drawEllipse (dot, 1.2f);
+            if (o == storeOption)
+            {
+                g->setColour (juce::Colour (0xff3a48c8));
+                g->fillEllipse (dot.reduced (4.0f));
+            }
+        }
+        text (r.withTrimmedLeft (24.0f), names[o], live ? kInk : kInk.withAlpha (0.3f), 12.0f, juce::Justification::centredLeft, o == storeOption);
+        if (live)
+            spot (juce::String ("store ") + names[o], r, [this, o] { setStoreOption (o); });
+    }
+    const juce::Rectangle<float> safeBox (w.getX() + 16.0f, w.getY() + 302.0f, 16.0f, 16.0f);
+    fill (safeBox, juce::Colours::white);
+    frame (safeBox, kInk.withAlpha (0.6f));
+    if (storeWhole)
+        text (safeBox, "X", kRed, 13.0f, juce::Justification::centred, true);
+    text ({ safeBox.getRight() + 8.0f, safeBox.getY() - 2.0f, 250.0f, 20.0f }, "Overwrite Safe parameters?", kInk, 12.0f, juce::Justification::centredLeft);
+    spot ("store Overwrite Safe parameters?", safeBox.withWidth (240.0f).expanded (2.0f), [this] { setStoreWhole (! storeWhole); });
+    if (storeError.isNotEmpty())
+        text ({ w.getX() + 16.0f, w.getY() + 322.0f, w.getWidth() - 32.0f, 16.0f }, storeError, kRed, 11.0f, juce::Justification::centredLeft, true);
+    if (storeOption >= 0)
+        button ({ w.getCentreX() - 70.0f, w.getBottom() - 30.0f, 64.0f, 22.0f }, "store OK", "OK", true, kGreen, [this] { surface.okPressed(); });
+    button ({ w.getCentreX() + 6.0f, w.getBottom() - 30.0f, 64.0f, 22.0f }, "store CANCEL", "CANCEL", true, kRed, [this] { surface.cancelPressed(); });
+}
+
+//==============================================================================
+void Screen::scopePress (Strip* s, int vca, int part, bool store)
+{
+    // How a press selects (p.180-181): SINGLE the section (and a linked pair's other; for All and Mic Amp the inputs patched
+    // to the same source too), BY CHANNEL TYPE the section on every channel of the type, INDV. CHANNEL every section of
+    // the channel, CONSOLE WIDE the section everywhere. A press on a selected one deselects as it would select.
+    auto& show = ctx.show;
+    auto& e = ctx.engine;
+    const auto has = [&] (Strip& x) { return (show.getPro2Scope (store, state::StripRef::of (x)) & part) != 0; };
+    const bool on = s != nullptr ? ! has (*s) : (show.getPro2VcaScope (store, vca) & part) == 0;
+    const auto setStrip = [&] (Strip& x, int bits)
+    {
+        const auto r = state::StripRef::of (x);
+        const int now = show.getPro2Scope (store, r);
+        show.setPro2Scope (store, r, (on ? now | bits : now & ~bits) & scopePartsOf (x.getKind()));
+    };
+    const auto setVca = [&] (int v, int bits)
+    {
+        const int now = show.getPro2VcaScope (store, v);
+        show.setPro2VcaScope (store, v, (on ? now | bits : now & ~bits) & kVcaScopeParts);
+    };
+    const auto partner = [&] (Strip& x) -> Strip*
+    {
+        if (x.getKind() != StripKind::Bus && x.getKind() != StripKind::Matrix)
+            return nullptr;
+        if (! pro2Of (x).linked.load())
+            return nullptr;
+        const auto& list = e.getStrips (x.getKind());
+        const int i = x.getNumber() - 1, other = i % 2 == 0 ? i + 1 : i - 1;
+        return juce::isPositiveAndBelow (other, (int) list.size()) ? list[(size_t) other].get() : nullptr;
+    };
+    const StripKind kinds[] = { StripKind::Channel, StripKind::Aux, StripKind::Bus, StripKind::Matrix, StripKind::Main };
+    switch (scopeMode)
+    {
+        case ScopeMode::Single:
+            if (s == nullptr)
+            {
+                setVca (vca, part);
+                break;
+            }
+            setStrip (*s, part);
+            if (auto* p = partner (*s))
+                setStrip (*p, part);
+            if (s->isInput() && (part == ld::kPro2PartAll || part == ld::kPro2PartMic) && s->params.inputLeft.load() >= 0)
+                for (auto kind : { StripKind::Channel, StripKind::Aux })
+                    for (const auto& x : e.getStrips (kind))
+                        if (x.get() != s && x->params.inputLeft.load() == s->params.inputLeft.load())
+                            setStrip (*x, part);
+            break;
+        case ScopeMode::ByType:
+            if (s == nullptr)
+                for (int v = 0; v < juce::jmin (kVcas, e.getNumDcas()); ++v)
+                    setVca (v, part);
+            else
+                for (const auto& x : e.getStrips (s->getKind()))
+                    setStrip (*x, part);
+            break;
+        case ScopeMode::Channel:
+            if (s == nullptr)
+            {
+                setVca (vca, kVcaScopeParts);
+                break;
+            }
+            setStrip (*s, scopePartsOf (s->getKind()));
+            if (auto* p = partner (*s))
+                setStrip (*p, scopePartsOf (p->getKind()));
+            break;
+        case ScopeMode::ConsoleWide:
+            for (auto kind : kinds)
+                for (const auto& x : e.getStrips (kind))
+                    setStrip (*x, part);
+            for (int v = 0; v < juce::jmin (kVcas, e.getNumDcas()); ++v)
+                setVca (v, part);
+            break;
+    }
+    rebuild();
+}
+
+void Screen::pageScope (bool store)
+{
+    // Recall Scope (pp.177-183) or Store Scope (p.183): a column per channel and a row per section in blocks of eight, as
+    // the Hardware Safe screen lays them out; green is selected (out of scene on a recall; left out of a store), blue
+    // not. The function buttons on top; the effects rack below. The selection is the show's: each scene the PRO2
+    // stores takes the Recall Scope's; the Store Scope's is left out of the store.
+    auto& show = ctx.show;
+    auto& e = ctx.engine;
+    const juce::Colour off (0xff2b4da6), onColour (0xff35c24d);
+    const std::pair<ScopeMode, const char*> modes[] = { { ScopeMode::Single, "SINGLE" }, { ScopeMode::ByType, "BY CHANNEL TYPE" },
+                                                        { ScopeMode::Channel, "INDV. CHANNEL" }, { ScopeMode::ConsoleWide, "CONSOLE WIDE" } };
+    float bx = 8.0f;
+    for (const auto& [m, label] : modes)
+    {
+        const float bw = juce::String (label).length() > 8 ? 128.0f : 84.0f;
+        const auto mode = m;
+        button ({ bx, 50.0f, bw, 24.0f }, label, label, scopeMode == m, kBlue, [this, mode] { setScopeMode (mode); });
+        bx += bw + 6.0f;
+    }
+    button ({ bx + 10.0f, 50.0f, 60.0f, 24.0f }, "ALL", "ALL", true, kGreen, [this, store]
+    {
+        auto& sh = ctx.show;
+        for (auto kind : { StripKind::Channel, StripKind::Aux, StripKind::Bus, StripKind::Matrix, StripKind::Main })
+            for (const auto& x : ctx.engine.getStrips (kind))
+                sh.setPro2Scope (store, state::StripRef::of (*x), scopePartsOf (kind));
+        for (int v = 0; v < juce::jmin (kVcas, ctx.engine.getNumDcas()); ++v)
+            sh.setPro2VcaScope (store, v, kVcaScopeParts);
+        sh.setPro2FxScope (store, (uint64_t { 1 } << kFxUnits) - 1);
         rebuild();
     });
+    button ({ bx + 76.0f, 50.0f, 60.0f, 24.0f }, "NONE", "NONE", true, kRed, [this, store]
+    {
+        ctx.show.clearPro2Scope (store);
+        rebuild();
+    });
+    // The presets are the Preset Manager's (not built): drawn only.
+    button ({ 760.0f, 50.0f, 96.0f, 24.0f }, "STORE PRESET", "STORE PRESET", false, kDim, {});
+    button ({ 862.0f, 50.0f, 92.0f, 24.0f }, "LOAD PRESET", "LOAD PRESET", false, kDim, {});
+    button ({ 960.0f, 50.0f, 56.0f, 24.0f }, "KEY", "KEY", keyShown, kLilac, [this] { setKeyShown (! keyShown); });
+
+    constexpr float cell = 24.0f, rowH = 12.0f, labels = 30.0f, head = 13.0f;
+    const auto cellName = [] (const Strip& x) { return x.getKind() == StripKind::Main ? "MST" + juce::String (x.getNumber()) : kindId (x); };
+    const auto heading = [] (const Strip& x)
+    {
+        if (x.getKind() == StripKind::Main)
+            return x.getNumber() == 1 ? juce::String ("LR") : juce::String ("M");
+        return juce::String (x.getNumber());
+    };
+    struct Column
+    {
+        juce::String heading, name;
+        int32_t has;
+        std::function<int32_t()> parts;
+        std::function<void (int32_t)> press;
+    };
+    const auto block = [&] (float x, float y, const juce::String& title, const std::vector<Column>& cols, bool vcaRows)
+    {
+        text ({ x + labels, y, 220.0f, 14.0f }, title, kText, 11.0f, juce::Justification::centredLeft, true);
+        y += 15.0f;
+        int rowsShown = 0;
+        for (const auto& p : kScopeParts)
+            rowsShown += ! vcaRows || (kVcaScopeParts & p.bit) != 0 ? 1 : 0;
+        fill ({ x + labels - 1.0f, y - 1.0f, cell * (float) cols.size() + 2.0f, head + rowH * (float) rowsShown + 2.0f }, juce::Colour (0xff5b5f70));
+        for (size_t c = 0; c < cols.size(); ++c)
+        {
+            const juce::Rectangle<float> h (x + labels + cell * (float) c, y, cell, head);
+            fill (h.reduced (0.5f), kCream);
+            text (h, cols[c].heading, kInk, 9.0f, juce::Justification::centred, true);
+        }
+        float ry = y + head;
+        for (const auto& p : kScopeParts)
+        {
+            if (vcaRows && (kVcaScopeParts & p.bit) == 0)
+                continue;
+            text ({ x, ry, labels - 4.0f, rowH }, p.row, kText, 8.5f, juce::Justification::centredRight, true);
+            for (size_t c = 0; c < cols.size(); ++c)
+            {
+                const auto& col = cols[c];
+                const juce::Rectangle<float> r (x + labels + cell * (float) c, ry, cell, rowH);
+                if ((col.has & p.bit) == 0)
+                {
+                    fill (r.reduced (0.5f), juce::Colours::black);
+                    continue;
+                }
+                const bool on = (col.parts() & p.bit) != 0;
+                fill (r.reduced (0.5f), on ? onColour : off);
+                if (on)
+                    frame (r.reduced (1.5f), juce::Colours::white.withAlpha (0.8f), 0.0f, 1.0f);
+                auto pressed = col.press;
+                const int bit = p.bit;
+                spot (col.name + " " + p.row, r, [pressed, bit] { pressed (bit); });
+            }
+            ry += rowH;
+        }
+    };
+    const auto columnsOf = [&] (const MixerEngine::StripList& list, size_t from, size_t n)
+    {
+        std::vector<Column> v;
+        for (size_t i = from; i < juce::jmin (list.size(), from + n); ++i)
+        {
+            auto* x = list[i].get();
+            v.push_back ({ heading (*x), cellName (*x), scopePartsOf (x->getKind()),
+                           [this, x, store] { return ctx.show.getPro2Scope (store, state::StripRef::of (*x)); },
+                           [this, x, store] (int32_t bit) { scopePress (x, -1, bit, store); } });
+        }
+        return v;
+    };
+    const auto at = [] (int col) { return 32.0f + (float) col * 246.0f; };
+    constexpr float y0 = 80.0f, step = 136.0f;
+    block (at (0), y0, "Masters", columnsOf (e.getMains(), 0, 8), false);
+    block (at (1), y0, "Matrix", columnsOf (e.getMatrices(), 0, 8), false);
+    block (at (2), y0, "Aux Sends", columnsOf (e.getBuses(), 0, 8), false);
+    block (at (3), y0, {}, columnsOf (e.getBuses(), 8, 8), false);
+    for (int b = 0; b < 7; ++b)
+        block (at (b % 4), y0 + step * (float) (1 + b / 4), b == 0 ? "Input Channels" : juce::String(), columnsOf (e.getChannels(), (size_t) b * 8, 8), false);
+    block (at (3), y0 + step * 2.0f, "Aux Returns", columnsOf (e.getAux(), 0, 8), false);
+    {
+        std::vector<Column> vcas;
+        for (int v = 0; v < juce::jmin (kVcas, e.getNumDcas()); ++v)
+            vcas.push_back ({ juce::String (v + 1), "VCA" + juce::String (v + 1), kVcaScopeParts, [this, v, store] { return ctx.show.getPro2VcaScope (store, v); },
+                              [this, v, store] (int32_t bit) { scopePress (nullptr, v, bit, store); } });
+        block (at (3), y0 + step * 3.0f, "Variable Control Associations", vcas, true);
+    }
+    // The rack units (p.178): the six effects, one press each (by type and console wide: all of them).
+    const juce::Rectangle<float> rack (8.0f, 628.0f, 760.0f, 70.0f);
+    fill (rack, kTile, 3.0f);
+    text ({ rack.getX() + 8.0f, rack.getY() + 2.0f, 300.0f, 16.0f }, "Assignable Effects", kText, 11.0f, juce::Justification::centredLeft, true);
+    const auto fxScope = show.getPro2FxScope (store);
+    for (int u = 0; u < kFxUnits; ++u)
+    {
+        const juce::Rectangle<float> r (rack.getX() + 8.0f + (float) u * 124.0f, rack.getY() + 22.0f, 118.0f, 40.0f);
+        const bool on = (fxScope & (uint64_t { 1 } << u)) != 0;
+        fill (r, on ? onColour : off, 3.0f);
+        const int model = u < e.getFx().getNumSlots() ? e.getFx().getModel (u) : ld::kFxNone;
+        const auto name = model > ld::kFxExt ? models::model (models::Fx, model).name : juce::String ("empty");
+        text (r.withHeight (20.0f), "FX" + juce::String (u + 1), juce::Colours::white, 12.0f, juce::Justification::centred, true);
+        text (r.withTrimmedTop (18.0f), name, juce::Colours::white.withAlpha (0.85f), 10.0f);
+        spot ("FX" + juce::String (u + 1), r, [this, u, store]
+        {
+            auto& sh = ctx.show;
+            const auto now = sh.getPro2FxScope (store);
+            const uint64_t bit = scopeMode == ScopeMode::ByType || scopeMode == ScopeMode::ConsoleWide ? (uint64_t { 1 } << kFxUnits) - 1 : uint64_t { 1 } << u;
+            sh.setPro2FxScope (store, (now & (uint64_t { 1 } << u)) != 0 ? now & ~bit : now | bit);
+            rebuild();
+        });
+    }
+    if (g != nullptr)
+    {
+        g->setColour (kDim);
+        g->setFont (universal::type::font (10.5f, false));
+        g->drawFittedText (store ? "Green: left out of a store. An overwritten scene keeps its own values there, a new one holds none. Use with care."
+                                 : "Green: out of scene on a recall. The scenes stored from now on take this selection.",
+                           juce::Rectangle<int> (780, 630, 236, 66), juce::Justification::topLeft, 5, 1.0f);
+    }
+    // The current scene's own recall scope, for comparison (p.177: "view the current scope status").
+    if (! store)
+        if (const int current = show.getCurrentSceneIndex(); current >= 0)
+        {
+            int outOfScene = 0;
+            for (auto kind : { StripKind::Channel, StripKind::Aux, StripKind::Bus, StripKind::Matrix, StripKind::Main })
+                for (const auto& x : e.getStrips (kind))
+                    outOfScene += show.getScenePro2Scope (current, state::StripRef::of (*x)) != 0 ? 1 : 0;
+            text ({ 8.0f, 704.0f, 760.0f, 18.0f },
+                  "Current scene " + Show::pro2NumberText (show.getPro2Number (current)) + ": " + juce::String (outOfScene) + (outOfScene == 1 ? " channel" : " channels")
+                      + " with sections out of scene",
+                  kDim, 10.5f, juce::Justification::centredLeft);
+        }
+    if (keyShown)
+        scopeKey();
+}
+
+void Screen::scopeKey()
+{
+    // The Key window (p.178): each section's row, and the colours.
+    spot ("key close", { 0.0f, 44.0f, (float) kWidth, (float) kHeight - 44.0f }, [this] { setKeyShown (false); });
+    const juce::Rectangle<float> w (600.0f, 300.0f, 260.0f, 300.0f);
+    fill (w.expanded (2.0f), kLilac, 3.0f);
+    fill (w, juce::Colour (0xffeef0f6), 2.0f);
+    fill (w.withHeight (22.0f), juce::Colour (0xff3a48c8), 2.0f);
+    text (w.withHeight (22.0f).reduced (8.0f, 0.0f), "Key", juce::Colours::white, 12.0f, juce::Justification::centredLeft, true);
+    spot ("key window", w, [] {});
+    float y = w.getY() + 30.0f;
+    for (const auto& p : kScopeParts)
+    {
+        text ({ w.getX() + 12.0f, y, 40.0f, 18.0f }, p.row, kInk, 11.0f, juce::Justification::centredLeft, true);
+        text ({ w.getX() + 56.0f, y, 190.0f, 18.0f }, p.name, juce::Colour (0xff3046a8), 11.0f, juce::Justification::centredLeft);
+        y += 22.0f;
+    }
+    for (int i = 0; i < 2; ++i)
+    {
+        const juce::Rectangle<float> r (w.getX() + 12.0f + (float) i * 120.0f, y + 4.0f, 14.0f, 14.0f);
+        fill (r, i == 0 ? juce::Colour (0xff2b4da6) : juce::Colour (0xff35c24d));
+        text ({ r.getRight() + 6.0f, r.getY() - 2.0f, 100.0f, 18.0f }, i == 0 ? "not selected" : "selected", kInk, 10.5f, juce::Justification::centredLeft);
+    }
+    button ({ w.getCentreX() - 30.0f, w.getBottom() - 30.0f, 60.0f, 20.0f }, "CLOSE", "CLOSE", true, kGreen, [this] { setKeyShown (false); });
 }
 
 void Screen::pageEffects()
@@ -1954,7 +2747,7 @@ void Screen::guiMenu()
         subs[1].push_back ({ surface.bankName (b).replace (" - ", "-"), bank (b) });
     subs[2] = { { "Group Sheet", {} }, { "VCA Groups", go (Page::Groups) }, { "Mute Groups", go (Page::MuteGroups) } };
     subs[3] = { { "Effects Sheet", {} }, { "Graphic EQs", go (Page::Geq) }, { "Effects", go (Page::Effects) } };
-    subs[4] = { { "Automation", go (Page::Automation) }, { "Show Editor", {} }, { "Crossfade Groups", {} }, { "Hardware Safe", go (Page::Safes) }, { "Store Scope", {} }, { "Recall Scope", {} } };
+    subs[4] = { { "Automation", go (Page::Automation) }, { "Show Editor", {} }, { "Crossfade Groups", {} }, { "Hardware Safe", go (Page::Safes) }, { "Store Scope", go (Page::StoreScope) }, { "Recall Scope", go (Page::RecallScope) } };
     subs[5] = { { "General", {} }, { "Admin", {} }, { "Upgrade", {} }, { "Shutdown System", {} } };
     const std::vector<Option> options { { "Default", go (Page::Default) }, { "Files", {} }, { "Input Channels", {}, 0 }, { "Mix & Outputs", {}, 1 },
                                         { "Control Groups", {}, 2 }, { "Rack Units", {}, 3 }, { "Automation", {}, 4 }, { "Preset Manager", {} },

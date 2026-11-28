@@ -41,6 +41,13 @@ juce::String typeOf (const Slot&);
 /** The slot of a strip of the SQ's. */
 Slot slotOf (MixerEngine&, const Strip*);
 
+/** The local input sockets an Ext In can take (a mix's, p.33; PAFL's, p.95): the 16 mic inputs and
+    ST1-ST3's sides, engine inputs 0-21. */
+constexpr int kLocalSockets = 22;
+/** A socket's preamp on a page where the socket can change while it shows (an Ext In's): the
+    socket asked for at each turn. Gain 0-60 dB as the input channels' (p.30). */
+KnobBinding socketGainBinding (MixerEngine&, std::function<int()> port);
+
 /** The mix the Mix keys choose (the "selected mix"): 0 LR, 1-12 Mix n, 13-16 FX n. */
 constexpr int kMixes = 12, kFxSends = 4;
 /** Bus Config (Setup > Mixer Config, p.87): the last n of the twelve mixes are Groups. */
@@ -221,6 +228,40 @@ namespace prefs
     void set (juce::PropertiesFile&, const char* key, bool value);
 } // namespace prefs
 
+/** The scene recall filters (Reference Guide pp.71, 74-77; `livedaw_session::sq_scenes`): a
+    filter blocks, per type, a mask of its items. The bits are the session's. */
+namespace sqfilter
+{
+    enum Kind
+    {
+        Inputs,
+        Fx,
+        Group,
+        Aux,
+        Main,
+        Matrix,
+        DcaMute,
+        InputSockets,
+        OutputSockets,
+        Control,
+        MixerConfig,
+        kNumKinds
+    };
+    // The channel types' items.
+    constexpr juce::uint32 Patch = 1u << 0, Preamp = 1u << 1, NameColour = 1u << 2, Insert = 1u << 3, Eq = 1u << 4, Dynamics = 1u << 5,
+                           Other = 1u << 6, Fader = 1u << 7, Pan = 1u << 8, Mute = 1u << 9, Sends = 1u << 10, Parameters = 1u << 11, Amm = 1u << 12;
+    /** A type's name and its items (bit, words), in the guide's order. */
+    struct Column
+    {
+        int kind;
+        juce::String name;
+        std::vector<std::pair<juce::uint32, juce::String>> items;
+    };
+    /** The pop-up's tabs: 0 Input/FX, 1 Mix, 2 Other. */
+    const std::vector<Column>& columns (int tab);
+    juce::String tabName (int tab);
+} // namespace sqfilter
+
 /** Something on the screen a touch reaches. */
 struct Field
 {
@@ -378,6 +419,17 @@ private:
     void buildMeters();
     void buildFx();
     void buildScenes();
+    /** All Scenes and Cue List (pp.67-71). */
+    void buildSceneManager();
+    /** The Cue List Editor and its Renumber pop-up (pp.72-73). */
+    void buildCueEditor();
+    /** The filters' tabs: scene `scene`'s Recall Filter (p.71), or the Global Filter (-1, p.74). */
+    void buildFilter (int scene);
+    /** The SQ's Cue List: the show's first list (numbers in hundredths). */
+    std::vector<Show::Cue> sqCues() const;
+    void setSqCues (std::vector<Show::Cue>);
+    /** The scene the Scene Manager has picked: its row's, or its cue's (-1: none). */
+    int pickedScene() const;
     void buildSafes();
     void buildSetup();
     void buildAudioSetup();
@@ -433,11 +485,15 @@ private:
     void resetRole (int role);
     ld::SourceParams* preampSource (Strip&) const;
     void addSideTabs (const juce::StringArray& names, int& tab);
+    /** The Pad key of the socket `port` gives (asked at each touch). */
+    void addPad (juce::Rectangle<float>, std::function<int()> port);
     Field& addTab (juce::Rectangle<float>, const juce::String& title, int& tab, int value);
     void paintRoutingBank (juce::Graphics&);
     void paintRoutingColumn (juce::Graphics&, juce::Rectangle<float>, const Slot&, bool isSelected);
     void paintMeters (juce::Graphics&);
     void paintScenes (juce::Graphics&);
+    /** What the Scenes pages draw over their fields (the filters' tab dots). */
+    void paintSceneMarks (juce::Graphics&);
     void paintUtility (juce::Graphics&);
     void paintSetup (juce::Graphics&);
     void paintDrive (juce::Graphics&);
@@ -460,9 +516,18 @@ private:
     /** The RTAs (pp.55-57): the engine's analysis on while the Meters RTA or the PEQ's
         shows, its bands read each tick. */
     void updateRta();
-    /** The bands as bars, `per` of the engine's semitone bands to a bar (2: the SQ's 1/6th
-        octave), the loudest in red; `relative`: scaled to the loudest (the PEQ's AGC). */
-    void paintRta (juce::Graphics&, juce::Rectangle<float>, int per, bool relative, float alpha);
+    /** The bands as bars (or the Channel RTA's line), `per` of the engine's semitone bands to a
+        bar (2: the SQ's 1/6th octave), the loudest in red, the peaks over them; `relative`:
+        scaled to the loudest (the PEQ's AGC). `which` RTA's settings: 0 Meters, 1 Channel. */
+    void paintRta (juce::Graphics&, juce::Rectangle<float>, int per, bool relative, int which);
+    /** An RTA's settings (pp.55-58), kept in the app settings: `which` 0 the Meters RTA's, 1 the
+        Channel RTA's. `name`: trim (dB), average and peak (0 Slow, 1 Medium, 2 Fast), mop
+        (Max-Off-Peak: 0 Max, 1 Off, 2 Peak), lf (LF Damping), opacity (%), line (Bar-Line),
+        source (0 Selected Channel, 1 Fixed Channel), follow, fixed (an index of soft::channelAt). */
+    int rtaSetting (int which, const char* name) const;
+    void setRtaSetting (int which, const char* name, int value);
+    /** The settings' fields in `area` (the Meters RTA's row, the Channel RTA's page). */
+    void buildRtaSettings (juce::Rectangle<float> area, int which);
     Field& add (Field::Kind, juce::Rectangle<float>, const juce::String& title);
     Field& addValue (juce::Rectangle<float>, const juce::String& title, KnobBinding);
     Field& addToggle (Field::Kind, juce::Rectangle<float>, const juce::String& title, std::atomic<bool>&);
@@ -502,6 +567,16 @@ private:
         int mask = 0;
     } sigShown;
     int meterFirst = 0, sendFirst = 0, sceneFirst = 0, sceneSelected = 0, ioFirst = 0, ioSocketFirst = 0;
+    /** The Scene Manager's Cue List: the cue picked, the first row shown, the cue last recalled
+        here (-1: none); the Cue List Editor's two lists; its Renumber pop-up (pp.72-73), the range
+        (either end first), Start at and Increment by in hundredths, the next touch its last cue. */
+    int cueSelected = 0, cueFirst = 0, cueCurrent = -1;
+    int editSceneFirst = 0, editScenePicked = 0, editCueFirst = 0, editCuePicked = 0;
+    bool renumbering = false, renumberPickLast = true, removeAllArmed = false;
+    int renumberFirst = 0, renumberLast = 0, renumberStart = 100, renumberIncrement = 100;
+    /** The filters' tab (0 Input/FX, 1 Mix, 2 Other) and the Scene Manager's Recall Filter pop-up. */
+    int filterTab = 0;
+    bool recallFilterOpen = false;
     int assignKind = 0, assignFirst = 0, assignLayer = 0;
     Slot assignChoice;
     bool assignPicked = false, autoIncrement = true, libraryOpen = false;
@@ -515,6 +590,11 @@ private:
     bool peqRta = false, rtaShowing = false;
     int rtaSource = 0;
     Analysis::Bands rtaBands;
+    /** The Channel RTA's settings page in place of the PEQ's controls (p.56); the bands as shown
+        (LF Damping's smoothing) and their peaks, both dB; the channel selected last tick. */
+    bool peqRtaPage = false;
+    std::array<float, ld::kRtaBands> rtaShown {}, rtaPeak {};
+    const void* rtaLastSelected = nullptr;
     /** A side chain filter's type (DynSlotParams::scFilter: 1 LPF, 2 HPF, 3 BPF) while its
         Filter In is off and scFilter says 0; HPF until chosen. Not kept in a show. */
     std::map<const void*, int> keyFilterType;

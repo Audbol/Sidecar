@@ -34,62 +34,84 @@ pub(crate) fn safes_of(s: &Strip) -> i32 {
 /// The scene's strip `scene` for a recall into `s`, whose safes are `safes`: what they keep
 /// is the strip's own now.
 pub(crate) fn keep(engine: &Engine, index: &StripIndex, s: &Strip, scene: &Element, safes: i32) -> Element {
-    let (mains, matrices) = (engine.num_strips(StripKind::Main), engine.num_strips(StripKind::Matrix));
-    let now = capture_strip(s, section::ALL, &index.bus_slots(), mains, matrices, &mut NoPlugins);
+    let now = now(engine, index, s);
     let mut e = scene.clone();
-    let input = s.kind().is_input();
-    let on = |bit: i32| safes & bit != 0;
+    take(&mut e, &now, safes, s.kind().is_input());
+    e
+}
+
+/// The strip `s` as it is now, every section.
+pub(crate) fn now(engine: &Engine, index: &StripIndex, s: &Strip) -> Element {
+    let (mains, matrices) = (engine.num_strips(StripKind::Main), engine.num_strips(StripKind::Matrix));
+    capture_strip(s, section::ALL, &index.bus_slots(), mains, matrices, &mut NoPlugins)
+}
+
+/// Into `e`, a strip's `<Strip>`, the parts `parts` of `from` (another `<Strip>` of the same
+/// strip, or of the same kind): the safes' bits ([`safe`]), and the scope's ROUTING and
+/// BUSSES (`pro2_scope::part`). `input`: an input channel's or aux return's. A part `e` holds
+/// none of (a scene without that section) stays as it is.
+pub(crate) fn take(e: &mut Element, from: &Element, parts: i32, input: bool) {
+    use crate::pro2_scope::part;
+    let on = |bit: i32| parts & bit != 0;
     if on(safe::EQ) {
-        whole(&mut e, &now, "Eq");
-        whole(&mut e, &now, "Flt");
+        whole(e, from, "Eq");
+        whole(e, from, "Flt");
         if input {
-            attrs(&mut e, &now, &["Ins"], &["proc"]);
+            attrs(e, from, &["Ins"], &["proc"]);
         }
-        blocks(&mut e, &now, &["eq", "filter"], &[]);
+        blocks(e, from, &["eq", "filter"], &[]);
     }
     if on(safe::DYN) {
-        whole(&mut e, &now, "Gate");
-        whole(&mut e, &now, "Dyn");
-        blocks(&mut e, &now, &["dyn"], &[]);
+        whole(e, from, "Gate");
+        whole(e, from, "Dyn");
+        blocks(e, from, &["dyn"], &[]);
     }
     if on(safe::MIC) {
         if input {
             // Gain trim, phase and delay, the 30 Hz filter and (returns) the input zone (OM
             // pp.393, 398; the gain and 48V are the source's).
-            whole(&mut e, &now, "In");
-            attrs(&mut e, &now, &["Pro2"], &["dir", "dirMode", "hp30", "zone"]);
-            blocks(&mut e, &now, &["delay"], &[]);
+            whole(e, from, "In");
+            attrs(e, from, &["Pro2"], &["dir", "dirMode", "hp30", "zone"]);
+            blocks(e, from, &["delay"], &[]);
         } else {
-            whole(&mut e, &now, "MixInput");
-            whole(&mut e, &now, "Dir");
-            attrs(&mut e, &now, &["Pro2"], &["zone"]);
+            whole(e, from, "MixInput");
+            whole(e, from, "Dir");
+            attrs(e, from, &["Pro2"], &["zone"]);
         }
-        attrs(&mut e, &now, &["Ins", "Pre"], &["on"]);
-        attrs(&mut e, &now, &["Ins", "Post"], &["on"]);
-        blocks(&mut e, &now, &["ins"], &["on"]);
+        attrs(e, from, &["Ins", "Pre"], &["on"]);
+        attrs(e, from, &["Ins", "Post"], &["on"]);
+        blocks(e, from, &["ins"], &["on"]);
     }
     if on(safe::MUTE) {
-        attrs(&mut e, &now, &["Fdr"], &["mute"]);
+        attrs(e, from, &["Fdr"], &["mute"]);
         if input {
-            attrs(&mut e, &now, &["Pro2"], &["dirMute"]);
+            attrs(e, from, &["Pro2"], &["dirMute"]);
         }
     }
     if on(safe::FADER) {
-        attrs(&mut e, &now, &["Fdr"], &["lvl", "pan", "wid"]);
-        attrs(&mut e, &now, &["Pro2"], &["sis", "image"]);
-        list(&mut e, &now, "Mains", &["on"]);
+        attrs(e, from, &["Fdr"], &["lvl", "pan", "wid"]);
+        attrs(e, from, &["Pro2"], &["sis", "image"]);
+        list(e, from, "Mains", &["on"]);
         if !input {
             // An output's bus trim, delay and (an aux send's) mode (OM pp.404, 418).
-            whole(&mut e, &now, "In");
-            attrs(&mut e, &now, &["Pro2"], &["mode"]);
-            blocks(&mut e, &now, &["delay"], &[]);
+            whole(e, from, "In");
+            attrs(e, from, &["Pro2"], &["mode"]);
+            blocks(e, from, &["delay"], &[]);
         }
     }
-    e
+    if on(part::ROUTING) {
+        // The input patch, main and ALT (OM Appendix F p.339).
+        attrs(e, from, &["Route"], &["inL", "inR", "altL", "altR", "altSel", "srcAuto"]);
+    }
+    if on(part::BUSSES) {
+        // The aux and matrix sends (OM Appendix F).
+        whole(e, from, "Sends");
+        whole(e, from, "Mtx");
+    }
 }
 
-/// `name` as it is now: a copy of the strip's, or none if it has none (its defaults).
-fn whole(e: &mut Element, now: &Element, name: &str) {
+/// `name` as `now` has it: a copy, or none if it has none (its defaults).
+pub(crate) fn whole(e: &mut Element, now: &Element, name: &str) {
     if e.child(name).is_none() {
         return; // not in the scene: the recall leaves it anyway
     }
@@ -103,8 +125,8 @@ fn whole(e: &mut Element, now: &Element, name: &str) {
     }
 }
 
-/// The attributes `names` of the element at `path` as they are now.
-fn attrs(e: &mut Element, now: &Element, path: &[&str], names: &[&str]) {
+/// The attributes `names` of the element at `path` as `now` has them.
+pub(crate) fn attrs(e: &mut Element, now: &Element, path: &[&str], names: &[&str]) {
     let (Some(c), Some(n)) = (at_mut(e, path), at(now, path)) else { return };
     copy_attrs(c, n, names);
 }
@@ -126,7 +148,7 @@ fn copy_attrs(to: &mut Element, from: &Element, names: &[&str]) {
 }
 
 /// The attributes `names` of each `<S i="..">` of `list` (the main sends) as they are now.
-fn list(e: &mut Element, now: &Element, list: &str, names: &[&str]) {
+pub(crate) fn list(e: &mut Element, now: &Element, list: &str, names: &[&str]) {
     let (Some(c), Some(n)) = (e.child_mut(list), now.child(list)) else { return };
     for x in c.children_named_mut("S") {
         let i = x.attr("i").map(str::to_owned);
@@ -137,7 +159,7 @@ fn list(e: &mut Element, now: &Element, list: &str, names: &[&str]) {
 }
 
 /// The chain's blocks of `kinds` as they are now: whole, or only the attributes `names`.
-fn blocks(e: &mut Element, now: &Element, kinds: &[&str], names: &[&str]) {
+pub(crate) fn blocks(e: &mut Element, now: &Element, kinds: &[&str], names: &[&str]) {
     let (Some(c), Some(n)) = (e.child_mut("Chain"), now.child("Chain")) else { return };
     for x in c.children_named_mut("B") {
         if !kinds.contains(&x.str_or("kind", "")) {

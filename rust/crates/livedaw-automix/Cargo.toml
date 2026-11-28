@@ -1,0 +1,9 @@
+[package]
+name = "livedaw-automix"
+description = "Sidecar's timecode automix: a console's faders, switches and values recorded against a clock and played back (the DM2000's and the 02R's)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

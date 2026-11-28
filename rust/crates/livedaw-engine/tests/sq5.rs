@@ -254,3 +254,54 @@ fn the_pafl_delay_runs_past_the_wings_hundred_metres() {
     assert!(heard(rig.run(blocks(550.0))) < 1e-6, "still delayed at 550 ms");
     assert!(heard(rig.run(blocks(100.0))) > 0.02, "heard by 650 ms");
 }
+
+#[test]
+fn the_pafl_ext_in_is_heard_on_both_paths_whatever_they_monitor() {
+    let mut rig = Rig::new();
+    let e = rig.engine.clone();
+    // LR off the monitor paths: only what's soloed and the Ext In are heard.
+    e.controls.speakers.source_level_db.store(-144.0);
+    e.controls.phones.source.source_level_db.store(-144.0);
+    let heard = |rig: &mut Rig| {
+        let o = rig.settle();
+        (o[SPK], o[PH])
+    };
+    let (spk, ph) = heard(&mut rig);
+    assert!(spk < 1e-6 && ph < 1e-6, "nothing monitored: {spk} {ph}");
+    let d = &e.dlive;
+    // Socket 2 (the half-level tone), Ext In to PAFL on.
+    d.pafl_ext_source.store(1, Relaxed);
+    let (spk, ph) = heard(&mut rig);
+    assert!(spk < 1e-6 && ph < 1e-6, "Ext In to PAFL off");
+    d.pafl_ext_on.store(true, Relaxed);
+    let (spk, ph) = heard(&mut rig);
+    assert!((spk - 0.125).abs() < 0.01 && (ph - 0.125).abs() < 0.01, "on: {spk} {ph}");
+    d.pafl_ext_trim_db.store(6.0);
+    let (spk, _) = heard(&mut rig);
+    assert!((spk - 0.25).abs() < 0.02, "+6 dB trim: {spk}");
+    // A channel soloed: the Ext In stays on top of it (input 1 is the same tone).
+    d.pafl_ext_trim_db.store(0.0);
+    rig.up(0).params.solo.store(true, Relaxed);
+    let (with_ext, _) = heard(&mut rig);
+    d.pafl_ext_on.store(false, Relaxed);
+    let (solo_only, _) = heard(&mut rig);
+    assert!(with_ext > solo_only + 0.08, "the Ext In with a solo: {with_ext} vs {solo_only}");
+}
+
+#[test]
+fn the_pad_takes_20_db_off_before_the_gain() {
+    let (mut rig, _ch) = Rig::direct();
+    let unity = rig.settle()[DIRECT];
+    assert!((unity - 0.25).abs() < 0.01, "{unity}");
+    let engine = rig.engine.clone();
+    let t = engine.sources();
+    t.set_pad(0, true);
+    let padded = rig.settle()[DIRECT];
+    assert!((padded / unity - 0.1).abs() < 0.005, "-20 dB: {padded}");
+    t.get(0).unwrap().gain_db.store(20.0);
+    let back = rig.settle()[DIRECT];
+    assert!((back - unity).abs() < 0.01, "+20 dB of gain makes it up: {back}");
+    assert!(!t.is_factory(0));
+    t.reset_source(0);
+    assert!(!t.pad(0) && t.is_factory(0), "a reset takes the pad out");
+}

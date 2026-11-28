@@ -414,6 +414,14 @@ struct Pro2StripParams
 static_assert (sizeof (Pro2StripParams) == 56 && offsetof (Pro2StripParams, flags) == 7 && offsetof (Pro2StripParams, directMode) == 8 && offsetof (Pro2StripParams, safes) == 52);
 constexpr int32_t kPro2SafeEq = 1, kPro2SafeDyn = 2, kPro2SafeMic = 4, kPro2SafeMute = 8, kPro2SafeFader = 16;
 constexpr uint8_t kPro2FlagHp30 = 1, kPro2FlagInputZone = 2;
+/** A PRO2's scope sections (livedaw_session::pro2_scope::part): the safes' five, then Routing, Busses and All. */
+constexpr int32_t kPro2PartEq = 1, kPro2PartDyn = 2, kPro2PartMic = 4, kPro2PartMute = 8, kPro2PartFader = 16, kPro2PartRouting = 32,
+                  kPro2PartBusses = 64, kPro2PartAll = 128;
+/** The Store Scene window's options (livedaw_session::pro2_scenes::store). */
+constexpr int32_t kPro2StoreInsertBefore = 0, kPro2StoreToEmpty = 1, kPro2StoreToNext = 2, kPro2StoreOverwrite = 3;
+/** A PRO2's copy and paste areas (livedaw_session::pro2_copy::area). */
+constexpr int32_t kPro2AreaConfig = 1, kPro2AreaComp = 2, kPro2AreaGate = 4, kPro2AreaEq = 8, kPro2AreaSends = 16, kPro2AreaMaster = 32,
+                  kPro2AreaAll = 63;
 
 /** ABI 56: a dLive channel's Automatic Mic Mixer (ld_strip_amm). The settings are ignored on
     any other strip. gainDb and open are read-back, written by the audio thread each block. */
@@ -1132,6 +1140,7 @@ struct LdProMix;  // ABI 44: opaque ProMix 01 state and MIDI, see ld_promix_*
 struct LdY02R;    // ABI 46: opaque 02R state, libraries and MIDI, see ld_y02r_*
 struct LdY01V;    // opaque 01V MIDI, see ld_y01v_*
 struct LdWeb;     // opaque web remote (HTTP + WebSocket screen mirror), see ld_web_*
+struct LdPro2Clip; // opaque: what a PRO2's copy took, see ld_pro2_copy
 
 /** An input event from a browser (ld_web_take_input). */
 struct LdWebInput
@@ -1767,6 +1776,21 @@ extern "C"
     /** Sets list `list` (out of range: a new one); cues of scenes the show lacks drop out. Its index, or -1. */
     int32_t ld_show_set_cue_list (Show*, int32_t list, const char* name, size_t nameLen, const CueC* cues, int32_t n);
     void ld_show_remove_cue_list (Show*, int32_t list);
+    /** An SQ's Scene Manager mode (Cue List: true), saved with the show; Bus Config for its filters. */
+    bool ld_show_sq_cue_mode (Show*);
+    void ld_show_sq_set_cue_mode (Show*, bool on);
+    void ld_show_sq_set_groups (Show*, int32_t groups);
+    /** An SQ's recall filter of type `kind` (sq filter types): scene `scene`'s Recall Filter, the Global Filter for -1. */
+    uint32_t ld_show_sq_filter (Show*, int32_t scene, int32_t kind);
+    void ld_show_sq_set_filter (Show*, int32_t scene, int32_t kind, uint32_t mask);
+    /** False: blocking that item changes nothing here (drawn dim). */
+    bool ld_sq_filter_item_modelled (int32_t kind, uint32_t item);
+    /** The SQ's Cue List (the show's first list; numbers in hundredths): Add after cue `after` (-1: first); its index or -1. */
+    int32_t ld_show_sq_cue_add (Show*, int32_t after, int32_t scene);
+    /** The number Add would give after cue `after`; -1: none fits. */
+    int32_t ld_show_sq_cue_number_after (Show*, int32_t after);
+    /** Renumber cues `first`..`last` from `start` by `increment`; `apply` false: only whether it can. */
+    bool ld_show_sq_cue_renumber (Show*, int32_t first, int32_t last, int32_t start, int32_t increment, bool apply);
 
     // LIBRARY presets: FX (.lfx) and channel (.lchn) files
     bool ld_preset_info (const char* path, size_t len, PresetInfoC* out);
@@ -2441,6 +2465,69 @@ extern "C"
     /** The strip panel fader `n` (0-20) moves, in the edit buffer's numbering. */
     int32_t ld_y02r_panel_fader_strip (int32_t n);
 
+    // The 02R's AUTOMIX (livedaw_02r::automix, V2 MAN pp.137-156): its takes,
+    // transport, clocks, memories and editors, held by the LdY02R; the show keeps
+    // it (ld_engine's console data, <ConsoleData>). New functions only.
+    /** A key (automix::Key: 0 AUTO REC, 1 REC, 2 PLAY, 3 STOP, 4 ABORT, 5 ENABLE,
+        6-10 Overwrite FADER, CH ON, PAN, EQ, SURROUND, 11 END, 12 RET, 13 ABSOLUTE,
+        14 RELATIVE, 15 UNDO, 16 NEW, 17 MOTOR) pressed; how it shows (0 off, 1 on, 2 flashing). */
+    void ld_y02r_automix_press (LdY02R*, int32_t key);
+    int32_t ld_y02r_automix_lit (LdY02R*, int32_t key);
+    /** Runs it to now: a scene memory (0-96) for the host to recall (then call again), or -1. */
+    int32_t ld_y02r_automix_tick (LdY02R*);
+    /** A scene memory recalled on the console (a take keeps it), or stored (NEW starts with it). */
+    void ld_y02r_automix_scene (LdY02R*, int32_t scene, bool stored);
+    /** [SEL] of automix channel `ch` (0-37 the channels, EFF1-2; 38 STEREO): arms it or drops
+        it out while REC is ready (true). Whether it is armed; its fader moved (TOUCH SENSE EDIT). */
+    bool ld_y02r_automix_sel (LdY02R*, int32_t ch);
+    bool ld_y02r_automix_armed (const LdY02R*, int32_t ch);
+    void ld_y02r_automix_touched (LdY02R*, int32_t ch);
+    /** Its numbers (`what`, see livedaw-ffi's y02r/automix.rs: 0 reference, 1 frames, 2 offset,
+        3 INT start, 4 RET time, 5 beats, 6 note, 7 capture i, 8 used k, 9 free k, 10 free %,
+        11 current k, 12 undo k, 13 memory i k, 14 time, 15 running, 16 recording, 17 events,
+        18 arming, 19 ENABLE, 20 MOTOR); setting 0-7. */
+    double ld_y02r_automix_get (LdY02R*, int32_t what, int32_t i);
+    void ld_y02r_automix_set (LdY02R*, int32_t what, int32_t i, double value);
+    /** 0 the counter, 1 the current title, 2 memory i's title; the title set. */
+    LdString* ld_y02r_automix_text (LdY02R*, int32_t what, int32_t i);
+    void ld_y02r_automix_set_title (LdY02R*, const char* text, size_t len);
+    /** A time as the pages show it; as its label in frames and back; the label's frames a second. */
+    LdString* ld_y02r_automix_time_text (LdY02R*, double seconds);
+    int64_t ld_y02r_automix_label (const LdY02R*, double seconds);
+    double ld_y02r_automix_seconds (const LdY02R*, int64_t label);
+    int32_t ld_y02r_automix_fps (const LdY02R*);
+    /** 2/7: 0 STORE, 1 RECALL, 2 CLEAR memory n (0-15), 3 A.CLR. */
+    bool ld_y02r_automix_memory (LdY02R*, int32_t op, int32_t n);
+    /** 4/7's choice: channels (bit ch), Parameters (automix::param), Copy To's channel (-1
+        the same), Source (-1 current, else a memory), In, Out, Copy To (s). */
+    struct LdY02RAutomixRange
+    {
+        uint64_t channels;
+        uint32_t params;
+        int32_t destChannel, source;
+        double from, to, dest;
+    };
+    /** 4/7: 0 ERASE, 1 COPY, 2 MOVE (MERGE), 3 TRIM by db with its fades, 4 UNDO. */
+    bool ld_y02r_automix_edit (LdY02R*, int32_t op, const LdY02RAutomixRange*, float db, double fadeIn, double fadeOut);
+    /** 3/7: channel ch's fader now and (true while a pass runs) the existing data's, steps. */
+    bool ld_y02r_automix_fader (LdY02R*, int32_t ch, float* now, float* existing);
+    /** 5/7 and 6/7: an event (a move's channel, lane, value; a cue's kind, number, channel). */
+    struct LdY02RAutomixEvent
+    {
+        double t;
+        int32_t channel, lane, kind, number;
+        float value;
+    };
+    /** The list (cues: 5/7's; else 6/7's moves of automix::param kind; `only` a channel or -1),
+        its event k, k changed (its place after), DUPLICATE (0) or DELETE (1), INSERT at t. */
+    int32_t ld_y02r_automix_list (LdY02R*, bool cues, uint32_t kind, int32_t only);
+    bool ld_y02r_automix_event (LdY02R*, int32_t k, LdY02RAutomixEvent* out);
+    int32_t ld_y02r_automix_set_event (LdY02R*, int32_t k, const LdY02RAutomixEvent*);
+    void ld_y02r_automix_event_op (LdY02R*, int32_t op, int32_t k);
+    int32_t ld_y02r_automix_insert (LdY02R*, double t, int32_t ch, int32_t lane);
+    /** All of it as the show keeps it. */
+    LdString* ld_y02r_automix_data (LdY02R*);
+
     // The 01V (livedaw-01v): an LdY01V borrows the engine (message thread;
     // destroy it before the engine). Every call does nothing (or answers none)
     // while the engine isn't a 01V.
@@ -2578,6 +2665,9 @@ extern "C"
     // Console level: sources, talk tags, MUTE state (message thread unless noted)
     /** The source table (*count entries: hardware ports, playback channels, USB PLAYER, oscillators). */
     SourceParams* ld_engine_sources (const Engine*, int32_t* count);
+    /** A source's pad (-20 dB before its gain; an SQ's Pad), by table index; saved with shows and scenes. */
+    bool ld_engine_source_pad (const Engine*, int32_t index);
+    void ld_engine_set_source_pad (const Engine*, int32_t index, bool on);
     /** Source table index of an input port (hardware input or playback source), -1 if none. */
     int32_t ld_source_index (int32_t port);
     int32_t ld_source_port (int32_t index);
@@ -2619,6 +2709,44 @@ extern "C"
     /** A PRO2 VCA's safes, kPro2SafeMute | kPro2SafeFader bits: what of the VCA a scene recall
         leaves; not part of a scene, saved with the show. nullptr past the last VCA. */
     std::atomic<int32_t>* ld_engine_pro2_vca_safes (const Engine*, int32_t vca);
+    /** A PRO2's Recall Scope (which 0) and Store Scope (which 1) screens' selections, kPro2Part* bits: a
+        strip's, a VCA's (0-based) and the effects rack's units (bit n = unit n + 1). Saved with the show; each
+        scene the PRO2 stores takes the Recall Scope's (livedaw_session::pro2_scope). */
+    int32_t ld_show_pro2_scope (Show*, int32_t which, StripRefC strip);
+    void ld_show_pro2_set_scope (Show*, int32_t which, StripRefC strip, int32_t parts);
+    int32_t ld_show_pro2_vca_scope (Show*, int32_t which, int32_t vca);
+    void ld_show_pro2_set_vca_scope (Show*, int32_t which, int32_t vca, int32_t parts);
+    uint64_t ld_show_pro2_fx_scope (Show*, int32_t which);
+    void ld_show_pro2_set_fx_scope (Show*, int32_t which, uint64_t fx);
+    void ld_show_pro2_clear_scope (Show*, int32_t which);
+    /** The recall scope saved with a scene: a strip's sections a recall of it leaves. */
+    int32_t ld_scene_pro2_scope (Show*, int32_t scene, StripRefC strip);
+    /** A scene's PRO2 scene number in hundredths (210: point scene 2.10). */
+    int32_t ld_scene_pro2_number (Show*, int32_t scene);
+    /** The PRO2's cue list rows: each one's number and scene (-1: empty), up to `capacity`; the row count. */
+    int32_t ld_show_pro2_rows (Show*, int32_t* numbers, int32_t* scenes, int32_t capacity);
+    /** The Store Scene window's options for a row, bit 1 << kPro2Store*. */
+    int32_t ld_show_pro2_store_options (Show*, int32_t row);
+    /** The Store Scene window's OK: the console stored by `option` at `row`; `whole`: Overwrite Safe
+        parameters? (the Store Scope ignored). The scene's index (now the current one), or -1 with `error`. */
+    int32_t ld_show_pro2_store (Show*, const Engine*, int32_t row, int32_t option, const char* name, size_t nameLen,
+                                const char* notes, size_t notesLen, bool whole, LdString** error);
+    /** On a row: op 0 COPY, 1 PASTE (returns the pasted scene), 2 EXPAND, 3 UNEXPAND, 4 DELETE; -1 with `error`. */
+    int32_t ld_show_pro2_scene_op (Show*, int32_t op, int32_t row, LdString** error);
+    bool ld_show_pro2_has_copied (Show*);
+    /** REORDER SCENES: scenes `order` (in the order picked) go where the first of them is; numbers stay put. */
+    bool ld_show_pro2_reorder (Show*, const int32_t* order, int32_t n);
+    /** REHEARSAL: set 0 / 1, or -1 to ask; whether it is on (a PRO2 passes skipped scenes only then). */
+    bool ld_show_pro2_rehearsal (Show*, int32_t set);
+    /** A PRO2's copy: kPro2Area* bits of a channel (null: none of them). Free with ld_pro2_clip_free. */
+    LdPro2Clip* ld_pro2_copy (const Engine*, StripRefC from, int32_t areas);
+    void ld_pro2_clip_free (LdPro2Clip*);
+    int32_t ld_pro2_clip_areas (const LdPro2Clip*);
+    /** The kind of channel it came from (StripKind; -1: none). */
+    int32_t ld_pro2_clip_kind (const LdPro2Clip*);
+    /** Paste onto a channel of the same kind; Paste To All onto all of them but `from` (how many). */
+    bool ld_pro2_paste (const Engine*, const LdPro2Clip*, StripRefC to);
+    int32_t ld_pro2_paste_to_all (const Engine*, const LdPro2Clip*, StripRefC from);
     /** A dLive's Global Direct Output Source: 0 Post Preamp, 1 Post LPF, 2 Post Gate, 3 Post Insert A,
         4 Post PEQ, 5 Post Comp, 6 Post Insert B, 7 Post Delay. */
     int32_t ld_engine_dlive_direct_source (const Engine*);
@@ -2631,6 +2759,9 @@ extern "C"
     /** An SQ's Input to PAFL Source Point: 0 Post Preamp, 1 Post PEQ, 2 Post Compressor, 3 Post Delay. */
     int32_t ld_engine_sq_pafl_source (const Engine*);
     void ld_engine_sq_set_pafl_source (const Engine*, int32_t point);
+    /** An SQ's PAFL Ext In (p.94): its socket (an input port, -1 Unassigned), Ext In to PAFL, its trim (-24..24 dB). */
+    void ld_engine_sq_pafl_ext (const Engine*, int32_t* source, bool* on, float* trimDb);
+    void ld_engine_sq_set_pafl_ext (const Engine*, int32_t source, bool on, float trimDb);
     void ld_engine_set_follow_main_pan (const Engine*, const Strip*, bool follow, bool invert);
     void ld_engine_abcd_enable (const Engine*, const Strip*, bool on);
     void ld_engine_abcd_select (const Engine*, const Strip*, int32_t which);

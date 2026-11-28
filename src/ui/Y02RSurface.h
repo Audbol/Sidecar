@@ -59,9 +59,9 @@ namespace y02r
         Aux6,
         Aux7,
         Aux8,
-        DigitalIo, // CONFIGURATION's DIGITAL I/O, SETUP and AUTOMIX (read-only pages: Sidecar
-        Setup,     // has no word clock, cards or automix; SETUP's solo listen points are real)
-        Automix
+        DigitalIo, // CONFIGURATION's DIGITAL I/O (read-only: Sidecar has no word clock or cards),
+        Setup,     // SETUP (its solo listen points and preferences) and AUTOMIX (1/7 to 7/7,
+        Automix    // V2 MAN pp.143-156)
     };
 
     /** SETUP's preferences (V2 MAN pp.198-202) Sidecar acts on, kept in the app
@@ -78,6 +78,7 @@ namespace y02r
         TouchSelect,    // touching a fader or an encoder selects its channel
         MemoryProtect,  // SCENE 1/5's Memory Protect (V2 MAN p.134): STORE refused
         FaderStart,     // MIDI notes as MIC 9-15 and LINE faders leave and reach -oo (V2 MAN p.163)
+        TouchEdit,      // TOUCH SENSE EDIT (V2 MAN p.201): a fader moved in an AUTOMIX take arms its channel
         kNumPrefs
     };
     constexpr const char* prefsKey = "y02r.prefs";
@@ -222,6 +223,10 @@ namespace y02r
         void confirm (bool store, const juce::String& what, std::function<void()> go);
         /** The dialog, whatever the preferences (SURROUND's, V2 MAN p.65). */
         void ask (const juce::String& what, std::function<void()> go);
+        /** A dialog of two choices (AUTOMIX 4/7's "Select ONE/ALL?", V2 MAN p.153): ENTER
+            does the one under the cursor (the left the default); ten seconds cancel. */
+        void choose (const juce::String& what, const juce::String& left, const juce::String& right, std::function<void()> leftGo,
+                     std::function<void()> rightGo);
         /** A message over the page for two seconds (V2 MAN pp.251-253: "Preset is
             read only!", "Scene Memory Protected!"...); the one showing, or "". */
         void flash (const juce::String&);
@@ -296,8 +301,8 @@ namespace y02r
                 cursor a block); a library page's raised icon (STORE, RECALL...); a
                 value over its name (VIEW's delay); a picture the page draws (VIEW's
                 curves; the cursor a frame round it); a KEY IN icon over its
-                channel's number (DYNAMICS' map). */
-            enum class Look { Tile, Knob, Row, Cell, Button, Heart, Radio, Check, Choices, Char, Icon, Value, Picture, Key };
+                channel's number (DYNAMICS' map); its value alone (AUTOMIX's times). */
+            enum class Look { Tile, Knob, Row, Cell, Button, Heart, Radio, Check, Choices, Char, Icon, Value, Picture, Key, Text };
             Look look = Look::Tile;
             /** A knob's or row's switch (ATT's NOR / REV, AUX's PRE / POST,
                 DELAY's ON): its word, lit when on; over the knob or under its value. */
@@ -313,6 +318,11 @@ namespace y02r
             juce::StringArray choices {};
             /** A TITLE EDIT character's place (0-15). */
             int at = -1;
+            /** What the wheel moves at each of its digits (a timecode's hours, minutes,
+                seconds, frames), if not tens; the underline under that run of digits. */
+            std::function<int (int)> digitStep {};
+            /** A cell of an AUTOMIX event list's chosen row: up and down move the list. */
+            bool listRow = false;
         };
         const std::vector<Field>& getFields() const noexcept { return fields; }
         int getCursor() const noexcept { return focus; }
@@ -384,7 +394,38 @@ namespace y02r
         void buildSceneTitles();
         void layoutSceneTitles();
         void paintSceneTitles() const;
-        /** TITLE EDIT's sixteen character fields for title `t` (a library, or kSceneTitle). */
+        /** AUTOMIX 1/7 to 7/7 as the pictures (V2 MAN pp.144-156): Automix Main, Memory
+            Management, Fader Edit, Event Copy, Event Edit (Scene/Lib.), Event Edit (CH ON,
+            PAN, FADER), Time Signature; the transport icons along the bottom of 1/7-3/7.
+            Their fields and places, and what they draw round them. */
+        void buildAutomix();
+        void paintAutomix() const;
+        void addTransport();
+        void paintTransport (juce::Rectangle<float> area) const;
+        /** 3/7's bars: each channel's fader (and while it is armed in a pass the data's, an arrow to it). */
+        void paintFaderBars() const;
+        /** 5/7's and 6/7's list round the chosen event. */
+        void paintEventList() const;
+        /** A time field (V2 MAN p.144): hours, minutes, seconds and frames, the wheel
+            moving the one under the cursor; `signedTime` lets it go below zero (Offset). */
+        Field timeField (const juce::String& label, std::function<double()> get, std::function<void (double)> set, bool signedTime = false);
+        /** The automix channel of an edit buffer strip (-1 none), and a channel's short name. */
+        static int automixChannel (int strip);
+        static juce::String automixChannelName (int ch);
+        /** AUTOMIX's page state: 2/7's memory under the list's cursor; 4/7's choice;
+            5/7's and 6/7's chosen event, capture, Selected CH and (6/7) CH ON, PAN or FADER. */
+        int amMemory = 0, amEvent = 0, amCapture = 0, amKind = 2;
+        /** The list's row the chosen event's fields were built on (-1: an empty list). */
+        int amRow = -1;
+        bool amSelectedCh = false;
+        uint64_t amChannels = 0;
+        uint32_t amParams = 0;
+        double amIn = 0.0, amOut = 0.0, amCopyTo = 0.0;
+        int amCopyCh = -1, amSource = -1, amTrimIn = 0, amTrimOut = 0, amTrimDb = 0;
+        /** The list's events, as the page asked for them. */
+        int automixListed() const;
+        static constexpr int kAutomixTitle = 5;
+        /** TITLE EDIT's sixteen character fields for title `t` (a library, kSceneTitle or kAutomixTitle). */
         void addTitleChars (int t);
         /** Title `t` as sixteen characters (the scene's: the current scene's until
             changed), and setting it (cut or padded to sixteen). */
@@ -454,13 +495,15 @@ namespace y02r
         /** MIDI 5/5 showing with a BUS/AUX MASTER remote on: the faders are the
             bus, aux and STEREO masters (V2 MAN p.167). */
         bool remoteMasters() const;
+        /** AUTOMIX's channel of an edit buffer strip (0-37 MIC to EFF2, 38 STEREO; -1 none). */
+        static int automixChannelOf (int strip) { return automixChannel (strip); }
 
     private:
         /** Each library's program under the list's cursor (its UNDO the last). */
         std::array<int, 4> listPos {};
         /** TITLE EDIT's titles: the libraries' and (kSceneTitle) the scene's; the
             title COPY took; the character INS. and DEL. work at. */
-        std::array<juce::String, 5> edits;
+        std::array<juce::String, 6> edits;
         juce::String titleClip;
         int titleAt = 0;
         bool sceneTitleEdited = false;
@@ -479,8 +522,8 @@ namespace y02r
         void speakerMeter (juce::Rectangle<float> box, int bus) const;
         /** METER's meter point: 0 PRE EQ (an output's PRE FADER), 1 POST EQ, 2 POST FADER. */
         int meterPoint = 2;
-        std::function<void()> confirmGo;
-        juce::String confirmText;
+        std::function<void()> confirmGo, confirmLeftGo;
+        juce::String confirmText, confirmLeft { "CANCEL" }, confirmRight { "EXECUTE" };
         int confirmChoice = 0;
         juce::uint32 confirmSince = 0;
         std::vector<Field> fields;
@@ -534,6 +577,7 @@ public:
     ConsoleTape& getTape (int i) { return *tapes[(size_t) juce::jlimit (0, kNumFaders - 1, i)]; }
     y02r::Fader& getFader (int i) { return *faders[(size_t) juce::jlimit (0, kNumFaders - 1, i)]; }
     void pressFunction (y02r::Function);
+    /** [SEL]: selects the strip; while AUTOMIX's REC is ready it arms the channel or drops it out (V2 MAN p.147). */
     void pressSel (int strip);
     void setFlip (bool);
     bool isFlipped() const noexcept { return flip; }
@@ -550,10 +594,18 @@ public:
     void pressPanKey (int k, bool oddHeld = false);
     /** A function's page shown without its key (the AUTO ... DISPLAY preferences). */
     void showFunction (y02r::Function, int page);
+    /** AUTOMIX run to now, its scene recalls done (V2 MAN p.138): the timer's (and the tests'). */
+    void automixTick();
 
 private:
     void timerCallback() override;
     void bind();
+    /** Strip `s` selected (as its [SEL] does, without arming it for AUTOMIX). */
+    void selectStrip (int s);
+    /** A [SEL]'s LED: lit for the selected strip, flashing for an armed AUTOMIX channel. */
+    bool selLit (int s) const;
+    /** Scene memory `m` recalled (0 the initial data, 1-96 the show's), not asked. */
+    void recallMemory (int m);
     /** An AUTO ... DISPLAY preference: function `f` shown when it is on. */
     void autoDisplay (y02r::Pref, y02r::Function f);
     /** The strip fader `i` (encoder `i`) works now. */
@@ -588,8 +640,8 @@ private:
     std::vector<std::unique_ptr<universal::ToggleKey>> eqKeys;      // LOW, L-MID, H-MID, HIGH, EQ ON
     std::unique_ptr<y02r::Encoder> sendLevel, pan, eqQ, eqF, eqG;
     /** PAN's L/ODD and R/EVEN (the side of a pair PAN turns); DISPLAY ACCESS's
-        keys Sidecar has no page for (DIGITAL I/O, SETUP, AUTOMIX: dark); the
-        monitor column (STUDIO, CONTROL ROOM, TALKBACK, SOLO). */
+        DIGITAL I/O, SETUP and AUTOMIX; the monitor column (STUDIO, CONTROL ROOM,
+        TALKBACK, SOLO). */
     std::vector<std::unique_ptr<universal::ToggleKey>> panKeys, darkKeys, monitorKeys;
     DisplayKnob crLevel;
     /** A stereo channel's side PAN turns (L/ODD 0, R/EVEN 1); the edit buffer

@@ -219,18 +219,48 @@ STORE past the show's end adds the memories before it empty; "Scene U is read on
 "Scene Memory Empty!" are Sidecar's wording (p.252 lists neither); CLEAR is refused under
 Memory Protect; U is lost when Sidecar closes.
 
+Fixed since (November 2026): **AUTOMIX 1/7 to 7/7** (pp.137-156, and the Getting Started
+Guide's tutorial pp.68-89), on Sidecar's automix, which the DM2000 now shares (`livedaw-automix`;
+the 02R's transport, clocks, memories and editors `livedaw_02r::automix`):
+
+| Page | What |
+| --- | --- |
+| 1/7 Automix Main (pp.144-147) | The counter; Free as a bar, k and %; Size (Current, Undo); Offset; INT Start Time; Frames 30, 30D, 25, 24; Time Reference SMPTE, MTC, INT, MIDI; ENABLE; Overwrite FADER (with the sends and the encoders' levels), CH ON, PAN, EQ, SURROUND (a double ENTER leaves one alone on, Getting Started p.76); Edit Out END and RET; ABSOLUTE / RELATIVE; UNDO; AUTO REC, REC (flashing while ready), PLAY (a punch-in during playback), STOP, ABORT (kept for UNDO) |
+| Recording (pp.146-147) | Only the channels armed with [SEL] while REC is ready record (their SEL flashes); [SEL] again drops one out (RET then glides it back); the scene and library recalls are recorded whatever is armed; a take replaces the data of its Overwrite types from the arming on |
+| 2/7 Memory Management (pp.148-150) | The 16 memories round the list's cursor, TITLE EDIT of the current mix, PASTE, COPY, INS., DEL., STORE, RECALL, CLEAR, A.CLR; ENABLE, Overwrite, Edit Out, the counter, Free, UNDO, NEW (the last scene stored or recalled at 00:00:00.00); 480K shared by the current mix, its UNDO and the memories ("Memory Full!") |
+| 3/7 Fader Edit (pp.151-152) | TAPE 1-16, E1, E2, STEREO over MIC 1-16 and 17/18-23/24 as bars; in a pass an armed fader's recorded level and the arrow back to it; MOTOR ON / OFF; Fader Edit Out END, RET and Time (0.0-3.0 s); END rewrites to the end at a stop, RET glides back, both back and to the end, both with RELATIVE nothing (p.152) |
+| 4/7 Event Copy (pp.153-154) | The 39 channel icons and 22 Parameters (ONE / ALL on a double ENTER), In Time, Out Time, ERASE, Copy To with its channel, Trim Edit (In and Out 0.0-10.0 s, the level in dB, TRIM), Source Current or a memory (MOVE becomes MERGE), COPY, MOVE, UNDO; each asked |
+| 5/7, 6/7 Event Edit (pp.155-156) | The recalls (SCENE, EQ.Lib., DY.Lib., EF.Lib., CH.Lib.: time, number, channel) or the CH ON, PAN or FADER moves (time, channel, value) as lists that re-sort; Selected CH, DUPLICATE, DELETE, SYNC, the counter, eight CAPTURE addresses (kept with the show), LOCATE, INSERT |
+| 7/7 Time Signature | The addendum isn't in the guide we have: Sidecar's page, the beats a bar and the beat's note for MIDI Clock's bars, beats and clocks |
+| SETUP 4/4 (p.201) | TOUCH SENSE EDIT: a fader moved in a take with FADER on arms its channel |
+
+Sidecar's choices where the guides don't settle it: INT is the Time Reference at first (no SMPTE
+input here; the picture's is SMPTE); with MIDI Clock the automix's time is the song position, a
+quarter note half a second, and the edit pages' times show as hh:mm:ss.ff of it; the Offset delays
+the mix on the incoming timecode (an event at 0 plays at the Offset); MTC's own rate bits decode it,
+Frames is the display's; a pass started after the start recalls the last scene before it and the
+library programs after that, and sets each channel to what the mix had by then; RET at a STOP writes
+the glide into the take (the fader goes back at once, the clock being stopped); the arming ends with
+the pass; the memory's size is Sidecar's reckoning (512 bytes a mix and 8 an event: a new mix is
+1k); STORE, RECALL, CLEAR, A.CLR, NEW and the Event Copy edits always ask; "Automix is Running!",
+"Automix Memory Empty!" and "No Channel Selected!" are Sidecar's wording; a pass runs while the 02R
+surface shows; the Event Edit lists' changes aren't undone (the guide's UNDO list doesn't name them).
+
 Still missing or partial, most used first:
 
-1. **AUTOMIX 1/7 to 7/7** (pp.137-156): Missing. Timecode automation of faders, ON, pan, EQ and
-   scenes, with event editing. Sidecar shows one read-only page. The DM2000's automix
-   (`livedaw_dm2000::automix`) is the one to reuse.
+1. **AUTOMIX's rest** (pp.138-146, 201-202): Partial. No SMPTE input (hardware); the MIDI Remote
+   events (REMOTE 1-4) aren't recorded, the remotes sending nothing; a library recall over MIDI
+   isn't recorded (the display's are, and the scene recalls however they come); the automix
+   memories' recall and store over SysEx (type 24, 0x10 and 0x11) aren't received; PREFERENCES 2's MIX UPDATE CONFIRMATION, REC RECALL SAFE FADERS,
+   RESTORE LAST EDIT CH, the surround CSR / SWF edits, AUTO INC. TC CAPTURE, the compact bulks,
+   SHOW COMPACT SIZE, AUTOMIX STORE UNDO and COPY INITIAL FADERS aren't Sidecar's.
 2. **MIDI 5/5's other remotes** (pp.168-180): Partial. MMC, the Programmable Mixer 01, 02R and
    03D, GM and XG tone generators, ProR3 and REV500, Pro Tools: chosen and kept, but they send
    nothing and leave the faders local.
 3. **Bulk dumps of the channel library and the automix** (p.161): Missing (no format for them).
 4. **PREFERENCES** (pp.198-202): Partial. AUTO EQ / PAN / ROUTING / SOLO DISPLAY, STORE and
-   RECALL CONFIRMATION, INITIAL DATA NOMINAL, TOUCH SENSE SELECT and FADER START work; the
-   rest are the hardware's or the automix's.
+   RECALL CONFIRMATION, INITIAL DATA NOMINAL, TOUCH SENSE SELECT and EDIT and FADER START work;
+   the rest are the hardware's or the automix's (1 above).
 
 Chapter by chapter:
 
@@ -238,7 +268,7 @@ Chapter by chapter:
 | --- | --- | --- | --- |
 | 1, pp.2-15 | Analog inputs (pad, phantom, A/B, gain), rear panel, analog outputs | Impossible here | The panel's analog row is drawn; the audio interface stands in |
 | 2, pp.18-24 | DISPLAY ACCESS keys, the display's title bar and encoder row, CURSOR, wheel, ENTER, SCENE MEMORY keys, SELECTED CHANNEL | Complete | |
-| 2, p.20 | Page numbers in the title bar | Partial | SCENE, UTILITY, DIGITAL I/O and AUTOMIX count only the pages Sidecar has; MIDI's are the manual's five |
+| 2, p.20 | Page numbers in the title bar | Partial | SCENE, UTILITY and DIGITAL I/O count only the pages Sidecar has; MIDI's and AUTOMIX's are the manual's five and seven |
 | 3, pp.26-30 | SEL, ON, faders, FLIP | Complete | |
 | 3, pp.29-30 | Monitor selectors and levels | Partial | The keys and C-R LEVEL are there; the 2TR inputs and studio outputs are hardware |
 | 4, pp.32-35 | phase / ATT, DELAY (both halves, digit by digit, ENTER twice for all) | Complete | |
@@ -253,7 +283,7 @@ Chapter by chapter:
 | 7, pp.97-102 | AUX 1-8, PRE / POST, ON, the faders as sends, monitor mixes | Complete | |
 | 8, pp.104-126 | Two effects, 40 presets, AUX 7/8 1/3 to 3/3 | Complete | The effect's picture Sidecar's own |
 | 9, pp.128-136 | 96 scenes, scene 0 and U, STORE, RECALL and CLEAR with their dialogs, titles, Memory Protect, recall safe, fade times | Complete | |
-| 10, pp.137-156 | Automix | Missing | See 1 above |
+| 10, pp.137-156 | Automix | Partial | All seven pages; no SMPTE input, no MIDI Remote events (see 1 above) |
 | 11, pp.158-164 | MIDI SETUP, Program Change Assign, Bulk Dump & Request, Fader Start, Control Change Assign | Complete | MIDI 1/5 to 4/5 |
 | 11, pp.165-180 | MIDI Remote | Partial | BUS/AUX MASTER; see 2 above |
 | 12, pp.182-186 | Fader and mute groups, pairs, aux and bus pairs, MS decoding | Complete | |

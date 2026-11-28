@@ -137,8 +137,15 @@ Console features:
       EFFECT EDIT's knobs; DYNAMICS' KEY IN map; scene CLEAR and the scene UNDO (U); the PAN keys on a mono pair; MIDI 3/5
       Bulk Dump & Request, 5/5 Remote (BUS/AUX MASTER), Fader Start; Memory Protect ignoring a scene's bulk dump; a library
       recall over MIDI filling the UNDO.
-- [ ] 02R, still from that audit: AUTOMIX (big; the DM2000's automix to reuse); MIDI 5/5's other remotes (MMC, the
-      mixers, tone generators, effects, Pro Tools); the channel library's and the automix's bulk dumps.
+- [x] 02R, from that audit: AUTOMIX 1/7 to 7/7 (V2 MAN pp.137-156) on Sidecar's automix, now shared with the DM2000
+      (`livedaw-automix`): FADER (with the sends), CH ON, PAN, EQ and SURROUND takes of the channels armed with [SEL],
+      the scene and library recalls; AUTO REC, REC, PLAY, STOP, ABORT; INT, MTC and MIDI Clock, Frames, Offset, INT
+      Start Time; END, RET and its time, ABSOLUTE / RELATIVE; the current mix, its UNDO and 16 memories (480K), NEW;
+      Fader Edit with MOTOR; Event Copy (ERASE, COPY, MOVE / MERGE, TRIM); the two Event Edit lists with SYNC, CAPTURE,
+      LOCATE, INSERT; Time Signature; TOUCH SENSE EDIT. The show keeps it (`<ConsoleData>`, not the scenes).
+- [ ] 02R, still from that audit: MIDI 5/5's other remotes (MMC, the mixers, tone generators, effects, Pro Tools); the
+      channel library's and the automix's bulk dumps; the automix memories' recall and store over MIDI (V2 MAN pp.270-271);
+      AUTOMIX's MIDI Remote events and its other preferences.
 
 - [x] An accuracy pass over the 01V, ProMix 01, 02R, SQ-5 and X32, against photos and manuals.
 - [x] From that pass: the 02R's LCD is 4:3 now; the SQ-5's knobs are fluted silver with the jewel in the middle.
@@ -176,9 +183,13 @@ The owner wants a lot of work done here; what comes first is theirs to say.
 - [x] SQ-5: side chains, Direct Out's settings (on the dLive's direct outs, three more follows), PAFL's source point and
       delay, band-pass noise, the Meters and PEQ RTAs, the Input and Mix Channel libraries, the mix keys' magenta for a
       Group and the SoftKeys' colours by function.
-- [ ] SQ-5, still dim: the Pad (the engine's sources have none), the Global Filter (needs recall filters per channel
-      type), the Cue List, Ext In, the RTA settings pages; Network, Users, Sync, USB Format, Calibration and DAW Control
-      stay dim by choice.
+- [x] SQ-5: the Cue List (the Scene Manager's Cue List mode, the Cue List Editor and its Renumber pop-up, numbers to two
+      decimals, saved with the show), the Global Filter and each scene's Recall Filter (`sq_scenes`, in real recalls; an
+      SQ's scenes now hold everything, its PAFL settings are the show's), PAFL's and the mixes' Ext In, the RTA settings
+      (Meters RTA row, the PEQ's RTA page) and the Pad (-20 dB, a source's, kept outside `SourceParams`).
+- [ ] SQ-5, still dim: Crossfade Time, the Control filters and the USB and ME patch filters (Sidecar's scenes hold
+      nothing for them), the RTA's Stereo view, the scene name field; Network, Users, Sync, USB Format, Calibration and
+      DAW Control stay dim by choice.
 - [ ] WING: Mixing Station write coverage, the owner's open questions
       (`UNIVERSAL_MIXER.md`, "Still open from the WING work").
 - [x] WING: page-by-page audit against the manual (`WING_GAPS.md`); BALANCE, REMOTE LOCK and the SD RECORDER keys fixed.
@@ -253,9 +264,14 @@ Research is in `NEW_CONSOLES_RESEARCH.md`; documents and photos are outside the 
   - [x] PRO2 on the Universal Mixer: a group's or mix minus's send levels and a linked pair's even sends are dimmed (sends panel, sends on faders); the Patching screen's Dir. Out tab.
   - [x] The VCAs' MUTE and FADER safes, the Hardware Safe screen, the 30 Hz filter, the returns' input zone (a setting).
   - [x] The GUI menu (home), the Mute Groups screen, scene properties (Skip) and DELETE on the Automation screen.
-  - [ ] Still to do, most used first (`docs/PRO2_GAPS.md`): the rest of the scene work (store options, copy, paste,
-        reorder, point scenes, rehearsal), copy and paste of channels, the Recall and Store Scope screens, Solo B,
-        the Monitors screen and signal generator, events and crossfades, the sheets, Preset Manager, surround.
+  - [x] The Automation screen's scene work: scene numbers with point scenes (EXPAND, UNEXPAND), the Store Scene window's
+        four options and Overwrite Safe parameters?, COPY, PASTE, REORDER SCENES, REHEARSAL, editing a scene's name and
+        notes (`livedaw-session` `pro2_scenes.rs`); the Recall Scope and Store Scope screens, saved with the show and
+        in each scene, used by the recall and the store (`pro2_scope.rs`); copy and paste of a channel's detail areas,
+        Copy All and Paste To All (`pro2_copy.rs`).
+  - [ ] Still to do, most used first (`docs/PRO2_GAPS.md`): Solo B, the Monitors screen and signal generator, events
+        and crossfades (with a scene's lock), the Show Editor, scene 0, the sheets, Preset Manager (and scope presets),
+        surround.
 - [x] DM2000: accuracy pass against the owner's photos (`photos-owner` in the reference folder), and its meter bridge (the owner's console has one: on by default, a METER BRIDGE key in the top bar hides it).
 - [x] Remote control, X32: tried on a real X32 by the owner (test.10, November 2026) and works. Still to do: meters from the console, the 01V and others. Done in code (livedaw-x32 client, RemoteSession, CONNECT keys; tested against Sidecar's own server only; meters from /meters and a check against a real console still to do): Later (owner: for sure): Universal Mixer as a remote for real consoles: audio off, the profile loaded, moves sent to the console and its changes shown, full state read on connect, a clear connected state. Start with the 01V (owner has one), then the X32 and WING, the MIDI Yamahas, partial SQ-5 and dLive. Not the PRO2 (no published protocol) or analog mixers.
 - [ ] Analog mixers: Sidecar will branch out to cover them as well.

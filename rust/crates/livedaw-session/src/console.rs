@@ -1184,7 +1184,7 @@ fn get_strip_dlive(x: &Element, d: &DLiveStripParams) {
 }
 
 /// A dLive's Direct Out settings and Source Selectors; an SQ's Direct Out settings (the
-/// dLive's, with its three more follows) and Input to PAFL Source Point.
+/// dLive's, with its three more follows), Input to PAFL Source Point and PAFL Ext In.
 fn capture_dlive(engine: &Engine, parent: &mut Element) {
     if !matches!(engine.profile(), Profile::AhDLive(_) | Profile::AhSq5) {
         return;
@@ -1200,6 +1200,9 @@ fn capture_dlive(engine: &Engine, parent: &mut Element) {
         put_b(x, "directDcaMute", &c.direct_follow_dca_mute);
         put_b(x, "directMuteGroup", &c.direct_follow_mute_group);
         put_i(x, "paflSource", &c.pafl_source);
+        put_i(x, "paflExt", &c.pafl_ext_source);
+        put_b(x, "paflExtOn", &c.pafl_ext_on);
+        put_f(x, "paflExtTrim", &c.pafl_ext_trim_db);
     }
     for (i, sel) in c.selectors.iter().enumerate().filter(|(_, s)| !s.is_default()) {
         let e = x.add_new("Selector");
@@ -1230,6 +1233,9 @@ fn apply_dlive(engine: &Engine, parent: &Element) {
     get_b(x, "directDcaMute", &c.direct_follow_dca_mute);
     get_b(x, "directMuteGroup", &c.direct_follow_mute_group);
     get_i(x, "paflSource", &c.pafl_source);
+    get_i(x, "paflExt", &c.pafl_ext_source);
+    get_b(x, "paflExtOn", &c.pafl_ext_on);
+    get_f(x, "paflExtTrim", &c.pafl_ext_trim_db);
     for e in x.children_named("Selector") {
         let Some(sel) = usize::try_from(e.int_or("i", -1)).ok().and_then(|i| c.selectors.get(i)) else { continue };
         get_i(e, "outKind", &sel.output_kind);
@@ -1634,6 +1640,23 @@ fn apply_console_state(engine: &Engine, parent: &Element) {
     }
 }
 
+/// `<ConsoleData>`: the console's own data a show keeps and its scenes don't
+/// (an 02R's automix: `Engine::console_data`), as its text.
+fn capture_console_data(engine: &Engine, parent: &mut Element) {
+    let (text, _) = engine.console_data();
+    if !text.is_empty() {
+        let e = parent.add_new("ConsoleData");
+        e.set("profile", engine.profile().id());
+        e.add_text(text);
+    }
+}
+
+/// Restores `<ConsoleData>` if it is this console's profile's; none clears it.
+fn apply_console_data(engine: &Engine, parent: &Element) {
+    let text = parent.child("ConsoleData").filter(|c| c.str_or("profile", "") == engine.profile().id()).map(Element::text);
+    engine.set_console_data(&text.unwrap_or_default());
+}
+
 /// The sections a console's own state goes with: it ties faders, sends,
 /// groups and dynamics together (a ProMix 01's pairs and processors).
 const CONSOLE_STATE_SECTIONS: u32 = section::FADER | section::SENDS | section::GROUPS | section::DYNAMICS;
@@ -2011,6 +2034,7 @@ pub fn save_console(engine: &Engine, bridge: &mut dyn PluginBridge) -> Element {
     }
     crate::globals::capture(engine, &mut console);
     capture_console_state(engine, &mut console);
+    capture_console_data(engine, &mut console);
     let io = engine.io_safes();
     if io.any() {
         console.add_new("IoSafes").set("sources", io.sources.to_ranges()).set("outputs", io.outputs.to_ranges());
@@ -2185,6 +2209,7 @@ pub fn load_console(engine: &Engine, console: &Element, bridge: &mut dyn PluginB
     apply_dcas(engine, console, &mut None, false);
     apply_mute_groups(engine, console);
     apply_console_state(engine, console);
+    apply_console_data(engine, console);
     for i in 0..MAX_FX {
         bridge.clear_fx(i);
     }

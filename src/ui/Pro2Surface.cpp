@@ -727,7 +727,7 @@ namespace pro2
         setMouseCursor (p == Part::Ball ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::PointingHandCursor);
         setTooltip (p == Part::Ball ? "The trackball: drag to move the cursor on the screen"
                                     : p == Part::LeftKey ? "Trackball key: click at the cursor (hold and drag to turn a control)"
-                                                         : "Trackball key: click at the cursor");
+                                                         : "Trackball key: right-click at the cursor (copy's and paste's menus)");
     }
 
     bool Trackball::hitTest (int x, int y)
@@ -743,7 +743,7 @@ namespace pro2
     {
         last = e.position;
         if (part != Part::Ball)
-            screen.cursorDown();
+            screen.cursorDown (part == Part::RightKey);
     }
 
     void Trackball::mouseDrag (const juce::MouseEvent& e)
@@ -2046,28 +2046,28 @@ void Pro2Surface::setGeq (Strip& s, bool geq)
 
 void Pro2Surface::storePressed()
 {
+    // store opens the Store Scene window (p.84); again, it closes as cancel does.
     storePending = ! storePending;
-    screen.rebuild();
+    if (storePending)
+        screen.openStore();
+    else
+        screen.closeStore();
 }
 
 void Pro2Surface::okPressed()
 {
-    if (! storePending)
-        return;
-    storePending = false;
-    // The highlighted scene takes the current settings; past the list's end, a new one (p.162).
-    auto& show = ctx.show;
-    if (juce::isPositiveAndBelow (screen.getCue(), show.getNumScenes()))
-        show.storeScene (screen.getCue());
-    else
-        screen.setCue (show.addScene ("Scene " + juce::String (show.getNumScenes() + 1)));
-    screen.rebuild();
+    // ok stores as the window's chosen option has it (p.85); with none chosen the window stays and asks.
+    if (storePending && screen.confirmStore())
+    {
+        storePending = false;
+        screen.rebuild();
+    }
 }
 
 void Pro2Surface::cancelPressed()
 {
     storePending = false;
-    screen.rebuild();
+    screen.closeStore();
 }
 
 //==============================================================================

@@ -1531,11 +1531,58 @@ SURFACE** key comes back.
   - **SETUP:** four pages. SOLO sets where the channels and the outputs are heard
     (PRE FADER or AFTER PAN). AUX OUTPUT SELECT is fixed. PREFERENCES 1 and 2 hold
     the preferences Sidecar acts on: AUTO EQ, PAN, ROUTING and SOLO DISPLAY, STORE and
-    RECALL CONFIRMATION, INITIAL DATA NOMINAL, TOUCH SENSE SELECT and **FADER START**.
+    RECALL CONFIRMATION, INITIAL DATA NOMINAL, TOUCH SENSE SELECT, TOUCH SENSE EDIT (a
+    fader moved during an AUTOMIX take arms its channel) and **FADER START**.
     With Fader Start on, raising MIC 9, 11, 13 or 15 or a LINE fader from -∞ sends
     MIDI note 37-44, and lowering it to -∞ sends the note again at velocity 0. The
     preferences are kept in the app settings.
-  - **AUTOMIX:** shown, not emulated.
+  - **AUTOMIX:** seven pages, as the manual's. It records the channels' faders, sends,
+    ON keys, pans, EQ and surround pans, and the scenes and library programs recalled,
+    against timecode, and plays them back. The show keeps the current mix, the 16
+    memories and the pages' settings (not the UNDO). It runs while the 02R surface shows.
+    - **Automix Main (1/7).** The timecode counter, the memory free, and the sizes of the
+      current mix and its UNDO. **Offset** plays the mix that much later on the incoming
+      timecode. **INT Start Time** is where the internal timecode starts. **Frames** is
+      30, 30D, 25 or 24. **Time Reference** is **INT** (Sidecar's own timecode, started by
+      PLAY), **MTC** or **MIDI** (MIDI Clock, a quarter note being half a second of the
+      mix's time) on the 02R's MIDI input, or SMPTE (Sidecar has no SMPTE input).
+      **ENABLE** must be on for anything to run. The **Overwrite** boxes choose what a
+      take records: FADER (with the sends), CH ON, PAN, EQ, SURROUND; ENTER twice on one
+      leaves it alone on. **Edit Out:** **RET** glides a fader back to what was recorded,
+      over 3/7's Time, when you drop the channel out or stop; **END** keeps the fader
+      where it stopped to the end of the mix. **ABSOLUTE** replaces what was recorded;
+      **RELATIVE** moves it by as much as you move the fader.
+    - **The transport,** along the bottom of the first three pages. **REC** makes the
+      automix ready to record, and flashes. **PLAY** starts the internal timecode, or with
+      MTC or MIDI Clock coming in starts the mix; while the mix plays with REC ready it
+      starts a punch-in. **STOP** keeps what was recorded. **ABORT** throws the take away
+      (UNDO brings it back). **AUTO REC** records every pass. With MTC or MIDI Clock the
+      mix also starts when the timecode starts and stops when it stops.
+    - **Recording.** With REC ready, press a channel's **SEL** to arm it; its LED flashes.
+      Only the armed channels record, and SEL again drops a channel out. Scene and library
+      recalls are recorded whatever is armed. A take replaces what it records over, from
+      the moment the channel is armed.
+    - **Memory Management (2/7).** The 16 memories, TITLE EDIT for the current mix's title,
+      STORE, RECALL and CLEAR (the wheel on them picks the memory), A.CLR, COPY and PASTE
+      for a title, INS. and DEL., UNDO, and **NEW**: a new mix that starts with the last
+      scene stored or recalled. STORE, RECALL, CLEAR, A.CLR and NEW ask first; a STORE
+      that doesn't fit the 480K shows "Memory Full!".
+    - **Fader Edit (3/7).** Every fader as a bar. While a pass runs, an armed fader also
+      shows what was recorded and an arrow back to it. **MOTOR OFF** keeps the faders
+      still during playback; the levels still change. RET's **Time** is 0.0 to 3.0 seconds.
+    - **Event Copy (4/7).** Pick the channels and the Parameters (ENTER twice: ONE or
+      ALL), an In and an Out Time. **ERASE** deletes, **COPY** and **MOVE** put the events
+      at Copy To's time (with one channel picked, on Copy To's channel too), **TRIM** moves
+      the faders and sends by some dB, with fades of up to 10 seconds in and out. With
+      the Source on a memory, COPY copies from it and MOVE merges it in. UNDO takes the
+      last edit back.
+    - **Event Edit (5/7 and 6/7).** The scene and library recalls, or the CH ON, PAN or
+      FADER moves, as a list. Up and down move through it; the wheel changes the chosen
+      event's time (the list sorts itself again), kind, number, channel or value.
+      **Selected CH** lists only the selected channel's. DUPLICATE and DELETE; **SYNC**
+      goes to the pass's time; **CAPTURE** keeps that time in one of eight addresses,
+      **LOCATE** goes to the chosen address and **INSERT** adds an event there.
+    - **Time Signature (7/7).** For MIDI Clock: the beats in a bar and the beat's note.
 
   The MIXING keys:
   - **METER:** every strip.
@@ -1614,7 +1661,9 @@ SURFACE** key comes back.
 
 Not there yet:
 - the analog controls (gain, pad, phantom power)
-- AUTOMIX, and the hardware's settings on DIGITAL I/O and SETUP
+- the hardware's settings on DIGITAL I/O and SETUP
+- AUTOMIX's SMPTE input, its MIDI Remote events and the preferences MIX UPDATE CONFIRMATION,
+  REC RECALL SAFE FADERS, RESTORE LAST EDIT CH and the surround and compact-bulk ones
 - MIDI 5/5's remotes other than BUS/AUX MASTER
 - soloing a channel from the 02R surface, and the monitor's source keys
 - surround panning
@@ -1663,11 +1712,41 @@ setup, utility and I/O), MIDI and MIDI over TCP.
   channels, the source point and whether the direct outs follow the fader, mute, DCA fader, DCA
   mute and mute groups. Patch a channel's direct out on I/O > Outputs, under the mixes.
 - **PAFL.** Setup > Audio > PAFL sets where an input's PFL is taken (Post Preamp, Post PEQ, Post
-  Compressor, Post Delay/AMM) and a delay of up to 682.6 ms on what you listen to.
+  Compressor, Post Delay/AMM) and a delay of up to 682.6 ms on what you listen to. Its Ext In
+  puts a local socket into what you listen to: pick the Ext In Source, set its Gain and Trim and
+  touch Ext In to PAFL. You hear it even while you listen to channels; it is saved with the show.
+- **Ext In on a mix.** A mix's Preamp page picks the Ext In Source, a socket added straight into
+  the mix (a stereo mix takes it and the next one), with the socket's 48V, Pad and Gain, and Trim
+  and Polarity for it. The mix's Delay is on the same page.
+- **Pad.** The Pad key on a Preamp page takes 20 dB off the socket before its gain; PAD lights in
+  the bank view. It is saved with the show and in scenes.
 - **Signal generator.** Band-pass noise is noise a third of an octave wide around the
   Frequency.
-- **RTA.** Meters > RTA shows the PAFL signal, or a channel you pick as the RTA Source. The PEQ
-  page's RTA key shows the selected channel's spectrum over the EQ graph.
+- **RTA.** Meters > RTA shows the PAFL signal, or a channel you pick as the RTA Source, with its
+  settings along the top: Trim, Average and Max/Peak (Slow, Medium, Fast), Max-Off-Peak (the peak
+  marks) and LF Damping (the lowest bands settle more slowly). The PEQ page's RTA key opens the
+  channel RTA's settings: On/Off, Source (the selected channel or a fixed one, which follows your
+  selection while Follow this device is lit), Trim, Opacity, Bar-Line and the same ballistics;
+  touch PEQ to go back. These settings are kept with Sidecar's settings, not in the show.
+- **Cue List.** On Scenes > Scene Manager, touch Cue List to see the cue list instead of all the
+  scenes (the show keeps the choice). Go recalls the picked cue's scene and, with Auto Increment,
+  moves on to the next cue; the SoftKeys' Scene Next, Previous and Go follow the cue list too.
+  Add New stores the console as a new scene and adds a cue for it after the picked one; Remove
+  takes the cue out and leaves the scene; Delete deletes the scene and its cues. Scenes > Cue List
+  Editor adds a cue for the scene picked on the left after the cue picked on the right; a new cue
+  is numbered between its neighbours (1.10 between 1.00 and 2.00), so the others keep theirs.
+  Remove All, touched twice, empties the list. Renumber: touch the first and the last cue of a
+  range, set Start at and Increment by, then Apply (it is dim while the numbers would clash with
+  other cues; the range moves to where its numbers belong).
+- **Scene filters.** Scenes > Global Filter, and a scene's own Recall Filter (on the Scene Manager),
+  have the Input/FX, Mix and Other tabs: touch a key to block that kind of setting for that type of
+  channel (red) or allow it again. A recall leaves alone what either filter blocks; a red dot marks
+  a tab with something blocked, and an F marks a scene with a filter of its own. A scene you add
+  on an SQ holds all the mix settings, the input and output patch and the preamps too, as on the
+  console (older scenes keep what they recalled before); block what a recall should leave. The PAFL and
+  listen settings, the signal generator and the PAFL Ext In's preamp are the show's and are never
+  recalled by a scene. The dimmed keys (SoftKeys and the other controls, USB and ME patch) have
+  nothing to block in Sidecar's scenes.
 - **Channel libraries.** On the Processing overview, press Library: Store New keeps the selected
   channel's processing with its name and colour, Recall brings it back (with the name and colour
   if Name and Colour is lit), Overwrite replaces the chosen item and Delete, touched twice,
@@ -1835,13 +1914,50 @@ its screen.
   hear here, as Sidecar has no converter delay for the zones to line up.
 - **The GUI menu.** home, top left of the screen, opens the console's menu: Default, the input
   and output banks, VCA Groups, Mute Groups, Graphic EQs, Effects, Automation, Hardware Safe,
-  Console Overview and Patching. An option with an arrow opens its submenu; options Sidecar
-  hasn't got are dimmed. Press anywhere else to close it.
+  Recall Scope, Store Scope, Console Overview and Patching. An option with an arrow opens its
+  submenu; options Sidecar hasn't got are dimmed. Press anywhere else to close it.
 - **Mute Groups screen.** The six auto-mutes with MUTE and SELECT: SELECT one, then press the
   channels on top to add them to it or take them out.
-- **Scene properties.** On the Automation screen, EDIT opens the highlighted scene's properties:
-  its notes and Skip (LAST, NEXT and recalls pass over a skipped scene; the Skip column shows an
-  arrow). DELETE removes the scene after you say OK.
+- **Scene numbers and point scenes.** The Automation screen's cue list numbers its scenes 1.00,
+  2.00 and on. Under each scene there is room for nine point scenes (2.10 to 2.90), and under
+  each of those nine more (2.11 to 2.19); they are scenes like any other and LAST, NOW and NEXT
+  go through them in number order. EXPAND shows the highlighted scene's empty point scenes,
+  UNEXPAND hides them again (only while they are all empty). After each scene there is an empty
+  row for the next one. Scenes stored on another console take the next whole number.
+- **Storing a scene.** store on the surface (or STORE SCENE on the screen) opens the Store Scene
+  window. Type a name and notes, then choose: Insert before scene (between the highlighted row
+  and the scene before it, as a point scene if need be), Store to empty scene (into the
+  highlighted empty row), Store to next scene (into the empty row after it) or Overwrite scene.
+  Options that don't fit the highlighted row are greyed; you can highlight another row while the
+  window is open. ok (or OK in the window) stores, cancel closes it. Sidecar picks the empty row
+  for you when there is one, never Overwrite. Overwrite Safe parameters? stores everything,
+  whatever the Store Scope screen leaves out.
+- **Scene properties, copy, paste, delete.** EDIT opens the highlighted scene's properties: its
+  name and notes (type into them), and Skip. COPY takes the highlighted scene; PASTE puts it
+  before the highlighted scene, or into the highlighted empty row. DELETE removes a scene after
+  you say OK, but not the scene last recalled or stored.
+- **Reorder and rehearsal.** REORDER SCENES, then pick scenes in the Edit column in the order you
+  want them, then REORDER SCENES again and OK: the picked scenes move, in that order, to where
+  the first one picked was, and the numbers stay where they were. REHEARSAL makes LAST, NOW and
+  NEXT miss out the skipped scenes (the Skip arrow turns red); out of a rehearsal a skipped
+  scene is recalled as any other.
+- **Recall Scope and Store Scope.** home, Automation, Recall Scope (or the RECALL SCOPE key on the
+  Automation screen) shows every channel's eight sections (Routing, All, Mic Amp, EQ, Dynamics,
+  Bus Sends, Mute, Fader; each type only those it has), the VCAs' All, Mute and Fader, and the
+  six effects. A green section is out of scene: a recall leaves it as it is, as a safe would.
+  SINGLE selects one section (a linked pair's partner with it), BY CHANNEL TYPE that section on
+  every channel of the type, INDV. CHANNEL all of a channel's sections, CONSOLE WIDE that section
+  everywhere; ALL and NONE do everything. The selection goes into each scene stored from then on
+  (to change a scene's, select and then overwrite it); a recall doesn't change the screen. The
+  Store Scope screen works the same way, but what it selects is left out of a store: an
+  overwritten scene keeps its own values there, a new one holds none, so its recalls leave them.
+  Both selections are saved with the show.
+- **Copy and paste.** The status bar's copy takes the selected channel's detail area (the
+  configuration, compressor, gate, EQ, the aux or matrix sends, or the fader and master
+  routing; in the overview, all of them); paste puts it on the selected channel, as often as
+  you like. Right-click copy (or the trackball's right key) for Copy All, paste for Paste To All
+  (every other channel of that type). Only channels of the same type take it; names, safes,
+  routing and groups are never copied. The paste key shows what it holds.
 - **On the Universal Mixer.** A send the PRO2 ignores is dimmed: an input's level and FROM to an
   aux send in group or mix minus mode (ON alone counts), and every send to the even mix of a
   linked pair, which takes the odd one's.

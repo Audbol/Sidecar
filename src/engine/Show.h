@@ -270,6 +270,29 @@ public:
     /** Sets list `index` (out of range: a new one); its index, or -1. Calls onChanged. */
     int setCueList (int index, const CueList&);
     void removeCueList (int index);
+    /** An SQ's Scene Manager (Reference Guide 11.1-11.3): its mode, All Scenes or Cue List, saved with
+        the show; its Cue List is list 0, its numbers in hundredths (1.00 is 100), kept in order. */
+    bool isSqCueMode() const noexcept { return ld::ld_show_sq_cue_mode (handle); }
+    void setSqCueMode (bool on)
+    {
+        ld::ld_show_sq_set_cue_mode (handle, on);
+        changed();
+    }
+    /** Add / Add New: a cue of `scene` after cue `after` (-1: first); its index, or -1 when no number fits. */
+    int sqAddCue (int after, int scene);
+    /** The number a cue added after `after` would take; -1 when none fits. */
+    int sqCueNumberAfter (int after) const noexcept { return ld::ld_show_sq_cue_number_after (handle, after); }
+    /** Renumber's Apply (`apply` false: only whether it can, else Apply greys out). */
+    bool sqRenumberCues (int first, int last, int start, int increment, bool apply);
+    /** The recall filters: scene `scene`'s (-1: the Global Filter), a mask of type `kind`'s items (`sqfilter`). */
+    juce::uint32 getSqFilter (int scene, int kind) const noexcept { return ld::ld_show_sq_filter (handle, scene, kind); }
+    void setSqFilter (int scene, int kind, juce::uint32 mask)
+    {
+        ld::ld_show_sq_set_filter (handle, scene, kind, mask);
+        changed();
+    }
+    /** Bus Config, which the filters need (the app keeps it). */
+    void setSqGroups (int groups) { ld::ld_show_sq_set_groups (handle, groups); }
     /** The cue with the Surface's recall ID `recallId`: list `first` is looked in first (-1: none
         first), then the others in order. False: no cue has it. */
     bool findCue (int recallId, int first, int& list, int& cue) const;
@@ -288,6 +311,53 @@ public:
     state::Scope getGlobalSafe() const;
     void setGlobalSafe (const state::Scope&);
     bool hasGlobalSafes() const;
+
+    //==============================================================================
+    // A PRO2's Automation and scope screens (livedaw_session::pro2_scenes and pro2_scope)
+
+    /** A row of the PRO2's cue list: a scene (`scene` its index) or an empty scene or point scene (-1). Numbers are
+        in hundredths: 200 is scene 2.00, 210 point scene 2.10, 211 point scene 2.11. */
+    struct Pro2Row
+    {
+        int number = 0;
+        int scene = -1;
+    };
+    std::vector<Pro2Row> getPro2Rows() const;
+    /** "2.10". */
+    static juce::String pro2NumberText (int number);
+    int getPro2Number (int index) const noexcept { return ld::ld_scene_pro2_number (handle, index); }
+    /** The Store Scene window's options for a row, bit 1 << ld::kPro2Store*. */
+    int getPro2StoreOptions (int row) const noexcept { return ld::ld_show_pro2_store_options (handle, row); }
+    /** The Store Scene window's OK: the console stored by `option` (ld::kPro2Store*) at `row`; `whole` is Overwrite Safe
+        parameters? (the Store Scope ignored). The scene's index (the current one now), or -1 with `error`. */
+    int pro2Store (int row, int option, const juce::String& name, const juce::String& notes, bool whole, juce::String& error);
+    /** COPY, PASTE (returns the pasted scene's index), EXPAND, UNEXPAND and DELETE on a row; -1 with `error`. */
+    enum class Pro2Op
+    {
+        Copy,
+        Paste,
+        Expand,
+        Unexpand,
+        Delete
+    };
+    int pro2SceneOp (Pro2Op, int row, juce::String& error);
+    bool hasPro2CopiedScene() const noexcept { return ld::ld_show_pro2_has_copied (handle); }
+    /** REORDER SCENES: the scenes `order` (indices, in the order picked) go where the first of them is. */
+    bool pro2Reorder (const std::vector<int>& order);
+    /** REHEARSAL: on a PRO2, LAST, NOW and NEXT pass over the skipped scenes only in one. Never saved. */
+    bool isPro2Rehearsal() const noexcept { return ld::ld_show_pro2_rehearsal (handle, -1); }
+    void setPro2Rehearsal (bool on) { ld::ld_show_pro2_rehearsal (handle, on ? 1 : 0); }
+    /** The Recall Scope (`store` false) or Store Scope screen's selection: a strip's, a VCA's and the effects' sections
+        (ld::kPro2Part* bits; effects: bit n = unit n + 1). Saved with the show; the PRO2's stores take them. */
+    int getPro2Scope (bool store, const state::StripRef& r) const noexcept { return ld::ld_show_pro2_scope (handle, store ? 1 : 0, r.toC()); }
+    void setPro2Scope (bool store, const state::StripRef& r, int parts) { ld::ld_show_pro2_set_scope (handle, store ? 1 : 0, r.toC(), parts); }
+    int getPro2VcaScope (bool store, int vca) const noexcept { return ld::ld_show_pro2_vca_scope (handle, store ? 1 : 0, vca); }
+    void setPro2VcaScope (bool store, int vca, int parts) { ld::ld_show_pro2_set_vca_scope (handle, store ? 1 : 0, vca, parts); }
+    uint64_t getPro2FxScope (bool store) const noexcept { return ld::ld_show_pro2_fx_scope (handle, store ? 1 : 0); }
+    void setPro2FxScope (bool store, uint64_t fx) { ld::ld_show_pro2_set_fx_scope (handle, store ? 1 : 0, fx); }
+    void clearPro2Scope (bool store) { ld::ld_show_pro2_clear_scope (handle, store ? 1 : 0); }
+    /** The recall scope saved with a scene: a strip's sections a recall of it leaves. */
+    int getScenePro2Scope (int index, const state::StripRef& r) const noexcept { return ld::ld_scene_pro2_scope (handle, index, r.toC()); }
 
     //==============================================================================
     // Snippets

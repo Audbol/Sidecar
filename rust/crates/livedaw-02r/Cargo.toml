@@ -11,3 +11,5 @@ livedaw-dsp = { path = "../livedaw-dsp" }
 livedaw-engine = { path = "../livedaw-engine" }
 # The Yamaha consoles' shared pieces: value steps, pans, bulk dump framing.
 livedaw-promix = { path = "../livedaw-promix" }
+# AUTOMIX's takes: Sidecar's automix, shared with the DM2000.
+livedaw-automix = { path = "../livedaw-automix" }

@@ -501,7 +501,13 @@ pub struct SourceTable {
     /// as 0 dB, for inputs that have been through a real preamp already (an
     /// interface, a console's recording). TRIM, mute and polarity still work.
     gain_bypass: AtomicBool,
+    /// A preamp's switched pad ([`PAD_DB`], an SQ's Pad: Reference Guide p.30), per source;
+    /// kept out of `SourceParams`, whose layout the UI shares.
+    pads: Box<[AtomicBool]>,
 }
+
+/// A source's pad: -20 dB before its gain (an SQ's, Reference Guide p.30 and its specifications).
+pub const PAD_DB: f32 = -20.0;
 
 impl Default for SourceTable {
     fn default() -> Self {
@@ -512,6 +518,7 @@ impl Default for SourceTable {
             user_signals: Default::default(),
             user_patches: Default::default(),
             gain_bypass: AtomicBool::new(false),
+            pads: (0..NUM_SOURCES).map(|_| AtomicBool::new(false)).collect(),
         };
         t.reset();
         t
@@ -612,6 +619,7 @@ impl SourceTable {
             b.invert.store(a.invert.load(Relaxed), Relaxed);
             b.phantom.store(a.phantom.load(Relaxed), Relaxed);
             b.mute_groups.store(a.mute_groups.load());
+            self.set_pad(first + 1, self.pad(first));
         }
         a.mode.store(mode, Relaxed);
         b.mode.store(mode, Relaxed);
@@ -621,7 +629,18 @@ impl SourceTable {
     /// name (what a show leaves out).
     pub fn is_factory(&self, index: usize) -> bool {
         let f = source_factory(index);
-        self.params.get(index).is_some_and(|p| p.is_default_for(&f)) && self.name(index) == f.name
+        self.params.get(index).is_some_and(|p| p.is_default_for(&f)) && self.name(index) == f.name && !self.pad(index)
+    }
+
+    /// Source `index`'s pad ([`PAD_DB`]) is in.
+    pub fn pad(&self, index: usize) -> bool {
+        self.pads.get(index).is_some_and(|p| p.load(Relaxed))
+    }
+
+    pub fn set_pad(&self, index: usize, on: bool) {
+        if let Some(p) = self.pads.get(index) {
+            p.store(on, Relaxed);
+        }
     }
 
     /// INITIALIZE: the source's settings (its pair's, if paired) and name back
@@ -634,6 +653,7 @@ impl SourceTable {
         for i in indices {
             let f = source_factory(i);
             self.params[i].reset(&f);
+            self.set_pad(i, false);
             self.set_name(i, f.name);
             if let Some(o) = i.checked_sub(OSC_SOURCE_INDEX).and_then(|n| self.osc.get(n)) {
                 o.reset();
@@ -648,6 +668,7 @@ impl SourceTable {
         let f = source_factory(index);
         p.reset(&f);
         p.mode.store(f.mode, Relaxed);
+        self.set_pad(index, false);
         self.set_name(index, f.name);
     }
 
@@ -663,6 +684,7 @@ impl SourceTable {
         }
         self.osc.iter().for_each(OscParams::reset);
         drop(names);
+        self.pads.iter().for_each(|p| p.store(false, Relaxed));
         self.reset_user_routing();
     }
 
@@ -960,10 +982,15 @@ impl SourceDsp {
         // A pair shares the first source's settings.
         let range = source_gain_range(index);
         let bypass = table.gain_bypass();
+        // The pad before the gain (GAIN BYPASS leaves it out too).
+        let pad = |i: usize| if !bypass && table.pad(i) { db_to_gain(PAD_DB) } else { 1.0 };
         let gains = if mode == source_mode::MONO {
-            [p[0].gain(range, mute_groups, bypass), p[1].gain(source_gain_range(index + 1), mute_groups, bypass)]
+            [
+                p[0].gain(range, mute_groups, bypass) * pad(index),
+                p[1].gain(source_gain_range(index + 1), mute_groups, bypass) * pad(index + 1),
+            ]
         } else {
-            [p[0].gain(range, mute_groups, bypass); 2]
+            [p[0].gain(range, mute_groups, bypass) * pad(index); 2]
         };
         let matrix = if mode == source_mode::MID_SIDE { MID_SIDE } else { IDENTITY };
         let last = [self.last_gain[slot], self.last_gain[slot + 1]];

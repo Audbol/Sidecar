@@ -173,6 +173,91 @@ public:
         'Q', 'Y', 'E', 'S', 'P', 'C'), `number` (-1 all); how many were queued (Y02RMidi sends them). */
     int bulk (char kind, int number, bool request) { return ld::ld_y02r_bulk (handle, kind, number, request); }
 
+    /** AUTOMIX (livedaw_02r::automix, V2 MAN pp.137-156): the channels' faders,
+        sends, ONs, pans, EQ and surround pans and the scene and library recalls
+        against timecode; the show keeps it. Its keys (automix::Key's numbers),
+        how they show (0 off, 1 on, 2 flashing), its numbers and words. */
+    enum AutomixKey
+    {
+        AmAutoRec = 0,
+        AmRec,
+        AmPlay,
+        AmStop,
+        AmAbort,
+        AmEnable,
+        AmOverFader, // Overwrite FADER, CH ON, PAN, EQ, SURROUND
+        AmOverOn,
+        AmOverPan,
+        AmOverEq,
+        AmOverSurround,
+        AmEnd,
+        AmRet,
+        AmAbsolute,
+        AmRelative,
+        AmUndo,
+        AmNew,
+        AmMotor
+    };
+    enum AutomixValue
+    {
+        AmReference = 0, // 0 SMPTE, 1 MTC, 2 INT, 3 MIDI
+        AmFrames,        // 0 30, 1 30D, 2 25, 3 24
+        AmOffset,        // seconds
+        AmIntStart,
+        AmReturnTime,
+        AmBeats,
+        AmNote,
+        AmCapture, // capture i (0-7), seconds
+        AmUsed,    // the memory, k
+        AmFree,
+        AmFreePercent,
+        AmCurrentSize,
+        AmUndoSize,
+        AmMemorySize, // memory i's, k (-1 empty)
+        AmTime,       // the pass's time, seconds
+        AmRunning,
+        AmRecording,
+        AmEvents,
+        AmArming, // REC ready, AUTO REC or a take: [SEL] arms
+        AmEnabled,
+        AmMotorOn
+    };
+    /** The automix's channels: 0-37 the edit buffer's MIC, LINE, TAPE, EFF; 38 STEREO. */
+    static constexpr int automixChannels = 39;
+    void automixPress (int key) { ld::ld_y02r_automix_press (handle, key); }
+    int automixLit (int key) const { return ld::ld_y02r_automix_lit (handle, key); }
+    /** Runs it to now: a scene memory (0-96) to recall (then again), or -1. */
+    int automixTick() { return ld::ld_y02r_automix_tick (handle); }
+    void automixScene (int scene, bool stored) { ld::ld_y02r_automix_scene (handle, scene, stored); }
+    bool automixSel (int ch) { return ld::ld_y02r_automix_sel (handle, ch); }
+    bool automixArmed (int ch) const { return ld::ld_y02r_automix_armed (handle, ch); }
+    void automixTouched (int ch) { ld::ld_y02r_automix_touched (handle, ch); }
+    double automixGet (int what, int i = 0) const { return ld::ld_y02r_automix_get (handle, what, i); }
+    void automixSet (int what, double value, int i = 0) { ld::ld_y02r_automix_set (handle, what, i, value); }
+    /** 0 the counter, 1 the current mix's title, 2 memory i's title. */
+    juce::String automixText (int what, int i = 0) const { return takeString (ld::ld_y02r_automix_text (handle, what, i)); }
+    void setAutomixTitle (const juce::String& t) { ld::ld_y02r_automix_set_title (handle, t.toRawUTF8(), t.getNumBytesAsUTF8()); }
+    juce::String automixTime (double seconds) const { return takeString (ld::ld_y02r_automix_time_text (handle, seconds)); }
+    int64_t automixLabel (double seconds) const { return ld::ld_y02r_automix_label (handle, seconds); }
+    double automixSeconds (int64_t label) const { return ld::ld_y02r_automix_seconds (handle, label); }
+    int automixFps() const { return ld::ld_y02r_automix_fps (handle); }
+    /** 2/7: 0 STORE, 1 RECALL, 2 CLEAR memory n (0-15), 3 A.CLR. */
+    bool automixMemory (int op, int n) { return ld::ld_y02r_automix_memory (handle, op, n); }
+    /** 4/7: 0 ERASE, 1 COPY, 2 MOVE (MERGE), 3 TRIM, 4 UNDO. */
+    bool automixEdit (int op, const ld::LdY02RAutomixRange* r, float db = 0.0f, double fadeIn = 0.0, double fadeOut = 0.0)
+    {
+        return ld::ld_y02r_automix_edit (handle, op, r, db, fadeIn, fadeOut);
+    }
+    /** 3/7: channel ch's fader and (true while a pass runs) the existing data's, steps. */
+    bool automixFader (int ch, float& now, float& existing) { return ld::ld_y02r_automix_fader (handle, ch, &now, &existing); }
+    /** 5/7 and 6/7's lists. */
+    int automixList (bool cues, uint32_t kind, int only) { return ld::ld_y02r_automix_list (handle, cues, kind, only); }
+    bool automixEvent (int k, ld::LdY02RAutomixEvent& out) { return ld::ld_y02r_automix_event (handle, k, &out); }
+    int automixSetEvent (int k, const ld::LdY02RAutomixEvent& e) { return ld::ld_y02r_automix_set_event (handle, k, &e); }
+    void automixEventOp (int op, int k) { ld::ld_y02r_automix_event_op (handle, op, k); }
+    int automixInsert (double t, int ch, int lane) { return ld::ld_y02r_automix_insert (handle, t, ch, lane); }
+    juce::String automixData() const { return takeString (ld::ld_y02r_automix_data (handle)); }
+
     /** The scene UNDO, U (V2 MAN pp.129, 133): a copy of the last scene memory
         stored over or cleared, as scene bytes, and its title (empty: none yet).
         RECALL puts it in the edit buffer; it is read-only and not saved. */

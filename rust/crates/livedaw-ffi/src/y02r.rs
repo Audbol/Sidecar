@@ -13,12 +13,17 @@
 use super::guard;
 use super::promix::scene_engine;
 use super::session::{str_arg, LdShow, LdString};
+use livedaw_02r::automix::{self as am, Automix};
 use livedaw_02r::library::{Kind, Library, CHANNEL_PROGRAMS, PROGRAMS};
 use livedaw_02r::midi::{Event, Midi, Setup};
 use livedaw_02r::state::{FADERS, MEMBERS};
 use livedaw_02r::{params, Console, State, Y2Strip};
 use livedaw_engine::{ConsoleConfig, Counts, Engine, Profile};
 use livedaw_session::FaderRecall;
+
+/// AUTOMIX's calls (`ld_y02r_automix_*`).
+mod automix;
+use automix::clock;
 
 pub struct LdY02R {
     engine: *const Engine,
@@ -31,6 +36,11 @@ pub struct LdY02R {
     /// Fader recall safe (ENABLE, each fader) and the fade times while a
     /// scene recalls (`ld_y02r_before_recall`), put back after it.
     kept: Option<(bool, [bool; FADERS], [u8; FADERS])>,
+    /// AUTOMIX (`livedaw_02r::automix`), the show's copy of it (`Engine::console_data`)
+    /// as read at `automix_version`, and the event list an Event Edit page asked for.
+    automix: Automix,
+    automix_version: u64,
+    listing: (bool, u32, Option<usize>),
 }
 
 impl LdY02R {
@@ -85,6 +95,9 @@ pub unsafe extern "C" fn ld_y02r_create(e: *const Engine) -> *mut LdY02R {
             library: Library::default(),
             midi: Midi::default(),
             kept: None,
+            automix: Automix::default(),
+            automix_version: 0,
+            listing: (true, 0, None),
         }))
     })
 }
@@ -110,6 +123,10 @@ pub unsafe extern "C" fn ld_y02r_midi_in(p: *mut LdY02R, bytes: *const u8, len: 
         return;
     }
     let msg = std::slice::from_raw_parts(bytes, len).to_vec();
+    // MTC and MIDI Clock are AUTOMIX's timecode (V2 MAN pp.141-142).
+    if p.automix.midi_in(&msg, clock()) {
+        return;
+    }
     guard((), || {
         p.with_mut(|c, lib, m| m.receive(c, lib, &msg));
     });
@@ -463,14 +480,23 @@ pub unsafe extern "C" fn ld_y02r_program_values(p: *const LdY02R, kind: i32, n: 
 #[no_mangle]
 pub unsafe extern "C" fn ld_y02r_recall(p: *mut LdY02R, kind: i32, n: i32, strip: i32) -> bool {
     let (Some(p), Ok(n), Ok(strip)) = (p.as_mut(), usize::try_from(n), usize::try_from(strip)) else { return false };
-    guard(None, || {
+    let done = guard(None, || {
         p.with_mut(|c, lib, _| match (kind, library_kind(kind)) {
             (_, Some(k)) => c.recall_keeping_undo(lib, k, strip, n),
             (3, _) => params::strip(strip).is_some_and(|s| c.recall_channel(lib, s, n)),
             _ => false,
         })
     })
-    .unwrap_or(false)
+    .unwrap_or(false);
+    let programs = if kind == 3 { CHANNEL_PROGRAMS } else { PROGRAMS };
+    if done && n < programs {
+        // A take keeps it (V2 MAN p.139).
+        let cue = [am::cue::EQ_LIB, am::cue::DY_LIB, am::cue::EF_LIB, am::cue::CH_LIB][kind.clamp(0, 3) as usize];
+        p.automix_in();
+        p.automix.library_recalled(cue, n as u16, strip);
+        p.automix_out();
+    }
+    done
 }
 
 /// Clears user program `n` of library `kind` (0 EQ, 1 dynamics, 2 effects, 3

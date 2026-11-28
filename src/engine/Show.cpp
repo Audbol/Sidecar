@@ -552,8 +552,10 @@ int Show::addScene (const juce::String& sceneName, int index)
 {
     const Utf8 u (sceneName);
     const int result = ld::ld_show_add_scene (handle, engine.getHandle(), u.data, u.size, index);
-    // The PLUGIN HOST's scenes hold its whole rack and patch (the others leave the routing out).
-    if (result >= 0 && engine.getProfile() == ld::kProfilePluginHost)
+    // The PLUGIN HOST's scenes hold its whole rack and patch, and an SQ's all its mix settings
+    // (Reference Guide 11.1: its recall filters say what a recall leaves); the others leave the
+    // routing out.
+    if (result >= 0 && (engine.getProfile() == ld::kProfilePluginHost || engine.getProfile() == ld::kProfileSq5))
         ld::ld_scene_set_scope (handle, result, state::AllSections);
     changed();
     return result;
@@ -835,6 +837,22 @@ void Show::removeCueList (int index)
     changed();
 }
 
+int Show::sqAddCue (int after, int scene)
+{
+    const int at = ld::ld_show_sq_cue_add (handle, after, scene);
+    if (at >= 0)
+        changed();
+    return at;
+}
+
+bool Show::sqRenumberCues (int first, int last, int start, int increment, bool apply)
+{
+    const bool ok = ld::ld_show_sq_cue_renumber (handle, first, last, start, increment, apply);
+    if (ok && apply)
+        changed();
+    return ok;
+}
+
 bool Show::findCue (int recallId, int first, int& list, int& cue) const
 {
     if (! juce::isPositiveAndNotGreaterThan (recallId, 1999))
@@ -880,6 +898,53 @@ state::ApplyResult Show::restoreScene (int index)
 state::Scope Show::getPartialScope() const
 {
     return readScope ([&] (ld::ScopeC* out, ld::StripRefC* strips, int32_t cap) { return ld::ld_show_partial_scope (handle, out, strips, cap); });
+}
+
+//==============================================================================
+std::vector<Show::Pro2Row> Show::getPro2Rows() const
+{
+    const int n = ld::ld_show_pro2_rows (handle, nullptr, nullptr, 0);
+    std::vector<int32_t> numbers ((size_t) juce::jmax (0, n)), scenes ((size_t) juce::jmax (0, n));
+    const int got = juce::jmin (n, ld::ld_show_pro2_rows (handle, numbers.data(), scenes.data(), n));
+    std::vector<Pro2Row> rows;
+    for (int i = 0; i < got; ++i)
+        rows.push_back ({ numbers[(size_t) i], scenes[(size_t) i] });
+    return rows;
+}
+
+juce::String Show::pro2NumberText (int number)
+{
+    return juce::String (number / 100) + "." + juce::String (number % 100).paddedLeft ('0', 2);
+}
+
+int Show::pro2Store (int row, int option, const juce::String& name, const juce::String& notes, bool whole, juce::String& error)
+{
+    const Utf8 n (name), t (notes);
+    ld::LdString* message = nullptr;
+    const int index = ld::ld_show_pro2_store (handle, engine.getHandle(), row, option, n.data, n.size, t.data, t.size, whole, &message);
+    error = takeString (message);
+    if (index >= 0)
+        changed();
+    return index;
+}
+
+int Show::pro2SceneOp (Pro2Op op, int row, juce::String& error)
+{
+    ld::LdString* message = nullptr;
+    const int result = ld::ld_show_pro2_scene_op (handle, (int32_t) op, row, &message);
+    error = takeString (message);
+    if (result >= 0 && op != Pro2Op::Copy)
+        changed();
+    return result;
+}
+
+bool Show::pro2Reorder (const std::vector<int>& order)
+{
+    std::vector<int32_t> v (order.begin(), order.end());
+    const bool done = ld::ld_show_pro2_reorder (handle, v.data(), (int32_t) v.size());
+    if (done)
+        changed();
+    return done;
 }
 
 state::Scope Show::getGlobalSafe() const

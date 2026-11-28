@@ -63,8 +63,10 @@ namespace pro2
         Geq,        // the selected output's GEQ
         Patching,
         Groups,     // VCA and POPulation groups
-        Safes,      // Hardware Safe: every channel's and VCA's safes
-        MuteGroups, // the auto-mutes and their members
+        Safes,       // Hardware Safe: every channel's and VCA's safes
+        MuteGroups,  // the auto-mutes and their members
+        RecallScope, // what a scene recall leaves (pp.177-183)
+        StoreScope,  // what a store leaves out of the scene (p.183)
         kCount
     };
 
@@ -236,8 +238,43 @@ namespace pro2
         void setFxModel (int model);
         /** The devices a unit can hold: none, then the console's own. */
         juce::Array<int> fxModels() const;
-        void setCue (int);
-        int getCue() const noexcept { return cue; }
+        /** The cue list's highlighted row: by scene (past the last: the empty row after it), or by row. */
+        void setCue (int scene);
+        /** The highlighted row's scene (-1: an empty scene or point scene). */
+        int getCue() const;
+        void setCueRow (int row);
+        int getCueRow() const noexcept { return cueRow; }
+
+        /** The Store Scene window (pp.84-85), opened by STORE: its name and notes, its four options
+            (ld::kPro2Store*; -1 none chosen) and Overwrite Safe parameters? (p.170). OK stores (true when it did). */
+        void openStore();
+        bool confirmStore();
+        void closeStore();
+        void setStoreOption (int option);
+        int getStoreOption() const noexcept { return storeOption; }
+        void setStoreWhole (bool whole);
+        void setStoreText (const juce::String& name, const juce::String& notes);
+        /** The Automation screen's last refusal ("The scene last recalled can't be deleted"), empty when none. */
+        juce::String getAutomationMessage() const { return automationMessage; }
+        /** REORDER SCENES (p.170): on while the scenes are picked; the picks, scene indices in order. */
+        bool isReordering() const noexcept { return reordering; }
+        const std::vector<int>& getReorderPicks() const noexcept { return reorderPicks; }
+
+        /** The status bar's copy and paste (p.87): copy takes the selected channel's detail area (in the overview,
+            or `all`, all of them: Copy All); paste puts it on the selected channel, or (`toAll`) on every other one of
+            its type. Paste: false when it can't go there. */
+        void copyChannel (bool all);
+        bool pasteChannel (bool toAll);
+        bool hasClip() const noexcept { return channelClip != nullptr; }
+        /** What copy holds: "EQ  IN 3", empty when nothing. */
+        juce::String getClipText() const { return clipText; }
+        /** The status bar's copy or paste menu (their right-click menus): 0 none, 1 copy, 2 paste. */
+        int getStatusMenu() const noexcept { return statusMenu; }
+
+        /** The scope screens' function buttons (p.177): how a press on a section selects. */
+        enum class ScopeMode { Single, ByType, Channel, ConsoleWide };
+        void setScopeMode (ScopeMode m);
+        ScopeMode getScopeMode() const noexcept { return scopeMode; }
         /** The GUI menu, opened by home (p.42), and its open submenu (-1: none). */
         void setMenuOpen (bool);
         bool isMenuOpen() const noexcept { return menuOpen; }
@@ -260,6 +297,8 @@ namespace pro2
             KnobBinding binding;
             /** A fader: the pointer's height is its position (a dial turns by the drag's length). */
             bool absolute = false;
+            /** What a right-click (the trackball's right key) does: its menu. */
+            std::function<void()> secondary;
         };
         int getNumSpots() const noexcept { return (int) spots.size(); }
         const Spot& getSpot (int i) const { return spots[(size_t) i]; }
@@ -267,6 +306,8 @@ namespace pro2
         int findSpot (const juce::String& name) const;
         /** Presses a spot by name; false if the page has none. */
         bool press (const juce::String& name);
+        /** Right-clicks a spot by name; false if it has no menu. */
+        bool pressSecondary (const juce::String& name);
 
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
@@ -279,12 +320,14 @@ namespace pro2
         juce::Point<float> getCursor() const noexcept { return cursor; }
         void setCursor (juce::Point<float>);
         void moveCursor (float dx, float dy);
-        void cursorDown();
+        /** `secondary`: the right key, a right-click. */
+        void cursorDown (bool secondary = false);
         void cursorUp();
         bool isCursorDown() const noexcept { return cursorHeld; }
 
     private:
         void pointerDown (juce::Point<float>);
+        void pointerSecondary (juce::Point<float>);
         void pointerDrag (juce::Point<float>, float distanceY);
         juce::Point<float> cursor { 512.0f, 384.0f }, cursorPressedAt;
         bool cursorHeld = false;
@@ -300,6 +343,17 @@ namespace pro2
         void pageGroups();
         void pageSafes();
         void pageMuteGroups();
+        /** Recall Scope and Store Scope (pp.177-183): every channel's sections, the VCAs' and the effects. */
+        void pageScope (bool store);
+        void scopePress (Strip*, int vca, int part, bool store);
+        void scopeKey();
+        /** The Store Scene window, over any page while STORE is pending. */
+        void storeWindow();
+        /** The status bar's copy and paste menus. */
+        void statusMenus();
+        /** The highlighted row again after the rows changed: the one numbered `number`, else the one before it. */
+        void keepCue (int number);
+        void sceneOp (Show::Pro2Op, int row);
         /** The GUI menu (p.42, pp.283-286), over the page: its options and the open one's submenu. */
         void guiMenu();
         /** The Hardware Safe screen's Key window (p.174). */
@@ -334,9 +388,25 @@ namespace pro2
         Page page = Page::Default;
         std::vector<Spot> spots;
         juce::Graphics* g = nullptr;
-        int fxUnit = 0, cue = 0, patchScroll = 0, submenu = -1, muteGroup = 0;
-        int sceneWindow = 0; // the Automation screen's window: 0 none, 1 Edit Scene Properties, 2 delete
+        int fxUnit = 0, cueRow = 0, patchScroll = 0, submenu = -1, muteGroup = 0;
+        int sceneWindow = 0; // the Automation screen's window: 0 none, 1 Edit Scene Properties, 2 delete, 3 reorder
         bool menuOpen = false, keyShown = false;
+        // The Store Scene and Edit Scene Properties windows' name and notes (`editing`: 0 none, 1 store, 2 edit).
+        juce::TextEditor nameEditor, notesEditor;
+        juce::Rectangle<float> nameArea, notesArea;
+        int editing = 0, storeOption = -1;
+        bool storeWhole = false, reordering = false;
+        std::vector<int> reorderPicks;
+        juce::String storeError, automationMessage;
+        // copy and paste.
+        struct ClipFree
+        {
+            void operator() (ld::LdPro2Clip* c) const noexcept { ld::ld_pro2_clip_free (c); }
+        };
+        std::unique_ptr<ld::LdPro2Clip, ClipFree> channelClip;
+        juce::String clipText;
+        int statusMenu = 0;
+        ScopeMode scopeMode = ScopeMode::Single;
         PatchFrom patchFrom = PatchFrom::Busses;
         KnobBinding dragged;
         bool draggedAbsolute = false;

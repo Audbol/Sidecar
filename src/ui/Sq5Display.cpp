@@ -53,10 +53,13 @@ namespace
         return bindParam (s.isOutput() ? models::BusEq : models::ChannelEq, eq.model.load(), eq.values, id, label);
     }
 
+    /** The socket a strip's preamp is: an input's source, a mix's Ext In (p.33); -1 none. */
+    int preampPort (Strip& s) { return s.isOutput() ? s.mixInput().extSource.load() : s.params.inputLeft.load(); }
+
     /** The source a strip takes, if it's a preamp socket (or nullptr). */
     ld::SourceParams* preampOf (MixerEngine& e, Strip& s)
     {
-        const int in = s.params.inputLeft.load();
+        const int in = preampPort (s);
         return in >= 0 && in < 128 ? e.getSource (in) : nullptr;
     }
 
@@ -212,7 +215,50 @@ namespace
     }
 
     juce::String gainText (float db) { return juce::String (juce::roundToInt (db)); }
+
+    /** A value whose steps are numbered, its words from a function. */
+    KnobBinding choiceBinding (const juce::String& label, int count, std::function<int()> get, std::function<void (int)> set, std::function<juce::String (int)> words)
+    {
+        KnobBinding b;
+        b.label = label;
+        b.steps = (float) juce::jmax (1, count);
+        b.get = [get, count] { return count > 1 ? (float) get() / (float) (count - 1) : 0.0f; };
+        b.set = [set, count] (float v) { set (juce::jlimit (0, juce::jmax (0, count - 1), juce::roundToInt (v * (float) (count - 1)))); };
+        b.text = [get, words] { return words (get()); };
+        return b;
+    }
 } // namespace
+
+void Display::addPad (juce::Rectangle<float> area, std::function<int()> port)
+{
+    // The socket's -20 dB pad (p.30): the engine's, before its gain.
+    auto* h = ctx.engine.getHandle();
+    auto& pad = add (Field::Button, area, "Pad");
+    pad.colour = kYellow;
+    pad.lit = [h, port] { return ld::ld_engine_source_pad (h, ld::ld_source_index (port())); };
+    pad.press = [h, port]
+    {
+        const int i = ld::ld_source_index (port());
+        if (i >= 0)
+            ld::ld_engine_set_source_pad (h, i, ! ld::ld_engine_source_pad (h, i));
+    };
+}
+
+KnobBinding socketGainBinding (MixerEngine& e, std::function<int()> port)
+{
+    const auto source = [&e, port] { const int in = port(); return in >= 0 && in < 128 ? e.getSource (in) : nullptr; };
+    KnobBinding b;
+    b.label = "Gain";
+    b.steps = 61.0f;
+    b.get = [source] { auto* s = source(); return s != nullptr ? juce::jlimit (0.0f, 1.0f, s->gainDb.load() / 60.0f) : 0.0f; };
+    b.set = [source] (float v)
+    {
+        if (auto* s = source())
+            s->gainDb = (float) juce::roundToInt (juce::jlimit (0.0f, 1.0f, v) * 60.0f);
+    };
+    b.text = [source] { auto* s = source(); return s != nullptr ? juce::String (juce::roundToInt (s->gainDb.load())) + " dB" : juce::String ("-"); };
+    return b;
+}
 
 Strip* stripOf (MixerEngine& e, const Slot& s)
 {
@@ -313,6 +359,7 @@ Display::Display (UiContext& c, const Theme& t) : ctx (c), theme (t)
     historyDb.fill (-90.0f);
     historyGr.fill (0.0f);
     setGroupCount (ctx.settings.getIntValue ("sq5.groups", 0));
+    ctx.show.setSqGroups (groupCount());
     softEdit = soft::get (ctx.settings, 0);
     assignEditing = 0;
     gangSet = gangs::load (ctx.settings);
@@ -365,6 +412,7 @@ void Display::showBlock (Block b)
 {
     libraryOpen = false;
     keyPicking = false;
+    peqRtaPage = false;
     if (b != Block::Bank)
         screen = b == Block::DirOut || b == Block::MixSettings || b == Block::DcaMute || b == Block::Sends ? Screen::Routing : Screen::Processing;
     block = b;
@@ -710,17 +758,47 @@ void Display::buildDetail()
 void Display::buildPreamp (Strip& s)
 {
     // As p.30: Source Select over Socket Preamp, Stereo Image, Delay and Trim under them,
-    // the meter on the right of those.
+    // the meter on the right of those. A mix's (p.33): its Ext In's source, socket preamp,
+    // trim and polarity, and the mix's delay.
     auto& p = s.params;
     auto* src = preampOf (ctx.engine, s);
-    add (Field::Header, { 92, 40, 300, 20 }, "Source Select");
-    add (Field::Button, { 100, 68, 150, 34 }, src != nullptr ? "Local Socket" : "Unassigned").enabled = false;
-    add (Field::Button, { 258, 68, 60, 34 }, juce::String (p.inputLeft.load() + 1)).enabled = false;
+    const bool mix = s.isOutput();
+    add (Field::Header, { 92, 40, 300, 20 }, mix ? "Mix Ext In Source Select" : "Source Select");
+    if (mix)
+    {
+        // A socket of the local inputs (Sidecar's choice), straight into the mix; a stereo mix
+        // takes it and the next one.
+        auto& ext = s.mixInput().extSource;
+        addValue ({ 100, 62, 150, 44 }, "Ext In Source",
+                  choiceBinding ("Ext In Source", 1 + kLocalSockets, [&ext] { return juce::jlimit (0, kLocalSockets, ext.load() + 1); },
+                                 [this, &ext] (int v) { ext = v - 1; repaint(); },
+                                 [] (int v) { return v <= 0 ? juce::String ("Unassigned") : "Local " + juce::String (v); }));
+        add (Field::Button, { 258, 68, 60, 34 }, "Local Socket").enabled = false;
+    }
+    else
+    {
+        add (Field::Button, { 100, 68, 150, 34 }, src != nullptr ? "Local Socket" : "Unassigned").enabled = false;
+        add (Field::Button, { 258, 68, 60, 34 }, juce::String (p.inputLeft.load() + 1)).enabled = false;
+    }
     add (Field::Header, { 92, 128, 300, 20 }, "Socket Preamp");
-    if (src != nullptr)
+    if (mix)
+    {
+        // The Ext In's socket, whichever it is now (Unassigned: nothing to set).
+        auto* engine = &ctx.engine;
+        auto* strip = &s;
+        const auto port = [strip] { return strip->mixInput().extSource.load(); };
+        const auto source = [engine, port] { const int in = port(); return in >= 0 && in < 128 ? engine->getSource (in) : nullptr; };
+        auto& phantom = add (Field::Button, { 100, 162, 72, 34 }, "48V");
+        phantom.colour = juce::Colours::red;
+        phantom.lit = [source] { auto* x = source(); return x != nullptr && x->phantom.load(); };
+        phantom.press = [source] { if (auto* x = source()) x->phantom = ! x->phantom.load(); };
+        addPad ({ 196, 162, 72, 34 }, port);
+        addValue ({ 300, 150, 88, 48 }, "Gain", socketGainBinding (ctx.engine, port));
+    }
+    else if (src != nullptr)
     {
         addToggle (Field::Button, { 100, 162, 72, 34 }, "48V", src->phantom).colour = juce::Colours::red;
-        add (Field::Button, { 196, 162, 72, 34 }, "Pad").enabled = false; // Sidecar's preamp has none
+        addPad ({ 196, 162, 72, 34 }, [port = p.inputLeft.load()] { return port; });
         auto gain = bindLinear ("Gain", src->gainDb, 0.0f, 60.0f, " dB", 0, 0.0f);
         gain.steps = 61.0f;
         addValue ({ 300, 150, 88, 48 }, "Gain", std::move (gain));
@@ -740,8 +818,8 @@ void Display::buildPreamp (Strip& s)
     }
     addValue ({ 204, 252, 84, 44 }, "Delay", std::move (delay));
     addToggle (Field::InKey, { 226, 310, 40, 40 }, "Delay In", p.input.delayOn);
-    addToggle (Field::Button, { 300, 254, 88, 34 }, "Polarity", p.input.invert);
-    addValue ({ 300, 304, 88, 44 }, "Trim", bindLinear ("Trim", p.input.trimDb, -24.0f, 24.0f, " dB", 1, 0.0f));
+    addToggle (Field::Button, { 300, 254, 88, 34 }, "Polarity", mix ? s.mixInput().extInvert : p.input.invert);
+    addValue ({ 300, 304, 88, 44 }, "Trim", bindLinear ("Trim", mix ? s.mixInput().extTrimDb : p.input.trimDb, -24.0f, 24.0f, " dB", 1, 0.0f));
 
     // The DEEP preamp model the Library loads (p.32).
     if (auto* d = preampModelOf (s); d != nullptr && d->on.load())
@@ -982,6 +1060,11 @@ void Display::buildPeq (Strip& s)
     // As p.40: the graph over four columns, Width, Frequency and Gain stacked in each,
     // the LF and HF mode keys on the outsides.
     auto& eq = s.params.eq();
+    if (peqRtaPage)
+    {
+        buildRtaSettings ({ 92.0f, 248.0f, 580.0f, 148.0f }, 1);
+        return;
+    }
     const juce::Colour lf (0xffd97cf0), lm (0xff78d6ec), hm (0xff5b9dff), hf (0xffff4d4d);
     const struct { const char* name; const char* prefix; float x; juce::Colour c; } bands[] = {
         { "LF", "l", 167, lf }, { "LM", "1", 273, lm }, { "HM", "2", 380, hm }, { "HF", "h", 486, hf }
@@ -1017,13 +1100,130 @@ void Display::buildPeq (Strip& s)
     };
     modeKeys ("lm", "LF Mode", 110, 1, 3);
     modeKeys ("hm", "HF Mode", 556, 4, 5);
-    // The channel RTA over the graph (p.56): the selected channel's, scaled to its loudest
-    // band. Its settings page is Sidecar's to leave out.
+    // The Channel RTA over the graph (p.56), scaled to its loudest band: the RTA key opens its
+    // settings in place of the bands' (on/off among them), PEQ comes back.
     auto& rta = add (Field::Button, { 628, 274, 44, 34 }, "RTA");
     rta.colour = juce::Colours::white;
     rta.lit = [this] { return peqRta; };
-    rta.press = [this] { peqRta = ! peqRta; };
+    rta.press = [this]
+    {
+        peqRtaPage = true;
+        rebuild();
+    };
     addToggle (Field::InKey, { 628, 334, 44, 44 }, "In", eq.on);
+}
+
+namespace
+{
+    struct RtaDefault
+    {
+        const char* name;
+        int meters, channel;
+    };
+    constexpr RtaDefault rtaDefaults[] = { { "trim", 0, 0 },       { "average", 1, 1 }, { "peak", 1, 1 },   { "mop", 0, 0 },    { "lf", 0, 0 },
+                                           { "opacity", 100, 40 }, { "line", 0, 0 },    { "source", 0, 0 }, { "follow", 1, 1 }, { "fixed", 0, 0 } };
+} // namespace
+
+int Display::rtaSetting (int which, const char* name) const
+{
+    int fallback = 0;
+    for (const auto& d : rtaDefaults)
+        if (juce::String (d.name) == name)
+            fallback = which == 0 ? d.meters : d.channel;
+    return ctx.settings.getIntValue ("sq5.rta" + juce::String (which) + "." + name, fallback);
+}
+
+void Display::setRtaSetting (int which, const char* name, int value)
+{
+    ctx.settings.setValue ("sq5.rta" + juce::String (which) + "." + name, value);
+    repaint();
+}
+
+void Display::buildRtaSettings (juce::Rectangle<float> area, int which)
+{
+    // The settings of pp.55-58. The ballistics' three steps are the engine's RTA decay (Average)
+    // and the display's peak fall (Max/Peak); Trim, Opacity, Bar-Line, Max-Off-Peak and LF
+    // Damping are the display's. Sidecar's RTA is mono: Stereo is dim.
+    const auto choice = [this, which] (juce::Rectangle<float> r, const juce::String& title, const char* name, juce::StringArray words) -> Field&
+    {
+        KnobBinding b;
+        b.label = title;
+        const int n = words.size();
+        b.steps = (float) n;
+        b.get = [this, which, name, n] { return (float) juce::jlimit (0, n - 1, rtaSetting (which, name)) / (float) (n - 1); };
+        b.set = [this, which, name, n] (float v) { setRtaSetting (which, name, juce::roundToInt (juce::jlimit (0.0f, 1.0f, v) * (float) (n - 1))); };
+        b.text = [this, which, name, words, n] { return words[juce::jlimit (0, n - 1, rtaSetting (which, name))]; };
+        return addValue (r, title, std::move (b));
+    };
+    const auto range = [this, which] (juce::Rectangle<float> r, const juce::String& title, const char* name, int lo, int hi, const juce::String& suffix) -> Field&
+    {
+        KnobBinding b;
+        b.label = title;
+        b.steps = (float) (hi - lo + 1);
+        b.get = [this, which, name, lo, hi] { return (float) (juce::jlimit (lo, hi, rtaSetting (which, name)) - lo) / (float) (hi - lo); };
+        b.set = [this, which, name, lo, hi] (float v) { setRtaSetting (which, name, lo + juce::roundToInt (juce::jlimit (0.0f, 1.0f, v) * (float) (hi - lo))); };
+        b.text = [this, which, name, suffix] { return juce::String (rtaSetting (which, name)) + suffix; };
+        return addValue (r, title, std::move (b));
+    };
+    const auto flag = [this, which] (juce::Rectangle<float> r, const juce::String& title, const char* name) -> Field&
+    {
+        auto& f = add (Field::Button, r, title);
+        f.colour = juce::Colours::white;
+        f.lit = [this, which, name] { return rtaSetting (which, name) != 0; };
+        f.press = [this, which, name] { setRtaSetting (which, name, rtaSetting (which, name) != 0 ? 0 : 1); };
+        return f;
+    };
+    const juce::StringArray speeds { "Slow", "Medium", "Fast" };
+    const float x = area.getX(), y = area.getY();
+    if (which == 0)
+    {
+        // The Meters RTA's row, after its Source (p.55).
+        auto& mono = add (Field::Value, { x, y, 70, 44 }, "Mono/Stereo");
+        mono.live = [] { return juce::String ("Mono"); };
+        mono.enabled = false;
+        range ({ x + 76, y, 64, 44 }, "RTA Trim", "trim", -24, 24, " dB").caption = "Trim";
+        choice ({ x + 146, y, 72, 44 }, "Average", "average", speeds);
+        choice ({ x + 224, y, 72, 44 }, "Max/Peak", "peak", speeds);
+        choice ({ x + 302, y, 84, 44 }, "Max-Off-Peak", "mop", { "Max", "Off", "Peak" });
+        flag ({ x + 392, y + 14, 78, 28 }, "LF Damping", "lf");
+        return;
+    }
+    // The Channel RTA's page (pp.56-57): On/Off and the source, then the display.
+    add (Field::Header, { x, y, area.getWidth(), 18 }, "RTA Settings");
+    auto& on = add (Field::Button, { x + 4, y + 30, 70, 30 }, "RTA On");
+    on.caption = "On";
+    on.captionOff = "Off";
+    on.colour = juce::Colour (0xff7ee02e);
+    on.lit = [this] { return peqRta; };
+    on.press = [this] { peqRta = ! peqRta; };
+    choice ({ x + 84, y + 22, 120, 44 }, "RTA Source", "source", { "Selected Channel", "Fixed Channel" }).caption = "Source";
+    flag ({ x + 212, y + 34, 96, 28 }, "Follow Sel", "follow").caption = "Follow this device";
+    {
+        KnobBinding b;
+        b.label = "Fixed Channel";
+        b.steps = (float) soft::kChannels;
+        b.get = [this] { return (float) juce::jlimit (0, soft::kChannels - 1, rtaSetting (1, "fixed")) / (float) (soft::kChannels - 1); };
+        b.set = [this] (float v) { setRtaSetting (1, "fixed", juce::roundToInt (juce::jlimit (0.0f, 1.0f, v) * (float) (soft::kChannels - 1))); };
+        b.text = [this]
+        {
+            auto* s = stripOf (ctx.engine, soft::channelAt (rtaSetting (1, "fixed")));
+            return s != nullptr ? s->getName() : juce::String ("-");
+        };
+        addValue ({ x + 316, y + 22, 110, 44 }, "Fixed Channel", std::move (b));
+    }
+    add (Field::Button, { area.getRight() - 74, y + 30, 70, 30 }, "PEQ").press = [this]
+    {
+        peqRtaPage = false;
+        rebuild();
+    };
+    const float y2 = y + 84, w = (area.getWidth() - 12.0f) / 7.0f;
+    range ({ x + 2, y2, w - 4, 44 }, "RTA Trim", "trim", -24, 24, " dB").caption = "Trim";
+    range ({ x + 2 + w, y2, w - 4, 44 }, "Opacity", "opacity", 10, 100, " %");
+    choice ({ x + 2 + 2 * w, y2, w - 4, 44 }, "Average", "average", speeds);
+    choice ({ x + 2 + 3 * w, y2, w - 4, 44 }, "Bar-Line", "line", { "Bar", "Line" });
+    choice ({ x + 2 + 4 * w, y2, w - 4, 44 }, "Max/Peak", "peak", speeds);
+    choice ({ x + 2 + 5 * w, y2, w - 4, 44 }, "Max-Off-Peak", "mop", { "Max", "Off", "Peak" });
+    flag ({ x + 2 + 6 * w, y2 + 14, w - 4, 28 }, "LF Damping", "lf");
 }
 
 void Display::buildComp (Strip& s)
@@ -1413,14 +1613,14 @@ void Display::paintColumn (juce::Graphics& g, juce::Rectangle<float> col, const 
     // The source, then the preamp's gain and the input's meter.
     if (rows.preamp)
     {
-        const int in = p.inputLeft.load();
+        const int in = preampPort (*s);
         text (g, l.source, in >= 0 ? (s->isInput() ? "Local " + juce::String (in + 1) : juce::String ("Mix Ext In")) : juce::String ("Unassigned"), 10.0f, juce::Colours::white);
         auto r = l.preamp.reduced (4.0f, 2.0f);
         auto meter = r.removeFromRight (7.0f);
         levelBar (g, meter.withWidth (3.0f), ctx.meters.get (s, MeterPoint::Input, 0));
         levelBar (g, meter.withTrimmedLeft (4.0f), ctx.meters.get (s, MeterPoint::Input, 1));
         auto* src = preampOf (ctx.engine, *s);
-        const float gain = src != nullptr ? src->gainDb.load() : p.input.trimDb.load();
+        const float gain = src != nullptr ? src->gainDb.load() : s->isOutput() ? s->mixInput().extTrimDb.load() : p.input.trimDb.load();
         miniKnob (g, r.removeFromLeft (r.getHeight()).reduced (2.0f), src != nullptr ? gain / 60.0f : (gain + 24.0f) / 48.0f, juce::Colours::black);
         auto value = r;
         text (g, value.removeFromTop (r.getHeight() * 0.62f), gainText (gain), 15.0f, juce::Colours::white, juce::Justification::centred, true);
@@ -1437,8 +1637,8 @@ void Display::paintColumn (juce::Graphics& g, juce::Rectangle<float> col, const 
         };
         const auto w = rowA.getWidth() * 0.5f;
         flag (rowA.removeFromLeft (w), "48V", src != nullptr && src->phantom.load(), juce::Colours::red);
-        flag (rowA, "PAD", false, kYellow);
-        flag (rowB.removeFromLeft (w), "POL", p.input.invert.load(), kYellow);
+        flag (rowA, "PAD", src != nullptr && ld::ld_engine_source_pad (ctx.engine.getHandle(), ld::ld_source_index (preampPort (*s))), kYellow);
+        flag (rowB.removeFromLeft (w), "POL", s->isOutput() ? s->mixInput().extInvert.load() : p.input.invert.load(), kYellow);
         flag (rowB, "DLY", p.input.delayOn.load(), juce::Colours::orange);
         flag (rowC.removeFromLeft (w), "AMM", false, kYellow); // what Sidecar has no Automatic Mic Mixer for
         flag (rowC, "TS", false, kYellow);
@@ -1659,44 +1859,117 @@ void Display::updateRta()
     }
     else
     {
-        auto* s = meters ? stripOf (ctx.engine, soft::channelAt (rtaSource - 1)) : selectedStrip();
+        // The Channel RTA: the selected channel, or a fixed one, which follows this surface's
+        // selection while Follow this device is on (p.57).
+        auto* sel = selectedStrip();
+        if (! meters && rtaSetting (1, "source") == 1 && rtaSetting (1, "follow") != 0 && sel != nullptr && sel != rtaLastSelected)
+            for (int i = 0; i < soft::kChannels; ++i)
+                if (stripOf (ctx.engine, soft::channelAt (i)) == sel)
+                    setRtaSetting (1, "fixed", i);
+        rtaLastSelected = sel;
+        auto* s = meters ? stripOf (ctx.engine, soft::channelAt (rtaSource - 1))
+                         : rtaSetting (1, "source") == 1 ? stripOf (ctx.engine, soft::channelAt (rtaSetting (1, "fixed"))) : sel;
         if (s == nullptr)
             return off();
         if (! rtaShowing || ! analysis.isAnalysed (*s) || ! analysis.controls.rtaOn.load() || analysis.controls.view.load() != ld::kRtaViewEq)
             analysis.showRta (s, ld::kRtaViewEq);
     }
+    const int which = meters ? 0 : 1;
+    // Average: the engine's decay (Slow, Medium, Fast).
+    analysis.settings (ld::kRtaViewEq).decay = juce::jlimit (0, 2, rtaSetting (which, "average"));
+    if (! rtaShowing)
+    {
+        rtaShown.fill (-120.0f);
+        rtaPeak.fill (-120.0f);
+    }
     rtaShowing = true;
     analysis.read (rtaBands);
+    // LF Damping: the bands below 250 Hz settle more slowly the lower they are (Sidecar's
+    // reading: up to 0.6 s at 20 Hz). Max/Peak: the peaks fall 3, 10 or 30 dB a second.
+    constexpr float dt = 1.0f / 20.0f;
+    const bool damp = rtaSetting (which, "lf") != 0;
+    const float fall = std::array<float, 3> { 3.0f, 10.0f, 30.0f }[(size_t) juce::jlimit (0, 2, rtaSetting (which, "peak"))] * dt;
+    for (int b = 0; b < ld::kRtaBands; ++b)
+    {
+        const float level = juce::jmax (-120.0f, rtaBands.levels[(size_t) b]);
+        const float hz = Analysis::bandHz (b);
+        float& shown = rtaShown[(size_t) b];
+        if (damp && hz < 250.0f)
+        {
+            const float tau = 0.05f + 0.55f * juce::jlimit (0.0f, 1.0f, std::log2 (250.0f / hz) / std::log2 (250.0f / 20.0f));
+            const float k = std::exp (-dt / tau);
+            shown = k * shown + (1.0f - k) * level;
+        }
+        else
+            shown = level;
+        rtaPeak[(size_t) b] = juce::jmax (shown, rtaPeak[(size_t) b] - fall);
+    }
 }
 
-void Display::paintRta (juce::Graphics& g, juce::Rectangle<float> r, int per, bool relative, float alpha)
+void Display::paintRta (juce::Graphics& g, juce::Rectangle<float> r, int per, bool relative, int which)
 {
     if (! rtaShowing)
         return;
     const int bars = ld::kRtaBands / per;
-    std::array<float, ld::kRtaBands> level {};
+    std::array<float, ld::kRtaBands> level {}, peak {};
     float top = -200.0f;
     int loudest = -1;
+    const float trim = (float) rtaSetting (which, "trim");
     for (int b = 0; b < bars; ++b)
     {
-        // A bar's power is its bands' together.
-        double power = 0.0;
+        // A bar's power is its bands' together; Trim raises or lowers them all.
+        double power = 0.0, peakPower = 0.0;
         for (int k = b * per; k < (b + 1) * per; ++k)
-            power += std::pow (10.0, rtaBands.levels[(size_t) k] / 10.0);
-        level[(size_t) b] = (float) (10.0 * std::log10 (juce::jmax (1.0e-20, power)));
+        {
+            power += std::pow (10.0, rtaShown[(size_t) k] / 10.0);
+            peakPower += std::pow (10.0, rtaPeak[(size_t) k] / 10.0);
+        }
+        level[(size_t) b] = (float) (10.0 * std::log10 (juce::jmax (1.0e-20, power))) + trim;
+        peak[(size_t) b] = (float) (10.0 * std::log10 (juce::jmax (1.0e-20, peakPower))) + trim;
         if (level[(size_t) b] > top)
         {
             top = level[(size_t) b];
             loudest = b;
         }
     }
-    const float range = relative ? 48.0f : 84.0f, ceiling = relative ? top : 0.0f;
+    // The Channel RTA's AGC keeps the loudest bar at the top, less the trim.
+    const float range = relative ? 48.0f : 84.0f, ceiling = relative ? top - trim : 0.0f;
+    const float alpha = which == 0 ? 0.95f : juce::jlimit (0.1f, 1.0f, (float) rtaSetting (which, "opacity") / 100.0f);
     const float w = r.getWidth() / (float) bars;
-    for (int b = 0; b < bars; ++b)
+    const auto yOf = [&] (float db) { return r.getBottom() - r.getHeight() * juce::jlimit (0.0f, 1.0f, (db - (ceiling - range)) / range); };
+    const bool line = which == 1 && rtaSetting (which, "line") != 0;
+    if (line)
     {
-        const float h = r.getHeight() * juce::jlimit (0.0f, 1.0f, (level[(size_t) b] - (ceiling - range)) / range);
+        // Bar-Line: one line through the bars' tops (p.56).
+        juce::Path p;
+        for (int b = 0; b < bars; ++b)
+        {
+            const float x = r.getX() + ((float) b + 0.5f) * w;
+            if (b == 0)
+                p.startNewSubPath (x, yOf (level[(size_t) b]));
+            else
+                p.lineTo (x, yOf (level[(size_t) b]));
+        }
+        g.setColour (juce::Colour (0xff7ee02e).withAlpha (alpha));
+        g.strokePath (p, juce::PathStrokeType (1.5f));
+    }
+    for (int b = 0; b < bars && ! line; ++b)
+    {
+        const float y = yOf (level[(size_t) b]);
         g.setColour ((b == loudest && top > -90.0f ? juce::Colour (0xffff3b30) : juce::Colour (0xff7ee02e)).withAlpha (alpha));
-        g.fillRect (r.getX() + (float) b * w + 0.5f, r.getBottom() - h, juce::jmax (1.0f, w - 1.0f), h);
+        g.fillRect (r.getX() + (float) b * w + 0.5f, y, juce::jmax (1.0f, w - 1.0f), r.getBottom() - y);
+    }
+    // Max-Off-Peak (p.55): a tick at each bar's peak, or at the higher of it and the bar (Max);
+    // here the peaks follow the bars, so the two draw alike. Off: none.
+    if (const int mop = rtaSetting (which, "mop"); mop != 1)
+    {
+        g.setColour (juce::Colours::white.withAlpha (alpha));
+        for (int b = 0; b < bars; ++b)
+        {
+            const float db = mop == 0 ? juce::jmax (peak[(size_t) b], level[(size_t) b]) : peak[(size_t) b];
+            if (db > ceiling - range)
+                g.fillRect (r.getX() + (float) b * w + 0.5f, yOf (db) - 1.0f, juce::jmax (1.0f, w - 1.0f), 1.5f);
+        }
     }
     if (! relative && loudest >= 0 && top > -90.0f)
     {
@@ -1774,8 +2047,16 @@ void Display::paintGraph (juce::Graphics& g)
         {
             paintResponse (g, { 92.0f, 36.0f, 546.0f, 206.0f }, *s, 1);
             if (peqRta)
-                paintRta (g, { 92.0f, 36.0f, 546.0f, 206.0f }, 2, true, 0.4f);
+                paintRta (g, { 92.0f, 36.0f, 546.0f, 206.0f }, 2, true, 1);
             paintLevel (g, { 646.0f, 36.0f, 12.0f, 206.0f }, *s);
+            if (peqRtaPage)
+            {
+                // The RTA's source at the top right when it isn't the selected channel (p.57).
+                auto* src = rtaSetting (1, "source") == 1 ? stripOf (ctx.engine, soft::channelAt (rtaSetting (1, "fixed"))) : nullptr;
+                if (src != nullptr && src != s)
+                    text (g, { 470.0f, 38.0f, 164.0f, 16.0f }, src->getName(), 11.0f, juce::Colours::white, juce::Justification::centredRight, true);
+                break;
+            }
             // The bands' panels and coloured names, under the graph (p.40).
             const struct { const char* name; float x, w; juce::Colour c; } panels[] = {
                 { "LF", 92.0f, 154.0f, juce::Colour (0xffd97cf0) }, { "LM", 256.0f, 96.0f, juce::Colour (0xff78d6ec) },
@@ -1891,6 +2172,8 @@ void Display::paint (juce::Graphics& g)
     }
     for (int i = 0; i < (int) fields.size(); ++i)
         paintField (g, fields[(size_t) i], i == selected);
+    if (screen == Screen::Scenes)
+        paintSceneMarks (g);
 
     if (locked)
     {

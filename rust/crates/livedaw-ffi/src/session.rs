@@ -306,7 +306,7 @@ unsafe fn write_string(out: *mut *mut LdString, s: String) {
 
 pub struct LdShow {
     pub(crate) show: Show,
-    bridge: LdPluginBridge,
+    pub(crate) bridge: LdPluginBridge,
 }
 
 unsafe fn show<'a>(s: *mut LdShow) -> Option<&'a mut LdShow> {
@@ -1085,6 +1085,109 @@ pub unsafe extern "C" fn ld_show_set_cue_list(s: *mut LdShow, list: i32, name: *
 pub unsafe extern "C" fn ld_show_remove_cue_list(s: *mut LdShow, list: i32) {
     if let Some(s) = show(s) {
         s.show.remove_cue_list(list);
+    }
+}
+
+// ---- an SQ's Scene Manager mode, Cue List and recall filters (Reference Guide 11.1-11.3) ------
+
+/// The Scene Manager's mode: Cue List (true) or All Scenes. Saved with the show.
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_sq_cue_mode(s: *mut LdShow) -> bool {
+    show(s).is_some_and(|s| s.show.sq.cue_mode)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_sq_set_cue_mode(s: *mut LdShow, on: bool) {
+    if let Some(s) = show(s) {
+        s.show.sq.cue_mode = on;
+    }
+}
+
+/// Bus Config (the app's): the last `groups` of the twelve mixes are Groups, for the filters.
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_sq_set_groups(s: *mut LdShow, groups: i32) {
+    if let Some(s) = show(s) {
+        s.show.sq.groups = usize::try_from(groups).unwrap_or(0).min(12);
+    }
+}
+
+/// What a recall filter blocks of type `kind` (`sq_scenes::kind`, its items `sq_scenes::item`):
+/// scene `scene`'s Recall Filter, or the Global Filter for -1.
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_sq_filter(s: *mut LdShow, scene: i32, kind: i32) -> u32 {
+    let Some(s) = show(s) else { return 0 };
+    let Ok(kind) = usize::try_from(kind) else { return 0 };
+    if scene < 0 {
+        return s.show.sq.global.get(kind);
+    }
+    s.show.scene(scene).map_or(0, |sc| sc.sq_filter.get(kind))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_sq_set_filter(s: *mut LdShow, scene: i32, kind: i32, mask: u32) {
+    let Some(s) = show(s) else { return };
+    let Ok(kind) = usize::try_from(kind) else { return };
+    if scene < 0 {
+        s.show.sq.global.set(kind, mask);
+    } else if let Some(sc) = s.show.scene_mut(scene) {
+        sc.sq_filter.set(kind, mask);
+    }
+}
+
+/// Whether blocking item `item` of type `kind` changes a recall (false: Sidecar's scenes don't
+/// hold it; drawn dim).
+#[no_mangle]
+pub extern "C" fn ld_sq_filter_item_modelled(kind: i32, item: u32) -> bool {
+    usize::try_from(kind).is_ok_and(|k| livedaw_session::sq_scenes::is_modelled(k, item))
+}
+
+/// The SQ's Cue List: the show's first list, made when there is none.
+unsafe fn sq_cue_list<'a>(s: *mut LdShow) -> Option<&'a mut CueList> {
+    let s = show(s)?;
+    if s.show.cue_lists.is_empty() {
+        s.show.set_cue_list(0, CueList { name: "Cue List".into(), cues: Vec::new() });
+    }
+    s.show.cue_lists.first_mut()
+}
+
+/// Add: a cue of scene `scene` after cue `after` (-1: first) in the SQ's Cue List, numbered
+/// between its neighbours. Its index, or -1 (no number fits there, no such scene).
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_sq_cue_add(s: *mut LdShow, after: i32, scene: i32) -> i32 {
+    let scenes = show(s).map_or(0, |s| s.show.num_scenes());
+    if usize::try_from(scene).map_or(true, |sc| sc >= scenes) {
+        return -1;
+    }
+    sq_cue_list(s).and_then(|l| l.sq_add(after, scene)).map_or(-1, |i| i as i32)
+}
+
+/// The number (hundredths) Add would give a cue after cue `after`; -1 when none fits.
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_sq_cue_number_after(s: *mut LdShow, after: i32) -> i32 {
+    let Some(s) = show(s) else { return -1 };
+    let empty = CueList::default();
+    s.show.cue_lists.first().unwrap_or(&empty).sq_number_after(after).unwrap_or(-1)
+}
+
+/// Renumber: cues `first` to `last` of the SQ's Cue List numbered from `start` by `increment`
+/// (hundredths), moved to keep the list in order. With `apply` false only whether it can (Apply
+/// greyed out when not).
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_sq_cue_renumber(
+    s: *mut LdShow,
+    first: i32,
+    last: i32,
+    start: i32,
+    increment: i32,
+    apply: bool,
+) -> bool {
+    let (Ok(first), Ok(last)) = (usize::try_from(first), usize::try_from(last)) else { return false };
+    let Some(s) = show(s) else { return false };
+    let Some(l) = s.show.cue_lists.first_mut() else { return false };
+    if apply {
+        l.sq_renumber(first, last, start, increment)
+    } else {
+        l.sq_can_renumber(first, last, start, increment)
     }
 }
 
@@ -2373,6 +2476,235 @@ pub unsafe extern "C" fn ld_layers_reset(l: *mut LayerSet) {
     if let Some(l) = layers(l) {
         l.reset();
     }
+}
+
+// ---- a PRO2's Automation, scope and copy/paste (livedaw_session::pro2_scenes, pro2_scope, pro2_copy)
+
+/// `which`: 0 the Recall Scope screen's selection, 1 the Store Scope screen's.
+fn pro2_scope_of(s: &mut LdShow, which: i32) -> &mut livedaw_session::pro2_scope::Pro2Scope {
+    if which == 1 {
+        &mut s.show.pro2.store_scope
+    } else {
+        &mut s.show.pro2.recall_scope
+    }
+}
+
+/// A strip's sections (`pro2_scope::part` bits) in the scope `which` (0 recall, 1 store).
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_pro2_scope(s: *mut LdShow, which: i32, strip: LdStripRef) -> i32 {
+    show(s).map_or(0, |s| pro2_scope_of(s, which).strip(&strip.to_ref()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_pro2_set_scope(s: *mut LdShow, which: i32, strip: LdStripRef, parts: i32) {
+    if let Some(s) = show(s) {
+        pro2_scope_of(s, which).set_strip(strip.to_ref(), parts);
+    }
+}
+
+/// VCA `vca`'s (0-based) sections in the scope `which`.
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_pro2_vca_scope(s: *mut LdShow, which: i32, vca: i32) -> i32 {
+    match (show(s), usize::try_from(vca)) {
+        (Some(s), Ok(v)) => pro2_scope_of(s, which).vca(v),
+        _ => 0,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_pro2_set_vca_scope(s: *mut LdShow, which: i32, vca: i32, parts: i32) {
+    if let (Some(s), Ok(v)) = (show(s), usize::try_from(vca)) {
+        pro2_scope_of(s, which).set_vca(v, parts);
+    }
+}
+
+/// The effects rack's units in the scope `which` (bit n = unit n + 1).
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_pro2_fx_scope(s: *mut LdShow, which: i32) -> u64 {
+    show(s).map_or(0, |s| pro2_scope_of(s, which).fx())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_pro2_set_fx_scope(s: *mut LdShow, which: i32, fx: u64) {
+    if let Some(s) = show(s) {
+        pro2_scope_of(s, which).set_fx(fx);
+    }
+}
+
+/// NONE: nothing selected in the scope `which`.
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_pro2_clear_scope(s: *mut LdShow, which: i32) {
+    if let Some(s) = show(s) {
+        *pro2_scope_of(s, which) = Default::default();
+    }
+}
+
+/// The recall scope saved with scene `scene`: a strip's sections out of it.
+#[no_mangle]
+pub unsafe extern "C" fn ld_scene_pro2_scope(s: *mut LdShow, scene: i32, strip: LdStripRef) -> i32 {
+    show(s).and_then(|s| s.show.scene(scene)).map_or(0, |sc| sc.pro2_scope.strip(&strip.to_ref()))
+}
+
+/// Scene `scene`'s number on a PRO2, in hundredths (210: point scene 2.10; 0: no such scene).
+#[no_mangle]
+pub unsafe extern "C" fn ld_scene_pro2_number(s: *mut LdShow, scene: i32) -> i32 {
+    let Some(s) = show(s) else { return 0 };
+    let numbers = livedaw_session::pro2_scenes::numbers(s.show.scenes());
+    usize::try_from(scene).ok().and_then(|i| numbers.get(i).copied()).unwrap_or(0)
+}
+
+/// The PRO2's cue list: each row's number and scene (-1: an empty one), up to `capacity`; the
+/// number of rows.
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_pro2_rows(s: *mut LdShow, numbers: *mut i32, scenes: *mut i32, capacity: i32) -> i32 {
+    let Some(s) = show(s) else { return 0 };
+    let rows = guard(Vec::new(), || livedaw_session::pro2_scenes::rows(&s.show));
+    for (i, r) in rows.iter().take(capacity.max(0) as usize).enumerate() {
+        if !numbers.is_null() {
+            *numbers.add(i) = r.number;
+        }
+        if !scenes.is_null() {
+            *scenes.add(i) = r.scene.map_or(-1, |x| x as i32);
+        }
+    }
+    rows.len() as i32
+}
+
+/// The Store Scene window's options for row `row` (bit 1 << option: insert before, to empty,
+/// to next, overwrite).
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_pro2_store_options(s: *mut LdShow, row: i32) -> i32 {
+    match (show(s), usize::try_from(row)) {
+        (Some(s), Ok(row)) => guard(0, || livedaw_session::pro2_scenes::store_options(&s.show, row)),
+        _ => 0,
+    }
+}
+
+/// The Store Scene window's OK (`pro2_scenes::store`): the scene's index, or -1 with `error`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ld_show_pro2_store(
+    s: *mut LdShow,
+    e: *const Engine,
+    row: i32,
+    option: i32,
+    name: *const u8,
+    name_len: usize,
+    notes: *const u8,
+    notes_len: usize,
+    whole: bool,
+    error: *mut *mut LdString,
+) -> i32 {
+    let (Some(s), Some(e), Ok(row)) = (show(s), eng(e), usize::try_from(row)) else { return -1 };
+    let (name, notes) = (str_arg(name, name_len), str_arg(notes, notes_len));
+    let r = guard(Err("Store failed".to_owned()), || {
+        livedaw_session::pro2_scenes::store(&mut s.show, e, &mut s.bridge, row, option, &name, &notes, whole)
+    });
+    match r {
+        Ok(i) => i,
+        Err(m) => {
+            write_string(error, m);
+            -1
+        }
+    }
+}
+
+/// The Automation screen on row `row`: `op` 0 COPY, 1 PASTE, 2 EXPAND, 3 UNEXPAND, 4 DELETE.
+/// PASTE gives the pasted scene's index, the others 0; -1 with `error` when it couldn't.
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_pro2_scene_op(s: *mut LdShow, op: i32, row: i32, error: *mut *mut LdString) -> i32 {
+    use livedaw_session::pro2_scenes as p;
+    let (Some(s), Ok(row)) = (show(s), usize::try_from(row)) else { return -1 };
+    let r: Result<i32, String> = guard(Err("Failed".into()), || match op {
+        0 => p::copy(&mut s.show, row).then_some(0).ok_or_else(|| "The scene is empty".into()),
+        1 => p::paste(&mut s.show, row),
+        2 => p::expand(&mut s.show, row).then_some(0).ok_or_else(|| "A point scene of a point scene has none".into()),
+        3 => p::unexpand(&mut s.show, row).map(|()| 0),
+        4 => match p::rows(&s.show).get(row).and_then(|r| r.scene) {
+            Some(i) => p::delete(&mut s.show, i as i32).map(|()| 0),
+            None => Err("The scene is empty".into()),
+        },
+        _ => Err("No such operation".into()),
+    });
+    match r {
+        Ok(i) => i,
+        Err(m) => {
+            write_string(error, m);
+            -1
+        }
+    }
+}
+
+/// Whether COPY has a scene for PASTE.
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_pro2_has_copied(s: *mut LdShow) -> bool {
+    show(s).is_some_and(|s| s.show.pro2.copied.is_some())
+}
+
+/// REORDER SCENES: scenes `order` (indices, in the order picked) moved where the first was.
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_pro2_reorder(s: *mut LdShow, order: *const i32, n: i32) -> bool {
+    let Some(s) = show(s) else { return false };
+    if order.is_null() || n <= 0 {
+        return false;
+    }
+    let order: Vec<usize> =
+        std::slice::from_raw_parts(order, n as usize).iter().filter_map(|&i| usize::try_from(i).ok()).collect();
+    guard(false, || livedaw_session::pro2_scenes::reorder(&mut s.show, &order))
+}
+
+/// REHEARSAL: `set` 0 or 1 switches it, -1 only asks; whether it is on.
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_pro2_rehearsal(s: *mut LdShow, set: i32) -> bool {
+    let Some(s) = show(s) else { return false };
+    if set >= 0 {
+        s.show.pro2.rehearsal = set != 0;
+    }
+    s.show.pro2.rehearsal
+}
+
+/// What copy took (`pro2_copy::Clip`): free with `ld_pro2_clip_free`.
+pub struct LdPro2Clip(livedaw_session::pro2_copy::Clip);
+
+/// Copy: `areas` (`pro2_copy::area` bits) of channel `from`; null when it has none of them.
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_copy(e: *const Engine, from: LdStripRef, areas: i32) -> *mut LdPro2Clip {
+    let Some(e) = eng(e) else { return std::ptr::null_mut() };
+    guard(None, || livedaw_session::pro2_copy::copy(e, &from.to_ref(), areas))
+        .map_or(std::ptr::null_mut(), |c| Box::into_raw(Box::new(LdPro2Clip(c))))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_clip_free(c: *mut LdPro2Clip) {
+    if !c.is_null() {
+        drop(Box::from_raw(c));
+    }
+}
+
+/// The areas a clip holds (0: none, a null clip).
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_clip_areas(c: *const LdPro2Clip) -> i32 {
+    c.as_ref().map_or(0, |c| c.0.areas)
+}
+
+/// The kind of channel a clip came from (-1: a null clip).
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_clip_kind(c: *const LdPro2Clip) -> i32 {
+    c.as_ref().map_or(-1, |c| c.0.kind as i32)
+}
+
+/// Paste onto channel `to` (of the clip's kind); false when it can't go there.
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_paste(e: *const Engine, c: *const LdPro2Clip, to: LdStripRef) -> bool {
+    let (Some(e), Some(c)) = (eng(e), c.as_ref()) else { return false };
+    guard(false, || livedaw_session::pro2_copy::paste(e, &c.0, &to.to_ref()))
+}
+
+/// Paste To All: onto every other channel of the clip's kind but `from`; how many took it.
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_paste_to_all(e: *const Engine, c: *const LdPro2Clip, from: LdStripRef) -> i32 {
+    let (Some(e), Some(c)) = (eng(e), c.as_ref()) else { return 0 };
+    guard(0, || livedaw_session::pro2_copy::paste_to_all(e, &c.0, &from.to_ref()) as i32)
 }
 
 #[cfg(test)]

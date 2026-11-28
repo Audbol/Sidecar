@@ -9,3 +9,5 @@ rust-version.workspace = true
 [dependencies]
 livedaw-dsp = { path = "../livedaw-dsp" }
 livedaw-engine = { path = "../livedaw-engine" }
+# The takes: Sidecar's automix, shared with the 02R.
+livedaw-automix = { path = "../livedaw-automix" }

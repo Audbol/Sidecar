@@ -22,6 +22,19 @@ pub unsafe extern "C" fn ld_engine_sources(e: *const Engine, count: *mut i32) ->
     e.sources().params().as_ptr()
 }
 
+/// A source's pad (-20 dB before its gain; an SQ's Pad), by table index.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_source_pad(e: *const Engine, index: i32) -> bool {
+    engine(e).is_some_and(|e| usize::try_from(index).is_ok_and(|i| e.sources().pad(i)))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_set_source_pad(e: *const Engine, index: i32, on: bool) {
+    if let (Some(e), Ok(i)) = (engine(e), usize::try_from(index)) {
+        e.sources().set_pad(i, on);
+    }
+}
+
 /// The source table index of an input port (hardware input or playback
 /// channel), -1 if the port has no source.
 #[no_mangle]
@@ -263,6 +276,36 @@ pub unsafe extern "C" fn ld_engine_sq_pafl_source(e: *const Engine) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn ld_engine_sq_set_pafl_source(e: *const Engine, point: i32) {
     (*e).dlive.pafl_source.store(point.clamp(0, 3), Relaxed);
+}
+
+/// An SQ's PAFL Ext In (Reference Guide p.94): its socket (an input port; -1 Unassigned), Ext In
+/// to PAFL and its trim in dB. Into both monitor paths.
+///
+/// # Safety
+/// `e` is a valid engine; the out pointers are valid or null.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_sq_pafl_ext(e: *const Engine, source: *mut i32, on: *mut bool, trim_db: *mut f32) {
+    let d = &(*e).dlive;
+    if !source.is_null() {
+        *source = d.pafl_ext_source.load(Relaxed);
+    }
+    if !on.is_null() {
+        *on = d.pafl_ext_on.load(Relaxed);
+    }
+    if !trim_db.is_null() {
+        *trim_db = d.pafl_ext_trim_db.load();
+    }
+}
+
+/// # Safety
+/// `e` is a valid engine.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_sq_set_pafl_ext(e: *const Engine, source: i32, on: bool, trim_db: f32) {
+    let d = &(*e).dlive;
+    let (lo, hi) = livedaw_engine::dlive::PAFL_EXT_TRIM_DB;
+    d.pafl_ext_source.store(source.max(-1), Relaxed);
+    d.pafl_ext_on.store(on, Relaxed);
+    d.pafl_ext_trim_db.store(if trim_db.is_finite() { trim_db.clamp(lo, hi) } else { 0.0 });
 }
 
 /// A stereo mix's Follow Main Pan and Invert (`Engine::set_follow_main_pan`).

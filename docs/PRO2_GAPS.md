@@ -32,21 +32,32 @@ Built by this audit:
 | pp.147-149 | Mute Groups screen | Missing | The six auto-mutes: MUTE, SELECT, and the selected one's members by a press |
 | pp.168-169 | Edit Scene Properties, DELETE | Missing | EDIT shows the highlighted scene's name and notes and switches its Skip; DELETE asks, then removes it |
 
+Built in the second round (November 2026):
+
+| Page | What | Before | Now |
+| --- | --- | --- | --- |
+| pp.165-167, 320-321 | Scene numbers, point scenes, EXPAND, UNEXPAND | Missing | Each scene has a number (2.00; point scenes 2.10 and 2.11); EXPAND shows a scene's empty point scenes, UNEXPAND hides them while they are empty; saved with the show |
+| pp.84-85, 170 | Store Scene window | Missing | Name and notes, Insert before / Store to empty / Store to next / Overwrite (greyed when they don't fit), Overwrite Safe parameters?, OK and CANCEL on the surface and screen |
+| p.169 | COPY, PASTE | Missing | A scene copied, pasted before the highlighted scene or into an empty row |
+| p.170 | REORDER SCENES | Missing | Scenes picked in the Edit column in order, moved where the first was, after OK |
+| p.173 | REHEARSAL | Missing | Skipped scenes missed out by LAST, NOW and NEXT only in a rehearsal |
+| p.168 | Editing a scene's name and notes | Missing | Typed into the Edit Scene Properties window |
+| pp.177-183, Appendix F | Recall Scope and Store Scope screens | Missing | Every channel's eight sections, the VCAs' three, the six effects; SINGLE, BY CHANNEL TYPE, INDV. CHANNEL, CONSOLE WIDE, ALL, NONE, KEY; saved with the show and in each scene; the recall and the store use them |
+| pp.87, 151, Appendix I | Copy and paste of channels | Drawn only | The detail area or Copy All, onto the selected channel or Paste To All, by channel type |
+
 Still missing, most used first:
 
-1. **More scene work on the Automation screen** (pp.84-85, 161-176): the Store Scene window's
-   options (insert before, store to empty or next, overwrite), copy, paste and reorder, point
-   scenes, lock, rehearsal, crossfade times, editing the notes. Sidecar's shows already hold
-   fade times and MIDI per scene, so most of it can be backed.
-2. **Copy and paste** (pp.87, 151, Appendix I): the status bar's copy and paste are drawn only.
-3. **Recall Scope and Store Scope screens** (pp.177-184): Sidecar's scenes have a scope and the
-   show a global safe, by section, not by channel.
-4. **Monitors screen, Solo B, SIP, the signal generator** (pp.103-119): one solo bus; the OSC keys,
+1. **Monitors screen, Solo B, SIP, the signal generator** (pp.103-119): one solo bus; the OSC keys,
    the strips' B, SIP and monitor B's C/O are drawn only.
-5. **Events and crossfade groups** (pp.185-198), **Show Editor** (p.86).
-6. **The naming, group and effects sheets** (p.213), **Preset Manager** (pp.199-202).
-7. **Surround panning** (pp.89, 100-101).
-8. The other drawn-only keys: STRIP TALK, SC MENU, TAP, ENTER, FADERS TO STRIP, the talk mic's
+2. **Events and crossfade groups** (pp.185-198), with a scene's lock and its crossfade times, and
+   the **Show Editor** (p.86, copying through scenes).
+3. **Scene 0**, the safe scene (p.165), the cue list's zoom and Show window (pp.168, 171), the
+   scope screens' bus select window (p.182), the Automate Patching and global Overwrite Safe
+   parameters preferences (pp.170-171).
+4. **The naming, group and effects sheets** (p.213), **Preset Manager** (pp.199-202), with the
+   scope screens' STORE PRESET and LOAD PRESET.
+5. **Surround panning** (pp.89, 100-101).
+6. The other drawn-only keys: STRIP TALK, SC MENU, TAP, ENTER, FADERS TO STRIP, the talk mic's
    gain and limiter.
 
 ## Working with the GUI (pp.37-42)
@@ -56,9 +67,9 @@ Still missing, most used first:
 | Screen layout: status bar, main area, detail area | Complete | |
 | home and the GUI menu (p.42, pp.283-286) | Partial | The menu and submenus open on a press (the console opens a submenu as the pointer reaches its arrow: Sidecar's reading for touch); options for screens Sidecar hasn't got are dimmed |
 | Back and forward arrows | Drawn only | |
-| Copy and paste buttons | Drawn only | See "Copy and paste" |
-| Trackball and its keys, a cursor on the screen | Complete | |
-| Text editing with a USB keyboard | Missing | Names come from Sidecar's own dialogs |
+| Copy and paste buttons | Complete | See "Copy and paste"; their right-click menus open with a right-click or the trackball's right key |
+| Trackball and its keys, a cursor on the screen | Complete | The right key is a right-click |
+| Text editing with a USB keyboard | Partial | The Store Scene and Edit Scene Properties windows' name and notes take the computer's keyboard; other names come from Sidecar's own dialogs |
 
 ## Navigation (pp.43-46)
 
@@ -141,8 +152,8 @@ Still missing, most used first:
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| Copy and paste by channel or detail area | Drawn only | |
-| Copying through channels and scenes | Missing | |
+| Copy and paste by channel or detail area | Complete | The configuration, compressor, gate, EQ (an output's GEQ with it), the aux and matrix sends, the fader and master routing; Copy All, Paste To All; only onto the same type; names, safes, routing and groups stay. Sidecar's readings: the mic gain is the stage box source's, shared by the channels patched to it, so it isn't copied; the insert has no area (Appendix I lists none); in the overview, copy takes all |
+| Copying through channels and scenes | Partial | Scenes copy and paste (see below); the Show Editor, copying through scenes, is missing |
 
 ## Assignable controls (pp.153-160)
 
@@ -156,12 +167,12 @@ Still missing, most used first:
 | Item | Status | Notes |
 | --- | --- | --- |
 | STORE, OK, CANCEL, LAST, NOW, NEXT | Complete | |
-| Automation screen: cue list, current, next and last | Partial | No NEW / LOAD / SAVE (Sidecar's own show files), no zoom, no expand |
-| Edit Scene Properties: name, notes, skip, lock | Partial | Built by this audit: the name and notes are shown, Skip switches (Sidecar's SKIP, which works in a rehearsal or not: Sidecar's reading); lock and editing the text are missing |
-| Rehearsal | Missing | |
-| Point scenes, scene 0 | Missing | |
-| Delete a scene | Complete | Built by this audit: DELETE, then OK |
-| Store Scene window's options, copy, paste, reorder | Missing | Add, move and copy are in Sidecar's own SCENES window |
+| Automation screen: cue list, current, next and last | Partial | Scene numbers, expand and unexpand built; no NEW / LOAD / SAVE (Sidecar's own show files), no zoom, no Show window |
+| Edit Scene Properties: name, notes, skip, lock | Partial | Name and notes typed into it, Skip; lock is missing (there are no events or crossfades to lock) |
+| Rehearsal | Complete | REHEARSAL: LAST, NOW and NEXT miss out the skipped scenes only then (on other consoles Sidecar's SKIP skips always) |
+| Point scenes, scene 0 | Partial | Point scenes built (numbers in hundredths, two levels, EXPAND shows the empty ones). Sidecar's readings: a scene stored elsewhere takes the next whole number; Insert before takes the coarsest free number after the scene before. Scene 0 is missing |
+| Delete a scene | Complete | DELETE, then OK; not the scene last recalled or stored (p.324). A deleted point scene's row stays open |
+| Store Scene window's options, copy, paste, reorder | Complete | Built in the second round. Sidecar's readings: the window opens with the highlighted scene's name and notes and the empty row's option chosen (never Overwrite); PASTE onto an empty row stores into it; REORDER puts the picked scenes, in order, where the first was, and the numbers stay with the places; a stored scene becomes the current one, a pasted one doesn't |
 | Show files, Files screen | Missing | Sidecar's own show files |
 | Channel safes: EQ, DYN, MIC, AUT, MTE, FDR | Complete | |
 | VCA safes: MTE, FDR | Complete | Built by this audit. Appendix H (p.429) also lists an AUT safe for the VCAs; the chapter (p.174) and the screen give them MUTE and FADER only, which Sidecar follows |
@@ -171,7 +182,7 @@ Still missing, most used first:
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| Recall Scope and Store Scope screens | Missing | Sidecar's scenes have a scope by section; the PRO2's is by channel |
+| Recall Scope and Store Scope screens | Partial | Built in the second round: every channel's eight sections, the VCAs' three and the six effects, the four ways of selecting, ALL, NONE, KEY; saved with the show; a stored scene takes the Recall Scope's (a recall leaves those sections, as the safes of the same names would), the Store Scope's is left out of a store (an overwritten scene keeps its own, a new one holds none and leaves them). Missing: the bus select window (a channel's buses go together), STORE PRESET and LOAD PRESET. Sidecar's readings: a recall doesn't change the screen; a VCA's All is its mute and level; an output's GEQ goes with its EQ; Routing (the input patch) only matters in a scene that recalls its routing, which the PRO2's scenes don't unless set so (Automate Patching, p.171, isn't built) |
 | Events (MIDI, GPIO, internal) | Missing | Sidecar's scenes can send MIDI |
 | Crossfades, crossfade groups, global events | Missing | Sidecar's scenes have a fade time |
 

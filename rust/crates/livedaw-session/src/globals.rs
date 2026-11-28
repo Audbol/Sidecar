@@ -195,6 +195,9 @@ pub(crate) fn capture_sources(engine: &Engine, parent: &mut Element) {
         put_b(x, "mute", &p.mute);
         put_b(x, "inv", &p.invert);
         put_b(x, "phantom", &p.phantom);
+        if table.pad(i) {
+            x.set_bool("pad", true);
+        }
         put_i(x, "mode", &p.mode);
         put_i(x, "colour", &p.colour);
         put_i(x, "icon", &p.icon);
@@ -237,6 +240,7 @@ fn apply_sources(engine: &Engine, parent: &Element) {
             table.set_name(i, name);
         }
         apply_source(x, p);
+        table.set_pad(i, x.bool_or("pad", false));
         // The mode is stored on both sources of a pair; set it without copying
         // settings across (each source's own values were saved).
         let mode = x.int_or("mode", source_mode::MONO);
@@ -279,6 +283,7 @@ pub(crate) fn apply_scene_sources(engine: &Engine, parent: &Element, respect_saf
             Some(x) => {
                 table.set_name(i, x.str_or("name", ""));
                 apply_source(x, p);
+                table.set_pad(i, x.bool_or("pad", false));
                 p.mode.store(x.int_or("mode", source_mode::MONO).clamp(0, 2), Relaxed);
             }
             None if !table.is_factory(i) => table.reset_source(i),

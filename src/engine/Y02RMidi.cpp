@@ -139,11 +139,13 @@ void Y02RMidi::flush()
         {
             show.recallScene (ev.value - 1);
             lastScene = show.getCurrentSceneIndex(); // not sent back
+            console.automixScene (ev.value, false);  // an AUTOMIX take keeps it
         }
         else if (ev.kind == 1 && ev.value >= 1 && ! memoryProtected())
         {
             // Store into scene n (Memory Protect refuses it, as it does STORE).
             storeScene (show, console, ev.value, {});
+            console.automixScene (ev.value, true);
         }
         else if (ev.kind == 2 && ev.value >= 1 && ! isEmptyScene (show, ev.value))
         {

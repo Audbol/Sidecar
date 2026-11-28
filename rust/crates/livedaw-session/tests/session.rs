@@ -997,6 +997,49 @@ fn a_consoles_own_state_goes_with_its_shows_and_scenes() {
 }
 
 #[test]
+fn a_consoles_own_data_goes_with_its_shows_not_its_scenes() {
+    use livedaw_engine::config::{ConsoleConfig, Counts};
+    use livedaw_engine::Profile;
+    let engine = Engine::new(0);
+    engine.configure(&ConsoleConfig { profile: Profile::Yamaha02R, counts: Counts::Y02R });
+    let mut np = NoPlugins;
+    let mut show = Show::new();
+    // An 02R's automix, say: its lines, with a title's spaces and signs.
+    let data = "automix 1
+title My%20<mix>&
+m 1.5 0 0 60
+";
+    let v = engine.set_console_data(data);
+    show.add_scene(&engine, &mut np, "A", -1);
+    engine.set_console_data(
+        "automix 1
+",
+    );
+    show.recall_scene(&engine, &mut np, 0);
+    assert_eq!(
+        engine.console_data().0,
+        "automix 1
+",
+        "a scene doesn't carry it"
+    );
+    engine.set_console_data(data);
+    assert!(engine.console_data_version() > v);
+    let xml = show.to_xml(&engine, &mut np).to_document();
+    assert!(xml.contains("ConsoleData"), "{xml}");
+    let e2 = Engine::new(0);
+    Show::new().load_from_text(&e2, &mut np, &xml, true).unwrap();
+    assert_eq!(e2.console_data().0, data);
+    // A show without it clears it; so does a reset.
+    let bare = Show::new().to_xml(&Engine::new(0), &mut np).to_document();
+    Show::new().load_from_text(&e2, &mut np, &xml, true).unwrap();
+    e2.configure(&ConsoleConfig { profile: Profile::X32, counts: Counts::X32 });
+    assert_eq!(e2.console_data().0, "");
+    engine.set_console_data(data);
+    Show::new().load_from_text(&engine, &mut np, &bare, true).unwrap();
+    assert_eq!(engine.console_data().0, "");
+}
+
+#[test]
 fn capture_and_apply_by_section() {
     let engine = Engine::new(0);
     let mut np = NoPlugins;

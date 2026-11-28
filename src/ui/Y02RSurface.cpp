@@ -386,13 +386,15 @@ namespace y02r
 
     juce::String Display::editText (int t) const
     {
-        const auto s = t == kSceneTitle && ! sceneTitleEdited ? currentSceneName() : edits[(size_t) t];
+        const auto s = t == kAutomixTitle ? y.automixText (1) : t == kSceneTitle && ! sceneTitleEdited ? currentSceneName() : edits[(size_t) t];
         return s.substring (0, 16).paddedRight (' ', 16);
     }
 
     void Display::setEditText (int t, const juce::String& s)
     {
         edits[(size_t) t] = s.substring (0, 16).paddedRight (' ', 16);
+        if (t == kAutomixTitle)
+            y.setAutomixTitle (edits[(size_t) t].trimEnd()); // the current mix's (STORE keeps it)
         if (t == kSceneTitle)
             sceneTitleEdited = true;
         repaint();
@@ -432,8 +434,17 @@ namespace y02r
 
     void Display::ask (const juce::String& what, std::function<void()> go)
     {
+        choose (what, "CANCEL", "EXECUTE", nullptr, std::move (go));
+    }
+
+    void Display::choose (const juce::String& what, const juce::String& left, const juce::String& right, std::function<void()> leftGo,
+                          std::function<void()> rightGo)
+    {
         confirmText = what;
-        confirmGo = std::move (go);
+        confirmLeft = left;
+        confirmRight = right;
+        confirmLeftGo = std::move (leftGo);
+        confirmGo = std::move (rightGo);
         confirmChoice = 0;
         confirmSince = juce::Time::getMillisecondCounter();
         repaint();
@@ -441,7 +452,7 @@ namespace y02r
 
     void Display::setFunction (Function f)
     {
-        confirmGo = nullptr;
+        confirmGo = confirmLeftGo = nullptr;
         // The function's key again: its next page.
         if (f == function)
             page = (page + 1) % numPages();
@@ -488,8 +499,9 @@ namespace y02r
                 // AUX 1-8: MIC/LINE, TAPE/EFF, the selected strip's; AUX 7-8 their
                 // effect's EDIT and its library (V2 MAN pp.108-109).
                 return function >= Function::Aux7 ? 5 : 3;
-            case Function::DigitalIo:
             case Function::Automix:
+                return 7; // Automix Main, Memory Management, Fader Edit, Event Copy, the two Event Edits, Time Signature
+            case Function::DigitalIo:
             case Function::Utility:
                 return 1;
         }
@@ -1179,11 +1191,14 @@ namespace y02r
                     }
                     else
                     {
-                        // PREFERENCES 2 (V2 MAN pp.201-202): the automix's aren't Sidecar's.
+                        // PREFERENCES 2 (V2 MAN pp.201-202): TOUCH SENSE SELECT and EDIT, FADER
+                        // START; the other automix ones aren't Sidecar's.
                         prefField ("TOUCH SELECT", TouchSelect);
+                        prefField ("TOUCH EDIT", TouchEdit);
                         prefField ("FADER START", FaderStart);
                         fixed ("FLIP RCL SAFE", "ON");
-                        fixed ("AUTOMIX", "NOT EMULATED");
+                        fixed ("MIX UPDATE CNF", "NOT EMULATED");
+                        fixed ("OTHERS", "NOT EMULATED");
                     }
                     layoutSetup();
                     break;
@@ -1199,10 +1214,7 @@ namespace y02r
                 break;
             }
             case Function::Automix:
-                // AUTOMIX (MAN pp.123-140): Sidecar has no timecode automation.
-                fixed ("TIME CODE", "INT");
-                fixed ("POSITION", "00:00:00.00");
-                fixed ("AUTOMIX", "NOT EMULATED");
+                buildAutomix();
                 break;
             }
             case Function::Midi:
@@ -1415,6 +1427,21 @@ namespace y02r
         // Left and right step through a field's digits first.
         const int n = (int) fields.size();
         const auto& f = fields[(size_t) juce::jlimit (0, n - 1, focus)];
+        if (f.listRow && std::abs (delta) > 1)
+        {
+            // AUTOMIX's event lists (V2 MAN p.155): up and down move the list; the cursor keeps its column.
+            const int was = amEvent;
+            amEvent = juce::jlimit (0, juce::jmax (0, automixListed() - 1), amEvent + (delta > 0 ? 1 : -1));
+            if (amEvent != was)
+            {
+                const int keep = focus, keepDigit = digit;
+                build();
+                focus = juce::jlimit (0, juce::jmax (0, (int) fields.size() - 1), keep);
+                digit = keepDigit;
+            }
+            repaint();
+            return;
+        }
         if ((delta == 1 || delta == -1) && f.digits > 0 && juce::isPositiveAndBelow (digit + delta, f.digits))
         {
             digit += delta;
@@ -2338,13 +2365,15 @@ namespace y02r
             repaint();
             return;
         }
-        if (f.digits > 0)
+        if (f.digits > 0 && f.digitStep)
+            delta *= f.digitStep (digit);
+        else if (f.digits > 0)
             for (int k = digit; k < f.digits - 1; ++k)
                 delta *= 10;
         if (f.get && f.set)
             f.set (juce::jlimit (f.lo, f.hi, f.get() + delta));
         // The dynamics' parameters follow a new type.
-        if (function == Function::Dynamics && f.label == "TYPE")
+        if ((function == Function::Dynamics || function == Function::Automix) && (f.label == "TYPE" || f.label == "KIND"))
             build();
         repaint();
     }
@@ -2354,9 +2383,12 @@ namespace y02r
         if (confirmGo != nullptr)
         {
             auto go = std::move (confirmGo);
-            confirmGo = nullptr;
+            auto left = std::move (confirmLeftGo);
+            confirmGo = confirmLeftGo = nullptr;
             if (confirmChoice == 1)
                 go();
+            else if (left != nullptr)
+                left();
             else
                 flash ("Cancelled."); // a prompt flashes (V2 MAN p.130)
             build();
@@ -2388,6 +2420,40 @@ namespace y02r
 
     void Display::enterAll()
     {
+        if (function == Function::Automix && juce::isPositiveAndBelow (focus, (int) fields.size()))
+        {
+            const auto& f = fields[(size_t) focus];
+            if (f.at >= 200 && f.at < 205)
+            {
+                // An Overwrite box double-clicked: only it on (Getting Started Guide p.76).
+                for (int g = 0; g < 5; ++g)
+                    if ((y.automixLit (Yamaha02R::AmOverFader + g) != 0) != (g == f.at - 200))
+                        y.automixPress (Yamaha02R::AmOverFader + g);
+            }
+            else if (f.at >= 0 && f.at < 200)
+            {
+                // 4/7's channels and Parameters (V2 MAN p.153): ONE or ALL.
+                const bool channel = f.at < 100;
+                const int bit = channel ? f.at : f.at - 100;
+                choose ("Select ONE/ALL?", "ONE", "ALL",
+                        [this, channel, bit]
+                        {
+                            if (channel)
+                                amChannels = uint64_t (1) << bit;
+                            else
+                                amParams = 1u << bit;
+                        },
+                        [this, channel]
+                        {
+                            if (channel)
+                                amChannels = (uint64_t (1) << Yamaha02R::automixChannels) - 1;
+                            else
+                                amParams = (1u << 22) - 1;
+                        });
+            }
+            repaint();
+            return;
+        }
         if ((function != Function::Att && function != Function::Delay) || ! juce::isPositiveAndBelow (focus, (int) fields.size()))
             return;
         const auto& from = fields[(size_t) focus];
@@ -2417,8 +2483,22 @@ namespace y02r
         // A dialog left alone cancels after about ten seconds (V2 MAN p.48).
         if (confirmGo != nullptr && juce::Time::getMillisecondCounter() - confirmSince > 10000)
         {
-            confirmGo = nullptr;
+            confirmGo = confirmLeftGo = nullptr;
             flash ("Cancelled.");
+        }
+        // AUTOMIX's event lists: the chosen event moved on the list (its time changed,
+        // a take, a delete): its row's fields go with it.
+        if (function == Function::Automix && (page == 4 || page == 5) && confirmGo == nullptr)
+        {
+            const int n = automixListed();
+            amEvent = juce::jlimit (0, juce::jmax (0, n - 1), amEvent);
+            if ((n > 0 ? juce::jmin (amEvent, 3) : -1) != amRow)
+            {
+                const int keep = focus, keepDigit = digit;
+                build();
+                focus = juce::jlimit (0, juce::jmax (0, (int) fields.size() - 1), keep);
+                digit = keepDigit;
+            }
         }
         repaint();
     }
@@ -2760,6 +2840,8 @@ namespace y02r
             }
             case Field::Look::Tile:
                 return r.withTrimmedTop (r.getHeight() * 0.4f);
+            case Field::Look::Text:
+                return r;
             case Field::Look::Value:
                 return r.withHeight (r.getHeight() * 0.5f);
             case Field::Look::Cell:
@@ -2921,6 +3003,10 @@ namespace y02r
                 d.type (box.withTrimmedTop (box.getHeight() * 0.5f), f.label);
                 invertValue = focused;
                 break;
+            case Field::Look::Text:
+                // Its value alone (AUTOMIX's times and cells); the cursor inverts it.
+                invertValue = focused;
+                break;
             case Field::Look::Picture:
                 // The page draws it; the cursor a frame round it.
                 if (focused)
@@ -2965,19 +3051,27 @@ namespace y02r
         d.type (value, text, juce::Justification::centred, ! invertValue);
         if (focused && f.digits > 0)
         {
-            // The digit the wheel moves, underlined: the `digit`th of the text's first digits.
-            int at = -1;
+            // The digit the wheel moves, underlined: the `digit`th of the text's first digits
+            // (a timecode's: its `digit`th run of them, the hours to the frames).
+            int at = -1, len = 1;
             for (int c = 0, seen = 0; c < text.length(); ++c)
-                if (juce::CharacterFunctions::isDigit (text[c]) && seen++ == digit)
+            {
+                const bool isDigit = juce::CharacterFunctions::isDigit (text[c]);
+                if (! isDigit || (f.digitStep && c > 0 && juce::CharacterFunctions::isDigit (text[c - 1])))
+                    continue;
+                if (seen++ == digit)
                 {
                     at = c;
+                    while (f.digitStep && at + len < text.length() && juce::CharacterFunctions::isDigit (text[at + len]))
+                        ++len;
                     break;
                 }
+            }
             if (at >= 0)
             {
                 const int x = juce::roundToInt (value.getCentreX() - (float) Dots::width (text, Face::Small) * 0.5f) + 6 * at;
                 const int yy = juce::roundToInt (value.getCentreY() - 3.5f) + 8;
-                d.hLine (x, x + 4, yy, ! invertValue);
+                d.hLine (x, x + 6 * len - 2, yy, ! invertValue);
             }
         }
     }
@@ -3082,6 +3176,8 @@ namespace y02r
             paintLibrary();
         if (function == Function::Scene && page == 0)
             paintSceneTitles();
+        if (function == Function::Automix)
+            paintAutomix();
         if (function == Function::Eq && page == 0 && ! spots.empty())
         {
             paintEq (toPage ({ 0.21f, 0.02f, 0.53f, 0.36f }));
@@ -3159,7 +3255,7 @@ namespace y02r
                     d.fill (key);
                 else
                     d.box (key);
-                d.type (key.toFloat(), k == 0 ? "CANCEL" : "EXECUTE", juce::Justification::centred, k != confirmChoice);
+                d.type (key.toFloat(), k == 0 ? confirmLeft : confirmRight, juce::Justification::centred, k != confirmChoice);
             }
         }
     }
@@ -3881,7 +3977,8 @@ namespace y02r
                     float x = valueBox (i).getCentreX() - (float) Dots::width (text, Face::Small) * 0.5f;
                     for (int c = 0, seen = 0; c < text.length() && seen < f.digits; ++c)
                     {
-                        if (juce::CharacterFunctions::isDigit (text[c]))
+                        // A timecode's runs of digits count one each.
+                        if (juce::CharacterFunctions::isDigit (text[c]) && ! (f.digitStep && c > 0 && juce::CharacterFunctions::isDigit (text[c - 1])))
                         {
                             if (at.x >= x - 0.5f)
                                 digit = seen;
@@ -4079,6 +4176,987 @@ namespace y02r
                                 box.getBottom() - 2.0f - (box.getHeight() - 3.0f) * (juce::jlimit (-range, 0.0f, curve[(size_t) k]) + range) / range });
         polyline (lcd, points);
     }
+
+    //==============================================================================
+    // AUTOMIX 1/7 to 7/7 (V2 MAN pp.143-156; Getting Started Guide pp.68-89), as the
+    // pictures: the takes, transport, clocks, memories and editors are livedaw_02r's
+    // (Yamaha02R::automix...). Sidecar's own drawing of each page.
+
+    namespace
+    {
+        using Am = Yamaha02R;
+        /** The transport icons (V2 MAN p.147): their keys and words. */
+        constexpr int kTransportKeys[] = { Am::AmAutoRec, Am::AmRec, Am::AmPlay, Am::AmStop, Am::AmAbort };
+        const char* const kTransportNames[] = { "AUTO REC", "REC", "PLAY", "STOP", "ABORT" };
+        /** The Overwrite boxes (p.146). */
+        const char* const kOverwriteNames[] = { "FADER", "CH ON", "PAN", "EQ", "SURROUND" };
+        /** 4/7's Parameters (p.153) in the picture's rows, each its bit (livedaw_02r::automix::param). */
+        const std::pair<const char*, int> kParams[3][8] = {
+            { { "FADER", 0 }, { "CH ON", 1 }, { "PAN", 2 }, { "EQ", 3 }, { "SURR", 4 }, { "SCENE", 5 }, { "EQLIB", 6 }, { "CHLIB", 7 } },
+            { { "AUX1", 10 }, { "AUX2", 11 }, { "AUX3", 12 }, { "AUX4", 13 }, { "REMOTE1", 18 }, { "REMOTE2", 19 }, { "DYLIB", 8 }, { nullptr, 0 } },
+            { { "AUX5", 14 }, { "AUX6", 15 }, { "AUX7", 16 }, { "AUX8", 17 }, { "REMOTE3", 20 }, { "REMOTE4", 21 }, { "EFLIB", 9 }, { nullptr, 0 } }
+        };
+        /** 5/7's Memory column (Getting Started Guide p.81): the recalls' names. */
+        const char* const kCueNames[] = { "SCENE", "EQ.Lib.", "DY.Lib.", "EF.Lib.", "CH.Lib." };
+        /** 6/7's lists: CH ON, PAN, FADER (automix::param's bits) and their lanes. */
+        constexpr uint32_t kListKinds[] = { 2, 4, 1 };
+        constexpr int kLaneFader = 0, kLaneOn = 1, kLanePan = 2, kLanePanR = 3;
+        /** The rows of an event list, and where the chosen one shows. */
+        constexpr int kListRows = 12;
+        constexpr float kListTop = 0.155f, kListRowH = 0.066f;
+
+        /** A label in frames as "hh:mm:ss.ff" (a "-" before one below zero). */
+        juce::String labelText (int64_t v, int fps)
+        {
+            const auto sign = v < 0 ? juce::String ("-") : juce::String();
+            v = std::abs (v);
+            const int64_t f = v % fps, sec = v / fps;
+            return sign + juce::String ((sec / 3600) % 24).paddedLeft ('0', 2) + ":" + juce::String ((sec / 60) % 60).paddedLeft ('0', 2) + ":"
+                 + juce::String (sec % 60).paddedLeft ('0', 2) + "." + juce::String (f).paddedLeft ('0', 2);
+        }
+
+        /** An automix channel's short name (Copy To's "M1"). */
+        juce::String channelShort (int ch)
+        {
+            if (ch < 0)
+                return "--";
+            if (ch < 16)
+                return "M" + juce::String (ch + 1);
+            if (ch < kTape)
+                return "L" + juce::String (17 + 2 * (ch - 16));
+            if (ch < kEff)
+                return "T" + juce::String (ch - kTape + 1);
+            if (ch < kBus)
+                return "E" + juce::String (ch - kEff + 1);
+            return "ST";
+        }
+    } // namespace
+
+    int Display::automixChannel (int s) { return s >= 0 && s < kBus ? s : s == kStereo ? Am::automixChannels - 1 : -1; }
+
+    juce::String Display::automixChannelName (int ch) { return ch < 0 ? juce::String() : stripName (ch >= kBus ? kStereo : ch); }
+
+    int Display::automixListed() const
+    {
+        // Selected CH: the selected channel's alone (none for a strip the automix hasn't).
+        const int only = automixChannel (strip);
+        return y.automixList (page == 4, kListKinds[juce::jlimit (0, 2, amKind)], amSelectedCh ? (only >= 0 ? only : 999) : -1);
+    }
+
+    Display::Field Display::timeField (const juce::String& label, std::function<double()> get, std::function<void (double)> set, bool signedTime)
+    {
+        Field f;
+        f.label = label;
+        f.digits = 4;
+        const int fps = juce::jmax (1, y.automixFps());
+        f.digitStep = [fps] (int d) { return d == 0 ? 3600 * fps : d == 1 ? 60 * fps : d == 2 ? fps : 1; };
+        f.get = [this, get]
+        {
+            const double s = get();
+            return (int) (s < 0.0 ? -y.automixLabel (-s) : y.automixLabel (s));
+        };
+        f.set = [this, set] (int v) { set (v < 0 ? -y.automixSeconds (-v) : y.automixSeconds (v)); };
+        f.text = [fps] (int v) { return labelText (v, fps); };
+        f.hi = 24 * 3600 * fps - 1;
+        f.lo = signedTime ? -f.hi : 0;
+        f.look = Field::Look::Text;
+        return f;
+    }
+
+    void Display::addTransport()
+    {
+        // AUTO REC, REC, PLAY, STOP, ABORT along the bottom: ENTER does it (p.147).
+        for (int k = 0; k < 5; ++k)
+        {
+            Field f;
+            f.label = kTransportNames[k];
+            f.get = [] { return 0; };
+            f.look = Field::Look::Picture;
+            f.action = [this, key = kTransportKeys[k]] { y.automixPress (key); };
+            fields.push_back (f);
+            spots.push_back ({ 0.005f + 0.2f * (float) k, 0.835f, 0.19f, 0.16f });
+        }
+    }
+
+    void Display::buildAutomix()
+    {
+        amRow = -1;
+        const auto add = [this] (Field f, juce::Rectangle<float> at)
+        {
+            fields.push_back (std::move (f));
+            spots.push_back (at);
+        };
+        // A key's check box (the Overwrite boxes, ENABLE, END, RET), `at` its number for a double ENTER.
+        const auto check = [this, &add] (const juce::String& name, int key, juce::Rectangle<float> r, int at = -1)
+        {
+            Field f;
+            f.label = name;
+            f.lo = 0;
+            f.hi = 1;
+            f.get = [this, key] { return y.automixLit (key) != 0 ? 1 : 0; };
+            f.set = [this, key] (int v)
+            {
+                if ((y.automixLit (key) != 0) != (v != 0))
+                    y.automixPress (key);
+            };
+            f.look = Field::Look::Check;
+            f.at = at;
+            add (f, r);
+        };
+        const auto icon = [&add] (const juce::String& word, juce::Rectangle<float> r, std::function<void()> act)
+        {
+            Field f;
+            f.label = word;
+            f.get = [] { return 0; };
+            f.look = Field::Look::Icon;
+            f.action = std::move (act);
+            add (f, r);
+        };
+        const auto overwrite = [&check] (float x, float yy, float h)
+        {
+            const float widths[] = { 0.14f, 0.14f, 0.11f, 0.1f, 0.25f };
+            for (int g = 0; g < 5; ++g)
+            {
+                check (kOverwriteNames[g], Am::AmOverFader + g, { x, yy, widths[g], h }, 200 + g);
+                x += widths[g];
+            }
+        };
+        const auto stopped = [this] { return y.automixGet (Am::AmRunning) == 0.0; };
+        switch (page)
+        {
+            case 0:
+            {
+                // Automix Main (p.144): the counter, the memory free and the mixes' sizes
+                // (drawn); Offset and INT Start Time; Frames and Time Reference; ENABLE and
+                // the Overwrite boxes; Edit Out and the Fader Edit Mode, UNDO; the transport.
+                marks.push_back ({ Mark::Caption, { 0.0f, 0.0f, 1.0f, 0.06f }, "Automix Main" });
+                marks.push_back ({ Mark::Frame, { 0.01f, 0.09f, 0.31f, 0.18f }, "Time Code" });
+                marks.push_back ({ Mark::Frame, { 0.34f, 0.09f, 0.3f, 0.18f }, "Free" });
+                marks.push_back ({ Mark::Frame, { 0.66f, 0.09f, 0.33f, 0.18f }, "Size" });
+                marks.push_back ({ Mark::Frame, { 0.01f, 0.31f, 0.48f, 0.1f }, "Offset" });
+                marks.push_back ({ Mark::Frame, { 0.51f, 0.31f, 0.48f, 0.1f }, "INT Start Time" });
+                marks.push_back ({ Mark::Frame, { 0.01f, 0.45f, 0.48f, 0.09f }, "Frames" });
+                marks.push_back ({ Mark::Frame, { 0.51f, 0.45f, 0.48f, 0.09f }, "Time Reference" });
+                marks.push_back ({ Mark::Frame, { 0.01f, 0.58f, 0.2f, 0.09f }, "Automix" });
+                marks.push_back ({ Mark::Frame, { 0.23f, 0.58f, 0.76f, 0.09f }, "Overwrite" });
+                marks.push_back ({ Mark::Frame, { 0.01f, 0.71f, 0.2f, 0.09f }, "Edit Out" });
+                marks.push_back ({ Mark::Frame, { 0.23f, 0.71f, 0.52f, 0.09f }, "Fader Edit Mode" });
+                auto offset = timeField ("OFFSET", [this] { return y.automixGet (Am::AmOffset); }, [this] (double v) { y.automixSet (Am::AmOffset, v); }, true);
+                add (offset, { 0.14f, 0.335f, 0.24f, 0.065f });
+                add (timeField ("INT START", [this] { return y.automixGet (Am::AmIntStart); }, [this] (double v) { y.automixSet (Am::AmIntStart, v); }),
+                     { 0.64f, 0.335f, 0.24f, 0.065f });
+                Field frames;
+                frames.label = "FRAMES";
+                frames.get = [this] { return (int) y.automixGet (Am::AmFrames); };
+                frames.set = [this] (int v) { y.automixSet (Am::AmFrames, v); };
+                frames.hi = 3;
+                frames.look = Field::Look::Choices;
+                frames.choices = { "30", "30D", "25", "24" };
+                add (frames, { 0.02f, 0.465f, 0.46f, 0.065f });
+                Field ref;
+                ref.label = "TIME REF";
+                ref.get = [this] { return (int) y.automixGet (Am::AmReference); };
+                ref.set = [this] (int v) { y.automixSet (Am::AmReference, v); };
+                ref.hi = 3;
+                ref.look = Field::Look::Choices;
+                ref.choices = { "SMPTE", "MTC", "INT", "MIDI" };
+                add (ref, { 0.52f, 0.465f, 0.46f, 0.065f });
+                check ("ENABLE", Am::AmEnable, { 0.03f, 0.595f, 0.17f, 0.065f });
+                overwrite (0.24f, 0.595f, 0.065f);
+                check ("END", Am::AmEnd, { 0.02f, 0.725f, 0.095f, 0.065f });
+                check ("RET", Am::AmRet, { 0.115f, 0.725f, 0.09f, 0.065f });
+                Field mode;
+                mode.label = "FADER EDIT";
+                mode.get = [this] { return y.automixLit (Am::AmRelative) != 0 ? 1 : 0; };
+                mode.set = [this] (int v) { y.automixPress (v != 0 ? Am::AmRelative : Am::AmAbsolute); };
+                mode.hi = 1;
+                mode.look = Field::Look::Choices;
+                mode.choices = { "ABSOLUTE", "RELATIVE" };
+                add (mode, { 0.25f, 0.725f, 0.49f, 0.065f });
+                icon ("UNDO", { 0.79f, 0.725f, 0.17f, 0.07f }, [this] { y.automixPress (Am::AmUndo); });
+                addTransport();
+                arrowAt = { 0.99f, 0.06f };
+                break;
+            }
+            case 1:
+            {
+                // Memory Management (pp.148-150): the 16 memories' list (drawn round the
+                // cursor's), TITLE EDIT, the edit icons; ENABLE and Overwrite; Edit Out, the
+                // counter, the memory free, UNDO and NEW; the transport.
+                marks.push_back ({ Mark::Caption, { 0.0f, 0.0f, 1.0f, 0.06f }, "Memory Management" });
+                marks.push_back ({ Mark::Frame, { 0.39f, 0.12f, 0.15f, 0.13f }, "Size" });
+                marks.push_back ({ Mark::Frame, { 0.56f, 0.09f, 0.43f, 0.18f }, "TITLE EDIT" });
+                marks.push_back ({ Mark::Frame, { 0.57f, 0.12f, 0.41f, 0.08f }, {} });
+                marks.push_back ({ Mark::Frame, { 0.01f, 0.53f, 0.2f, 0.09f }, "Automix" });
+                marks.push_back ({ Mark::Frame, { 0.23f, 0.53f, 0.76f, 0.09f }, "Overwrite" });
+                marks.push_back ({ Mark::Frame, { 0.01f, 0.67f, 0.2f, 0.09f }, "Edit Out" });
+                marks.push_back ({ Mark::Frame, { 0.23f, 0.67f, 0.27f, 0.09f }, "Time Code" });
+                marks.push_back ({ Mark::Frame, { 0.52f, 0.67f, 0.15f, 0.09f }, "Free" });
+                addTitleChars (kAutomixTitle);
+                for (int k = 0; k < 16; ++k)
+                    spots.push_back ({ 0.575f + 0.0255f * (float) k, 0.13f, 0.0255f, 0.065f });
+                // STORE, RECALL, CLEAR and COPY: the wheel scrolls the list (after 16 the first again).
+                const auto scrolls = [this]
+                {
+                    auto& f = fields.back();
+                    f.lo = -1;
+                    f.hi = 16;
+                    f.get = [this] { return amMemory; };
+                    f.set = [this] (int v) { amMemory = (v % 16 + 16) % 16; };
+                };
+                icon ("PASTE", { 0.39f, 0.29f, 0.14f, 0.075f }, [this]
+                {
+                    if (titleClip.isEmpty())
+                        flash ("Cannot Paste Title!");
+                    else
+                        setEditText (kAutomixTitle, titleClip);
+                });
+                icon ("COPY", { 0.545f, 0.29f, 0.14f, 0.075f }, [this]
+                {
+                    const auto t = y.automixText (2, amMemory);
+                    if (t.isEmpty())
+                        flash ("Cannot Copy Title!");
+                    else
+                        titleClip = t;
+                });
+                scrolls();
+                icon ("INS.", { 0.7f, 0.29f, 0.14f, 0.075f }, [this] { insertChar (kAutomixTitle); });
+                icon ("DEL.", { 0.855f, 0.29f, 0.135f, 0.075f }, [this] { deleteChar (kAutomixTitle); });
+                icon ("STORE", { 0.39f, 0.4f, 0.14f, 0.075f }, [this]
+                {
+                    // Always asked (p.149); the memory full refuses it (Getting Started p.88).
+                    ask ("Store to Automix " + juce::String (amMemory + 1) + "?", [this]
+                    {
+                        if (! y.automixMemory (0, amMemory))
+                            flash ("Memory Full!");
+                    });
+                });
+                scrolls();
+                icon ("RECALL", { 0.545f, 0.4f, 0.14f, 0.075f }, [this, stopped]
+                {
+                    if (y.automixText (2, amMemory).isEmpty())
+                        flash ("Automix Memory Empty!");
+                    else if (! stopped())
+                        flash ("Automix is Running!");
+                    else
+                        ask ("Recall Automix " + juce::String (amMemory + 1) + "?", [this] { y.automixMemory (1, amMemory); });
+                });
+                scrolls();
+                icon ("CLEAR", { 0.7f, 0.4f, 0.14f, 0.075f }, [this]
+                {
+                    if (y.automixText (2, amMemory).isNotEmpty())
+                        ask ("Clear Automix " + juce::String (amMemory + 1) + "?", [this] { y.automixMemory (2, amMemory); });
+                });
+                scrolls();
+                icon ("A.CLR", { 0.855f, 0.4f, 0.135f, 0.075f }, [this] { ask ("Clear All Automix?", [this] { y.automixMemory (3, 0); }); });
+                check ("ENABLE", Am::AmEnable, { 0.03f, 0.545f, 0.17f, 0.065f });
+                overwrite (0.24f, 0.545f, 0.065f);
+                check ("END", Am::AmEnd, { 0.02f, 0.685f, 0.095f, 0.065f });
+                check ("RET", Am::AmRet, { 0.115f, 0.685f, 0.09f, 0.065f });
+                icon ("UNDO", { 0.69f, 0.685f, 0.145f, 0.075f }, [this] { y.automixPress (Am::AmUndo); });
+                icon ("NEW", { 0.845f, 0.685f, 0.145f, 0.075f }, [this, stopped]
+                {
+                    // A new mix: the current scene at 00:00:00.00 (p.150; Getting Started p.72).
+                    if (! stopped())
+                        flash ("Automix is Running!");
+                    else
+                        ask ("Create New Automix?", [this] { y.automixPress (Am::AmNew); });
+                });
+                addTransport();
+                arrowAt = { 0.99f, 0.06f };
+                break;
+            }
+            case 2:
+            {
+                // Fader Edit (p.151): the faders as bars (drawn), MOTOR; Fader Edit Out
+                // (END, RET and its Time, 0.0-3.0 s), the Fader Edit Mode; the transport.
+                marks.push_back ({ Mark::Caption, { 0.3f, 0.0f, 0.4f, 0.06f }, "Fader Edit" });
+                marks.push_back ({ Mark::Frame, { 0.01f, 0.73f, 0.5f, 0.085f }, "Fader Edit Out" });
+                marks.push_back ({ Mark::Frame, { 0.53f, 0.73f, 0.46f, 0.085f }, "Fader Edit Mode" });
+                Field motor;
+                motor.label = "MOTOR";
+                motor.get = [this] { return (int) y.automixGet (Am::AmMotorOn); };
+                motor.text = [] (int v) { return juce::String (v != 0 ? "MOTOR  ON" : "MOTOR OFF"); };
+                motor.tagOn = [this] { return y.automixGet (Am::AmMotorOn) == 0.0; }; // highlighted when off (p.151)
+                motor.look = Field::Look::Button;
+                motor.action = [this] { y.automixPress (Am::AmMotor); };
+                add (motor, { 0.76f, 0.0f, 0.23f, 0.065f });
+                check ("END", Am::AmEnd, { 0.02f, 0.745f, 0.1f, 0.06f });
+                check ("RET", Am::AmRet, { 0.12f, 0.745f, 0.1f, 0.06f });
+                Field time;
+                time.label = "Time";
+                time.get = [this] { return juce::roundToInt (y.automixGet (Am::AmReturnTime) * 10.0); };
+                time.set = [this] (int v) { y.automixSet (Am::AmReturnTime, v / 10.0); };
+                time.hi = 30;
+                time.text = [] (int v) { return "Time = " + juce::String (v / 10) + "." + juce::String (v % 10); };
+                time.look = Field::Look::Text;
+                add (time, { 0.23f, 0.745f, 0.27f, 0.06f });
+                Field mode;
+                mode.label = "FADER EDIT";
+                mode.get = [this] { return y.automixLit (Am::AmRelative) != 0 ? 1 : 0; };
+                mode.set = [this] (int v) { y.automixPress (v != 0 ? Am::AmRelative : Am::AmAbsolute); };
+                mode.hi = 1;
+                mode.look = Field::Look::Choices;
+                mode.choices = { "ABSOLUTE", "RELATIVE" };
+                add (mode, { 0.545f, 0.745f, 0.44f, 0.06f });
+                addTransport();
+                for (size_t k = fields.size() - 5; k < fields.size(); ++k)
+                    spots[k] = spots[k].withY (0.86f).withHeight (0.135f);
+                arrowAt = { 0.75f, 0.065f };
+                break;
+            }
+            case 3:
+            {
+                // Event Copy (pp.153-154): the channels and the Parameters to edit; In and
+                // Out Time, ERASE, Copy To; Trim Edit; the Source; COPY, MOVE and UNDO.
+                marks.push_back ({ Mark::Caption, { 0.3f, 0.0f, 0.4f, 0.06f }, "Event Copy" });
+                // The channels: TAPE 1-16, E1, E2, STEREO over MIC 1-16 and 17/18-23/24.
+                const auto cell = [this, &add] (int ch, const juce::String& name, juce::Rectangle<float> r)
+                {
+                    Field f;
+                    f.label = name;
+                    f.lo = 0;
+                    f.hi = 1;
+                    f.at = ch;
+                    f.get = [this, ch] { return (int) ((amChannels >> ch) & 1u); };
+                    f.set = [this, ch] (int v) { amChannels = v != 0 ? (amChannels | (uint64_t (1) << ch)) : (amChannels & ~(uint64_t (1) << ch)); };
+                    f.look = Field::Look::Cell;
+                    add (f, r);
+                };
+                const float w = 0.0515f;
+                for (int k = 0; k < 16; ++k)
+                    cell (kTape + k, juce::String (k + 1), { 0.005f + w * (float) k, 0.075f, w, 0.06f });
+                cell (kEff, "E1", { 0.84f, 0.075f, 0.045f, 0.06f });
+                cell (kEff + 1, "E2", { 0.885f, 0.075f, 0.045f, 0.06f });
+                cell (Am::automixChannels - 1, "ST", { 0.935f, 0.075f, 0.06f, 0.06f });
+                for (int k = 0; k < 16; ++k)
+                    cell (k, juce::String (k + 1), { 0.005f + w * (float) k, 0.18f, w, 0.06f });
+                for (int k = 0; k < 4; ++k)
+                    cell (16 + k, juce::String (17 + 2 * k), { 0.84f + 0.04f * (float) k, 0.18f, 0.04f, 0.11f });
+                marks.push_back ({ Mark::Caption, { 0.3f, 0.133f, 0.24f, 0.05f }, "Tape" });
+                marks.push_back ({ Mark::Caption, { 0.3f, 0.238f, 0.24f, 0.05f }, "Mic" });
+                marks.push_back ({ Mark::Frame, { 0.01f, 0.32f, 0.98f, 0.235f }, "Parameters" });
+                for (int row = 0; row < 3; ++row)
+                    for (int col = 0; col < 8; ++col)
+                    {
+                        const auto [name, bit] = kParams[row][col];
+                        if (name == nullptr)
+                            continue;
+                        Field f;
+                        f.label = name;
+                        f.lo = 0;
+                        f.hi = 1;
+                        f.at = 100 + bit;
+                        f.get = [this, bit = bit] { return (int) ((amParams >> bit) & 1u); };
+                        f.set = [this, bit = bit] (int v) { amParams = v != 0 ? (amParams | (1u << bit)) : (amParams & ~(1u << bit)); };
+                        f.look = Field::Look::Check;
+                        const float xs[] = { 0.02f, 0.145f, 0.27f, 0.375f, 0.47f, 0.62f, 0.755f, 0.875f };
+                        add (f, { xs[col], 0.345f + 0.068f * (float) row, (col < 7 ? xs[col + 1] : 0.99f) - xs[col], 0.06f });
+                    }
+                marks.push_back ({ Mark::Frame, { 0.01f, 0.6f, 0.26f, 0.09f }, "In Time" });
+                marks.push_back ({ Mark::Frame, { 0.29f, 0.6f, 0.26f, 0.09f }, "Out Time" });
+                marks.push_back ({ Mark::Frame, { 0.72f, 0.6f, 0.27f, 0.09f }, "Copy To" });
+                add (timeField ("IN", [this] { return amIn; }, [this] (double v) { amIn = v; }), { 0.02f, 0.615f, 0.24f, 0.065f });
+                add (timeField ("OUT", [this] { return amOut; }, [this] (double v) { amOut = v; }), { 0.3f, 0.615f, 0.24f, 0.065f });
+                const auto range = [this]
+                {
+                    ld::LdY02RAutomixRange r {};
+                    r.channels = amChannels;
+                    r.params = amParams;
+                    r.from = juce::jmin (amIn, amOut);
+                    r.to = juce::jmax (amIn, amOut);
+                    r.dest = amCopyTo;
+                    r.destChannel = amCopyCh;
+                    r.source = amSource;
+                    return r;
+                };
+                // Each asked (p.154); none while a pass runs, nor without a channel or a Parameter.
+                const auto edit = [this, range] (int op, const juce::String& what)
+                {
+                    if (y.automixGet (Am::AmRunning) != 0.0)
+                    {
+                        flash ("Automix is Running!");
+                        return;
+                    }
+                    if (op != 4 && (amChannels == 0 || amParams == 0))
+                    {
+                        flash ("No Channel Selected!");
+                        return;
+                    }
+                    ask (what + "?", [this, op, range]
+                    {
+                        const auto r = range();
+                        const float db = (float) amTrimDb / 10.0f;
+                        if (! y.automixEdit (op, op == 4 ? nullptr : &r, db, amTrimIn / 10.0, amTrimOut / 10.0))
+                            flash (amSource >= 0 ? "Automix Memory Empty!" : "Cannot Edit!");
+                    });
+                };
+                icon ("ERASE", { 0.57f, 0.61f, 0.13f, 0.075f }, [edit] { edit (0, "Erase"); });
+                add (timeField ("COPY TO", [this] { return amCopyTo; }, [this] (double v) { amCopyTo = v; }), { 0.725f, 0.615f, 0.205f, 0.065f });
+                Field toCh;
+                toCh.label = "TO CH";
+                toCh.lo = -1;
+                toCh.hi = Am::automixChannels - 1;
+                toCh.get = [this] { return amCopyCh; };
+                toCh.set = [this] (int v) { amCopyCh = v; };
+                toCh.text = [] (int v) { return channelShort (v); };
+                toCh.look = Field::Look::Text;
+                add (toCh, { 0.93f, 0.615f, 0.06f, 0.065f });
+                marks.push_back ({ Mark::Frame, { 0.01f, 0.73f, 0.52f, 0.26f }, "Trim Edit" });
+                const auto tenths = [&add] (const juce::String& name, int& v, int lo, int hi, const juce::String& unit, juce::Rectangle<float> r)
+                {
+                    Field f;
+                    f.label = name;
+                    f.lo = lo;
+                    f.hi = hi;
+                    f.get = [&v] { return v; };
+                    f.set = [&v] (int x) { v = x; };
+                    f.text = [name, unit] (int x) { return (name.isEmpty() ? juce::String() : name + " = ") + (x < 0 ? "-" : "") + juce::String (std::abs (x) / 10) + "." + juce::String (std::abs (x) % 10) + unit; };
+                    f.look = Field::Look::Text;
+                    add (f, r);
+                };
+                tenths ("In", amTrimIn, 0, 100, "SEC", { 0.02f, 0.77f, 0.25f, 0.065f });
+                tenths ({}, amTrimDb, -960, 960, "dB", { 0.3f, 0.77f, 0.22f, 0.065f });
+                tenths ("Out", amTrimOut, 0, 100, "SEC", { 0.02f, 0.88f, 0.25f, 0.065f });
+                icon ("TRIM", { 0.31f, 0.88f, 0.18f, 0.075f }, [edit] { edit (3, "Trim"); });
+                marks.push_back ({ Mark::Frame, { 0.55f, 0.73f, 0.25f, 0.26f }, "Source" });
+                Field current;
+                current.label = "Current";
+                current.lo = 0;
+                current.hi = 1;
+                current.get = [this] { return amSource < 0 ? 1 : 0; };
+                current.set = [this] (int) { amSource = -1; };
+                current.look = Field::Look::Check;
+                add (current, { 0.565f, 0.77f, 0.22f, 0.065f });
+                Field mem;
+                mem.label = "Mem.";
+                mem.lo = 0;
+                mem.hi = 1;
+                mem.get = [this] { return amSource >= 0 ? 1 : 0; };
+                mem.set = [this] (int) { amSource = juce::jmax (0, amSource); };
+                mem.look = Field::Look::Check;
+                add (mem, { 0.565f, 0.88f, 0.14f, 0.065f });
+                Field number;
+                number.label = "MEM";
+                number.lo = 0;
+                number.hi = 15;
+                number.get = [this] { return juce::jmax (0, amSource); };
+                number.set = [this] (int v) { amSource = v; };
+                number.text = [] (int v) { return juce::String (v + 1); };
+                number.look = Field::Look::Text;
+                add (number, { 0.71f, 0.88f, 0.07f, 0.065f });
+                icon ("COPY", { 0.82f, 0.735f, 0.17f, 0.07f }, [edit] { edit (1, "Copy"); });
+                icon ("MOVE", { 0.82f, 0.825f, 0.17f, 0.07f }, [this, edit] { edit (2, amSource >= 0 ? "Merge" : "Move"); });
+                icon ("UNDO", { 0.82f, 0.915f, 0.17f, 0.07f }, [edit] { edit (4, "Undo"); });
+                arrowAt = { 0.99f, 0.06f };
+                break;
+            }
+            case 4:
+            case 5:
+            {
+                // Event Edit (Scene/Lib.) and (CH ON, PAN, FADER) (pp.155-156): the list
+                // (drawn) with the chosen event's cells; Selected CH, DUPLICATE, DELETE;
+                // SYNC, the counter, CAPTURE (8 addresses), LOCATE, INSERT.
+                const bool cues = page == 4;
+                marks.push_back ({ Mark::Frame, { 0.01f, 0.08f, 0.69f, 0.91f }, {} });
+                marks.push_back ({ Mark::Rule, { 0.01f, 0.145f, 0.69f, 0.0f }, {} });
+                if (cues)
+                    marks.push_back ({ Mark::Caption, { 0.0f, 0.0f, 1.0f, 0.06f }, "Event Edit(Scene/Lib.)" });
+                else
+                {
+                    // Its kinds in the caption: CH ON, PAN or FADER.
+                    marks.push_back ({ Mark::Caption, { 0.03f, 0.0f, 0.25f, 0.06f }, "Event Edit(" });
+                    marks.push_back ({ Mark::Caption, { 0.8f, 0.0f, 0.04f, 0.06f }, ")" });
+                    Field kind;
+                    kind.label = "KIND";
+                    kind.hi = 2;
+                    kind.get = [this] { return amKind; };
+                    kind.set = [this] (int v)
+                    {
+                        amKind = v;
+                        amEvent = 0;
+                    };
+                    kind.look = Field::Look::Choices;
+                    kind.choices = { "CHON", "PAN", "FADER" };
+                    add (kind, { 0.28f, 0.0f, 0.52f, 0.06f });
+                }
+                Field sel;
+                sel.label = "Selected CH";
+                sel.lo = 0;
+                sel.hi = 1;
+                sel.get = [this] { return amSelectedCh ? 1 : 0; };
+                sel.set = [this] (int v)
+                {
+                    amSelectedCh = v != 0;
+                    amEvent = 0;
+                };
+                sel.look = Field::Look::Check;
+                add (sel, { 0.72f, 0.08f, 0.27f, 0.06f });
+                const int n = automixListed();
+                amEvent = juce::jlimit (0, juce::jmax (0, n - 1), amEvent);
+                const auto readEvent = [this]
+                {
+                    ld::LdY02RAutomixEvent e {};
+                    automixListed();
+                    y.automixEvent (amEvent, e);
+                    return e;
+                };
+                const auto writeEvent = [this] (const ld::LdY02RAutomixEvent& e)
+                {
+                    automixListed();
+                    const int at = y.automixSetEvent (amEvent, e);
+                    if (at >= 0)
+                        amEvent = at;
+                };
+                if (n > 0)
+                {
+                    // The chosen event's cells on its row: its time, then its kind and number
+                    // and channel (5/7), or its channel and value (6/7).
+                    amRow = juce::jmin (amEvent, 3);
+                    const float rowY = kListTop + kListRowH * (float) amRow;
+                    auto time = timeField ("TIME", [readEvent] { return readEvent().t; }, [readEvent, writeEvent] (double v)
+                    {
+                        auto e = readEvent();
+                        e.t = juce::jmax (0.0, v);
+                        writeEvent (e);
+                    });
+                    time.listRow = true;
+                    add (time, { 0.02f, rowY, 0.245f, kListRowH });
+                    if (cues)
+                    {
+                        Field kind;
+                        kind.label = "TYPE";
+                        kind.listRow = true;
+                        kind.hi = 4;
+                        kind.get = [readEvent] { return readEvent().kind; };
+                        kind.set = [readEvent, writeEvent] (int v)
+                        {
+                            auto e = readEvent();
+                            e.kind = v;
+                            if (v != 0 && e.channel < 0)
+                                e.channel = 0;
+                            writeEvent (e);
+                        };
+                        kind.text = [] (int v) { return juce::String (kCueNames[juce::jlimit (0, 4, v)]); };
+                        kind.look = Field::Look::Text;
+                        add (kind, { 0.275f, rowY, 0.13f, kListRowH });
+                        Field number;
+                        number.label = "NUMBER";
+                        number.listRow = true;
+                        number.hi = 127;
+                        number.get = [readEvent] { return readEvent().number; };
+                        number.set = [readEvent, writeEvent] (int v)
+                        {
+                            auto e = readEvent();
+                            e.number = juce::jlimit (0, e.kind == 0 ? 96 : e.kind == 4 ? 63 : 127, v);
+                            writeEvent (e);
+                        };
+                        number.text = [readEvent] (int v) { return juce::String (readEvent().kind == 0 ? v : v + 1); };
+                        number.look = Field::Look::Text;
+                        add (number, { 0.41f, rowY, 0.08f, kListRowH });
+                        if (readEvent().kind != 0)
+                        {
+                            Field ch;
+                            ch.label = "CHANNEL";
+                            ch.listRow = true;
+                            ch.hi = kBus - 1;
+                            ch.get = [readEvent] { return readEvent().channel; };
+                            ch.set = [readEvent, writeEvent] (int v)
+                            {
+                                auto e = readEvent();
+                                e.channel = juce::jlimit (0, e.kind == 3 ? 1 : kBus - 1, v);
+                                writeEvent (e);
+                            };
+                            ch.text = [readEvent] (int v) { return readEvent().kind == 3 ? "EFF" + juce::String (v + 1) : stripName (v); };
+                            ch.look = Field::Look::Text;
+                            add (ch, { 0.51f, rowY, 0.18f, kListRowH });
+                        }
+                    }
+                    else
+                    {
+                        Field ch;
+                        ch.label = "CHANNEL";
+                        ch.listRow = true;
+                        ch.hi = Am::automixChannels - 1;
+                        ch.get = [readEvent] { return readEvent().channel; };
+                        ch.set = [readEvent, writeEvent] (int v)
+                        {
+                            auto e = readEvent();
+                            e.channel = v;
+                            writeEvent (e);
+                        };
+                        ch.text = [readEvent] (int v) { return automixChannelName (v) + (readEvent().lane == kLanePanR ? " R" : ""); };
+                        ch.look = Field::Look::Text;
+                        add (ch, { 0.275f, rowY, 0.2f, kListRowH });
+                        Field value;
+                        value.label = "VALUE";
+                        value.listRow = true;
+                        const int kind = amKind;
+                        value.hi = kind == 0 ? 1 : kind == 1 ? 32 : 127;
+                        value.get = [readEvent] { return juce::roundToInt (readEvent().value); };
+                        value.set = [readEvent, writeEvent] (int v)
+                        {
+                            auto e = readEvent();
+                            e.value = (float) v;
+                            writeEvent (e);
+                        };
+                        value.text = [this, kind, readEvent] (int v)
+                        {
+                            if (kind == 0)
+                                return juce::String (v != 0 ? "ON" : "OFF");
+                            if (kind == 1)
+                                return panText (v);
+                            const auto law = ctx.engine.getFaderLaw (readEvent().channel == Am::automixChannels - 1 ? (int) ld::kMain : (int) ld::kChannel);
+                            const float db = law.toDb ((float) v / 127.0f);
+                            return db <= law.minDb() - 0.5f ? utf8 ("-\xe2\x88\x9e") : juce::String (db, 1) + "dB";
+                        };
+                        value.look = Field::Look::Text;
+                        add (value, { 0.485f, rowY, 0.205f, kListRowH });
+                    }
+                }
+                icon ("DUPLICATE", { 0.775f, 0.16f, 0.21f, 0.07f }, [this, n]
+                {
+                    if (n > 0)
+                    {
+                        automixListed();
+                        y.automixEventOp (0, amEvent);
+                    }
+                });
+                icon ("DELETE", { 0.775f, 0.26f, 0.21f, 0.07f }, [this, n]
+                {
+                    if (n > 0)
+                    {
+                        automixListed();
+                        y.automixEventOp (1, amEvent);
+                    }
+                });
+                marks.push_back ({ Mark::Frame, { 0.72f, 0.36f, 0.27f, 0.62f }, {} });
+                // SYNC: the events round the pass's time; CAPTURE keeps it in the chosen
+                // address (1-8); LOCATE: the events round that; INSERT one there.
+                const auto nearest = [this] (double t)
+                {
+                    const int count = automixListed();
+                    int best = 0;
+                    for (int k = 0; k < count; ++k)
+                    {
+                        ld::LdY02RAutomixEvent e {};
+                        if (y.automixEvent (k, e) && e.t <= t + 1e-6)
+                            best = k;
+                    }
+                    amEvent = best;
+                };
+                icon ("SYNC", { 0.775f, 0.385f, 0.21f, 0.065f }, [this, nearest] { nearest (y.automixGet (Am::AmTime)); });
+                Field capture;
+                capture.label = "CAP";
+                capture.hi = 7;
+                capture.get = [this] { return amCapture; };
+                capture.set = [this] (int v) { amCapture = v; };
+                capture.text = [] (int v) { return juce::String (v + 1); };
+                capture.look = Field::Look::Text;
+                add (capture, { 0.755f, 0.565f, 0.05f, 0.065f });
+                icon ("CAPTURE", { 0.81f, 0.565f, 0.175f, 0.065f }, [this]
+                {
+                    y.automixSet (Am::AmCapture, y.automixGet (Am::AmTime), amCapture);
+                });
+                add (timeField ("CAPTURED", [this] { return y.automixGet (Am::AmCapture, amCapture); },
+                                [this] (double v) { y.automixSet (Am::AmCapture, v, amCapture); }),
+                     { 0.735f, 0.65f, 0.25f, 0.07f });
+                icon ("LOCATE", { 0.81f, 0.75f, 0.175f, 0.065f }, [this, nearest] { nearest (y.automixGet (Am::AmCapture, amCapture)); });
+                icon ("INSERT", { 0.81f, 0.85f, 0.175f, 0.065f }, [this, cues]
+                {
+                    // 5/7: a scene recall; 6/7: an event of the kind on the selected channel.
+                    automixListed();
+                    const int lanes[] = { kLaneOn, kLanePan, kLaneFader };
+                    const int at = y.automixInsert (y.automixGet (Am::AmCapture, amCapture), juce::jmax (0, automixChannel (strip)),
+                                                    cues ? 0 : lanes[juce::jlimit (0, 2, amKind)]);
+                    if (at >= 0)
+                        amEvent = at;
+                    else if (! cues && automixChannel (strip) < 0)
+                        flash ("No Channel Selected!");
+                });
+                arrowAt = { 0.99f, 0.06f };
+                break;
+            }
+            default:
+            {
+                // Time Signature (7/7, the guide's addendum, not had here): MIDI Clock's
+                // bars and beats; Sidecar's page.
+                marks.push_back ({ Mark::Caption, { 0.0f, 0.0f, 1.0f, 0.06f }, "Time Signature" });
+                marks.push_back ({ Mark::Frame, { 0.2f, 0.2f, 0.6f, 0.3f }, "Time Signature" });
+                marks.push_back ({ Mark::Caption, { 0.0f, 0.6f, 1.0f, 0.07f }, "MIDI Clock: bars, beats and clocks" });
+                Field beats;
+                beats.label = "BEATS";
+                beats.lo = 1;
+                beats.hi = 16;
+                beats.get = [this] { return (int) y.automixGet (Am::AmBeats); };
+                beats.set = [this] (int v) { y.automixSet (Am::AmBeats, v); };
+                beats.look = Field::Look::Text;
+                add (beats, { 0.3f, 0.27f, 0.15f, 0.16f });
+                Field note;
+                note.label = "NOTE";
+                note.lo = 0;
+                note.hi = 3;
+                note.get = [this] { const int n = (int) y.automixGet (Am::AmNote); return n == 2 ? 0 : n == 8 ? 2 : n == 16 ? 3 : 1; };
+                note.set = [this] (int v) { const int n[] = { 2, 4, 8, 16 }; y.automixSet (Am::AmNote, n[juce::jlimit (0, 3, v)]); };
+                note.text = [] (int v) { const int n[] = { 2, 4, 8, 16 }; return juce::String (n[juce::jlimit (0, 3, v)]); };
+                note.look = Field::Look::Text;
+                add (note, { 0.55f, 0.27f, 0.15f, 0.16f });
+                marks.push_back ({ Mark::Caption, { 0.45f, 0.27f, 0.1f, 0.08f }, "/" });
+                arrowAt = { 0.2f, 0.06f };
+                break;
+            }
+        }
+    }
+
+    void Display::paintTransport (juce::Rectangle<float> area) const
+    {
+        // Five raised keys, their symbols over their words; lit as the transport stands,
+        // REC flashing while ready (p.147).
+        auto& d = lcd;
+        const bool blink = (juce::Time::getMillisecondCounter() / 400) % 2 == 0;
+        for (int k = 0; k < 5; ++k)
+        {
+            const auto r = toPage ({ 0.005f + 0.2f * (float) k, area.getY(), 0.19f, area.getHeight() });
+            const int lit = y.automixLit (kTransportKeys[k]);
+            const bool on = lit == 1 || (lit == 2 && blink);
+            const auto key = snap (r.reduced (1.0f)).withTrimmedRight (1).withTrimmedBottom (1);
+            if (on)
+                d.fill (key);
+            else
+                d.box (key);
+            d.hLine (key.getX() + 1, key.getRight(), key.getBottom());
+            d.vLine (key.getRight(), key.getY() + 1, key.getBottom());
+            const auto c = juce::Point<int> (key.getCentreX(), key.getY() + juce::jmax (5, key.getHeight() / 3));
+            const bool ink = ! on;
+            switch (k)
+            {
+                case 0: d.circle (c.x, c.y, 4, ink); break;
+                case 1: d.disc (c.x, c.y, 4, ink); break;
+                case 2:
+                {
+                    juce::Path p;
+                    p.addTriangle ((float) c.x - 4.0f, (float) c.y - 5.0f, (float) c.x - 4.0f, (float) c.y + 5.0f, (float) c.x + 5.0f, (float) c.y);
+                    d.fillPath (p, ink);
+                    break;
+                }
+                case 3: d.fill ({ c.x - 4, c.y - 4, 9, 9 }, ink); break;
+                default: d.fill ({ c.x - 5, c.y - 1, 11, 3 }, ink); break;
+            }
+            d.type (juce::Rectangle<float> ((float) key.getX(), (float) key.getBottom() - 10.0f, (float) key.getWidth(), 9.0f), kTransportNames[k],
+                    juce::Justification::centred, ink);
+        }
+    }
+
+    void Display::paintFaderBars() const
+    {
+        // TAPE 1-16, E1, E2 and STEREO over MIC 1-16 and LINE 17/18-23/24 (p.151): each
+        // fader a bar over its number; in a pass an armed one shows the data's level too
+        // (a line across) and, if apart, an arrow to it (Getting Started p.80).
+        auto& d = lcd;
+        const bool running = y.automixGet (Am::AmRunning) != 0.0;
+        const auto bar = [this, &d, running] (int ch, juce::Rectangle<float> col, juce::Rectangle<float> number, const juce::String& name, bool twoRows)
+        {
+            float now = 0.0f, existing = 0.0f;
+            const bool has = y.automixFader (ch, now, existing) && running && y.automixArmed (ch);
+            const auto b = snap (col);
+            const int h = b.getHeight();
+            const int top = b.getBottom() - juce::roundToInt ((float) h * juce::jlimit (0.0f, 1.0f, now / 127.0f));
+            const int cx = b.getCentreX();
+            if (top < b.getBottom())
+                d.fill ({ cx - 2, top, 5, b.getBottom() - top });
+            if (has)
+            {
+                const int at = b.getBottom() - juce::roundToInt ((float) h * juce::jlimit (0.0f, 1.0f, existing / 127.0f));
+                d.hLine (cx - 4, cx + 4, at);
+                if (std::abs (existing - now) > 0.5f)
+                {
+                    // The way back to the data: up or down, beside the bar.
+                    const int x = cx + 4, mid = (top + at) / 2;
+                    const int dir = existing > now ? -1 : 1;
+                    for (int k = 0; k < 3; ++k)
+                        d.hLine (x - k, x + k, mid + dir * (k - 1));
+                }
+            }
+            const bool armed = y.automixArmed (ch);
+            const auto box = snap (number);
+            if (armed)
+                d.fill (box);
+            else
+                d.box (box);
+            if (twoRows)
+            {
+                const auto top2 = number.withHeight (number.getHeight() * 0.5f), bottom = top2.translated (0.0f, top2.getHeight());
+                d.type (top2, name, juce::Justification::centred, ! armed, Face::Tiny);
+                d.type (bottom, juce::String (name.getIntValue() + 1), juce::Justification::centred, ! armed, Face::Tiny);
+            }
+            else
+                d.type (number.reduced (0.5f, 0.0f), name, juce::Justification::centred, ! armed, name.length() > 2 ? Face::Tiny : Face::Small);
+        };
+        const float w = 0.0465f;
+        d.type (toPage ({ 0.0f, 0.065f, 0.1f, 0.05f }), "Tape", juce::Justification::centredLeft);
+        for (int k = 0; k < 16; ++k)
+            bar (kTape + k, toPage ({ 0.005f + w * (float) k, 0.12f, w, 0.18f }), toPage ({ 0.005f + w * (float) k + 0.003f, 0.305f, w - 0.006f, 0.06f }), juce::String (k + 1), false);
+        for (int k = 0; k < 2; ++k)
+            bar (kEff + k, toPage ({ 0.76f + 0.055f * (float) k, 0.12f, 0.05f, 0.18f }), toPage ({ 0.762f + 0.055f * (float) k, 0.305f, 0.046f, 0.06f }), "E" + juce::String (k + 1), false);
+        bar (Am::automixChannels - 1, toPage ({ 0.885f, 0.09f, 0.11f, 0.21f }), toPage ({ 0.885f, 0.305f, 0.11f, 0.06f }), "STEREO", false);
+        for (int k = 0; k < 16; ++k)
+            bar (k, toPage ({ 0.005f + w * (float) k, 0.39f, w, 0.18f }), toPage ({ 0.005f + w * (float) k + 0.003f, 0.575f, w - 0.006f, 0.06f }), juce::String (k + 1), false);
+        for (int k = 0; k < 4; ++k)
+            bar (16 + k, toPage ({ 0.76f + 0.058f * (float) k, 0.39f, 0.055f, 0.18f }), toPage ({ 0.762f + 0.058f * (float) k, 0.575f, 0.051f, 0.11f }),
+                 juce::String (17 + 2 * k), true);
+        d.type (toPage ({ 0.0f, 0.64f, 0.1f, 0.05f }), "Mic", juce::Justification::centredLeft);
+    }
+
+    void Display::paintEventList() const
+    {
+        // The list's columns and the events round the chosen one, an arrow at it (pp.155-156).
+        auto& d = lcd;
+        const bool cues = page == 4;
+        const float cols[] = { 0.01f, 0.27f, cues ? 0.5f : 0.48f, 0.7f };
+        const juce::String kinds[] = { "ON/OFF", "L-C-R", "dB" };
+        const juce::String names[] = { "Time Code", cues ? juce::String ("Memory") : juce::String ("Channel"),
+                                       cues ? juce::String ("Channel") : kinds[juce::jlimit (0, 2, amKind)] };
+        for (int c = 0; c < 3; ++c)
+        {
+            d.type (toPage ({ cols[c], 0.085f, cols[c + 1] - cols[c], 0.055f }), names[c]);
+            if (c > 0)
+            {
+                const auto x = toPage ({ cols[c], 0.08f, 0.0f, 0.91f });
+                d.vLine (juce::roundToInt (x.getX()), juce::roundToInt (x.getY()), juce::roundToInt (x.getBottom()) - 1);
+            }
+        }
+        const int n = automixListed();
+        const int first = amEvent - juce::jmin (amEvent, 3);
+        const int fps = juce::jmax (1, y.automixFps());
+        for (int r = 0; r < kListRows; ++r)
+        {
+            const int k = first + r;
+            if (k >= n)
+                break;
+            ld::LdY02RAutomixEvent e {};
+            if (! y.automixEvent (k, e))
+                break;
+            const float rowY = kListTop + kListRowH * (float) r;
+            if (k == amEvent)
+            {
+                // The arrow at the chosen event, in the frame's edge.
+                const auto a = toPage ({ 0.0f, rowY, 0.012f, kListRowH });
+                juce::Path p;
+                p.addTriangle (a.getX(), a.getY() + 1.0f, a.getX(), a.getBottom() - 1.0f, a.getRight() + 2.0f, a.getCentreY());
+                d.fillPath (p);
+                continue; // its cells are the fields
+            }
+            // Each cell where the chosen row's field shows it.
+            d.type (toPage ({ 0.02f, rowY, 0.245f, kListRowH }), labelText (y.automixLabel (e.t), fps));
+            if (cues)
+            {
+                const auto number = e.kind == 0 ? juce::String (e.number) : juce::String (e.number + 1);
+                d.type (toPage ({ 0.275f, rowY, 0.13f, kListRowH }), juce::String (kCueNames[juce::jlimit (0, 4, e.kind)]));
+                d.type (toPage ({ 0.41f, rowY, 0.08f, kListRowH }), number);
+                if (e.kind != 0)
+                    d.type (toPage ({ 0.51f, rowY, 0.18f, kListRowH }), e.kind == 3 ? "EFF" + juce::String (e.channel + 1) : stripName (e.channel));
+            }
+            else
+            {
+                d.type (toPage ({ 0.275f, rowY, 0.2f, kListRowH }), automixChannelName (e.channel) + (e.lane == kLanePanR ? " R" : ""));
+                const int v = juce::roundToInt (e.value);
+                juce::String text;
+                if (amKind == 0)
+                    text = v != 0 ? "ON" : "OFF";
+                else if (amKind == 1)
+                    text = panText (v);
+                else
+                {
+                    const auto law = ctx.engine.getFaderLaw (e.channel == Am::automixChannels - 1 ? (int) ld::kMain : (int) ld::kChannel);
+                    const float db = law.toDb ((float) v / 127.0f);
+                    text = db <= law.minDb() - 0.5f ? utf8 ("-\xe2\x88\x9e") : juce::String (db, 1) + "dB";
+                }
+                d.type (toPage ({ 0.485f, rowY, 0.205f, kListRowH }), text);
+            }
+        }
+        // The counter under SYNC, the capture's arrow.
+        const auto counter = toPage ({ 0.735f, 0.465f, 0.25f, 0.075f });
+        d.box (snap (counter));
+        d.type (counter, y.automixText (0));
+        const auto arrow = toPage ({ 0.725f, 0.565f, 0.03f, 0.065f });
+        const int ax = juce::roundToInt (arrow.getCentreX());
+        d.vLine (ax, juce::roundToInt (arrow.getY()) + 1, juce::roundToInt (arrow.getBottom()) - 1);
+        d.hLine (ax - 2, ax + 2, juce::roundToInt (arrow.getBottom()) - 3);
+        d.hLine (ax - 1, ax + 1, juce::roundToInt (arrow.getBottom()) - 2);
+    }
+
+    void Display::paintAutomix() const
+    {
+        auto& d = lcd;
+        switch (page)
+        {
+            case 0:
+            {
+                // The counter (tall), the memory free as a bar and in k and %, the sizes.
+                d.type (toPage ({ 0.02f, 0.12f, 0.29f, 0.13f }), y.automixText (0), juce::Justification::centred, true, Face::Tall);
+                const auto bar = toPage ({ 0.37f, 0.12f, 0.24f, 0.05f });
+                d.box (snap (bar));
+                const float used = 1.0f - (float) y.automixGet (Am::AmFreePercent) / 100.0f;
+                if (used > 0.0f)
+                    d.fill (snap (bar.withWidth (juce::jmax (1.0f, bar.getWidth() * used))));
+                d.type (toPage ({ 0.35f, 0.18f, 0.28f, 0.07f }),
+                        juce::String ((int) y.automixGet (Am::AmFree)) + "k(" + juce::String ((int) y.automixGet (Am::AmFreePercent)).paddedLeft (' ', 3) + "%)");
+                d.type (toPage ({ 0.68f, 0.115f, 0.3f, 0.07f }), "Current:", juce::Justification::centredLeft);
+                d.type (toPage ({ 0.68f, 0.115f, 0.3f, 0.07f }), juce::String ((int) y.automixGet (Am::AmCurrentSize)) + "k", juce::Justification::centredRight);
+                d.type (toPage ({ 0.68f, 0.185f, 0.3f, 0.07f }), "Undo:", juce::Justification::centredLeft);
+                d.type (toPage ({ 0.68f, 0.185f, 0.3f, 0.07f }), juce::String ((int) y.automixGet (Am::AmUndoSize)) + "k", juce::Justification::centredRight);
+                paintTransport ({ 0.0f, 0.835f, 1.0f, 0.16f });
+                break;
+            }
+            case 1:
+            {
+                // The memories round the list's cursor: three before it, four after (p.148).
+                const auto list = toPage ({ 0.01f, 0.09f, 0.36f, 0.4f });
+                d.box (snap (list));
+                const float lineH = (list.getHeight() - 2.0f) / 8.0f;
+                for (int r = 0; r < 8; ++r)
+                {
+                    const int m = ((amMemory - 3 + r) % 16 + 16) % 16;
+                    paintListLine ({ list.getX() + 1.0f, list.getY() + 1.0f + lineH * (float) r, list.getWidth() - 2.0f, lineH },
+                                   juce::String (m + 1).paddedLeft (' ', 2) + ":", y.automixText (2, m), m == amMemory);
+                }
+                const double size = y.automixGet (Am::AmMemorySize, amMemory);
+                d.type (toPage ({ 0.4f, 0.15f, 0.13f, 0.08f }), size < 0.0 ? juce::String ("--") : juce::String ((int) size) + "k", juce::Justification::centredRight);
+                const bool onChar = juce::isPositiveAndBelow (focus, (int) fields.size()) && fields[(size_t) focus].look == Field::Look::Char;
+                paintCharTable (toPage ({ 0.575f, 0.205f, 0.405f, 0.055f }), onChar ? fields[(size_t) focus].get() / 16 : 0, 1);
+                d.type (toPage ({ 0.24f, 0.685f, 0.25f, 0.065f }), y.automixText (0));
+                d.type (toPage ({ 0.53f, 0.685f, 0.13f, 0.065f }), juce::String ((int) y.automixGet (Am::AmFree)) + "k");
+                paintTransport ({ 0.0f, 0.835f, 1.0f, 0.16f });
+                break;
+            }
+            case 2:
+                d.type (toPage ({ 0.01f, 0.0f, 0.28f, 0.06f }), y.automixText (0), juce::Justification::centredLeft);
+                paintFaderBars();
+                paintTransport ({ 0.0f, 0.86f, 1.0f, 0.135f });
+                break;
+            case 3:
+            {
+                d.type (toPage ({ 0.01f, 0.0f, 0.28f, 0.06f }), y.automixText (0), juce::Justification::centredLeft);
+                // Brackets under TAPE's and MIC's numbers, as the picture's.
+                for (const float yy : { 0.15f, 0.255f })
+                {
+                    const auto r = toPage ({ 0.01f, yy, 0.81f, 0.02f });
+                    d.hLine (juce::roundToInt (r.getX()), juce::roundToInt (r.getX()) + 60, juce::roundToInt (r.getBottom()));
+                    d.hLine (juce::roundToInt (r.getRight()) - 60, juce::roundToInt (r.getRight()), juce::roundToInt (r.getBottom()));
+                    d.vLine (juce::roundToInt (r.getX()), juce::roundToInt (r.getY()), juce::roundToInt (r.getBottom()));
+                    d.vLine (juce::roundToInt (r.getRight()), juce::roundToInt (r.getY()), juce::roundToInt (r.getBottom()));
+                }
+                break;
+            }
+            case 4:
+            case 5:
+                paintEventList();
+                break;
+            default:
+                d.type (toPage ({ 0.0f, 0.75f, 1.0f, 0.1f }), y.automixText (0), juce::Justification::centred, true, Face::Tall);
+                break;
+        }
+    }
 } // namespace y02r
 
 //==============================================================================
@@ -4100,12 +5178,18 @@ Y02RSurface::Y02RSurface (UiContext& c)
         auto& sel = selKeys[(size_t) i];
         sel = std::make_unique<ToggleKey> ("SEL", kSelLed, theme);
         sel->onClick = [this, i] { pressSel (faderStrip (i)); };
-        sel->isOn = [this, i] { return display.getStrip() == faderStrip (i); };
+        // Lit for the selected channel; flashing while AUTOMIX has it armed (V2 MAN p.147).
+        sel->isOn = [this, i] { return selLit (faderStrip (i)); };
         faders[(size_t) i]->onTouch = [this, i]
         {
             // TOUCH SENSE SELECT; in an AUX function fader 21 is the aux master, not STEREO.
-            if (y02r::pref (ctx.settings, y02r::TouchSelect) && (auxShown() < 0 || i < kNumFaders - 1))
-                pressSel (faderStrip (i));
+            const bool master = auxShown() >= 0 && i == kNumFaders - 1;
+            if (y02r::pref (ctx.settings, y02r::TouchSelect) && ! master)
+                selectStrip (faderStrip (i));
+            // TOUCH SENSE EDIT (V2 MAN p.201): a fader moved in a take arms its channel.
+            if (y02r::pref (ctx.settings, y02r::TouchEdit) && auxShown() < 0)
+                if (const int ch = y02r::Display::automixChannelOf (faderStrip (i)); ch >= 0)
+                    y.automixTouched (ch);
         };
         addAndMakeVisible (*sel);
         auto& on = onKeys[(size_t) i];
@@ -4134,13 +5218,13 @@ Y02RSurface::Y02RSurface (UiContext& c)
         enc->onTouch = [this, i]
         {
             if (y02r::pref (ctx.settings, y02r::TouchSelect))
-                pressSel (encoderStrip (i));
+                selectStrip (encoderStrip (i));
         };
         addAndMakeVisible (*enc);
         auto& sel = encSelKeys[(size_t) i];
         sel = std::make_unique<ToggleKey> ("SEL", kSelLed, theme);
         sel->onClick = [this, i] { pressSel (encoderStrip (i)); };
-        sel->isOn = [this, i] { return display.getStrip() == encoderStrip (i); };
+        sel->isOn = [this, i] { return selLit (encoderStrip (i)); };
         addAndMakeVisible (*sel);
         auto& on = encOnKeys[(size_t) i];
         on = std::make_unique<ToggleKey> ("ON", onColour, theme);
@@ -4362,8 +5446,7 @@ Y02RSurface::Y02RSurface (UiContext& c)
     wheel->setTitle ("WHEEL");
     addAndMakeVisible (*wheel);
 
-    // DISPLAY ACCESS's keys Sidecar has no page for.
-    // DIGITAL I/O, SETUP and AUTOMIX: their pages.
+    // DISPLAY ACCESS's DIGITAL I/O, SETUP and AUTOMIX: their pages.
     const std::pair<const char*, Function> config[] = { { "DIGITAL I/O", Function::DigitalIo }, { "SETUP", Function::Setup }, { "AUTOMIX", Function::Automix } };
     for (auto [name, f] : config)
     {
@@ -4608,9 +5691,37 @@ void Y02RSurface::pressFunction (y02r::Function f)
 
 void Y02RSurface::pressSel (int s)
 {
+    // While AUTOMIX's REC is ready (or AUTO REC, or a take) [SEL] arms the channel
+    // for recording, or drops it out again (V2 MAN p.147); it selects it all the same.
+    if (const int ch = y02r::Display::automixChannelOf (s); ch >= 0)
+        y.automixSel (ch);
+    selectStrip (s);
+}
+
+void Y02RSurface::selectStrip (int s)
+{
     display.setStrip (s);
     if (auto* st = engineStrip (s); st != nullptr && ctx.selectStrip)
         ctx.selectStrip (st);
+}
+
+bool Y02RSurface::selLit (int s) const
+{
+    if (const int ch = y02r::Display::automixChannelOf (s); ch >= 0 && y.automixArmed (ch))
+        return (juce::Time::getMillisecondCounter() / 250) % 2 == 0;
+    return display.getStrip() == s;
+}
+
+void Y02RSurface::automixTick()
+{
+    // The scenes the automix recalls (V2 MAN p.138), each before the moves at its time.
+    for (int k = 0; k < 4; ++k)
+    {
+        const int m = y.automixTick();
+        if (m < 0)
+            break;
+        recallMemory (m);
+    }
 }
 
 void Y02RSurface::setFlip (bool f)
@@ -4638,6 +5749,7 @@ void Y02RSurface::store()
     display.confirm (true, "Store to Scene " + juce::String (memory) + "?", [this, m = memory, title]
     {
         Y02RMidi::storeScene (ctx.show, y, m, title.value_or (juce::String()));
+        y.automixScene (m, true); // AUTOMIX's NEW starts with it (V2 MAN p.150)
         display.resetSceneTitle();
         display.refresh();
     });
@@ -4655,21 +5767,30 @@ void Y02RSurface::recall()
     }
     display.confirm (false, "Recall Scene " + (undo ? juce::String ("U") : juce::String (memory)) + "?", [this, m = memory]
     {
-        if (m == 0)
-        {
-            y.recallInitial();
-            // INITIAL DATA NOMINAL: the channel faders at 0 dB, not -oo (V2 MAN p.200).
-            if (y02r::pref (ctx.settings, y02r::InitialNominal))
-                for (int s = 0; s < y02r::kBus; ++s)
-                    y.set (y02r::address (s, kLevel), kNominal);
-        }
-        else if (m == Yamaha02R::undoMemory)
+        if (m == Yamaha02R::undoMemory)
             y.loadSceneBytes (y.undoScene);
         else
-            ctx.show.recallScene (m - 1);
+        {
+            recallMemory (m);
+            y.automixScene (m, false); // an AUTOMIX take keeps it (V2 MAN p.139)
+        }
         display.resetSceneTitle(); // the recalled scene's title in the edit buffer
         display.refresh();
     });
+}
+
+void Y02RSurface::recallMemory (int m)
+{
+    if (m == 0)
+    {
+        y.recallInitial();
+        // INITIAL DATA NOMINAL: the channel faders at 0 dB, not -oo (V2 MAN p.200).
+        if (y02r::pref (ctx.settings, y02r::InitialNominal))
+            for (int s = 0; s < y02r::kBus; ++s)
+                y.set (y02r::address (s, kLevel), kNominal);
+    }
+    else if (m >= 1 && m <= 96 && ! Y02RMidi::isEmptyScene (ctx.show, m))
+        ctx.show.recallScene (m - 1);
 }
 
 int Y02RSurface::panItem() const
@@ -4757,11 +5878,15 @@ void Y02RSurface::selectionChanged()
 
 void Y02RSurface::timerCallback()
 {
+    automixTick();
     if (display.remoteMasters() != mastersBound)
         bind(); // a BUS/AUX MASTER remote switched on or off
+    // MOTOR OFF (V2 MAN p.151): while AUTOMIX plays the faders stay put (the levels move).
+    const bool motorsOff = y.automixGet (Yamaha02R::AmRunning) != 0.0 && y.automixGet (Yamaha02R::AmMotorOn) == 0.0;
     for (int i = 0; i < kNumFaders; ++i)
     {
-        faders[(size_t) i]->refresh();
+        if (! motorsOff)
+            faders[(size_t) i]->refresh();
         tapes[(size_t) i]->refresh();
         selKeys[(size_t) i]->refresh();
         onKeys[(size_t) i]->refresh();

@@ -294,6 +294,10 @@ pub struct Engine {
     /// dynamics processors...: its profile's text), and how often it was set.
     /// Shows and scenes keep it (`<ConsoleState>`); a reset clears it.
     console_text: Mutex<(String, u64)>,
+    /// A console's own data a show keeps beyond its scenes (an 02R's automix:
+    /// its mixes and memories, as its profile writes them), and how often it
+    /// was set. Shows keep it (`<ConsoleData>`), scenes don't; a reset clears it.
+    console_data: Mutex<(String, u64)>,
     /// Called with the console text whenever it changes (the host's: the
     /// console crates set the engine from their state, the oscillator's).
     console_hook: Mutex<Option<ConsoleHook>>,
@@ -378,6 +382,7 @@ impl Engine {
         let device = DeviceConfig { sample_rate: DEFAULT_SAMPLE_RATE, block_size: DEFAULT_BLOCK, num_hw_inputs: 0 };
         let engine = Self {
             console_text: Mutex::new((String::new(), 0)),
+            console_data: Mutex::new((String::new(), 0)),
             console_hook: Mutex::new(None),
             oscillator: ConsoleOscillator::default(),
             dlive: Default::default(),
@@ -744,6 +749,7 @@ impl Engine {
     pub fn reset(&self) {
         self.oscillator.clear();
         self.set_console_text("");
+        self.set_console_data("");
         let mut st = self.lock();
         st.channels.clear();
         st.next_channel_id = 1;
@@ -1121,6 +1127,26 @@ impl Engine {
             }
         }
         version
+    }
+
+    /// The console's own data a show keeps beyond its scenes (empty: none), and its version.
+    pub fn console_data(&self) -> (String, u64) {
+        self.console_data.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Its version alone (cheap: no copy).
+    pub fn console_data_version(&self) -> u64 {
+        self.console_data.lock().unwrap_or_else(|e| e.into_inner()).1
+    }
+
+    /// Sets it (a show load, the profile's own code); returns the new version.
+    pub fn set_console_data(&self, text: &str) -> u64 {
+        let mut t = self.console_data.lock().unwrap_or_else(|e| e.into_inner());
+        if t.0 != text {
+            t.0 = text.to_string();
+            t.1 += 1;
+        }
+        t.1
     }
 
     /// Sets what is called with the console text whenever it changes (and
@@ -2810,6 +2836,29 @@ impl Engine {
             d.direct_gain = target;
         }
 
+        // An SQ's PAFL Ext In (Reference Guide p.94): a socket into both paths at its trim, on
+        // even while they monitor channels; crossfaded when it changes.
+        {
+            let x = &self.dlive;
+            let port = x.pafl_ext_source.load(Relaxed);
+            let trim = x.pafl_ext_trim_db.load();
+            let target = if x.pafl_ext_on.load(Relaxed) && port >= 0 && trim.is_finite() {
+                db_to_gain(trim.clamp(crate::dlive::PAFL_EXT_TRIM_DB.0, crate::dlive::PAFL_EXT_TRIM_DB.1))
+            } else {
+                0.0
+            };
+            let hw = a.sources.hw_ptrs();
+            for (bus, d) in a.monitor.iter_mut().zip(a.monitor_dsp.iter_mut()) {
+                if port != d.ext_port {
+                    add_port_in(hw, bus, d.ext_port, d.ext_gain, 0.0, n);
+                    d.ext_gain = 0.0;
+                    d.ext_port = port;
+                }
+                add_port_in(hw, bus, port, d.ext_gain, target, n);
+                d.ext_gain = target;
+            }
+        }
+
         // Level (+ MON DCAs); DIM, mute, talk MON DIM, MONO and SWAP on the selected path(s).
         let (dim, mute) = (c.monitor_dim.load(Relaxed), c.monitor_mute.load(Relaxed));
         let (mono, swap) = (c.monitor_mono.load(Relaxed), c.monitor_swap.load(Relaxed));
@@ -3062,6 +3111,19 @@ unsafe fn add_monitor_source(
     let [l, r] = bus;
     add_with_gain_ramp(&mut l[..n], d.out(0, n), last, target);
     add_with_gain_ramp(&mut r[..n], d.out(1, n), last, target);
+}
+
+/// Adds input port `port` (a hardware input; -1: none) to both sides of a monitor path with a
+/// ramped gain.
+unsafe fn add_port_in(hw: &[*const f32], bus: &mut [Vec<f32>; 2], port: i32, last: f32, target: f32, n: usize) {
+    if last == 0.0 && target == 0.0 {
+        return;
+    }
+    let Some(&p) = usize::try_from(port).ok().and_then(|i| hw.get(i)).filter(|p| !p.is_null()) else { return };
+    let x = std::slice::from_raw_parts(p, n);
+    for out in bus.iter_mut() {
+        add_with_gain_ramp(&mut out[..n], x, last, target);
+    }
 }
 
 /// Adds monitor DIRECT IN `index` (an input, aux, bus, main or matrix
