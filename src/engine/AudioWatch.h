@@ -20,15 +20,23 @@ enum class Callbacks
     silent    // playing but never sent a block: a driver that opened without starting
 };
 
-/** `startedMs`, `lastMs` and `now` are juce::Time::getMillisecondCounter() values
-    (their differences hold across its wrap). */
+/** How long before `now` the time `then` was: 0 when it's after `now`, as when the audio
+    thread stamps a block between the caller reading `now` and reading the stamp. Both are
+    juce::Time::getMillisecondCounter() values; the difference holds across its wrap. */
+inline juce::uint32 msBefore (juce::uint32 now, juce::uint32 then) noexcept
+{
+    const auto ago = (juce::int32) (now - then);
+    return ago > 0 ? (juce::uint32) ago : 0u;
+}
+
+/** `startedMs`, `lastMs` and `now` are juce::Time::getMillisecondCounter() values. */
 inline Callbacks check (bool playing, bool calledBack, juce::uint32 now, juce::uint32 startedMs, juce::uint32 lastMs) noexcept
 {
     if (! playing)
         return Callbacks::idle;
     if (! calledBack)
-        return now - startedMs > kFirstBlockMs ? Callbacks::silent : Callbacks::starting;
-    return now - lastMs > kStallMs ? Callbacks::stalled : Callbacks::running;
+        return msBefore (now, startedMs) > kFirstBlockMs ? Callbacks::silent : Callbacks::starting;
+    return msBefore (now, lastMs) > kStallMs ? Callbacks::stalled : Callbacks::running;
 }
 
 /** A low-latency driver that comes with a computer's own sound chip or with other

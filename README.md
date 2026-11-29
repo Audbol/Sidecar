@@ -404,6 +404,12 @@ redistributable.
 Install Xcode (or its command-line tools), CMake and Rust, then build as above
 (`-G Xcode` also works). The minimum deployment target is macOS 11.
 
+### Android tablets (experimental)
+
+`packaging/android/build-android.ps1` builds an APK on Windows with the Android SDK and
+NDK, without Gradle. It's a test build: no plugins, and not every control works by touch
+yet. See [docs/ANDROID.md](docs/ANDROID.md).
+
 ### CMake options
 
 | Option | Default | Meaning |

@@ -1,5 +1,6 @@
 #include "ui/Pages.h"
 #include "ui/StartupNotice.h"
+#include "engine/AudioWatch.h"
 
 namespace livedaw::ui
 {
@@ -91,7 +92,7 @@ void UtilityPage::timerCallback()
 
     if (auto* device = ctx.deviceManager.getCurrentAudioDevice())
     {
-        const auto age = juce::Time::getMillisecondCounter() - engine.getLastCallbackTime();
+        const auto age = audiowatch::msBefore (juce::Time::getMillisecondCounter(), engine.getLastCallbackTime());
         const bool running = engine.isDeviceRunning() && age < 500;
         health.push_back ({ "DEVICE", device->getTypeName() + " / " + device->getName(), 0 });
         health.push_back ({ "FORMAT", juce::String (device->getCurrentSampleRate(), 0) + " Hz, " + juce::String (device->getCurrentBufferSizeSamples()) + " samples", 0 });

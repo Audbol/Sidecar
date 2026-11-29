@@ -45,6 +45,9 @@ bool SharedMemory::create (const juce::String& n, size_t numBytes)
     if (handle == nullptr || GetLastError() == ERROR_ALREADY_EXISTS)
         return close(), false;
     data = MapViewOfFile (handle, FILE_MAP_ALL_ACCESS, 0, 0, numBytes);
+#elif JUCE_ANDROID
+    // Android has no shm_open, and no sandbox helper to share with: plugins don't exist there.
+    return close(), false;
 #else
     const int fd = shm_open (name.toRawUTF8(), O_CREAT | O_EXCL | O_RDWR, 0600);
     if (fd < 0)
@@ -80,6 +83,8 @@ bool SharedMemory::open (const juce::String& n, size_t numBytes)
     if (handle == nullptr)
         return false;
     data = MapViewOfFile (handle, FILE_MAP_ALL_ACCESS, 0, 0, numBytes);
+#elif JUCE_ANDROID
+    return close(), false;
 #else
     const int fd = shm_open (name.toRawUTF8(), O_RDWR, 0600);
     if (fd < 0)
@@ -111,8 +116,10 @@ void SharedMemory::close()
 #else
     if (data != nullptr)
         munmap (data, size);
+ #if ! JUCE_ANDROID
     if (owner && name.isNotEmpty())
         shm_unlink (name.toRawUTF8());
+ #endif
 #endif
     data = nullptr;
     owner = false;

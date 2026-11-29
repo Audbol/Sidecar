@@ -259,6 +259,22 @@ The owner wants a lot of work done here; what comes first is theirs to say.
       runs on Raspberry Pi OS Bookworm. 0.3.0's needs glibc 2.38, GLIBCXX 3.4.32 and ALSA 1.2.10 (a user's
       Pi 5 could not start it); Raspberry Pi OS Trixie has them.
 
+## 7a. Android tablets (experimental, `docs/ANDROID.md`)
+
+- [x] Build an APK on Windows without Gradle (`packaging/android/build-android.ps1`); runs in a
+      Pixel Tablet emulator: every console, Oboe audio with the microphone, full screen, drawn
+      through OpenGL ES (about 50 frames a second), touch as a mouse.
+- [ ] arm64: under the emulator's arm translation it starts, then about 2 s in an early thread
+      ("Thread-3", attached to Java) jumps to address 0, in safe mode too; the x86_64 build runs
+      cleanly. Settle it on a real arm64 device (the owner's Android phone will do).
+- [ ] Try it on a real tablet: speed, a USB interface's channels and latency, the buffer size
+      (the emulator offers 4800 samples).
+- [ ] Touch for what needs a right-click, the mouse wheel or a hover (menus, fine adjustment,
+      tooltips); a long press for the right-click first.
+- [ ] Alert windows sit off centre until the window has gone full screen.
+- [ ] Shows and recordings: open and save through Android's file picker, not only the app's storage.
+- [ ] A test-build path for the CI (Windows runner) once it's worth it; iOS after Android.
+
 ## 8. Consoles after these
 
 Research is in `NEW_CONSOLES_RESEARCH.md`; documents and photos are outside the repository.

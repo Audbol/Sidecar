@@ -48,6 +48,18 @@ public:
             expect (audiowatch::check (true, true, t0 + 9000, t0, t0 + 6000) == Callbacks::stalled);
         }
 
+        beginTest ("A block stamped just after the watchdog read the time is running, not stalled");
+        {
+            // The audio thread can stamp a block between the watchdog reading the time and
+            // reading the stamp (a busy tablet does this every few seconds): a few ms "in the
+            // future" wrapped round to a 49-day-old block and restarted the device.
+            const juce::uint32 t0 = 0xfffffff0u;
+            expect (audiowatch::check (true, true, t0, t0 - 3000, t0 + 5) == Callbacks::running);
+            expect (audiowatch::check (true, true, t0 + 100, t0 - 3000, t0 + 105) == Callbacks::running);
+            expect (audiowatch::check (true, false, t0, t0 + 5, 0) == Callbacks::starting,
+                    "a start stamped after the watchdog read the time has only just started");
+        }
+
         beginTest ("A first start passes over the drivers of a computer's own sound");
         {
             expectEquals (audiowatch::firstStartDevice ({}), -1);

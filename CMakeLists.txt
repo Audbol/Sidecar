@@ -183,8 +183,9 @@ function(livedaw_configure_juce_target target)
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_STRICT_REFCOUNTEDPOINTER=1
-        JUCE_PLUGINHOST_VST3=1
-        JUCE_PLUGINHOST_LV2=1
+        # Android has no VST3 or LV2 plugins: the console's own processing only.
+        JUCE_PLUGINHOST_VST3=$<IF:$<PLATFORM_ID:Android>,0,1>
+        JUCE_PLUGINHOST_LV2=$<IF:$<PLATFORM_ID:Android>,0,1>
         JUCE_USE_FLAC=1                 # imported into recording projects
         JUCE_USE_MP3AUDIOFORMAT=1
         JUCE_USE_OGGVORBIS=0
@@ -435,11 +436,27 @@ juce_add_binary_data(LiveDAWResources SOURCES
     resources/icon/sidecar-256.png)   # the window icon on Linux; chooser/: the start-up tiles (scripts/make_chooser_pictures.py)
 target_link_libraries(LiveDAW PRIVATE LiveDAWResources)
 
+if(ANDROID)
+    # JUCE's Java side (com.rmsl.juce.Java) loads the app as libjuce_jni.so;
+    # packaging/android/build-android.ps1 puts it in the APK.
+    set_target_properties(LiveDAW PROPERTIES OUTPUT_NAME juce_jni)
+    # JUCE's activity calls appOnResume and appNewIntent, which JUCE registers only for the
+    # activity named here and only with its notification code built in (as the Projucer
+    # sets them). Sidecar sends no notifications.
+    target_compile_definitions(LiveDAW PRIVATE
+        JUCE_PUSH_NOTIFICATIONS=1
+        JUCE_PUSH_NOTIFICATIONS_ACTIVITY="com/rmsl/juce/JuceActivity")
+    # The window draws through OpenGL ES (src/Main.cpp): a tablet's CPU can't fill its screen.
+    target_link_libraries(LiveDAW PRIVATE juce::juce_opengl)
+endif()
+
 #-------------------------------------------------------------------------------
 # Plugin sandbox helper (src/sandbox): Sidecar starts one SidecarPluginHost per
 # sandboxed plugin. It ships next to the app's executable (Linux, Windows) or in
-# Sidecar.app/Contents/Helpers (macOS); the build copies it there.
+# Sidecar.app/Contents/Helpers (macOS); the build copies it there. Android has no
+# plugins and can't start a helper program, so it has no helper.
 #-------------------------------------------------------------------------------
+if(NOT ANDROID)
 set(LIVEDAW_HELPER_PLIST_EXTRAS "<plist version=\"1.0\"><dict>
 <key>LSMinimumSystemVersion</key><string>${CMAKE_OSX_DEPLOYMENT_TARGET}</string>
 <key>LSUIElement</key><true/>
@@ -497,6 +514,7 @@ else()
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SidecarPluginHost>" "$<TARGET_FILE_DIR:LiveDAW>"
         VERBATIM)
 endif()
+endif() # NOT ANDROID
 
 #-------------------------------------------------------------------------------
 # Tests

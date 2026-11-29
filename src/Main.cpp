@@ -10,6 +10,9 @@
 #include "ui/ShowPanel.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
+#if JUCE_ANDROID
+ #include <juce_opengl/juce_opengl.h>
+#endif
 
 #include "BinaryData.h"
 
@@ -426,6 +429,20 @@ private:
             setIcon (juce::ImageCache::getFromMemory (BinaryData::sidecar256_png, BinaryData::sidecar256_pngSize));
            #endif
             setContentOwned (content, true);
+           #if JUCE_ANDROID
+            // A tablet: the whole screen, no window to move or size. The surfaces need
+            // 1280 x 640 (see below, in Android's density-independent pixels): a smaller
+            // screen draws everything smaller to fit.
+            if (const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+            {
+                const auto area = display->logicalBounds;
+                const auto scale = juce::jmin (1.0f, area.getWidth() / 1280.0f, area.getHeight() / 640.0f);
+                if (scale < 1.0f)
+                    juce::Desktop::getInstance().setGlobalScaleFactor (scale);
+            }
+            juce::ignoreUnused (savedState);
+            setTitleBarHeight (0);
+           #else
             setResizable (true, true);
             // The WING's whole surface: a 1280 x 720 screen less a taskbar and
             // the title bar. Below that the 24 faders of the default layers
@@ -449,8 +466,15 @@ private:
                 keepOnScreen();
             }
             moveToPointersDisplay();
+           #endif
 
             setVisible (true);
+           #if JUCE_ANDROID
+            // Kiosk mode is what hides Android's status and navigation bars (a swipe from
+            // the edge still shows them); it needs the window on screen first.
+            juce::Desktop::getInstance().setKioskModeComponent (this, false);
+            openGL.attachTo (*this);
+           #endif
         }
 
         /** Opens on the display Sidecar was started from (where the mouse is), not the one it was
@@ -523,6 +547,12 @@ private:
                     JUCEApplication::getInstance()->systemRequestedQuit();
             }));
         }
+
+       #if JUCE_ANDROID
+        // The GPU draws the window: the CPU alone manages a few frames a second on a
+        // tablet's screen.
+        juce::OpenGLContext openGL;
+       #endif
     };
 
     static juce::File getDataDirectory()
@@ -606,15 +636,42 @@ private:
     /** The audio device of the last run (the first ASIO or JACK device on a first start). */
     void openSavedDevice()
     {
+       #if JUCE_ANDROID
+        // Android lets an app record only once the player allows it: ask, and open the
+        // device again with its inputs when they do. Until then it opens with outputs only.
+        if (! juce::RuntimePermissions::isGranted (juce::RuntimePermissions::recordAudio))
+            juce::RuntimePermissions::request (juce::RuntimePermissions::recordAudio, [this] (bool granted) {
+                if (granted && ! audioHeldBack)
+                    openSavedDevice();
+            });
+       #endif
+
         // First launch: open a low-latency driver (ASIO on Windows, JACK on Linux)
         // directly, instead of trying the OS default device first.
         auto savedDevice = properties.getUserSettings()->getXmlValue ("audioDevice");
         if (savedDevice == nullptr)
             savedDevice = makePreferredDeviceState();
 
+        // Nothing chosen yet (safe mode after a crash on the very first run): JUCE opens the
+        // default device of the current driver type, which safe mode left on the virtual one.
+        // Go back to the system's own first driver type.
+        juce::String systemType;
+        if (savedDevice == nullptr)
+            if (auto* current = deviceManager.getCurrentAudioDevice(); current != nullptr && current->getTypeName() == VirtualAudioIODeviceType::kTypeName)
+                for (auto* type : deviceManager.getAvailableDeviceTypes())
+                    if (type->getTypeName() != VirtualAudioIODeviceType::kTypeName)
+                    {
+                        systemType = type->getTypeName();
+                        break;
+                    }
+
         juce::String error;
-        callDriver (describeSetup (savedDevice.get()),
-                    [&] { error = deviceManager.initialise (kMaxDeviceChannels, kMaxDeviceChannels, savedDevice.get(), true); });
+        callDriver (systemType.isNotEmpty() ? systemType : describeSetup (savedDevice.get()), [&]
+        {
+            if (systemType.isNotEmpty())
+                deviceManager.setCurrentAudioDeviceType (systemType, true);
+            error = deviceManager.initialise (kMaxDeviceChannels, kMaxDeviceChannels, savedDevice.get(), true);
+        });
         if (error.isNotEmpty())
             log.error ("Audio device: " + error);
     }
