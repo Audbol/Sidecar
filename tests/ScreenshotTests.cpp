@@ -764,6 +764,15 @@ public:
             d.followPairs();
             expect (d.isPaired (false, 2) && ! d.isPaired (false, 1), "DM2000 pair recall");
             expect (ch[0]->params.dcaMask.contains (0) && ch[1]->params.muteGroupMask.contains (1), "DM2000 groups recall");
+            // The Automix: kept with the show (its console data), not in the scenes.
+            using AK = ui::dm2k::Display::AutomixKey;
+            d.automixPress (AK::Pan);
+            expect (d.setAutomixSafe (5, true));
+            d.automixPress (AK::Rec);
+            ch[2]->params.faderDb = -20.0f;
+            d.automixTick();
+            d.automixPress (AK::Run);
+            expectEquals (d.getAutomixEvents(), 1);
             expect (rig.show.saveToFile (file).wasOk());
         }
         {
@@ -773,6 +782,8 @@ public:
             expect (rig.show.loadFromFile (file).wasOk());
             ui::Dm2000Surface skin (rig.ctx);
             expect (skin.getDisplay().isPaired (false, 2), "DM2000 show load, pair");
+            const auto& d = skin.getDisplay();
+            expect (d.getAutomixEvents() == 1 && d.isAutomixSafe (5) && ! d.isAutomixSafe (4) && ! d.automixIs (ui::dm2k::Display::AutomixKey::Pan), "DM2000 show load, Automix");
             rig.show.recallScene (0);
             expect (engine.getChannels()[0]->params.dcaMask.contains (0), "DM2000 show load, groups");
         }
@@ -1636,7 +1647,25 @@ public:
         expect (skin.getStatus().getLines().joinIntoString ("|").contains ("Inputs: " + juce::String ((int) channels.size())));
         shot ("dlive-surface-status.png");
         skin.findKey ("Page FX")->onClick();
+        expect (skin.getProcessing().getHostedPage() == static_cast<juce::Component*> (&skin.getFxScreen()));
         shot ("dlive-surface-fx.png");
+        // The right screen's own pages, in the screen's middle as the others are.
+        skin.findKey ("Page Ganging")->onClick();
+        expect (skin.getProcessing().getHostedPage() == static_cast<juce::Component*> (&skin.getGangScreen()));
+        shot ("dlive-surface-ganging.png");
+        skin.findKey ("Page Util/Shows")->onClick();
+        expect (skin.getProcessing().getHostedPage() == static_cast<juce::Component*> (&skin.getUtilScreen()));
+        shot ("dlive-surface-util.png");
+        skin.findKey ("Lib")->onClick();
+        expect (skin.getProcessing().getHostedPage() == static_cast<juce::Component*> (&skin.getLibraryScreen()));
+        shot ("dlive-surface-library.png");
+        skin.findKey ("Setup")->onClick();
+        expect (skin.getProcessing().getHostedPage() == static_cast<juce::Component*> (&skin.getSetupScreen()));
+        skin.getSetupScreen().showTab (ui::dl::SetupScreen::Audio, 0);
+        shot ("dlive-surface-setup.png");
+        skin.findKey ("Listen")->onClick();
+        expect (skin.getProcessing().getHostedPage() == static_cast<juce::Component*> (&skin.getListenScreen()));
+        shot ("dlive-surface-listen.png");
         skin.findKey ("Home")->onClick();
         expect (skin.getPage() == Page::Processing);
 
@@ -2096,6 +2125,34 @@ public:
         expectEquals (lcd.getPcScene (0), 1);
         expectEquals (lcd.getPcScene (99), 0);
 
+        // BULK DUMP (p.220): TRANSMIT needs MIDI SETUP's Bulk Tx; the edit buffer goes out as
+        // Sidecar's scene file in the DM2000's dump frame.
+        {
+            Dm2000Midi midi (engine, rig.show, false);
+            std::vector<juce::MidiMessage> out;
+            midi.onSend = [&out] (const juce::MidiMessage& m) { out.push_back (m); };
+            rig.ctx.consoleMidi = &midi;
+            lcd.showPage (Group::Midi, 3);
+            expectEquals (lcd.getTabName (3), juce::String ("BULK"));
+            lcd.setBulkCategory (Dm2000Midi::BulkScenes);
+            lcd.setBulkNumber (100);
+            expectEquals (lcd.getBulkNumber(), Dm2000Midi::bulkEditBuffer, "past 99: CURRENT");
+            lcd.setMidiSetup (5, 0);
+            expectEquals (lcd.bulk (false), -1, "Bulk Tx off");
+            expectEquals (lcd.getMessage(), juce::String ("Bulk Tx is off (MIDI SETUP)."));
+            lcd.showMessage ({});
+            lcd.setMidiSetup (5, 1);
+            expectEquals (lcd.bulk (false), 1);
+            expect (! out.empty() && out[0].isSysEx() && out[0].getSysExData()[2] == 0x7e && out[0].getSysExData()[13] == 'm', "a scene dump");
+            expect (out[0].getRawDataSize() <= 4096);
+            page ("dm2000-lcd-midi-bulk.png");
+            out.clear();
+            lcd.bulk (true);
+            expect (out.size() == 1 && out[0].getRawDataSize() == 16, "a request");
+            lcd.setMidiSetup (5, 0);
+            rig.ctx.consoleMidi = nullptr;
+        }
+
         // OUTPUT PATCH: the factory patch reads back, one signal can feed two ports.
         expectEquals (lcd.getOutputPatch (D::kPortOmni), 9);
         expectEquals (lcd.getOutputPatch (D::kPortSlot), 1);
@@ -2219,6 +2276,82 @@ public:
             lcd.automixPress (AK::Absolute);
             lcd.automixPress (AK::Latch);
             expect (! lcd.automixIs (AK::TouchSense) && ! lcd.automixIs (AK::Relative));
+
+            // OVERWRITE PAN and EQ (p.196): a pan move recorded and played back on the engine; with
+            // OVERWRITE EQ off the EQ ON pressed in the take isn't.
+            auto& pan = channels[0]->params.pan;
+            auto& eqOn = channels[0]->params.eq().on;
+            const bool eqWas = eqOn.load();
+            pan = 0.0f;
+            skin.findKey ("OVERWRITE EQ")->onClick();
+            expect (! lcd.automixIs (AK::Eq) && skin.findKey ("OVERWRITE PAN")->isOn() && skin.findKey ("OVERWRITE AUX ON")->isOn());
+            lcd.automixPress (AK::Rec);
+            pan = -30.0f;
+            eqOn = ! eqWas;
+            lcd.automixTick();
+            lcd.automixPress (AK::Run);
+            pan = 0.0f;
+            eqOn = eqWas;
+            lcd.automixPress (AK::Run);
+            juce::Thread::sleep (30);
+            lcd.automixTick();
+            expectWithinAbsoluteError (pan.load(), -30.0f, 0.01f, "the pan's take plays back");
+            expect (eqOn.load() == eqWas, "OVERWRITE EQ off: the EQ ON wasn't recorded");
+            lcd.automixPress (AK::Run);
+            skin.findKey ("OVERWRITE EQ")->onClick();
+            lcd.automixPress (AK::Clear);
+            pan = 0.0f;
+
+            // UPDATE TO END (p.194) and ABORT (p.197): the page's buttons.
+            lcd.automixPress (AK::UpdateToEnd);
+            expect (lcd.automixIs (AK::UpdateToEnd));
+            lcd.automixPress (AK::Rec);
+            fader = -40.0f;
+            lcd.automixTick();
+            lcd.automixPress (AK::Undo);
+            expect (! lcd.automixIs (AK::Run) && lcd.getAutomixEvents() == 0, "aborted: the take thrown away");
+            lcd.automixPress (AK::UpdateToEnd);
+            fader = 0.0f;
+
+            // Edit Safe (p.200): a safe channel records nothing; the safes don't change while recording;
+            // a double ENTER on a button asks to make every channel safe.
+            lcd.showPage (Group::Automix, 1);
+            expectEquals (lcd.getTabName (1), juce::String ("FADER1-48"));
+            expectEquals (lcd.getTabName (2), juce::String ("FADER49-96"));
+            lcd.setFocus (1);
+            lcd.enter();
+            expect (lcd.isAutomixSafe (1) && ! lcd.isAutomixSafe (0));
+            lcd.enter();
+            expect (lcd.isConfirming() && ! lcd.isAutomixSafe (1), "twice: the button as it was, and a question");
+            lcd.answer (true);
+            expect (lcd.isAutomixSafe (0) && lcd.isAutomixSafe (95), "every channel safe");
+            expect (lcd.setAutomixSafe (-1, false) && ! lcd.isAutomixSafe (1));
+            expect (lcd.setAutomixSafe (1, true));
+            lcd.automixPress (AK::Rec);
+            expect (! lcd.setAutomixSafe (1, false) && lcd.isAutomixSafe (1), "not while recording");
+            other = -20.0f;
+            lcd.automixTick();
+            lcd.automixPress (AK::Run);
+            expectEquals (lcd.getAutomixEvents(), 0, "the safe channel's move isn't recorded");
+            other = 0.0f;
+            for (int ch : { 3, 4, 10 })
+                lcd.setAutomixSafe (ch, true);
+            // The bars and the arrows of a take over existing data: channel 1 above its data, 3 below.
+            for (size_t i = 0; i < 48; ++i)
+                channels[i]->params.faderDb = i % 4 == 0 ? 0.0f : -10.0f - (float) (i % 9) * 4.0f;
+            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Rec);
+            fader = 6.0f;
+            channels[2]->params.faderDb = -30.0f;
+            lcd.automixTick();
+            lcd.setFocus (6);
+            page ("dm2000-lcd-automix-fader-edit.png");
+            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Clear);
+            expect (lcd.setAutomixSafe (-1, false));
+            for (size_t i = 0; i < 48; ++i)
+                channels[i]->params.faderDb = 0.0f;
+            lcd.showPage (Group::Automix, 0);
         }
 
         // LOCATOR [IN] and [OUT] (p.258): the recorder's loop points; [SET] first stores one.
@@ -2237,6 +2370,32 @@ public:
             lcd.showMessage ({});
             skin.findKey ("LOCATE IN")->onClick();
             expectEquals ((int) recording.getPosition(), 5000);
+
+            // [PRE] and [POST] (pp.258-261): the in point less PREROLL TIME, the out point plus
+            // POSTROLL TIME; [AUDITION]: playback starts at the point located. MTR is lit.
+            const double rate = recording.getRecorder().getSampleRate();
+            const auto at = [rate] (double seconds) { return (juce::int64) (seconds * rate); };
+            lcd.setRollTime (0, 1);
+            lcd.setRollTime (1, 2);
+            expectEquals (rig.settings.getValue ("dm2000.rollTimes"), juce::String ("1 2 5"));
+            recording.getProject().setLoop (at (3.0) + 10, at (4.0) + 10);
+            skin.findKey ("LOCATE PRE")->onClick();
+            expectEquals ((juce::int64) recording.getPosition(), at (3.0) + 10 - at (1.0), "PRE: the in point less PREROLL");
+            skin.findKey ("LOCATE POST")->onClick();
+            expectEquals ((juce::int64) recording.getPosition(), at (4.0) + 10 + at (2.0), "POST: the out point plus POSTROLL");
+            expect (! recording.isRolling());
+            skin.findKey ("LOCATE AUDITION")->onClick();
+            expect (lcd.isAudition() && skin.findKey ("LOCATE AUDITION")->isOn());
+            skin.findKey ("LOCATE IN")->onClick();
+            expectEquals ((juce::int64) recording.getPosition(), at (3.0) + 10);
+            expect (recording.getRecorder().getState() != Recorder::State::Stopped, "AUDITION: it plays from the point");
+            recording.stop();
+            expect (skin.findKey ("LOCATE MTR")->isOn(), "the recorder is the MTR");
+            lcd.showPage (Group::Locator, 0);
+            page ("dm2000-lcd-locator.png");
+            skin.findKey ("LOCATE AUDITION")->onClick();
+            lcd.setRollTime (0, 5);
+            lcd.setRollTime (1, 5);
             rig.ctx.recording = nullptr;
         }
 
@@ -3468,6 +3627,13 @@ public:
             if (auto* key = processing.findButton ("Follow Main Pan"))
                 key->onClick();
             expect (! dliveMix->followMainPan.load());
+            // A Group (the first stereo mix is StGrp 1) has Group to Group Source: Post Comp or Post Delay.
+            expectEquals (dliveMix->groupSource.load(), 1);
+            dliveMix->groupSource = 0;
+            processing.showTab (Tab::Routing);
+            expect (processing.findButton ("Post Comp") != nullptr, "Group to Group Source");
+            shot ("dlive-c3500-routing-group.png");
+            dliveMix->groupSource = 1;
 
             // Main and a Matrix have a Mix Source too; LR has no Follow Main Pan.
             rig.selected = engine.getMains()[0].get();
@@ -4196,6 +4362,217 @@ public:
         skin.findKey ("View R")->onClick();
         expectEquals (skin.getBottomBand().getView(), 0);
         expect (! skin.getBottomBand().isVisible());
+
+        // The right screen's own pages: FX, Ganging, Util/Shows, Library, Setup and Listen (in a
+        // Library and a USB folder of the test's own).
+        {
+            const auto home = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sidecar-dlive-pages-test");
+            home.deleteRecursively();
+            home.createDirectory();
+           #if JUCE_WINDOWS
+            _putenv_s ("SIDECAR_HOME", home.getFullPathName().toRawUTF8());
+           #else
+            setenv ("SIDECAR_HOME", home.getFullPathName().toRawUTF8(), 1);
+           #endif
+            const auto usbFolder = home.getChildFile ("usb");
+            usbFolder.createDirectory();
+            rig.settings.setValue ("library.usbFolder", usbFolder.getFullPathName());
+            using Fx = ui::dl::FxScreen;
+
+            // FX: FX 1 is a Mix->Return from FX send 1 to its own return; FX 5 is empty.
+            skin.findKey ("Page FX")->onClick();
+            expect (skin.getPage() == Page::Fx, "the FX page");
+            auto& fxPage = skin.getFxScreen();
+            fxPage.selectSlot (0);
+            expect (fxPage.modeOf (0) == Fx::MixReturn, "FX 1 a Mix->Return");
+            expect (fxPage.sendOf (0) != nullptr && fxPage.sendOf (0)->getKind() == StripKind::Bus, "FX 1's send");
+            expect (! fxPage.returnsOf (0).empty(), "FX 1's return");
+            shot ("dlive-c3500-fx-front.png");
+            fxPage.showBackPanel (true);
+            shot ("dlive-c3500-fx-back.png");
+            fxPage.selectSlot (8);
+            expect (fxPage.modeOf (8) == Fx::Unassigned, "FX 9 unassigned (the template has no send for it)");
+            // A device for it, then the Back Panel puts it on channel 3's insert.
+            const int tap = models::findModel (models::Fx, "DLVTAP");
+            expect (tap >= 0 && fxPage.chooseModel (tap), "FX 9's device");
+            expectEquals (engine.getFx().getModel (8), tap);
+            fxPage.setPending (Fx::Insert, channels[2].get());
+            expect (fxPage.hasPendingChange(), "a pending insert");
+            fxPage.apply();
+            expectEquals (channels[2]->params.preInsert().fx.load(), 8);
+            expect (fxPage.modeOf (8) == Fx::Insert, "FX 9 an insert");
+            fxPage.showBackPanel (false);
+            shot ("dlive-c3500-fx-insert.png");
+            {
+                const auto stored = fxPage.storePreset ("Test delay");
+                expect (stored.wasOk(), "Store New: " + stored.getErrorMessage());
+            }
+            // Back to Unassigned: the insert is let go.
+            fxPage.setPending (Fx::Unassigned, nullptr);
+            fxPage.apply();
+            expectEquals (channels[2]->params.preInsert().fx.load(), -1);
+
+            // Library: the FX page's Library key opens the FX library on the slot.
+            fxPage.onLibrary();
+            expect (skin.getPage() == Page::Library, "the Library page");
+            auto& lib = skin.getLibraryScreen();
+            expectEquals (lib.getKind(), (int) ui::dl::LibraryScreen::FxKind);
+            expectEquals (lib.getNumItems (false), 1);
+            expectEquals (lib.getItemName (false, 0), juce::String ("Test delay"));
+            lib.selectItem (false, 0);
+            shot ("dlive-c3500-library.png");
+            // A PEQ library of the selected strip: stored, the EQ changed, recalled.
+            lib.setStrip (channels[5].get());
+            lib.setKind (ui::dl::LibraryScreen::PeqKind);
+            expect (lib.storeNew ("Bright").startsWith ("Stored"), "PEQ stored");
+            expectEquals (lib.getNumItems (false), 1);
+            const int gainAt = peqModel.find ("lg");
+            eq.values[gainAt] = -9.0f;
+            lib.selectItem (false, 0);
+            {
+                const auto recalled = lib.recall();
+                expect (recalled.startsWith ("Recalled"), recalled);
+            }
+            expectWithinAbsoluteError (eq.values[gainAt].load(), 3.0f, 0.01f);
+            // The Input Channel library doesn't list a PEQ library.
+            lib.setKind (ui::dl::LibraryScreen::InputChannel);
+            expectEquals (lib.getNumItems (false), 0);
+
+            // Ganging: channels 1 and 2 on their faders; a move of one moves the other.
+            skin.findKey ("Page Ganging")->onClick();
+            expect (skin.getPage() == Page::Ganging, "the Ganging page");
+            auto& gangPage = skin.getGangScreen();
+            gangPage.chooseGang (0);
+            expect (gangPage.toggleMember (0) && gangPage.toggleMember (1), "two members");
+            gangPage.toggleAttribute (ui::dl::gang::Fader);
+            gangPage.apply();
+            gangPage.chooseGang (1);
+            expect (! gangPage.toggleMember (0), "a channel is in one gang at most");
+            gangPage.chooseGang (0);
+            shot ("dlive-c3500-ganging.png");
+            {
+                ui::dl::gang::Follower follower;
+                follower.follow (engine, gangPage.getGangs());
+                channels[0]->params.faderDb = -4.0f;
+                follower.follow (engine, gangPage.getGangs());
+                expectWithinAbsoluteError (channels[1]->params.faderDb.load(), -4.0f, 0.001f);
+                expect (ui::dl::gang::load (rig.settings)[0].members.size() == 2, "kept in the settings");
+            }
+            gangPage.toggleMember (0);
+            gangPage.toggleMember (1);
+            gangPage.apply();
+            expect (gangPage.getGangs()[0].members.empty(), "the gang emptied");
+
+            // Util/Shows: the templates, then the console's shows; one copied to USB.
+            const auto libraryFolder = home.getChildFile ("Documents").getChildFile ("Sidecar").getChildFile ("Library");
+            libraryFolder.createDirectory();
+            expect (libraryFolder.getChildFile (juce::String ("Rehearsal") + Show::fileExtension).replaceWithText ("<show/>"), "a show file");
+            skin.findKey ("Page Util/Shows")->onClick();
+            expect (skin.getPage() == Page::Util, "the Util page");
+            auto& util = skin.getUtilScreen();
+            util.reread();
+            expectEquals (util.getLocalName (0), juce::String ("FoH"));
+            expect (util.isTemplate (3) && ! util.isTemplate (4), "four templates");
+            expectEquals (util.getLocalName (4), juce::String ("Rehearsal"));
+            util.selectLocal (4);
+            expect (util.copyAcross (true), "Copy To USB");
+            expectEquals (util.getNumUsb(), 1);
+            util.selectLocal (1);
+            shot ("dlive-c3500-util-shows.png");
+            util.showTab (0, 1);
+            expectEquals (util.getNumLocal(), 2); // the FX and PEQ libraries
+            shot ("dlive-c3500-util-libraries.png");
+            rig.log.info ("Scene 2 recalled");
+            util.showTab (1, 0);
+            shot ("dlive-c3500-util-history.png");
+            util.showTab (2, 0);
+            shot ("dlive-c3500-util-midi.png");
+            {
+                // A template lays the mixes out: Mon's 28 Aux, then FoH's again.
+                juce::String message;
+                int32_t layout[8] {};
+                expect (util.recallTemplate (1, message), message);
+                ld::ld_engine_dlive_layout (engine.getHandle(), layout);
+                expectEquals (layout[2] + layout[3], 28);
+                expect (util.recallTemplate (0, message), message);
+                ld::ld_engine_dlive_layout (engine.getHandle(), layout);
+                expectEquals (layout[2] + layout[3], 16);
+                // A new layout builds the strips again: select channel 6 anew, as the app does by
+                // its reference (the rig keeps a pointer, which would now point at a freed strip).
+                rig.selected = channels[5].get();
+                skin.refreshAll();
+            }
+
+            // Setup: Surface Prefs, PAFL (Additive off: a PAFL clears the others), SIP, I/O Port.
+            skin.findKey ("Setup")->onClick();
+            expect (skin.getPage() == Page::Setup, "the Setup page");
+            auto& setupPage = skin.getSetupScreen();
+            shot ("dlive-c3500-setup-prefs.png");
+            rig.settings.setValue ("dlive.layerLink", 3);
+            skin.setLayer (0, 2);
+            expectEquals (skin.getLayer (1), 2);
+            rig.settings.setValue ("dlive.layerLink", 0);
+            skin.setLayer (0, 0);
+            skin.setLayer (1, 0);
+            expectEquals (skin.getLayer (1), 0);
+            setupPage.showTab (ui::dl::SetupScreen::Audio, 0);
+            shot ("dlive-c3500-setup-pafl.png");
+            ui::dl::Desk::clearPafl (rig.ctx);
+            channels[1]->params.solo = true;
+            ui::dl::pafl::setAdditive (rig.settings, false);
+            skin.getStrip (0).getPafl().onClick();
+            expect (channels[0]->params.solo.load() && ! channels[1]->params.solo.load(), "Additive off");
+            ui::dl::pafl::setAdditive (rig.settings, true);
+            skin.getStrip (1).getPafl().onClick();
+            expect (channels[0]->params.solo.load() && channels[1]->params.solo.load(), "Additive on");
+            ui::dl::Desk::clearPafl (rig.ctx);
+            setupPage.showTab (ui::dl::SetupScreen::Audio, 1);
+            shot ("dlive-c3500-setup-sip.png");
+            if (auto* sip = setupPage.findButton ("Enable SIP"))
+            {
+                sip->onClick();
+                expectEquals (engine.soloMode.load(), (int) ld::kSoloSip);
+                sip->onClick();
+                expect (engine.soloMode.load() != ld::kSoloSip, "SIP off again");
+            }
+            else
+                expect (false, "the SIP key");
+            setupPage.showTab (ui::dl::SetupScreen::Audio, 2);
+            shot ("dlive-c3500-setup-usb.png");
+            setupPage.showTab (ui::dl::SetupScreen::Audio, 3);
+            shot ("dlive-c3500-setup-ioport.png");
+            setupPage.showTab (ui::dl::SetupScreen::Control, 2);
+            shot ("dlive-c3500-setup-dimmed.png");
+            setupPage.showTab (ui::dl::SetupScreen::Sidecar, 0);
+            shot ("dlive-c3500-setup-sidecar.png");
+            setupPage.showSidecarSetup (true);
+            expect (setupPage.isSidecarSetupShown(), "Sidecar's setup page");
+            setupPage.showSidecarSetup (false);
+
+            // Listen: the selected strip's gate key on the PAFL bus, then Clear.
+            skin.findKey ("Listen")->onClick();
+            expect (skin.getPage() == Page::Listen, "the Listen page");
+            auto& listenPage = skin.getListenScreen();
+            listenPage.setStrip (channels[5].get());
+            listenPage.listen (1);
+            expect (listenPage.isListening (1), "the gate key");
+            shot ("dlive-c3500-listen.png");
+            listenPage.clear();
+            expect (! listenPage.isListening (1), "Clear");
+            listenPage.showTab (1, 0);
+            shot ("dlive-c3500-listen-pafl.png");
+            listenPage.showTab (2, 0);
+            shot ("dlive-c3500-listen-monitor.png");
+            listenPage.showTab (0, 0);
+
+            skin.findKey ("Page Scenes")->onClick();
+           #if JUCE_WINDOWS
+            _putenv_s ("SIDECAR_HOME", "");
+           #else
+            unsetenv ("SIDECAR_HOME");
+           #endif
+            home.deleteRecursively();
+        }
         setShownProfile (ld::kProfileWing);
     }
 
@@ -6090,12 +6467,23 @@ private:
         expectEquals (display.getFields()[2 + 3].text(), juce::String ("40"));
         skin.pressSel (3);
         expect (display.getFields()[1].text().isNotEmpty(), "a [SEL]: its program change");
+        // LOCAL's levels are the Setup Memory's: kept in the app settings, read back.
+        expectEquals (pm.localLevel (3), 0x40);
+        expect (rig.settings.getValue (ProMixMidi::panelKey).contains (" 64 "), rig.settings.getValue (ProMixMidi::panelKey));
+        pm.setLocalLevel (3, 0);
+        pm.setPanelText (rig.settings.getValue (ProMixMidi::panelKey));
+        expectEquals (pm.localLevel (3), 0x40, "loaded from the settings");
         display.setPage (6);
         expect (! display.isLocalOff(), "only while LOCAL ON/OFF shows");
-        expectEquals (display.getFields()[2].label, juce::String ("LEVEL"));
-        display.getFields()[2].set (0);
-        expectEquals (display.getFields()[2].text(), juce::String ("OFF"));
-        expectEquals (display.getFields()[9].textOf (0), juce::String ("EXECUTE"));
+        // MEMORY CONTROL CHANGE OUT (p.87): OUTPUT:EXECUTE first, MEMORY, the data types OFF.
+        expectEquals (display.getFields()[0].text(), juce::String ("EXECUTE"));
+        expectEquals (display.getFields()[1].text(), juce::String ("EDIT BUFFER"));
+        expectEquals (display.getFields()[3].label, juce::String ("LEVEL"));
+        expectEquals (display.getFields()[3].text(), juce::String ("OFF"), "every data type OFF on a new console");
+        display.getFields()[3].set (1);
+        expectEquals ((int) pm.ccOutMask(), 2);
+        expect (rig.settings.getValue (ProMixMidi::panelKey).startsWith ("0 2 "), "kept in the settings");
+        display.getFields()[3].set (0);
         // GROUP's BAL ADJ: ENTER, off again when GROUP goes.
         skin.pressFunction (F::Group);
         display.enter();
@@ -6241,6 +6629,265 @@ private:
         expectEquals (display.getMessage(), juce::String ("MIDI IS OFF"));
         skin.pressFunction (F::Meter);
 
+        // The audit's open list, second round (CONSOLE_RESEARCH.md section 3).
+        const auto shotsDir = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_SCREENSHOTS", {});
+        const auto shot = [&] (const juce::String& name)
+        {
+            if (shotsDir.isEmpty())
+                return;
+            const auto lcd = display.createComponentSnapshot (display.getLocalBounds(), true, 1.0f);
+            const auto out = juce::File::getCurrentWorkingDirectory().getChildFile (shotsDir).getChildFile ("promix-page-" + name + ".png");
+            out.deleteFile();
+            juce::FileOutputStream stream (out);
+            juce::PNGImageFormat().writeImageToStream (lcd, stream);
+        };
+        const auto snapshot = [&] (int phase)
+        {
+            display.setFlashPhase (phase);
+            return display.createComponentSnapshot (display.getLocalBounds(), true, 1.0f);
+        };
+        const auto same = [] (const juce::Image& a, const juce::Image& b)
+        {
+            if (a.getBounds() != b.getBounds())
+                return false;
+            for (int y = 0; y < a.getHeight(); ++y)
+                for (int x = 0; x < a.getWidth(); ++x)
+                    if (a.getPixelAt (x, y) != b.getPixelAt (x, y))
+                        return false;
+            return true;
+        };
+        const auto mixBefore = pm.getSceneBytes(); // the mix the pictures show, back afterwards
+        // CUE's page for SEND3, SEND4 and SEND3-4 (p.53): ON over the send's output
+        // fader; SEND3-4's balance under BAL; no EQ.
+        pm.set (483, 1); // LAST CUE
+        skin.pressFunction (F::Cue);
+        for (int k = 0; k < 4 && display.getSelSend() != 2; ++k)
+            skin.pressSel (17); // RTN / SEND [SEL]: RTN1, RTN2, SEND3, SEND4
+        expectEquals (display.getSelSend(), 2);
+        {
+            const auto& f = display.getFields();
+            expectEquals ((int) f.size(), 3, "CUE:, ON and the send's fader");
+            expectEquals (f[2].label, juce::String ("SEND"));
+            pm.set (19, 77);
+            expectEquals (f[2].get(), 77, "SEND3's output fader");
+            expectEquals (f[1].text(), pm.text (41), "SEND3's ON");
+        }
+        const int comp1Patch = pm.get (449);
+        pm.set (449, 17); // COMP1 on SEND3: COMP1:ON and its GR at the right
+        shot ("cue-send3");
+        pm.set (449, comp1Patch);
+        skin.pressSel (17);
+        expectEquals (display.getSelSend(), 3);
+        pm.set (20, 55);
+        expectEquals (display.getFields()[2].get(), 55, "SEND4's");
+        shot ("cue-send4");
+        pm.set (514, 1); // SEND3-4 a stereo pair
+        skin.refreshAll();
+        expectEquals (display.getSelSend(), 2, "SEND4 is SEND3-4's now");
+        skin.pressFunction (F::Meter);
+        skin.pressFunction (F::Cue);
+        expectEquals ((int) display.getFields().size(), 4, "BAL: SEND3-4's output balance");
+        expectEquals (display.getFields()[2].get(), pm.get (19), "the pair's fader is SEND3's");
+        shot ("cue-send34");
+        pm.set (514, 0);
+        skin.refreshAll();
+        // SEL CH of a pair: STEREO over CH1-2 (p.52).
+        pm.set (503, 3);
+        skin.pressSel (1);
+        shot ("cue-pair");
+        pm.set (503, 0);
+        skin.pressSel (4);
+        // A choice waiting for ENTER flashes (pp.22, 51, 77): the CUE mode, then a program.
+        display.turn (1); // LAST CUE to ST FIX, not yet
+        expect (display.isFlashing (display.getFields()[0]));
+        {
+            const auto off = snapshot (0), on = snapshot (1);
+            expect (! same (off, on), "it flashes");
+        }
+        shot ("cue-flash");
+        display.enter();
+        expectEquals (pm.get (483), 3, "ST FIX");
+        expect (! display.isFlashing (display.getFields()[0]));
+        {
+            const auto off = snapshot (0), on = snapshot (1);
+            expect (same (off, on), "the current one doesn't");
+        }
+        pm.set (483, 1);
+        skin.pressFunction (F::Meter);
+        skin.pressFunction (F::Comp);
+        for (int k = 0; k < 4; ++k)
+            display.cursor (1); // the program list
+        display.turn (2);
+        expect (display.isFlashing (display.getFields()[4]));
+        {
+            const auto off = snapshot (0), on = snapshot (1);
+            expect (! same (off, on), "the chosen program flashes");
+        }
+        shot ("comp-flash");
+        display.turn (-2);
+        expect (! display.isFlashing (display.getFields()[4]), "the current one again");
+        // LIBRARY: the program last recalled on the strip is the current one ("=").
+        skin.pressFunction (F::Library);
+        expect (! display.isFlashing (display.getFields()[0]));
+        const int chosenEq = display.getFields()[0].pending;
+        display.turn (-1);
+        display.enter();
+        expectEquals (display.getFields()[0].get(), juce::jmax (0, chosenEq - 1), "recalled: the current one");
+        display.turn (1);
+        expect (display.isFlashing (display.getFields()[0]));
+        display.setFlashPhase (1);
+        shot ("library-flash");
+        display.turn (-1);
+        // The type in brackets on a NAME page (pp.36, 77), and the program stored the current one.
+        expectEquals (pm.programType (ProMix::Effects, 0), juce::String ("REVERB HALL 1"));
+        expectEquals (pm.programType (ProMix::Dynamics, 0), juce::String ("TOTAL COMP"));
+        expect (pm.programType (ProMix::Eq, 0).isEmpty());
+        skin.pressFunction (F::Send1);
+        display.cursor (1);
+        expectEquals (display.getFields()[(size_t) display.getCursor()].label, juce::String ("STORE"));
+        display.enter();
+        expect (display.getFunction() == F::TitleEdit);
+        shot ("name-type-fx");
+        display.enter();
+        expect (display.getFunction() == F::Send1);
+        expectEquals (pm.get (404), 30, "31= now");
+        skin.pressFunction (F::Comp);
+        display.setProcessor (0);
+        display.setPage (0);
+        display.cursor (5);
+        display.enter();
+        shot ("name-type-comp");
+        display.cursor (-1);
+        display.enter(); // CANCEL
+        expect (display.getFunction() == F::Comp);
+        skin.pressFunction (F::Meter);
+        display.setFlashPhase (-1);
+        {
+            // With MIDI running: MEMORY CONTROL CHANGE OUT of a stored scene memory (p.87),
+            // "Parameter not assigned." (p.103), BULK DUMP's INTERVAL TIME (p.85).
+            auto protocol = MidiProtocol::create (MidiProtocol::ProMix01, engine, rig.show, false);
+            auto* midi = dynamic_cast<ProMixMidi*> (protocol.get());
+            std::vector<juce::MidiMessage> sent;
+            midi->onSend = [&] (const juce::MidiMessage& m) { sent.push_back (m); };
+            rig.ctx.consoleMidi = protocol.get();
+            midi->sendFeedback(); // takes the console's values
+            pm.set (0, 66);
+            skin.setMemory (1);
+            skin.store(); // scene 01: CH1 at 66
+            pm.set (0, 30);
+            midi->sendFeedback();
+            sent.clear();
+            skin.pressFunction (F::Midi);
+            display.setPage (6);
+            display.getFields()[1].set (1); // MEMORY 01
+            display.getFields()[3].set (1); // LEVEL
+            expect (display.getFields()[1].text().startsWith ("01."), display.getFields()[1].text());
+            expectEquals (display.getCursor(), 0, "OUTPUT");
+            display.enter();
+            midi->sendFeedback();
+            const auto has = [&] (int cc, int value)
+            {
+                for (const auto& m : sent)
+                    if (m.isController() && m.getChannel() == 1 && m.getControllerNumber() == cc && m.getControllerValue() == value)
+                        return true;
+                return false;
+            };
+            expect (has (0, 66), "scene 01's CH1 level, without recalling it");
+            expectEquals (pm.get (0), 30);
+            expectEquals (display.getFields()[0].text(), juce::String ("....DONE"));
+            shot ("cc-out-scene");
+            const int cc0 = pm.ccCode (0);
+            pm.setCcCode (0, -1);
+            sent.clear();
+            display.enter();
+            midi->sendFeedback();
+            expectEquals (display.getMessage(), juce::String ("Parameter not assigned."));
+            expect (sent.empty(), "nothing sent");
+            shot ("message-not-assigned");
+            pm.setCcCode (0, cc0);
+            display.getFields()[3].set (0);
+            display.getFields()[1].set (0);
+            // BULK DUMP of scenes 01-02: 300 ms apart (a new console's), the one going on
+            // the status line; a cursor key cancels the rest.
+            display.setPage (4);
+            expectEquals (pm.bulkInterval(), 3);
+            display.getFields()[3].set (0);
+            display.getFields()[4].set (1);
+            display.cursor (2); // SCENE
+            const auto dumps = [&]
+            {
+                int n = 0;
+                for (const auto& m : sent)
+                    n += ProMixMidi::blockName (m).startsWith ("SCENE") ? 1 : 0;
+                return n;
+            };
+            sent.clear();
+            display.enter();
+            expectEquals (dumps(), 1, "the first at once");
+            expectEquals (midi->getBulkPending(), 1);
+            expect (display.isBulkRunning());
+            expectEquals (midi->getBulkSending(), juce::String ("SCENE 01"));
+            display.showMessage ({});
+            shot ("bulk-running");
+            display.cursor (1);
+            expectEquals (midi->getBulkPending(), 0, "cancelled");
+            expect (display.getMessage().startsWith ("BULK transmission"));
+            expectEquals (display.getCursor(), 2, "the cursor stays");
+            // 100 ms: the second a tenth of a second later, then DONE.
+            display.getFields()[9].set (1);
+            expectEquals (pm.bulkInterval(), 1);
+            expect (rig.settings.getValue (ProMixMidi::setupKey).isNotEmpty());
+            sent.clear();
+            display.showMessage ({});
+            display.enter();
+            expectEquals (dumps(), 1);
+            juce::Thread::sleep (150);
+            midi->sendFeedback();
+            expectEquals (dumps(), 2);
+            display.refresh();
+            expect (! display.isBulkRunning());
+            expectEquals (display.getMessage(), juce::String ("BULK DUMP\nSCENE 01-02 ....DONE"));
+            // 0 ms: all at once.
+            display.getFields()[9].set (0);
+            sent.clear();
+            display.enter();
+            expectEquals (dumps(), 2);
+            expect (! display.isBulkRunning());
+            display.getFields()[9].set (3);
+            skin.pressFunction (F::Meter);
+            rig.ctx.consoleMidi = nullptr;
+        }
+        {
+            // INITIALIZE (p.92; UTILITY's sixth item here): two questions, then the scene
+            // memories, the user programs and the tables as a new console's.
+            expect (rig.show.getNumScenes() >= 2);
+            pm.setPcScene (0, 9);
+            skin.pressFunction (F::Utility);
+            display.setPage (6);
+            shot ("initialize");
+            expectEquals (display.getFields()[0].label, juce::String ("EXECUTE"));
+            display.enter();
+            expectEquals (display.getFields()[0].label, juce::String ("NO"));
+            display.cursor (1);
+            display.enter(); // YES: the second question
+            expectEquals (display.getFields()[0].label, juce::String ("NO"));
+            shot ("initialize-confirm");
+            expect (rig.show.getNumScenes() >= 2, "not yet");
+            display.cursor (1);
+            display.enter();
+            expectEquals (rig.show.getNumScenes(), 0, "the scene memories cleared");
+            expectEquals (pm.programName (ProMix::Eq, 30), juce::String ("USER LIBRARY 1"));
+            expectEquals (pm.programName (ProMix::Effects, 30), juce::String ("USER LIBRARY 1"));
+            expectEquals (pm.pcScene (0), 1);
+            expectEquals (pm.get (0), 0, "the Edit Buffer: scene 00");
+            expect (! rig.settings.getValue (ui::ProMixSurface::libraryKey).contains ("VSER"), "kept so");
+            expect (rig.settings.getValue (ProMixMidi::pcKey).startsWith ("1 2 3"));
+            expectEquals (display.getMessage(), juce::String ("Initializing Memory"));
+            expectEquals (skin.getMemory(), 1);
+            pm.loadSceneBytes (mixBefore);
+            skin.pressFunction (F::Meter);
+        }
+
         // Each page's look, for review (not the docs).
         if (const auto shots = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_SCREENSHOTS", {}); shots.isNotEmpty())
         {
@@ -6252,6 +6899,7 @@ private:
                 juce::FileOutputStream stream (out);
                 juce::PNGImageFormat().writeImageToStream (lcd, stream);
             };
+            display.setFlashPhase (1); // a choice waiting for ENTER shown lit
             display.setFunction (F::Midi);
             display.setPage (5);
             save ("local");
@@ -6338,6 +6986,7 @@ private:
                 }
             }
             display.setFunction (F::Meter);
+            display.setFlashPhase (-1);
         }
         expectEquals (display.getWidth(), 720, "240 dots at 3 pixels each");
         // The EQ function on the selected channel (CH5), a bell on MID.

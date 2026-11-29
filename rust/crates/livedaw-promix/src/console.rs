@@ -673,6 +673,40 @@ impl<'a> Console<'a> {
         Some(crate::library::FxProgram { name: name.into(), token: spec.token, values })
     }
 
+    /// The type of what's on `target` as a NAME page shows it in brackets
+    /// (pp.36, 77): for effect slot `target` (`library` 0) or processor
+    /// `target` (1), the preset program its type comes from: the one last
+    /// recalled there if it is a preset of the type it has now, else the type's
+    /// first preset (Sidecar's models stand for the console's types). An effect
+    /// that isn't one of the console's: its model's name. None for the EQ
+    /// library (p.22 shows no type).
+    pub fn program_type(&self, library: usize, target: usize) -> Option<String> {
+        use crate::library::{DYN_PRESETS, FX_PRESETS};
+        match library {
+            0 => {
+                let fx = self.engine.controls.fx.get(target)?;
+                let models = self.engine.fx_models();
+                let spec = models.get(fx.model_index_in(models))?;
+                let recalled = *self.state.fx_programs.get(target)? as usize;
+                let name = FX_PRESETS
+                    .get(recalled)
+                    .filter(|p| p.1 == spec.token)
+                    .or_else(|| FX_PRESETS.iter().find(|p| p.1 == spec.token))
+                    .map_or_else(|| spec.name.to_uppercase(), |p| p.0.to_string());
+                Some(name)
+            }
+            1 => {
+                let p = self.state.processors.get(target)?;
+                DYN_PRESETS
+                    .get(p.program as usize)
+                    .filter(|d| d.1 == p.model)
+                    .or_else(|| DYN_PRESETS.iter().find(|d| d.1 == p.model))
+                    .map(|d| d.0.to_string())
+            }
+            _ => None,
+        }
+    }
+
     /// A strip's CUE ON (`Cue On/Off`, 157-178): whether it is in the CUE
     /// function's MIX (p.50). What the monitor hears is `cue_targets`'.
     pub fn cue(&self, s: PmStrip) -> bool {
@@ -1006,6 +1040,32 @@ mod tests {
         assert!(e.controls.main_solo_afl.load(Relaxed) && !e.controls.solo_afl.load(Relaxed));
         // The MIX is the console's state, kept as text.
         assert_eq!(State::from_text(&c.state.to_text()).cue_mix, c.state.cue_mix);
+    }
+
+    #[test]
+    fn a_programs_type_for_its_name_page() {
+        let e = promix();
+        let (mut s, lib) = (State::default(), Library::default());
+        let mut c = Console::new(&e, &mut s, &lib);
+        // A new console: effect 1 REVERB HALL 1, COMP1 TOTAL COMP (pp.36, 77).
+        assert_eq!(c.program_type(0, 0).as_deref(), Some("REVERB HALL 1"));
+        assert_eq!(c.program_type(1, 0).as_deref(), Some("TOTAL COMP"));
+        // The preset last recalled, while the slot still has its type.
+        c.recall_fx_program(0, 3); // REVERB ROOM 2
+        assert_eq!(c.program_type(0, 0).as_deref(), Some("REVERB ROOM 2"));
+        c.recall_dyn_program(1, 7); // GATE SLOW
+        assert_eq!(c.program_type(1, 1).as_deref(), Some("GATE SLOW"));
+        // A user program recalled: its type's first preset.
+        c.recall_fx_program(0, 30);
+        assert_eq!(c.program_type(0, 0).as_deref(), Some("REVERB HALL 1"));
+        c.state.processors[1].program = 12;
+        assert_eq!(c.program_type(1, 1).as_deref(), Some("GATE FAST"));
+        // Another type put on the slot since: that type's.
+        let models = e.fx_models();
+        let echo = livedaw_dsp::model::model_index(models, "PMECHO").unwrap();
+        e.set_fx_model(0, echo, true);
+        assert_eq!(c.program_type(0, 0).as_deref(), Some("KARAOKE ECHO 1"));
+        assert_eq!(c.program_type(2, 0), None, "the EQ library has no type");
     }
 
     #[test]

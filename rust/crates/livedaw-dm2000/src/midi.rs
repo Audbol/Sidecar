@@ -17,6 +17,11 @@
 //! * MMC: the DM2000 only transmits commands and receives responses (DM2000MMC.xls),
 //!   so Sidecar transmits stop, play, FF, REW and record when asked and notes the
 //!   responses it gets.
+//! * Bulk dumps and requests (`F0 43 0n 7E`, `F0 43 2n 7E`, `bulk`): the setup
+//!   (`S`), the program change table (`P`) and the current Automix (`a`, the
+//!   engine's console data) here; the scenes (`m`: 1-99 and the edit buffer)
+//!   are the app's (`Event::DumpRequest`, `Event::Dump`). In Sidecar's own
+//!   layout inside Yamaha's frame: Yamaha doesn't publish what a dump holds.
 //!
 //! **Sidecar's reading**, not the document's: which engine signal answers each
 //! meter point (the post-fader meter for CHANNEL, the pre-fader one for EQ OUT);
@@ -26,6 +31,7 @@
 //! and R sharing one engine strip and send pair. FADER LOW's 256 steps are the
 //! 10-bit value snapped to fours.
 
+use crate::bulk::{self, CURRENT};
 use crate::tables::{CcAssign, Def, BUS_FADER, CC_INITIAL, DEFS, FADER, METER};
 use livedaw_dsp::fader::FADER_MIN;
 use livedaw_dsp::model::model_index;
@@ -68,6 +74,7 @@ pub const KINDS: usize = 6;
 pub const PGM: usize = 0;
 pub const CTL: usize = 1;
 pub const PRM: usize = 2;
+pub const BULK: usize = 3;
 pub const OTHER: usize = 5;
 /// `Setup::to_bytes`' length.
 pub const SETUP_BYTES: usize = 2 + 4 * KINDS + 2;
@@ -141,6 +148,11 @@ pub enum Event {
     StoreScene(u16),
     /// A key of the Key Remote list went down (or up): for the surface.
     Key { h: u8, m: u8, l: u8, press: bool },
+    /// A bulk request for the app's data: a scene (`m`, 1-99, or 256 the edit
+    /// buffer). The app answers with `Midi::send_dump` (`reply`).
+    DumpRequest { kind: u8, number: u16 },
+    /// A bulk dump of the app's data came in whole: `Midi::take_dump` has it.
+    Dump { kind: u8, number: u16 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -651,6 +663,12 @@ pub struct Midi {
     events: VecDeque<Event>,
     meters: Vec<MeterJob>,
     primed: bool,
+    /// The blocks of a bulk dump coming in, and the last whole one of the app's data.
+    assembler: bulk::Assembler,
+    pub dump: Option<Vec<u8>>,
+    /// Counts the changes MIDI made to the setup and the program change table
+    /// (the host keeps them).
+    pub memory_version: u64,
 }
 
 impl Default for Midi {
@@ -693,6 +711,9 @@ impl Default for Midi {
             events: VecDeque::new(),
             meters: Vec::new(),
             primed: false,
+            assembler: bulk::Assembler::default(),
+            dump: None,
+            memory_version: 0,
         }
     }
 }
@@ -848,6 +869,9 @@ impl Midi {
             }
             return;
         }
+        if msg.len() >= 4 && msg[1] == 0x43 && msg[3] == 0x7E {
+            return self.bulk_in(c.engine, msg);
+        }
         if msg.len() < 8 || msg[1] != 0x43 || msg[3] != GROUP || !(msg[4] == MODEL || msg[4] == UNIVERSAL) {
             return;
         }
@@ -892,6 +916,108 @@ impl Midi {
             }
             self.apply(c, i, ch, data_value(&msg[9..13]).clamp(d.min, d.max));
         }
+    }
+
+    /// A bulk dump or request (p.371): received with Bulk Rx on and on the Rx
+    /// channel (or OMNI). A request is answered on the Rx channel; a dump is
+    /// taken once its last block is in, if it is in Sidecar's layout.
+    fn bulk_in(&mut self, engine: &Engine, msg: &[u8]) {
+        let ch = msg.get(2).map_or(0, |b| b & 0x0F);
+        if !self.setup.rx[BULK] || (ch != self.setup.rx_channel && !self.setup.omni[BULK]) {
+            return;
+        }
+        if self.setup.echo[BULK] {
+            self.out.push_back(msg.to_vec());
+        }
+        if let Some((_, kind, number)) = bulk::parse_request(msg) {
+            match (kind, number) {
+                (b'm', 1..=99 | CURRENT) => self.events.push_back(Event::DumpRequest { kind, number }),
+                _ => {
+                    if let Some(raw) = self.own_data(engine, kind, number) {
+                        self.send_dump(kind, number, &raw, true);
+                    }
+                }
+            }
+            return;
+        }
+        let Some(p) = bulk::parse_dump(msg) else { return };
+        let Some((kind, number, data)) = self.assembler.add(p) else { return };
+        let Some(raw) = bulk::unwrap(&data) else { return }; // not Sidecar's layout
+        match (kind, number) {
+            (b'S', CURRENT) if raw.len() == SETUP_BYTES => {
+                let mut b = [0u8; SETUP_BYTES];
+                b.copy_from_slice(&raw);
+                self.setup = Setup::from_bytes(&b);
+                self.memory_version += 1;
+            }
+            (b'P', CURRENT) if raw.len() == 128 => {
+                for (p, &s) in self.pc_table.iter_mut().zip(&raw) {
+                    *p = s.min(100);
+                }
+                self.memory_version += 1;
+            }
+            (b'a', CURRENT) => {
+                if let Ok(text) = String::from_utf8(raw) {
+                    if text.starts_with(crate::automix::TEXT_HEADER) {
+                        engine.set_console_data(&text);
+                    }
+                }
+            }
+            (b'm', 1..=99 | CURRENT) => {
+                self.dump = Some(raw);
+                self.events.push_back(Event::Dump { kind, number });
+            }
+            _ => {}
+        }
+    }
+
+    /// What this MIDI holds itself of dump `kind` (`S` the setup, `P` the program
+    /// change table, `a` the current Automix: the engine's), as a dump's data.
+    fn own_data(&self, engine: &Engine, kind: u8, number: u16) -> Option<Vec<u8>> {
+        match (kind, number) {
+            (b'S', CURRENT) => Some(self.setup.to_bytes().to_vec()),
+            (b'P', CURRENT) => Some(self.pc_table.to_vec()),
+            (b'a', CURRENT) => {
+                let (text, _) = engine.console_data();
+                let text = if text.starts_with(crate::automix::TEXT_HEADER) {
+                    text
+                } else {
+                    crate::automix::Automix::default().to_text()
+                };
+                Some(text.into_bytes())
+            }
+            _ => None,
+        }
+    }
+
+    /// A dump of `raw` as `kind`, `number` queued, in Sidecar's layout: on the Rx
+    /// channel when it answers a request (`reply`), else the Tx channel (the BULK
+    /// page's TRANSMIT). How many packets; 0 if it is too big to dump.
+    pub fn send_dump(&mut self, kind: u8, number: u16, raw: &[u8], reply: bool) -> usize {
+        let ch = if reply { self.setup.rx_channel } else { self.setup.tx_channel };
+        let Some(packets) = bulk::dump(ch, kind, number, &bulk::wrap(raw)) else { return 0 };
+        let n = packets.len();
+        self.out.extend(packets);
+        n
+    }
+
+    /// The BULK page's TRANSMIT of what this MIDI holds itself (`S`, `P`, `a`;
+    /// number 256), on the Tx channel. How many packets (0: none of its own).
+    pub fn bulk_transmit(&mut self, engine: &Engine, kind: u8, number: u16) -> usize {
+        match self.own_data(engine, kind, number) {
+            Some(raw) => self.send_dump(kind, number, &raw, false),
+            None => 0,
+        }
+    }
+
+    /// The BULK page's REQUEST: asks the other device for dump `kind`, `number` (on the Tx channel).
+    pub fn bulk_request(&mut self, kind: u8, number: u16) {
+        self.out.push_back(bulk::request(self.setup.tx_channel, kind, number));
+    }
+
+    /// The data of the last `Event::Dump`.
+    pub fn take_dump(&mut self) -> Option<Vec<u8>> {
+        self.dump.take()
     }
 
     /// `F0 43 1n 3E 7F 10 ff mh ml ch cl F7`: scene recall and store.
@@ -1074,6 +1200,20 @@ impl Midi {
         let Some((g, f)) = self.fields[def as usize] else { return };
         use Field::*;
         let ch = ch as usize;
+        if matches!(
+            f,
+            RxChannel
+                | TxChannel
+                | TxEnable(_)
+                | RxEnable(_)
+                | OmniEnable(_)
+                | EchoEnable(_)
+                | ControlMode
+                | FaderResolution
+                | PcTable
+        ) {
+            self.memory_version += 1; // the host keeps the setup and the table
+        }
         match f {
             RxChannel => return self.setup.rx_channel = v.clamp(0, 15) as u8,
             TxChannel => return self.setup.tx_channel = v.clamp(0, 15) as u8,

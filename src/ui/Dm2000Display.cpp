@@ -129,6 +129,7 @@ namespace
     constexpr const char* kCopyKey = "dm2000.copy";         // Channel Copy Parameter's bits
     constexpr const char* kCrAssignKey = "dm2000.crAssign"; // CONTROL ROOM [ASSIGN 1] and [ASSIGN 2]
     constexpr const char* kDelayPanKey = "dm2000.delayPan"; // DELAY SCALE, GANG, the beat's NOTE and BPM, pan MODE
+    constexpr const char* kRollKey = "dm2000.rollTimes";    // the LOCATOR's PREROLL, POSTROLL and ROLLBACK TIME
     constexpr int kBpmMin = 25, kBpmMax = 300;               // the beat scale's BPM: the effects' TEMPO range
 
     /** PREFER1's preferences, in Display::Pref's order, by the manual's names (p.274). The Auto ...
@@ -337,13 +338,14 @@ const std::vector<Display::Tab>& Display::tabsOf (Group g)
         // The Output Patch pages the engine can back (p.79): the Output Channels' Insert In patch isn't one.
         put (Group::OutputPatch, { { "SLOT1-2", &D::buildOutPatch, &D::drawOutPatch, 0 }, { "SLOT3-4", &D::buildOutPatch, &D::drawOutPatch, 1 }, { "SLOT5-6", &D::buildOutPatch, &D::drawOutPatch, 2 }, { "OMNI OUT", &D::buildOutPatch, &D::drawOutPatch, 3 }, { "D.OUT1-48", &D::buildDirectOut, &D::drawDirectOut, 0 }, { "D.OUT49-96", &D::buildDirectOut, &D::drawDirectOut, 1 }, { "2TR OUT", &D::buildOutPatch, &D::drawOutPatch, 4 }, { "INS IN", &D::buildOutInsert, &D::drawOutInsert, 0 }, { "OUT LIB", &D::buildLibrary, &D::drawLibrary, (int) Library::OutputPatch } });
         put (Group::Pair, { { "CH1-48", &D::buildPair, &D::drawPair, 0 }, { "CH49-96", &D::buildPair, &D::drawPair, 1 }, { "OUTPUT", &D::buildPair, &D::drawPair, 2 } });
-        put (Group::Midi, { { "SETUP", &D::buildMidiSetup, &D::drawMidiSetup, 0 }, { "PGM ASGN", &D::buildMidiProgram, &D::drawMidiProgram, 0 }, { "CTL ASGN", &D::buildMidiControl, &D::drawMidiControl, 0 }, { "BULK", &D::buildNone, &D::drawNone, 0 } });
+        put (Group::Midi, { { "SETUP", &D::buildMidiSetup, &D::drawMidiSetup, 0 }, { "PGM ASGN", &D::buildMidiProgram, &D::drawMidiProgram, 0 }, { "CTL ASGN", &D::buildMidiControl, &D::drawMidiControl, 0 }, { "BULK", &D::buildBulk, &D::drawBulk, 0 } });
         put (Group::Setup, { { "PREFER1", &D::buildPrefs, &D::drawPrefs, 0 }, { "PREFER2", &D::buildPrefs, &D::drawPrefs, 1 } });
         put (Group::Utility, { { "OSCILLATOR", &D::buildOscillator, &D::drawOscillator, 0 }, { "CH STATUS", &D::buildChannelStatus, &D::drawChannelStatus, 0 } });
         put (Group::Dio, { { "WORD CLOCK", &D::buildWordClock, &D::drawWordClock, 0 } });
         put (Group::UserKeys, { { "USER DEF", &D::buildUserKeys, &D::drawUserKeys, 0 } });
         put (Group::Remote, { { "REMOTE1", &D::buildRemote, &D::drawRemote, 0 }, { "REMOTE2", &D::buildRemote, &D::drawRemote, 1 }, { "REMOTE3", &D::buildRemote, &D::drawRemote, 2 }, { "REMOTE4", &D::buildRemote, &D::drawRemote, 3 } });
-        put (Group::Automix, { { "MAIN", &D::buildAutomix, &D::drawAutomix, 0 } });
+        // MAIN and the Fader Edit pages of the Input Channels (pp.194, 199-200).
+        put (Group::Automix, { { "MAIN", &D::buildAutomix, &D::drawAutomix, 0 }, { "FADER1-48", &D::buildFaderEdit, &D::drawFaderEdit, 0 }, { "FADER49-96", &D::buildFaderEdit, &D::drawFaderEdit, 1 } });
         put (Group::TrackArming, { { "ARM 1-24", &D::buildArming, &D::drawArming, 0 }, { "ARM25-48", &D::buildArming, &D::drawArming, 1 }, { "ARM49-64", &D::buildArming, &D::drawArming, 2 } });
         put (Group::Locator, { { "LOCATE", &D::buildLocator, &D::drawLocator, 0 } });
         put (Group::Data, { { "SAVE", &D::buildData, &D::drawData, 0 } });
@@ -359,6 +361,8 @@ juce::String Display::getTabName (int p) const { return juce::isPositiveAndBelow
 Display::Display (UiContext& c) : ctx (c), dots ((size_t) (kDotsW * kDotsH), 0), image (juce::Image::RGB, kWidth, kHeight, true)
 {
     setOpaque (true);
+    // The Automix runs on the engine's Input Channels; the show keeps it.
+    ld::ld_dm2000_automix_attach (automix.get(), ctx.engine.getHandle());
     libraryRoot = paths::documents().getChildFile ("Library").getChildFile ("DM2000");
     for (size_t l = 0; l < libraryChoice.size(); ++l)
         libraryChoice[l] = kLibraries[l].firstUser;
@@ -390,6 +394,12 @@ Display::Display (UiContext& c) : ctx (c), dots ((size_t) (kDotsW * kDotsH), 0),
     if (assigns.size() == 2)
         for (int k = 0; k < 2; ++k)
             crAssign[(size_t) k] = juce::jlimit (0, kNumCrAssigns - 1, assigns[k].getIntValue());
+    juce::StringArray rolls;
+    rolls.addTokens (ctx.settings.getValue (kRollKey), " ", "");
+    rolls.removeEmptyStrings();
+    if (rolls.size() == 3)
+        for (int k = 0; k < 3; ++k)
+            rollTimes[(size_t) k] = juce::jlimit (0, 99, rolls[k].getIntValue());
     juce::StringArray delayPan;
     delayPan.addTokens (ctx.settings.getValue (kDelayPanKey), " ", "");
     delayPan.removeEmptyStrings();
@@ -1326,19 +1336,106 @@ void Display::paint (juce::Graphics& g)
 
 void Display::buildNone (int) {}
 
-// BULK: its bodies aren't published, so nothing can be built.
 void Display::drawNone (int)
 {
     const juce::Rectangle<int> r (16, 70, 288, 80);
     box (r);
-    textCentred (r.withTrimmedBottom (24), getTabName (getPage()));
-    textCentred (r.withTrimmedTop (24).withTrimmedBottom (10), "Bulk dumps aren't in Sidecar.");
-    textCentred (r.withTrimmedTop (44), "What they hold isn't published.", true);
+    textCentred (r, getTabName (getPage()));
 }
 
 //==============================================================================
-// AUTOMIX: fader and ON moves of the channels, recorded against a clock that runs from RUN (or
-// restarts with every scene recall) and played back with it.
+// BULK DUMP (p.220): the scenes, the current Automix, the setup and the program change table
+// sent or asked for, in Sidecar's own layout inside the DM2000's dump frame (Dm2000Midi).
+
+namespace
+{
+    const char* const kBulkNames[] = { "ALL", "SCENE MEM", "AUTOMIX", "SETUP MEM", "PGM TABLE" };
+}
+
+void Display::setBulkCategory (int c)
+{
+    bulkCategory = juce::jlimit (0, (int) Dm2000Midi::kBulkCategories - 1, c);
+    refresh();
+}
+
+void Display::setBulkNumber (int n)
+{
+    // 0 ALL, 1-99, 256 the edit buffer (CURRENT); stepping past 99 reaches CURRENT.
+    bulkNumber = n > 99 ? Dm2000Midi::bulkEditBuffer : juce::jlimit (0, 99, n);
+    refresh();
+}
+
+juce::String Display::bulkNumberText() const
+{
+    if (bulkCategory != Dm2000Midi::BulkScenes)
+        return bulkCategory == Dm2000Midi::BulkAll ? "ALL" : "CURRENT";
+    return bulkNumber == 0 ? juce::String ("ALL") : bulkNumber == Dm2000Midi::bulkEditBuffer ? juce::String ("CURRENT") : juce::String (bulkNumber).paddedLeft ('0', 2);
+}
+
+int Display::bulk (bool request)
+{
+    auto* midi = dynamic_cast<Dm2000Midi*> (ctx.consoleMidi);
+    if (midi == nullptr)
+    {
+        showMessage ("The console's MIDI isn't running.");
+        return 0;
+    }
+    if (request)
+    {
+        midi->requestBulk (bulkCategory, bulkNumber);
+        return 1;
+    }
+    const int n = midi->transmitBulk (bulkCategory, bulkNumber);
+    if (n < 0)
+        showMessage ("Bulk Tx is off (MIDI SETUP).");
+    return n;
+}
+
+void Display::buildBulk (int)
+{
+    auto category = bindInt ("CATEGORY", [this] { return bulkCategory; }, [this] (int v) { setBulkCategory (v); }, 0, (int) Dm2000Midi::kBulkCategories - 1,
+                             [] (int v) { return juce::String (kBulkNames[juce::jlimit (0, 4, v)]); });
+    add (Cell::Text, { 100, 46, 80, 11 }, std::move (category), "CATEGORY").dotted = true;
+    auto number = bindInt ("NUMBER", [this] { return bulkNumber == Dm2000Midi::bulkEditBuffer ? 100 : bulkNumber; }, [this] (int v) { setBulkNumber (v); }, 0, 100,
+                           [this] (int) { return bulkNumberText(); });
+    add (Cell::Text, { 100, 64, 80, 11 }, std::move (number), "NUMBER").dotted = true;
+    button ({ 196, 44, 56, 14 }, "TRANSMIT", [this] { bulk (false); });
+    button ({ 196, 62, 56, 14 }, "REQUEST", [this] { bulk (true); });
+    auto interval = bindInt ("INTERVAL", [this]
+    {
+        auto* midi = dynamic_cast<Dm2000Midi*> (ctx.consoleMidi);
+        return midi != nullptr ? midi->getBulkInterval() / 10 : 0;
+    }, [this] (int v)
+    {
+        if (auto* midi = dynamic_cast<Dm2000Midi*> (ctx.consoleMidi))
+            midi->setBulkInterval (v * 10);
+    }, 0, 30, [] (int v) { return juce::String (v * 10) + "ms"; });
+    add (Cell::Text, { 100, 88, 80, 11 }, std::move (interval), "INTERVAL").dotted = true;
+}
+
+void Display::drawBulk (int)
+{
+    pageTitle ("BULK DUMP");
+    text (12, 48, "CATEGORY");
+    text (12, 66, "NUMBER");
+    text (12, 90, "INTERVAL");
+    auto* midi = dynamic_cast<Dm2000Midi*> (ctx.consoleMidi);
+    frame ({ 4, 108, 312, 46 }, "STATUS");
+    const auto on = [this] (int index) { return getMidiSetup (index) != 0 ? juce::String ("ON") : juce::String ("OFF"); };
+    text (10, 116, "Tx " + on (2 + 3) + "  Rx " + on (2 + 6 + 3) + "  Rx CH " + juce::String (getMidiSetup (0)) + "  Tx CH " + juce::String (getMidiSetup (1)) + "  (MIDI SETUP: BULK)", true);
+    text (10, 126, midi == nullptr ? juce::String ("The console's MIDI isn't running.") : midi->getBulkStatus(), true);
+    text (10, 138, "SCENE MEM: ALL or 1-99 or CURRENT (the edit buffer).", true);
+    text (8, 170, "What a dump holds is not published. These hold Sidecar data (its", true);
+    text (8, 178, "scene files - its Automix - its setup) in the DM2000 dump frame:", true);
+    text (8, 186, "they come back into Sidecar and not into a DM2000. A scene received", true);
+    text (8, 194, "goes into its number as STORE does. CURRENT goes onto the console.", true);
+    text (8, 202, "Not here: the libraries - the banks - the CTL TABLE - plug-in cards.", true);
+}
+
+//==============================================================================
+// AUTOMIX: the channels' faders, ONs, pans, AUX sends and EQ, recorded against a clock that runs
+// from RUN (or restarts with every scene recall) and played back with it; the Fader Edit pages'
+// bars and Edit Safe buttons.
 
 namespace
 {
@@ -1385,31 +1482,78 @@ void Display::setAutomixReturnTime (float seconds) { ld::ld_dm2000_automix_set_r
 
 int Display::getAutomixEvents() const { return ld::ld_dm2000_automix_events (automix.get()); }
 
+bool Display::isAutomixSafe (int channel) const { return ld::ld_dm2000_automix_safe (automix.get(), channel); }
+
+bool Display::setAutomixSafe (int channel, bool safe)
+{
+    const bool done = ld::ld_dm2000_automix_set_safe (automix.get(), channel, safe);
+    refresh();
+    return done;
+}
+
+void Display::pressAutomixSafe (int channel)
+{
+    const double now = automixClock();
+    if (channel == safeTapChannel && now - safeTapAt < 0.5)
+    {
+        // A double [ENTER] (p.200): the button as it was, then every channel safe (from a channel
+        // that wasn't) or none (from one that was), once confirmed.
+        safeTapChannel = -1;
+        setAutomixSafe (channel, safeTapWas);
+        const bool all = ! safeTapWas;
+        confirm (all ? "Make every channel safe?" : "Cancel every safe channel?", [this, all]
+        {
+            if (! setAutomixSafe (-1, all))
+                showMessage ("Not while recording.");
+        });
+        return;
+    }
+    safeTapChannel = channel;
+    safeTapAt = now;
+    safeTapWas = isAutomixSafe (channel);
+    if (! setAutomixSafe (channel, ! safeTapWas))
+        showMessage ("Not while recording."); // the safes are set while stopped or playing (p.200)
+}
+
 void Display::automixTick()
 {
-    if (! automixIs (AutomixKey::Run))
-        return;
-    const auto& channels = ctx.engine.getChannels();
-    const size_t n = juce::jmin (channels.size(), (size_t) 96);
-    std::array<float, 96> faders {}, wasFader {};
-    std::array<uint8_t, 96> ons {}, wasOn {};
-    for (size_t i = 0; i < n; ++i)
+    // The Rust side reads and writes the Input Channels (and does nothing while stopped).
+    ld::ld_dm2000_automix_run (automix.get(), automixClock());
+}
+
+namespace
+{
+    // RETURN's TIME (p.200): 0.0 to 30.0 seconds in 0.1 second steps.
+    KnobBinding returnTimeBinding (Display& d)
     {
-        faders[i] = channels[i]->params.faderDb.load();
-        ons[i] = channels[i]->params.mute.load() ? 0 : 1;
+        KnobBinding time;
+        time.label = "TIME";
+        time.get = [&d] { return d.getAutomixReturnTime() / 30.0f; };
+        time.set = [&d] (float v) { d.setAutomixReturnTime (juce::jlimit (0.0f, 1.0f, v) * 30.0f); };
+        time.text = [&d] { return juce::String (d.getAutomixReturnTime(), 1) + "s"; };
+        time.reset = [&d] { d.setAutomixReturnTime (1.0f); };
+        time.steps = 301.0f;
+        return time;
     }
-    wasFader = faders;
-    wasOn = ons;
-    if (! ld::ld_dm2000_automix_tick (automix.get(), automixClock(), faders.data(), ons.data(), n))
-        return;
-    for (size_t i = 0; i < n; ++i)
+}
+
+// The modes the Main and Fader Edit pages share, from `y` down (p.200): FADER EDIT, TOUCH SENSE,
+// UPDATE TO END, EDIT OUT and its TIME.
+void Display::automixModes (int y)
+{
+    const auto flag = [this] (AutomixKey k, juce::Rectangle<int> r, const juce::String& caption)
     {
-        auto& p = channels[i]->params;
-        if (faders[i] != wasFader[i])
-            p.faderDb = faders[i];
-        if (ons[i] != wasOn[i])
-            p.mute = ons[i] == 0;
-    }
+        add (Cell::Toggle, r, flagBinding ([this, k] { return automixIs (k); }, [this, k] { automixPress (k); }), caption);
+    };
+    flag (AutomixKey::Absolute, { 8, y, 56, 12 }, "ABSOLUTE");
+    flag (AutomixKey::Relative, { 68, y, 56, 12 }, "RELATIVE");
+    flag (AutomixKey::Touch, { 138, y, 44, 12 }, "TOUCH");
+    flag (AutomixKey::Latch, { 186, y, 44, 12 }, "LATCH");
+    flag (AutomixKey::UpdateToEnd, { 244, y, 68, 12 }, "TO END");
+    flag (AutomixKey::Takeover, { 8, y + 30, 56, 12 }, "TAKEOVER");
+    flag (AutomixKey::Return, { 68, y + 30, 56, 12 }, "RETURN");
+    auto& t = add (Cell::Text, { 156, y + 31, 44, 11 }, returnTimeBinding (*this), "TIME");
+    t.dotted = true;
 }
 
 void Display::buildAutomix (int)
@@ -1418,48 +1562,105 @@ void Display::buildAutomix (int)
     {
         add (Cell::Toggle, r, flagBinding ([this, k] { return automixIs (k); }, [this, k] { automixPress (k); }), caption);
     };
-    flag (AutomixKey::Enable, { 8, 44, 56, 14 }, "ENABLE");
-    flag (AutomixKey::Rec, { 70, 44, 56, 14 }, "REC");
-    flag (AutomixKey::Run, { 132, 44, 56, 14 }, "RUN");
-    flag (AutomixKey::Clock, { 194, 44, 118, 14 }, "SCENE CLOCK");
-    flag (AutomixKey::Fader, { 8, 92, 56, 14 }, "FADER");
-    flag (AutomixKey::On, { 70, 92, 56, 14 }, "ON");
-    flag (AutomixKey::Touch, { 140, 92, 56, 14 }, "TOUCH");
-    flag (AutomixKey::Latch, { 200, 92, 56, 14 }, "LATCH");
-    flag (AutomixKey::AutoRec, { 262, 92, 54, 14 }, "AUTO REC");
-    flag (AutomixKey::Absolute, { 8, 126, 56, 14 }, "ABSOLUTE");
-    flag (AutomixKey::Relative, { 70, 126, 56, 14 }, "RELATIVE");
-    flag (AutomixKey::Takeover, { 140, 126, 52, 14 }, "TAKEOVER");
-    flag (AutomixKey::Return, { 196, 126, 48, 14 }, "RETURN");
-    // RETURN's TIME (p.200): 0.0 to 30.0 seconds in 0.1 second steps.
-    KnobBinding time;
-    time.label = "TIME";
-    time.get = [this] { return getAutomixReturnTime() / 30.0f; };
-    time.set = [this] (float v) { setAutomixReturnTime (juce::jlimit (0.0f, 1.0f, v) * 30.0f); };
-    time.text = [this] { return juce::String (getAutomixReturnTime(), 1) + "s"; };
-    time.reset = [this] { setAutomixReturnTime (1.0f); };
-    time.steps = 301.0f;
-    auto& t = add (Cell::Text, { 268, 128, 44, 11 }, std::move (time), "TIME");
-    t.dotted = true;
-    button ({ 8, 154, 56, 14 }, "UNDO", [this] { automixPress (AutomixKey::Undo); });
-    button ({ 70, 154, 56, 14 }, "CLEAR", [this] { automixPress (AutomixKey::Clear); });
+    flag (AutomixKey::Enable, { 8, 44, 48, 14 }, "ENABLE");
+    flag (AutomixKey::AutoRec, { 60, 44, 54, 14 }, "AUTO REC");
+    flag (AutomixKey::Rec, { 118, 44, 40, 14 }, "REC");
+    flag (AutomixKey::Run, { 162, 44, 40, 14 }, "RUN");
+    flag (AutomixKey::Clock, { 206, 44, 106, 14 }, "SCENE CLOCK");
+    // OVERWRITE (p.196). SURROUND isn't here: Sidecar's DM2000 has no surround pan.
+    static const std::pair<AutomixKey, const char*> over[] = { { AutomixKey::Fader, "FADER" }, { AutomixKey::On, "ON" }, { AutomixKey::Pan, "PAN" },
+                                                               { AutomixKey::Aux, "AUX" }, { AutomixKey::AuxOn, "AUX ON" }, { AutomixKey::Eq, "EQ" } };
+    for (int i = 0; i < 6; ++i)
+        flag (over[i].first, { 8 + i * 51, 92, 46, 12 }, over[i].second);
+    automixModes (122);
+    // ABORT while a run goes (the take thrown away), UNDO while stopped (p.197).
+    button ({ 210, 151, 34, 14 }, "ABORT", [this] { if (automixIs (AutomixKey::Run)) automixPress (AutomixKey::Undo); });
+    button ({ 246, 151, 32, 14 }, "UNDO", [this] { if (! automixIs (AutomixKey::Run)) automixPress (AutomixKey::Undo); });
+    button ({ 280, 151, 34, 14 }, "CLEAR", [this] { automixPress (AutomixKey::Clear); });
 }
 
 void Display::drawAutomix (int)
 {
     pageTitle ("AUTOMIX", automixIs (AutomixKey::Rec) ? "RECORDING" : automixIs (AutomixKey::Run) ? "RUNNING" : "STOPPED");
+    int safe = 0;
+    for (int ch = 0; ch < 96; ++ch)
+        safe += isAutomixSafe (ch) ? 1 : 0;
     text (8, 62, "TIME " + clockText (ld::ld_dm2000_automix_time (automix.get())));
-    text (8, 73, "EVENTS " + juce::String (getAutomixEvents()) + "  CLOCK " + juce::String (automixIs (AutomixKey::Clock) ? "SCENE" : "INTERNAL"), true);
-    frame ({ 4, 84, 130, 26 }, "OVERWRITE");
-    frame ({ 136, 84, 124, 26 }, "TOUCH SENSE");
-    frame ({ 4, 118, 130, 26 }, "FADER EDIT");
-    frame ({ 136, 118, 180, 26 }, "EDIT OUT");
-    text (249, 131, "TIME", true);
-    text (8, 176, "Channel faders and ON keys. A take replaces what it passes", true);
-    text (8, 186, "or with RELATIVE moves it by as much as the fader moved.", true);
-    text (8, 196, "TOUCH: a held fader records. LATCH: a touched one to the end.", true);
-    text (8, 206, "At a punch out RETURN glides the fader back over TIME.", true);
-    text (8, 216, "TAKEOVER records until the old take meets the fader.", true);
+    text (8, 73, "EVENTS " + juce::String (getAutomixEvents()) + "  CLOCK " + juce::String (automixIs (AutomixKey::Clock) ? "SCENE" : "INTERNAL") + "  SAFE CH " + juce::String (safe), true);
+    frame ({ 4, 84, 312, 26 }, "OVERWRITE");
+    frame ({ 4, 114, 124, 24 }, "FADER EDIT");
+    frame ({ 134, 114, 100, 24 }, "TOUCH SENSE");
+    frame ({ 240, 114, 76, 24 }, "UPDATE");
+    frame ({ 4, 144, 200, 24 }, "EDIT OUT");
+    text (134, 155, "TIME", true);
+    text (8, 178, "A take records the faders and ONs and the pans AUX sends and EQ.", true);
+    text (8, 186, "It replaces what it passes. RELATIVE moves a fader take by its move.", true);
+    text (8, 194, "TOUCH: a held fader records. LATCH: a touched one to the end. The", true);
+    text (8, 202, "other values record from their first move. RETURN and TAKEOVER: a", true);
+    text (8, 210, "fader at its punch out. TO END: a stop keeps what it left to the end.", true);
+    text (8, 218, "Safe channels (FADER pages) record nothing.", true);
+}
+
+void Display::buildFaderEdit (int arg)
+{
+    // The Edit Safe buttons under the bars (p.200).
+    for (int i = 0; i < 48; ++i)
+    {
+        const int ch = arg * 48 + i;
+        KnobBinding b;
+        b.get = [this, ch] { return isAutomixSafe (ch) ? 1.0f : 0.0f; };
+        b.set = [this, ch] (float v)
+        {
+            if ((v >= 0.5f) != isAutomixSafe (ch))
+                pressAutomixSafe (ch);
+        };
+        b.text = [] { return juce::String(); };
+        b.steps = 2.0f;
+        add (Cell::Toggle, { 16 + i * 6, 140, 5, 7 }, std::move (b));
+    }
+    automixModes (174);
+}
+
+void Display::drawFaderEdit (int arg)
+{
+    const int first = arg * 48;
+    pageTitle ("CH" + juce::String (first + 1) + "-" + juce::String (first + 48) + " FADER EDIT", "TIME " + clockText (ld::ld_dm2000_automix_time (automix.get())));
+    // The faders as bars (p.199), from -oo at the bottom; 0 dB dotted across.
+    const int top = 38, bottom = 134;
+    const int zero = bottom - juce::roundToInt (fader::dbToPos (0.0f) * (float) (bottom - top));
+    dottedH (14, 305, zero);
+    text (2, zero - 2, "0", true);
+    hLine (14, 305, bottom + 1);
+    const auto& channels = ctx.engine.getChannels();
+    for (int i = 0; i < 48; ++i)
+    {
+        const int ch = first + i, x = 16 + i * 6;
+        if (! juce::isPositiveAndBelow (ch, (int) channels.size()))
+            continue;
+        const float db = channels[(size_t) ch]->params.faderDb.load();
+        const int h = juce::roundToInt (fader::dbToPos (db) * (float) (bottom - top));
+        if (h > 0)
+            fill ({ x, bottom - h + 1, 4, h });
+        // While it records over existing data: down where the fader is above it, up where below.
+        const float was = ld::ld_dm2000_automix_existing (automix.get(), ch);
+        if (ld::ld_dm2000_automix_recording (automix.get(), ch) && std::isfinite (was) && std::abs (db - was) > 0.05f)
+        {
+            const bool down = db > was;
+            for (int r = 0; r < 3; ++r)
+                hLine (x + r, x + 4 - r, down ? top - 6 + r : top - 4 - r);
+        }
+        const auto n = juce::String (ch + 1);
+        text (x + 2 - textWidth (n, true) / 2, i % 2 == 0 ? 149 : 155, n, true);
+    }
+    text (2, 141, "S", true);
+    frame ({ 4, 166, 124, 24 }, "FADER EDIT");
+    frame ({ 134, 166, 100, 24 }, "TOUCH SENSE");
+    frame ({ 240, 166, 76, 24 }, "UPDATE");
+    frame ({ 4, 196, 200, 24 }, "EDIT OUT");
+    text (134, 207, "TIME", true);
+    text (210, 199, "S: SAFE. ENTER", true);
+    text (210, 207, "TWICE: ALL OR", true);
+    text (210, 215, "NONE.", true);
 }
 
 //==============================================================================
@@ -1545,7 +1746,49 @@ void Display::locatePoint (bool out)
         showMessage (out ? "OUT point stored." : "IN point stored.");
     }
     else
-        ctx.recording->locate (out ? project.getLoopEnd() : project.getLoopStart());
+        locateAt (out ? project.getLoopEnd() : project.getLoopStart());
+    refresh();
+}
+
+void Display::locateAt (juce::int64 samples)
+{
+    if (ctx.recording == nullptr)
+        return;
+    // Stopped, the point is located; playing, playback goes on from it; [AUDITION]: it plays (p.258).
+    ctx.recording->locate (juce::jmax ((juce::int64) 0, samples));
+    if (audition && ! ctx.recording->isRolling())
+        ctx.recording->play();
+}
+
+void Display::locateRoll (bool post)
+{
+    if (ctx.recording == nullptr)
+        return;
+    const auto& project = ctx.recording->getProject();
+    const auto roll = (juce::int64) ((double) getRollTime (post ? 1 : 0) * ctx.recording->getRecorder().getSampleRate());
+    locateAt (post ? project.getLoopEnd() + roll : project.getLoopStart() - roll);
+    refresh();
+}
+
+void Display::rollBack()
+{
+    if (ctx.recording == nullptr)
+        return;
+    const auto roll = (juce::int64) ((double) getRollTime (2) * ctx.recording->getRecorder().getSampleRate());
+    ctx.recording->locate (juce::jmax ((juce::int64) 0, ctx.recording->getPosition() - roll));
+    refresh();
+}
+
+void Display::toggleAudition()
+{
+    audition = ! audition;
+    refresh();
+}
+
+void Display::setRollTime (int which, int seconds)
+{
+    rollTimes[(size_t) juce::jlimit (0, 2, which)] = juce::jlimit (0, 99, seconds);
+    ctx.settings.setValue (kRollKey, juce::String (rollTimes[0]) + " " + juce::String (rollTimes[1]) + " " + juce::String (rollTimes[2]));
     refresh();
 }
 
@@ -1584,6 +1827,19 @@ void Display::buildLocator (int)
     button ({ 146, 150, 40, 14 }, "PLAY", [this] { transport (0x02); });
     button ({ 192, 150, 40, 14 }, "REC", [this] { transport (0x06); });
     add (Cell::Toggle, { 238, 150, 40, 14 }, flagBinding ([rec] { return rec->isLoopEnabled(); }, [rec] { rec->setLoopEnabled (! rec->isLoopEnabled()); }), "LOOP");
+    // The in and out points (the recorder's loop), their pre- and post-roll, AUDITION (pp.258-261).
+    button ({ 8, 174, 40, 14 }, "PRE", [this] { locateRoll (false); });
+    button ({ 54, 174, 40, 14 }, "IN", [this] { locatePoint (false); });
+    button ({ 100, 174, 40, 14 }, "OUT", [this] { locatePoint (true); });
+    button ({ 146, 174, 40, 14 }, "POST", [this] { locateRoll (true); });
+    add (Cell::Toggle, { 192, 174, 54, 14 }, flagBinding ([this] { return audition; }, [this] { toggleAudition(); }), "AUDITION");
+    button ({ 250, 174, 62, 14 }, "ROLL BACK", [this] { rollBack(); });
+    static const char* const rolls[] = { "PREROLL", "POSTROLL", "ROLLBACK" };
+    for (int k = 0; k < 3; ++k)
+    {
+        auto b = bindInt (rolls[k], [this, k] { return getRollTime (k); }, [this, k] (int v) { setRollTime (k, v); }, 0, 99, [] (int v) { return juce::String (v) + "s"; });
+        add (Cell::Text, { 70 + k * 104, 198, 28, 11 }, std::move (b), rolls[k]).dotted = true;
+    }
 }
 
 void Display::drawLocator (int)
@@ -1606,6 +1862,13 @@ void Display::drawLocator (int)
         const int x = 52 + (i / 4) * 150, y = 68 + (i % 4) * 16;
         text (x, y, i < (int) m.size() ? clockText ((double) m[(size_t) i].position / rate).dropLastCharacters (4) : "--");
     }
+    const auto& project = r.getProject();
+    text (8, 136, "IN " + clockText ((double) project.getLoopStart() / rate).dropLastCharacters (4) + "  OUT " + clockText ((double) project.getLoopEnd() / rate).dropLastCharacters (4), true);
+    text (198, 136, "MTR: THIS RECORDER", true);
+    static const char* const rolls[] = { "PREROLL", "POSTROLL", "ROLLBACK" };
+    for (int k = 0; k < 3; ++k)
+        text (8 + k * 104 + (k == 0 ? 6 : 0), 200, rolls[k], true);
+    text (8, 216, "AUDITION: PRE IN OUT and POST play from the point located.", true);
 }
 
 //==============================================================================

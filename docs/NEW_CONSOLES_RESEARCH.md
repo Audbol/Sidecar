@@ -198,9 +198,35 @@ Gate/Dynamics/EQ/Pan), Layer and Scene sections, Automix and Locator on the righ
      running is a punch out for every channel being recorded; Edit Out applies to faders only; UNDO
      swaps the take with the one before (so a second UNDO redoes). The [RETURN] key toggles RETURN and
      OFF; [TOUCH SENSE] turns on whichever of TOUCH and LATCH was chosen last (TOUCH at first). A pass
-     records the faders and ONs; PAN, SURROUND, AUX, AUX ON and EQ are not recorded yet.
+     records the faders and ONs, the pans, the AUX 1-12 send levels and ONs and the EQ (each band's Q, F
+     and G, the HPF and LPF switches, EQ ON; not the EQ type) as the OVERWRITE groups allow. SURROUND
+     records nothing: Sidecar's DM2000 has no surround pan.
+   - Automix TOUCH SENSE for the values that aren't faders (p.207 punches them in with their own
+     controls, out with the encoder's push or [AUTO]): here a pan, send, ON key or EQ value punches in
+     when it is moved during a REC pass and stays in to the pass's end. The strip [AUTO] keys stay
+     drawn, so a channel can't be punched in whole by hand; without TOUCH SENSE, REC punches in every
+     channel that isn't safe.
+   - Automix UPDATE TO END (pp.194-195): applied when a pass stops (RUN off with REC on), to everything
+     still recording then; REC turned off while running is a punch out and erases nothing. With RETURN
+     the fader glides back over TIME and then stays to the end; in RELATIVE with RETURN it glides back to
+     the existing data, which plays on (the table covers ABSOLUTE only). A stop with RETURN and TO END
+     off glides the faders still recording back too, and sets them to the existing data at once.
+   - Automix [ABORT/UNDO] while running aborts the pass (playing or recording); an aborted take goes to
+     the UNDO buffer, so UNDO brings it back.
+   - Edit Safe (p.200): the Fader Edit pages are CH1-48 and CH49-96 only (no Group page: Sidecar's
+     Automix has no group masters); a safe channel's every lane is safe. Double [ENTER] on one button
+     asks before setting or clearing them all.
+   - Bulk dumps (p.220, pp.371-379): the frame, data types and numbers, block info (the Automix's two
+     14-bit numbers, current block first), seven-in-eight packing, check sum and 4096-byte packets
+     are SPEC's; the data inside is unpublished ("compressed"), so Sidecar's dumps carry `SIDECAR1`, the
+     length and its own LZ77 of its scene files (about 500 KB, about 12 KB packed), its Automix text,
+     its setup bytes and the program change table. Bulk Tx gates TRANSMIT; Bulk Rx and the Rx channel
+     (or OMNI) gate what comes in; requests are answered on the Rx channel. INTERVAL's range (0-300 ms)
+     is Sidecar's (p.220 gives none).
    - LOCATOR IN and OUT (p.258) are the multitrack recorder's loop start and end; [SET] is held on the
-     console, a latch for the next [IN] or [OUT] here.
+     console, a latch for the next [IN] or [OUT] here. PREROLL, POSTROLL and ROLLBACK TIME (p.261) are
+     whole seconds 0-99 here, 5 at first (the manual's example; it gives no range). [MTR] is always lit:
+     the recorder is Sidecar's only machine, so [MASTER] stays drawn.
 
 ---
 

@@ -26,10 +26,28 @@ ProMixMidi::~ProMixMidi()
 
 void ProMixMidi::loadSettings (juce::PropertiesFile& p)
 {
-    setSetupText (p.getValue (setupKey));
-    promix.setPcText (p.getValue (pcKey));
-    promix.setCcText (p.getValue (ccKey));
+    settings = &p;
+    loadMemory (promix, p);
+    savedMemory = promix.memoryVersion();
     ports.open ({ { true, p.getValue (inputKey, MidiPorts::virtualDevice), p.getValue (outputKey, MidiPorts::virtualDevice) } });
+}
+
+void ProMixMidi::loadMemory (ProMix& pm, juce::PropertiesFile& p)
+{
+    pm.setSetupText (p.getValue (setupKey));
+    pm.setPcText (p.getValue (pcKey));
+    pm.setCcText (p.getValue (ccKey));
+    pm.setPanelText (p.getValue (panelKey));
+    pm.setLibraryText (p.getValue (libraryKey));
+}
+
+void ProMixMidi::saveMemory (const ProMix& pm, juce::PropertiesFile& p)
+{
+    p.setValue (setupKey, pm.getSetupText());
+    p.setValue (pcKey, pm.getPcText());
+    p.setValue (ccKey, pm.getCcText());
+    p.setValue (panelKey, pm.getPanelText());
+    p.setValue (libraryKey, pm.getLibraryText());
 }
 
 juce::String ProMixMidi::getSetupText() const
@@ -72,6 +90,12 @@ void ProMixMidi::flush()
         {
             show.storeProMixSceneBytes (promix.getHandle(), ev.value, { bytes.begin(), bytes.begin() + ev.size });
         }
+        else if (ev.kind == 4)
+        {
+            // Memory Control Change Out of a scene memory (Add-27): every data type.
+            if (const auto scene = show.getProMixSceneBytes (promix.getHandle(), ev.value); ! scene.empty())
+                promix.ccOut (scene, 0xffu);
+        }
     }
     std::vector<uint8_t> out (4096);
     for (;;)
@@ -86,9 +110,77 @@ void ProMixMidi::flush()
             break;
         const auto m = out[0] == 0xf0 ? juce::MidiMessage::createSysExMessage (out.data() + 1, n - 2)
                                       : juce::MidiMessage (out.data(), n);
-        if (onSend)
-            onSend (m);
-        ports.send (0, m);
+        // INTERVAL TIME spaces the bulk blocks, dumps and requests (p.85), and only them.
+        if (blockName (m).isNotEmpty() && (promix.bulkInterval() > 0 || ! paced.empty()))
+            paced.push_back (m);
+        else
+            send (m);
+    }
+    sendPaced();
+
+    // A dump or a RESET changed the setup, a table, the panel's settings or a user program: kept in the settings.
+    if (const auto v = promix.memoryVersion(); v != savedMemory && settings != nullptr)
+    {
+        saveMemory (promix, *settings);
+        savedMemory = v;
+    }
+}
+
+void ProMixMidi::send (const juce::MidiMessage& m)
+{
+    if (onSend)
+        onSend (m);
+    ports.send (0, m);
+}
+
+void ProMixMidi::sendPaced()
+{
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    const int interval = promix.bulkInterval();
+    while (! paced.empty() && (interval == 0 || now >= nextBulkTime))
+    {
+        bulkSending = blockName (paced.front());
+        send (paced.front());
+        paced.pop_front();
+        nextBulkTime = now + interval * 100.0;
+        if (interval > 0)
+            break;
+    }
+}
+
+void ProMixMidi::cancelBulk()
+{
+    paced.clear();
+    nextBulkTime = 0.0; // the next dump starts at once
+}
+
+juce::String ProMixMidi::blockName (const juce::MidiMessage& m)
+{
+    // A Yamaha bulk dump (F0 43 0n 7E, its count, "LM  8A41") or request (F0 43 2n 7E "LM  8A41").
+    if (! m.isSysEx())
+        return {};
+    const auto* d = m.getRawData();
+    const int size = m.getRawDataSize();
+    if (size < 15 || d[1] != 0x43 || d[3] != 0x7e)
+        return {};
+    const bool dump = (d[2] & 0xf0) == 0;
+    if (! dump && (d[2] & 0xf0) != 0x20)
+        return {};
+    const int at = dump ? 6 : 4;
+    if (size < at + 10 || juce::String (juce::CharPointer_ASCII ("LM  8A41")) != juce::String::fromUTF8 ((const char*) d + at, 8))
+        return {};
+    const int kind = d[at + 8], number = d[at + 9];
+    switch (kind)
+    {
+        case 'M': return number == 127 ? juce::String ("EDIT BUFFER") : "SCENE " + juce::String (number).paddedLeft ('0', 2);
+        case 'S': return "SETUP MEMORY";
+        case 'C': return "CONTROL";
+        case 'P': return "PROGRAM";
+        case 'A': return "ALL";
+        case 'E': return "EFFECT " + juce::String (number + 31);
+        case 'O': return "COMP " + juce::String (number + 11);
+        case 'Q': return "EQ " + juce::String (number + 31);
+        default: return "BULK";
     }
 }
 

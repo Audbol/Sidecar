@@ -280,6 +280,14 @@ namespace dm2k
         int getPcScene (int program) const;
         void setPcScene (int program, int scene);
         void initializePcTable();
+        /** BULK DUMP (p.220): the category (Dm2000Midi::BulkCategory) and the scene number (0 ALL,
+            1-99, 256 CURRENT: the edit buffer); TRANSMIT (false) or REQUEST (true) of them through
+            the console's MIDI: how many dumps went out (-1: MIDI SETUP's Bulk Tx is off). */
+        int getBulkCategory() const noexcept { return bulkCategory; }
+        void setBulkCategory (int);
+        int getBulkNumber() const noexcept { return bulkNumber; }
+        void setBulkNumber (int);
+        int bulk (bool request);
 
         //======================================================================
         // The libraries (pp.165-172). A user memory is a file in the library folder (a channel or
@@ -389,13 +397,16 @@ namespace dm2k
         void pressUserKey (int key);
         bool isUserKeyOn (int key) const;
 
-        /** AUTOMIX: fader and ON moves recorded against a running clock (or the scene recall), played
-            back; the takes are livedaw_dm2000::automix's. AUTO-REC is REC that stays on, so every run
-            records (p.197); with TOUCH SENSE a run with REC records only the faders held (TOUCH) or
-            touched (LATCH), the others playing their take (p.196). RELATIVE shifts the existing data by
-            the fader's move; RETURN and TAKEOVER are what a fader does at its punch out (pp.195-196).
-            The numbers are the Rust Key's. */
-        enum class AutomixKey { Enable, Rec, Run, Clear, Undo, Clock, Fader, On, AutoRec, Touch, Latch, TouchSense, Relative, Absolute, Return, Takeover };
+        /** AUTOMIX: the Input Channels' faders, ONs, pans, AUX sends and their ONs, and EQ recorded
+            against a running clock (or the scene recall) as the OVERWRITE keys allow, and played back;
+            the takes are livedaw_dm2000::automix's, run on the engine and kept in the show. AUTO-REC is
+            REC that stays on, so every run records (p.197); with TOUCH SENSE a run with REC records only
+            the faders held (TOUCH) or touched (LATCH), and the other values from their first move to the
+            take's end, the rest playing their take (pp.196, 207). RELATIVE shifts the existing data by
+            the fader's move; RETURN and TAKEOVER are what a fader does at its punch out, UPDATE TO END
+            what follows a take's stop (pp.194-196). Undo aborts a run, and undoes while stopped. The
+            numbers are the Rust Key's. */
+        enum class AutomixKey { Enable, Rec, Run, Clear, Undo, Clock, Fader, On, AutoRec, Touch, Latch, TouchSense, Relative, Absolute, Return, Takeover, Pan, Aux, AuxOn, Eq, UpdateToEnd };
         void automixPress (AutomixKey);
         bool automixIs (AutomixKey) const;
         void automixTick();
@@ -405,17 +416,36 @@ namespace dm2k
         float getAutomixReturnTime() const;
         void setAutomixReturnTime (float seconds);
         int getAutomixEvents() const;
+        /** Edit Safe (p.200): a safe Input Channel (0-95) never records; its data plays. Setting it
+            (-1: every channel) is refused, false, while a take records. */
+        bool isAutomixSafe (int channel) const;
+        bool setAutomixSafe (int channel, bool safe);
+        /** A Fader Edit page's safe button pressed: twice within half a second, it stays as it was and
+            the page asks to make every channel safe (or none). */
+        void pressAutomixSafe (int channel);
         /** TRACK ARMING / LOCATOR: the multitrack recorder's tracks and markers (LOCATE MEMORY 1-8). */
         int getArmPage() const noexcept { return armPage; }
         bool isTrackArmed (int track) const;
         void toggleTrackArm (int track);
         void locateMemory (int n);
         /** LOCATOR [IN] and [OUT] (p.258): locate the recorder's loop start or end; after [SET], store
-            the position there instead. [SET] is a latch here, for the next [IN] or [OUT]. */
+            the position there instead. [SET] is a latch here, for the next [IN] or [OUT]. With
+            [AUDITION] lit, playback starts at the point located. */
         void locatePoint (bool out);
         void pressLocateSet();
         bool isLocateSet() const noexcept { return locateSet; }
         void transport (int command);
+        /** [PRE] and [POST] (pp.258-261): locate the pre-roll point (the in point less PREROLL TIME)
+            or the post-roll point (the out point plus POSTROLL TIME); with [AUDITION] lit, play from
+            there. [ROLL BACK]: back by ROLLBACK TIME, playing on if it was. */
+        void locateRoll (bool post);
+        void rollBack();
+        void toggleAudition();
+        bool isAudition() const noexcept { return audition; }
+        /** PREROLL, POSTROLL and ROLLBACK TIME (p.261): 0-99 seconds (Sidecar's range), kept in the
+            app settings; `which` 0, 1, 2. */
+        int getRollTime (int which) const noexcept { return rollTimes[(size_t) juce::jlimit (0, 2, which)]; }
+        void setRollTime (int which, int seconds);
 
         /** PREFER1's preferences that do something here (p.274). */
         enum class Pref
@@ -654,6 +684,13 @@ namespace dm2k
         void drawData (int);
         void buildAutomix (int);
         void drawAutomix (int);
+        void buildFaderEdit (int);
+        void drawFaderEdit (int);
+        void buildBulk (int);
+        void drawBulk (int);
+        juce::String bulkNumberText() const;
+        int bulkCategory = 1, bulkNumber = 0;
+        void automixModes (int y);
         void buildOutInsert (int);
         void drawOutInsert (int);
 
@@ -671,8 +708,15 @@ namespace dm2k
             void operator() (ld::LdDm2000Automix* p) const { ld::ld_dm2000_automix_destroy (p); }
         };
         std::unique_ptr<ld::LdDm2000Automix, AutomixDeleter> automix { ld::ld_dm2000_automix_create() };
+        /** The last safe button pressed (a double [ENTER]): its channel, when, and what it was. */
+        int safeTapChannel = -1;
+        double safeTapAt = 0.0;
+        bool safeTapWas = false;
         DelayScale delayScale = DelayScale::Sample;
-        bool delayGang = false, locateSet = false;
+        bool delayGang = false, locateSet = false, audition = false;
+        std::array<int, 3> rollTimes { 5, 5, 5 };
+        /** Locates the recorder at `samples` (0 at least); with [AUDITION] lit, plays from there. */
+        void locateAt (juce::int64 samples);
         int beatNote = 3, beatBpm = 120;
         PanMode panMode = PanMode::Individual;
         /** The delays and pans of the pairs' two sides as last seen (followGangs). */

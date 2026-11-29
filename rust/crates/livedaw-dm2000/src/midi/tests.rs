@@ -577,3 +577,105 @@ fn another_console_is_left_alone() {
     m.poll(&e);
     assert_eq!(m.take_out(), None);
 }
+
+/// What `m` queued.
+fn drain(m: &mut Midi) -> Vec<Vec<u8>> {
+    std::iter::from_fn(|| m.take_out()).collect()
+}
+
+#[test]
+fn the_setup_and_the_program_change_table_go_over_by_bulk_dump() {
+    let (e, mut a) = ready();
+    a.setup.tx_channel = 2;
+    a.setup.rx_channel = 2;
+    a.setup.fader_low = true;
+    a.pc_table[5] = 42;
+    assert_eq!(a.bulk_transmit(&e, b'S', CURRENT), 1);
+    assert_eq!(a.bulk_transmit(&e, b'P', CURRENT), 1);
+    assert_eq!(a.bulk_transmit(&e, b'Q', 3), 0, "the libraries aren't the MIDI's own");
+    let dumps = drain(&mut a);
+    assert_eq!(dumps.len(), 2);
+    assert!(dumps.iter().all(|d| d[2] == 2 && d[3] == 0x7E), "on the Tx channel");
+    // Another DM2000 with Bulk Rx on, on Rx channel 3: takes both.
+    let (e2, mut b) = ready();
+    b.setup.rx_channel = 2;
+    let v = b.memory_version;
+    for d in &dumps {
+        b.receive(&e2, d);
+    }
+    assert_eq!(b.setup.tx_channel, 2);
+    assert!(b.setup.fader_low);
+    assert_eq!(b.pc_table[5], 42);
+    assert_eq!(b.memory_version, v + 2, "the host keeps them");
+    // Bulk Rx off, or another channel: nothing.
+    let (e3, mut c) = ready();
+    c.setup.rx[BULK] = false;
+    c.setup.rx_channel = 2;
+    c.receive(&e3, &dumps[1]);
+    assert_eq!(c.pc_table[5], 6);
+    c.setup.rx[BULK] = true;
+    c.setup.rx_channel = 7;
+    c.receive(&e3, &dumps[1]);
+    assert_eq!(c.pc_table[5], 6);
+    c.setup.omni[BULK] = true;
+    c.receive(&e3, &dumps[1]);
+    assert_eq!(c.pc_table[5], 42, "OMNI");
+}
+
+#[test]
+fn requests_are_answered_on_the_rx_channel_and_a_scenes_by_the_app() {
+    let (e, mut m) = ready();
+    m.setup.rx_channel = 4;
+    m.setup.tx_channel = 9;
+    m.receive(&e, &bulk::request(4, b'S', CURRENT));
+    let out = drain(&mut m);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0][2], 4, "answered on the Rx channel");
+    assert_eq!(bulk::parse_dump(&out[0]).map(|p| p.kind), Some(b'S'));
+    // A scene's: asked of the app, which answers.
+    m.receive(&e, &bulk::request(4, b'm', 12));
+    assert_eq!(m.take_event(), Some(Event::DumpRequest { kind: b'm', number: 12 }));
+    let scene: Vec<u8> = "<Scene name=\"Verse\"/>".repeat(500).into_bytes();
+    assert_eq!(m.send_dump(b'm', 12, &scene, true), 1);
+    let out = drain(&mut m);
+    assert_eq!(out[0][2], 4);
+    // Into another: a whole scene dump for the app.
+    let (e2, mut b) = ready();
+    b.setup.rx_channel = 4;
+    for d in &out {
+        b.receive(&e2, d);
+    }
+    assert_eq!(b.take_event(), Some(Event::Dump { kind: b'm', number: 12 }));
+    assert_eq!(b.take_dump(), Some(scene));
+    // Scene 0 (the initial data) and 100 aren't asked; nor a foreign dump taken.
+    m.receive(&e, &bulk::request(4, b'm', 0));
+    m.receive(&e, &bulk::request(4, b'm', 100));
+    assert_eq!(m.take_event(), None);
+    let yamahas = bulk::dump(4, b'm', 12, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]).unwrap();
+    b.receive(&e2, &yamahas[0]);
+    assert_eq!(b.take_event(), None, "not Sidecar's layout: refused");
+    // REQUEST from the BULK page: on the Tx channel.
+    m.bulk_request(b'm', CURRENT);
+    assert_eq!(bulk::parse_request(&drain(&mut m)[0]), Some((9, b'm', CURRENT)));
+}
+
+#[test]
+fn the_current_automix_goes_over_by_bulk_dump() {
+    let (e, mut a) = ready();
+    let mut am = crate::automix::Automix::default();
+    am.press(crate::automix::Key::UpdateToEnd, 0.0);
+    e.set_console_data(&am.to_text());
+    assert_eq!(a.bulk_transmit(&e, b'a', CURRENT), 1);
+    let (e2, mut b) = ready();
+    for d in drain(&mut a) {
+        b.receive(&e2, &d);
+    }
+    assert_eq!(e2.console_data().0, am.to_text(), "the other's Automix is this one");
+    // An empty Automix goes as one too; something else in the console data doesn't.
+    e.set_console_data("automix 1\n");
+    a.bulk_transmit(&e, b'a', CURRENT);
+    for d in drain(&mut a) {
+        b.receive(&e2, &d);
+    }
+    assert_eq!(e2.console_data().0, crate::automix::Automix::default().to_text());
+}

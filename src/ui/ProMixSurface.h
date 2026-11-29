@@ -63,11 +63,13 @@ namespace promix
         void setParam (int n);
         int getParam() const noexcept { return param; }
         void refresh();
-        /** LOCAL OFF (p.86): while `isLocal` says so the fader moves only itself and
-            `onLocal` gets its value (0-127); without `onLocal` it sits at the bottom
-            (ST IN, RTN / SEND, ST OUT). */
+        /** LOCAL OFF (p.86): while `isLocal` says so the fader moves only itself,
+            standing where `getLocal` says (the value kept for it, 0-127), and
+            `onLocal` gets its value; without them it sits at the bottom (ST IN,
+            RTN / SEND, ST OUT). */
         std::function<bool()> isLocal;
         std::function<void (int)> onLocal;
+        std::function<int()> getLocal;
 
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
@@ -82,7 +84,7 @@ namespace promix
 
         UiContext& ctx;
         const Theme& theme;
-        int param = -1, step = 0, dragStart = 0, localStep = 0;
+        int param = -1, step = 0, dragStart = 0;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Fader)
     };
@@ -136,7 +138,7 @@ namespace promix
         /** MIDI's LOCAL ON/OFF page with Local OFF (p.86): the faders and CH1-16
             [SEL] control nothing here; a fader's move goes out as its control
             change, a [SEL] as a program change. Only while the page shows. */
-        bool isLocalOff() const noexcept { return localOff && function == Function::Midi && page == 5; } // LOCAL ON/OFF, the MIDI menu's fifth item
+        bool isLocalOff() const;
         void localMoved (int fader, int value);
         void localSelected (int ch);
 
@@ -174,6 +176,18 @@ namespace promix
         /** What the RTN / SEND strip is (0 RTN 1 ... 3 SEND 4): the LCD's arrow
             at its legend at the right. */
         std::function<int()> rtnSendShown;
+        /** Initialization (p.92; UTILITY's INITIALIZE here): the surface clears the
+            scene memories, the user programs and the tables. */
+        std::function<void()> initializeAll;
+        /** A choice waiting for ENTER flashes (pp.22, 34, 51, 58, 63): the phase
+            shown (-1 the clock's; 0 off, 1 on, for pictures). */
+        void setFlashPhase (int phase)
+        {
+            flashPhase = phase;
+            repaint();
+        }
+        /** BULK DUMP/REQUEST still sending, INTERVAL TIME apart (its page's status line shows it). */
+        bool isBulkRunning() const noexcept { return bulkRunning; }
         /** Where the legends beside the LCD sit, as fractions of its height:
             FUNCTION, MEMORY, SEL CH at the left, RTN 1 ... SEND 4 at the right. */
         static constexpr float kLeftRows[] = { 0.18f, 0.57f, 0.95f }, kRightRows[] = { 0.117f, 0.367f, 0.617f, 0.867f };
@@ -222,10 +236,14 @@ namespace promix
             /** What ENTER does on it, instead of setting or switching its value
                 (BULK DUMP/REQUEST's data types, RESET). */
             std::function<void()> enterAction;
+            /** A choice other than the current one flashes until ENTER (a menu's doesn't). */
+            bool flashes = true;
         };
 
         const std::vector<Field>& getFields() const noexcept { return fields; }
         int getCursor() const noexcept { return focus; }
+        /** Whether field `f` shows a choice waiting for ENTER, flashing. */
+        bool isFlashing (const Field& f) const;
 
     private:
         void build();
@@ -274,13 +292,25 @@ namespace promix
         mutable int scrollFirst = 0;
         /** TITLE EDIT: the memory and its eight characters (indexes into kTitleChars). */
         int titleMemory = 0, pcProgram = 0, ccParam = 0;
-        /** LOCAL ON/OFF (ON at power on), the faders' last values, what was sent last. */
-        bool localOff = false;
-        std::array<int, 16> localValues {};
+        /** LOCAL ON/OFF's message (the Setup Memory's LOCAL and its levels are the console's: ProMix). */
         juce::String localMessage;
-        /** MEMORY CONTROL CHANGE OUT's data types (bits), and its message. */
-        uint32_t ccOutMask = 0xff;
+        /** MEMORY CONTROL CHANGE OUT's message (its choices are the console's Setup Memory). */
         juce::String ccOutMessage;
+        void runCcOut();
+        /** Saves what the app settings keep of the Setup Memory (ProMixMidi::panelKey). */
+        void savePanel();
+        /** The EQ program last recalled on each EQ strip (-1 none): the LIBRARY list's current one (p.22). */
+        std::array<int, 20> eqRecalled;
+        /** BULK DUMP/REQUEST going out INTERVAL TIME apart (p.85), and what it says when done. */
+        bool bulkRunning = false;
+        juce::String bulkDone;
+        /** Stops a bulk dump still going out ("BULK transmission will be cancelled.", p.103). */
+        bool cancelBulk();
+        int flashPhase = -1;
+        bool flashOn() const noexcept;
+        /** SEL CH as CUE's page shows it: SEND3, SEND4, SEND3-4 (p.53). */
+        void buildCueSend();
+        void paintCueSend (juce::Graphics&);
         /** SEL CH's SEND3 / SEND4 (-1 none: an EQ strip's). */
         int selSend = -1;
         /** The message over the page and until when (Time::getMillisecondCounter). */
@@ -364,7 +394,7 @@ public:
     /** The scene memory number (0-50, 0 scene 00). */
     /** The app settings' MEMORY PROTECT ("lo hi", 0 or 1 each) and user programs (ProMix::getLibraryText). */
     static constexpr const char* protectKey = "promix.memoryProtect";
-    static constexpr const char* libraryKey = "promix.library";
+    static constexpr const char* libraryKey = "promix.library"; // ProMixMidi::libraryKey
     int getMemory() const noexcept { return memory; }
     void setMemory (int m) { memory = juce::jlimit (0, 50, m); repaint(); }
     void store();

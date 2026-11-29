@@ -248,19 +248,10 @@ surface shows; the Event Edit lists' changes aren't undone (the guide's UNDO lis
 
 Still missing or partial, most used first:
 
-1. **AUTOMIX's rest** (pp.138-146, 201-202): Partial. No SMPTE input (hardware); the MIDI Remote
-   events (REMOTE 1-4) aren't recorded, the remotes sending nothing; a library recall over MIDI
-   isn't recorded (the display's are, and the scene recalls however they come); the automix
-   memories' recall and store over SysEx (type 24, 0x10 and 0x11) aren't received; PREFERENCES 2's MIX UPDATE CONFIRMATION, REC RECALL SAFE FADERS,
-   RESTORE LAST EDIT CH, the surround CSR / SWF edits, AUTO INC. TC CAPTURE, the compact bulks,
-   SHOW COMPACT SIZE, AUTOMIX STORE UNDO and COPY INITIAL FADERS aren't Sidecar's.
-2. **MIDI 5/5's other remotes** (pp.168-180): Partial. MMC, the Programmable Mixer 01, 02R and
-   03D, GM and XG tone generators, ProR3 and REV500, Pro Tools: chosen and kept, but they send
-   nothing and leave the faders local.
-3. **Bulk dumps of the channel library and the automix** (p.161): Missing (no format for them).
-4. **PREFERENCES** (pp.198-202): Partial. AUTO EQ / PAN / ROUTING / SOLO DISPLAY, STORE and
-   RECALL CONFIRMATION, INITIAL DATA NOMINAL, TOUCH SENSE SELECT and EDIT and FADER START work;
-   the rest are the hardware's or the automix's (1 above).
+1. **LOCAL's fader levels in the setup dump** (p.99): kept in the app settings, not in the dump (they
+   don't fit Sidecar's layout of the guide's 26 bytes).
+2. **The Backup Memory dump** (Add-21, 72 bytes): neither sent nor taken; the guide doesn't say what
+   it holds beyond the battery-backed memory the other types already cover.
 
 Chapter by chapter:
 
@@ -449,9 +440,35 @@ outputs, so with MIX and nothing in it, or GROUP with an empty group, the monito
 FIX is ST OUT after its fader; the solos follow the panel only while the ProMix surface shows, and
 are left as they were when it goes (the Universal Mixer's SOLO keys work there); GROUP CUE, the CC
 table's third CUE mode, works as LAST CUE when it comes over MIDI; the messages show for two seconds,
-in a box (the guide has no picture of one); a bulk dump goes out at once, so there's nothing to
-cancel and the status is "....DONE"; a panel dump of ALL is the 50 scenes, the Edit Buffer, the
-setup and the two tables (p.98's data types), the user libraries not among them.
+in a box (the guide has no picture of one).
+
+Fixed in the second round (November 2026), the list's seven and two more:
+
+| Page | What | Before | Now |
+| --- | --- | --- | --- |
+| p.53 | The CUE function's pages for SEND3, SEND4 and SEND3-4 | The last EQ strip's page | As its pictures: the send's ON over its output fader ("SEND"), SEND3-4's output balance under BAL, CUE: and a processor patched to the send ("COMP1:ON"), no EQ; at the right the processor's GR and the send's meter (SEND3-4's two), "3", "4" or "34" under them. SEL CH shows "STEREO" and its mark over SEND3-4, and over a pair's "CH1-2" (p.52) |
+| p.87, p.103 | MEMORY CONTROL CHANGE OUT of a stored scene; "Parameter not assigned." | The Edit Buffer only; nothing checked | MEMORY: EDIT BUFFER or a stored memory 01-50 (as the show holds it, not recalled; what the Edit Buffer last sent stays); OUTPUT:EXECUTE first, as the picture. A data type with a parameter without a control change sends nothing and says "Parameter not assigned."; a received Memory Control Change Out request for a scene (Add-27) answers with its control changes. `Midi::cc_out`, `ld_promix_cc_out` |
+| pp.22, 34, 51, 58, 63, 72-73, 77 | A chosen program, memory, mode, option, PATCH or KEYIN flashing | Framed, or marked "?" | Another than the current one flashes until ENTER (half a second on, half off, as the fader icon), the current one framed meanwhile; STORE's user program too. EQ LIBRARY's current program is the one last recalled or stored on the strip (its "="); a stored effects or dynamics program becomes the current one |
+| pp.36, 77 | The program's type on a NAME page | Missing | In brackets under the name: the preset the effect's or processor's type comes from ("(REVERB HALL 1)", "(TOTAL COMP     )"); none on the EQ's (p.22). `Console::program_type`, `ld_promix_program_type` |
+| p.85, p.103 | INTERVAL TIME | Kept, not used | The bulk blocks (dumps and requests, the panel's or a request's answers) go out INTERVAL TIME apart (0 ms: at once); the block going out named on the page's bracketed status line; a cursor key or another function cancels the rest ("BULK transmission will be cancelled."); "....DONE" once the last has gone. `ProMixMidi` |
+| p.92 | Initialization | Missing | UTILITY's INITIALIZE (Sidecar's page: the console's is at power on with STORE and INC+ held): EXECUTE asks twice, then clears the scene memories 01-50 (the show's first fifty scenes), the user programs and both tables, the Edit Buffer to scene 00, Local ON, memory 01 shown; "Initializing Memory". `ld_promix_initialize` |
+| Add-24 to Add-26 | User program dumps received | Answered, never stored | An effects, dynamics or EQ user program's dump is stored as that user program (a preset can't be), kept in the app settings. `fx_program_of_bytes` and the others, `Midi::take_program` |
+| Add-29, note 18 | ALL | The scenes, the Edit Buffer, the setup and the tables | Also the 40 user programs, in the note's order (the scenes, the Edit Buffer, the two tables, the setup, the user programs), from the panel and in answer to the All request |
+| p.99 | The Setup Memory's LOCAL ON/OFF, fader levels and MEMORY CONTROL CHANGE OUT settings | The panel's, lost with it | The console's (`Midi`): LOCAL ON/OFF for the session (ON at power on, p.86); LOCAL's fader levels (the faders stand there again under Local OFF) and MEMORY CONTROL CHANGE OUT's memory and data types in the app settings (`promixmidi.panel`); the setup dump carries LOCAL ON/OFF and MEMORY CONTROL CHANGE OUT's settings. MIDI SETUP, the tables and these load with the surface, MIDI running or not, and a received dump or a RESET saves them again |
+
+Choices in the second round (Sidecar's): CUE's send pages keep the MIX frame ("Select a channel to
+CUE") in MIX mode, as the other strips' do; "flashing" is the chosen item's highlight going on and off
+(the guide doesn't say whether the text or its inversion flashes), and the current item is framed
+meanwhile; the type in brackets is the preset last recalled on the slot or processor if it still has
+that type, else the type's first preset (Sidecar's models stand for the console's types), padded to
+13 characters for an effect and 15 for a processor as the two pictures print them; the EQ library's
+current program isn't kept with a scene; MEMORY offers the Edit Buffer and the memories the show
+holds; a received Memory Control Change Out request for a scene sends every data type; INTERVAL TIME
+spaces requests as well as dumps, and the status line names the block last sent; LOCAL's sixteen
+fader levels don't fit the guide's 26 Setup Memory bytes, so the setup dump leaves them out (bytes 16,
+17 and 18 are LOCAL ON/OFF, MEMORY CONTROL CHANGE OUT's memory and its data types); MEMORY CONTROL
+CHANGE OUT's data types start OFF, as p.87's picture; initialization keeps MIDI SETUP and MEMORY
+PROTECT (p.92 doesn't list them), and removes the show's first fifty scenes (any past 50 move up).
 
 Still missing or partial, most used first:
 
@@ -481,39 +498,39 @@ Chapter by chapter:
 | 3, p.19 | METER's two displays, PEAK HOLD, the meter points, the LED meter | Complete | |
 | 3, p.20 | PHASE | Complete | |
 | 3, pp.21-24 | EQ: three bands, the Q table, SHELF, the band keys, ON | Complete | |
-| 3, pp.22-24 | LIBRARY: 30 presets, 20 user programs, STORE from 31, names | Partial | The chosen program doesn't flash (3 above) |
+| 3, pp.22-24 | LIBRARY: 30 presets, 20 user programs, STORE from 31, names | Complete | Fixed: the chosen program flashes; the current one (=) is the strip's last recalled or stored |
 | 3, p.25 | Faders: 128 steps, the sends in a SEND function, the fader icon | Complete | Fixed: the icon |
 | 3, p.25 | ON | Complete | |
 | 3, pp.26-27 | PAN's two displays, ST OUT's balance, a pair's dual knob, GANG / INDIVIDUAL, width | Complete | Fixed: the second display, [SEL] |
 | 4, pp.30-33 | SEND1-2, PRE / POST, the returns' meters, EQ, CUE, ON, pan | Complete | |
-| 4, pp.34-36 | Effects programs: RECALL, EFFECT EDIT, STORE (31-40), names | Partial | Fixed: EDIT comes back, ENTER twice; the type on PROGRAM NAME missing (4 above) |
+| 4, pp.34-36 | Effects programs: RECALL, EFFECT EDIT, STORE (31-40), names | Complete | Fixed: EDIT comes back, ENTER twice; the type on PROGRAM NAME; the chosen program flashes |
 | 4, pp.37-44 | The 30 presets and their parameters | Complete | The algorithms Sidecar's |
 | 4, p.45 | SEND3, SEND4: the master, the meter, PRE / POST | Complete | |
 | 4, pp.46-48 | SEND3-4 as a stereo pair | Complete | Fixed: its two displays, RTN / SEND |
 | 5, pp.50-51 | CUE modes, group CUE, the sources | Complete | Fixed; Sidecar's choices above |
 | 5, p.51 | CUE/2TR IN | Impossible here | A switch on the panel; Sidecar's monitor plays the solo bus |
-| 5, pp.52-54 | The CUE function's information | Partial | Not for the sends (1 above) |
+| 5, pp.52-54 | The CUE function's information | Complete | Fixed: SEND3, SEND4, SEND3-4; SEL CH's STEREO over a pair |
 | 6, pp.56-57 | Groups A-D, BAL ADJ, group CUE | Complete | Fixed: one group a channel, group CUE |
-| 6, pp.58-59 | Pairs | Complete | Fixed: the warning |
-| 7, pp.62-65 | 50 scenes and 00, the Edit Buffer, EDIT, STORE with a name, RECALL, MEMORY PROTECT | Complete | Fixed: the refusals' messages; the chosen memory framed, not flashing |
-| 8, pp.68-78 | Three processors, their types, PATCH, KEY IN, IN, GR, the patch points, 20 programs | Partial | Fixed: COMP EDIT comes back, ENTER twice, "still in use"; the type on COMP NAME missing (4 above) |
+| 6, pp.58-59 | Pairs | Complete | Fixed: the warning; the chosen option flashes |
+| 7, pp.62-65 | 50 scenes and 00, the Edit Buffer, EDIT, STORE with a name, RECALL, MEMORY PROTECT | Complete | Fixed: the refusals' messages; the chosen memory flashes |
+| 8, pp.68-78 | Three processors, their types, PATCH, KEY IN, IN, GR, the patch points, 20 programs | Complete | Fixed: COMP EDIT comes back, ENTER twice, "still in use"; the type on COMP NAME; PATCH, KEYIN and the program flash |
 | 9, p.80 | MIDI, ECHO, the indicator | Complete | Fixed: the indicator |
 | 9, p.81 | MIDI SETUP | Complete | |
 | 9, p.82 | PROGRAM CHANGE ASSIGN | Complete | Fixed: RESET |
 | 9, pp.83-84 | CONTROL CHANGE ASSIGN, Channel and Register modes | Complete | Fixed: RESET; MODE sits on MIDI SETUP |
-| 9, p.85 | BULK DUMP/REQUEST | Partial | Fixed: the page; INTERVAL TIME unused (5 above) |
-| 9, p.86 | LOCAL ON/OFF | Complete | |
-| 9, p.87 | MEMORY CONTROL CHANGE OUT | Partial | The Edit Buffer only (2 above) |
+| 9, p.85 | BULK DUMP/REQUEST | Complete | Fixed: the page; INTERVAL TIME, the status line, cancelling |
+| 9, p.86 | LOCAL ON/OFF | Complete | Fixed: the console's, its levels kept (3 above) |
+| 9, p.87 | MEMORY CONTROL CHANGE OUT | Complete | Fixed: a stored memory, "Parameter not assigned.", its settings kept |
 | 10, p.90 | The oscillator | Complete | Fixed: OFF when its page goes |
 | 10, p.91 | BATTERY CHECK | Complete | Always OK: Sidecar keeps its memory on disk |
-| 10, p.92 | Initialization | Missing | 6 above |
+| 10, p.92 | Initialization | Complete | Fixed: UTILITY's INITIALIZE (Sidecar's page) |
 | 10, p.92 | Fader calibration | Impossible here | Motors |
 | App., p.96 | The LCD function map | Complete | UTILITY's and MIDI's menus |
 | App., p.97 | The button protector | Impossible here | A sticker |
-| App., pp.98-99 | Data types | Partial | The scenes, Edit Buffer, tables and MIDI setup kept; 7 above |
-| App., pp.100-103 | Error messages | Partial | Fixed: the ones Sidecar can meet; the CPU, MIDI framing and battery errors are the hardware's |
+| App., pp.98-99 | Data types | Partial | Fixed: the Setup Memory kept; LOCAL's levels not in its dump (3 above) |
+| App., pp.100-103 | Error messages | Complete | Fixed: the ones Sidecar can meet, "Parameter not assigned." and "BULK transmission will be cancelled." too; the CPU, MIDI framing and battery errors are the hardware's |
 | App., pp.105-107 | Specifications, digital out | Impossible here | |
-| Add-16 to Add-29 | MIDI data format | Complete | The dumps' bytes Sidecar's layout |
+| Add-16 to Add-29 | MIDI data format | Complete | The dumps' bytes Sidecar's layout; fixed: received user programs stored, ALL with them; the Backup Memory dump not (2 above) |
 
 ---
 

@@ -125,7 +125,27 @@ pub unsafe extern "C" fn ld_promix_midi_in(p: *mut LdProMix, bytes: *const u8, l
     let msg = std::slice::from_raw_parts(bytes, len).to_vec();
     guard((), || {
         p.with_mut(|c, m| m.receive(c, &msg));
+        store_received_programs(p);
     });
+}
+
+/// User programs received in dumps (Add-24 to Add-26) into the library: the
+/// console's memory, which the host keeps (`ld_promix_library_text`; the
+/// memory version moves so it saves it).
+fn store_received_programs(p: &mut LdProMix) {
+    use livedaw_promix::midi::{dyn_program_of_bytes, eq_program_of_bytes, fx_program_of_bytes};
+    while let Some((kind, n, data)) = p.midi.take_program() {
+        let n = n as usize;
+        let stored = match kind {
+            b'E' => fx_program_of_bytes(&data).is_some_and(|x| p.library.store_fx(30 + n, x)),
+            b'O' => dyn_program_of_bytes(&data).is_some_and(|x| p.library.store_dyn(10 + n, x)),
+            b'Q' => eq_program_of_bytes(&data).is_some_and(|x| p.library.store_eq(30 + n, x)),
+            _ => false,
+        };
+        if stored {
+            p.midi.memory_changed();
+        }
+    }
 }
 
 /// Queues the console's changes since the last call as control changes (the
@@ -164,6 +184,148 @@ pub unsafe extern "C" fn ld_promix_memory_cc_out(p: *mut LdProMix, mask: u32) {
     if let Some(p) = p.as_mut() {
         guard((), || {
             p.with(|c, m| m.send_categories(c, mask));
+        });
+    }
+}
+
+/// MEMORY CONTROL CHANGE OUT (p.87) of the Edit Buffer (`bytes` null) or of a
+/// scene memory's bytes (`len` of them, `livedaw_promix::midi::scene_bytes`'
+/// layout, as `ld_promix_show_scene_bytes` gives them): the control changes of
+/// the data types in `mask`, queued to send. 0 sent; 1 CONTROL Tx is off; 2 a
+/// parameter to send has no control change ("Parameter not assigned.");
+/// 3 nothing to send (not a ProMix 01, or too few bytes). Nothing is sent but on 0.
+///
+/// # Safety
+/// `p` is from `ld_promix_create` (or null); `bytes` holds `len` bytes or is null.
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_cc_out(p: *mut LdProMix, bytes: *const u8, len: usize, mask: u32) -> i32 {
+    use livedaw_promix::midi::CcOut;
+    let Some(p) = p.as_mut() else { return 3 };
+    let scene = (!bytes.is_null()).then(|| std::slice::from_raw_parts(bytes, len).to_vec());
+    let code = |r: CcOut| match r {
+        CcOut::Sent => 0,
+        CcOut::TxOff => 1,
+        CcOut::NotAssigned => 2,
+    };
+    guard(3, || {
+        p.with(|c, m| match &scene {
+            None => code(m.cc_out(c, mask, true)),
+            Some(data) if data.len() >= 403 => {
+                // A scratch console holding the scene: the scene's values, not the Edit Buffer's.
+                let e = Engine::new(0);
+                e.configure(&PROMIX_CONFIG);
+                let mut state = State::default();
+                let mut scratch = Console::new(&e, &mut state, c.library);
+                livedaw_promix::midi::load_scene_bytes(&mut scratch, data);
+                code(m.cc_out(&scratch, mask, false))
+            }
+            Some(_) => 3,
+        })
+        .unwrap_or(3)
+    })
+}
+
+/// The type of what's on `target` (effect slot 0-1 for `kind` 0, processor 0-2
+/// for 1) as a NAME page shows it in brackets (pp.36, 77): the name of the
+/// preset its type comes from (`Console::program_type`); null for none (the EQ).
+///
+/// # Safety
+/// `p` is from `ld_promix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_program_type(p: *mut LdProMix, kind: i32, target: i32) -> *mut LdString {
+    let (Some(p), Ok(kind), Ok(target)) = (p.as_mut(), usize::try_from(kind), usize::try_from(target)) else {
+        return std::ptr::null_mut();
+    };
+    guard(None, || p.with(|c, _| c.program_type(kind, target)).flatten()).map_or(std::ptr::null_mut(), LdString::new)
+}
+
+/// LOCAL ON/OFF (p.86): whether Local is OFF (ON at power on, as a new
+/// `LdProMix` has it), and setting it.
+///
+/// # Safety
+/// `p` is from `ld_promix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_local_off(p: *const LdProMix) -> bool {
+    p.as_ref().is_some_and(|p| p.midi.local_off)
+}
+
+/// # Safety
+/// `p` is from `ld_promix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_set_local_off(p: *mut LdProMix, off: bool) {
+    if let Some(p) = p.as_mut() {
+        p.midi.local_off = off;
+    }
+}
+
+/// LOCAL OFF's fader `fader` (0-15): its last value (0-127; -1 none), and
+/// setting it without sending it (the host's kept values).
+///
+/// # Safety
+/// `p` is from `ld_promix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_local_level(p: *const LdProMix, fader: i32) -> i32 {
+    let (Some(p), Ok(f)) = (p.as_ref(), usize::try_from(fader)) else { return -1 };
+    p.midi.local_levels.get(f).map_or(-1, |&v| i32::from(v))
+}
+
+/// # Safety
+/// `p` is from `ld_promix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_set_local_level(p: *mut LdProMix, fader: i32, value: i32) {
+    if let (Some(p), Ok(f)) = (p.as_mut(), usize::try_from(fader)) {
+        if let Some(l) = p.midi.local_levels.get_mut(f) {
+            *l = value.clamp(0, 127) as u8;
+        }
+    }
+}
+
+/// MEMORY CONTROL CHANGE OUT's settings (p.87, kept in the Setup Memory, p.99):
+/// its memory (0 the Edit Buffer, 1-50 a scene) in bits 8-15 and its data
+/// types (bits 0-7: ON/OFF, LEVEL, EQ, COMP, PAN, SEND, EFFECT, OTHERS).
+///
+/// # Safety
+/// `p` is from `ld_promix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_cc_out_settings(p: *const LdProMix) -> i32 {
+    p.as_ref().map_or(0, |p| i32::from(p.midi.cc_out_memory) << 8 | i32::from(p.midi.cc_out_mask))
+}
+
+/// # Safety
+/// `p` is from `ld_promix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_set_cc_out_settings(p: *mut LdProMix, memory: i32, mask: i32) {
+    if let Some(p) = p.as_mut() {
+        p.midi.cc_out_memory = memory.clamp(0, 50) as u8;
+        p.midi.cc_out_mask = (mask & 0xff) as u8;
+    }
+}
+
+/// A count bumped whenever received MIDI (a dump of the setup or a table), a
+/// RESET or an initialization changed what the host keeps (the setup, the
+/// tables, the panel's settings): it saves them again when it moves.
+///
+/// # Safety
+/// `p` is from `ld_promix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_memory_version(p: *const LdProMix) -> u64 {
+    p.as_ref().map_or(0, |p| p.midi.memory_version)
+}
+
+/// Initialization (p.92): the user programs, both MIDI tables and the Edit
+/// Buffer (scene 00) as a new ProMix 01's; Local ON. The MIDI setup and
+/// MEMORY CONTROL CHANGE OUT's settings stay. The scene memories are the
+/// host's (the show's scenes).
+///
+/// # Safety
+/// `p` is from `ld_promix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_initialize(p: *mut LdProMix) {
+    if let Some(p) = p.as_mut() {
+        guard((), || {
+            p.library = Library::default();
+            p.midi.initialize();
+            p.with_mut(|c, _| livedaw_promix::midi::load_scene_bytes(c, livedaw_promix::midi::initial_bytes()));
         });
     }
 }
@@ -304,7 +466,8 @@ pub unsafe extern "C" fn ld_promix_midi_out(p: *mut LdProMix, out: *mut u8, max:
 pub struct LdProMixEvent {
     /// 0 recall scene `value` (0-50), 1 a request for scene `value`'s dump,
     /// 2 a dump of scene `value` (its bytes in the buffer, `size` of them),
-    /// 3 Key Remote button `value` with data `data`.
+    /// 3 Key Remote button `value` with data `data`, 4 a Memory Control Change
+    /// Out request for scene `value` (answered with `ld_promix_cc_out`).
     pub kind: i32,
     pub value: i32,
     pub data: i32,
@@ -331,6 +494,7 @@ pub unsafe extern "C" fn ld_promix_event(p: *mut LdProMix, out: *mut LdProMixEve
             LdProMixEvent { kind: 2, value: s as i32, data: 0, size: n as i32 }
         }
         Event::Key(k, d) => LdProMixEvent { kind: 3, value: k as i32, data: d as i32, size: 0 },
+        Event::CcOutRequest(s) => LdProMixEvent { kind: 4, value: s as i32, ..Default::default() },
     };
     true
 }
@@ -911,6 +1075,87 @@ mod tests {
             ld_promix_set_pc_scene(p, 0, 9);
             ld_promix_reset_table(p, 0);
             assert_eq!(ld_promix_pc_scene(p, 0), 1);
+            ld_promix_destroy(p);
+        }
+    }
+
+    #[test]
+    fn memory_cc_out_names_local_and_initialization() {
+        let e = Engine::new(0);
+        e.configure(&ConsoleConfig { profile: Profile::ProMix01, counts: Counts::PROMIX01 });
+        let p = unsafe { ld_promix_create(&e) };
+        let mut buf = vec![0u8; 1024];
+        let drain = |p: *mut LdProMix, buf: &mut Vec<u8>| {
+            let mut out = Vec::new();
+            unsafe {
+                loop {
+                    let n = ld_promix_midi_out(p, buf.as_mut_ptr(), buf.len());
+                    if n <= 0 {
+                        break;
+                    }
+                    out.push(buf[..n as usize].to_vec());
+                }
+            }
+            out
+        };
+        unsafe {
+            ld_promix_midi_poll(p);
+            // A scene's bytes (CH1 at 90) out as control changes, the Edit Buffer (CH1 at 20) as it is.
+            ld_promix_set_param(p, 0, 90);
+            let mut scene = vec![0u8; 408];
+            ld_promix_scene_bytes(p, scene.as_mut_ptr(), 408);
+            ld_promix_set_param(p, 0, 20);
+            ld_promix_midi_poll(p);
+            drain(p, &mut buf);
+            assert_eq!(ld_promix_cc_out(p, scene.as_ptr(), scene.len(), 1 << 1), 0);
+            let sent = drain(p, &mut buf);
+            assert!(sent.contains(&vec![0xb0, 0, 90]), "{sent:?}");
+            assert_eq!(ld_promix_param(p, 0), 20, "not recalled");
+            assert_eq!(ld_promix_cc_out(p, std::ptr::null(), 0, 1 << 1), 0);
+            assert!(drain(p, &mut buf).contains(&vec![0xb0, 0, 20]), "the Edit Buffer's");
+            assert_eq!(ld_promix_cc_out(p, scene.as_ptr(), 10, 1), 3, "too few bytes");
+            ld_promix_set_cc(p, 0, -1);
+            assert_eq!(ld_promix_cc_out(p, std::ptr::null(), 0, 1 << 1), 2, "Parameter not assigned.");
+            assert!(drain(p, &mut buf).is_empty());
+            // A request for scene 5's: an event for the app.
+            let req = livedaw_promix::midi::request(0, b'Y', 5);
+            ld_promix_midi_in(p, req.as_ptr(), req.len());
+            let mut ev = LdProMixEvent::default();
+            assert!(ld_promix_event(p, &mut ev, std::ptr::null_mut(), 0));
+            assert_eq!((ev.kind, ev.value), (4, 5));
+            // The type on a NAME page.
+            let name = |s: *mut LdString| {
+                let text = (*s).0.clone();
+                crate::session::ld_string_free(s);
+                text
+            };
+            assert_eq!(name(ld_promix_program_type(p, 0, 0)), "REVERB HALL 1");
+            assert_eq!(name(ld_promix_program_type(p, 1, 2)), "TOTAL COMP");
+            assert!(ld_promix_program_type(p, 2, 0).is_null());
+            // LOCAL and MEMORY CONTROL CHANGE OUT's settings.
+            assert!(!ld_promix_local_off(p));
+            ld_promix_set_local_off(p, true);
+            ld_promix_set_local_level(p, 3, 200);
+            assert_eq!(ld_promix_local_level(p, 3), 127);
+            ld_promix_set_cc_out_settings(p, 9, 0x1ff);
+            assert_eq!(ld_promix_cc_out_settings(p), 9 << 8 | 0xff);
+            // A user program's dump received: into the library, the host told to keep it.
+            let version = ld_promix_memory_version(p);
+            let prog =
+                livedaw_promix::library::FxProgram { name: "FROM AFAR".into(), ..Library::default().fx_program(5).unwrap() };
+            let d = livedaw_promix::midi::dump(0, b'E', 4, &livedaw_promix::midi::fx_program_bytes(&prog));
+            ld_promix_midi_in(p, d.as_ptr(), d.len());
+            assert_eq!(name(ld_promix_program_name(p, 0, 34)), "FROM AFAR");
+            assert!(ld_promix_memory_version(p) > version);
+            // Initialization: the user programs, the tables, the Edit Buffer.
+            let n = b"MINE";
+            assert!(ld_promix_store_program(p, 2, 30, 0, n.as_ptr(), n.len()));
+            let before = ld_promix_memory_version(p);
+            ld_promix_initialize(p);
+            assert_eq!(name(ld_promix_program_name(p, 2, 30)), "USER LIBRARY 1");
+            assert_eq!((ld_promix_cc_of(p, 0), ld_promix_param(p, 0)), (0, 0));
+            assert!(!ld_promix_local_off(p) && ld_promix_memory_version(p) > before);
+            assert_eq!(ld_promix_cc_out_settings(p), 9 << 8 | 0xff, "the setup memory stays");
             ld_promix_destroy(p);
         }
     }

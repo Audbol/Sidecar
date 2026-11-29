@@ -1424,18 +1424,21 @@ Universal Mixer, whose **PROMIX SURFACE** key comes back.
   EQ library's 50 programs, four at a time, the curve at the right, **STORE** and
   **RECALL**), **GROUP**, **PAIR**, **UTILITY** and **MIDI** (each a menu, as p.96's map
   lists it: ENTER opens the item chosen, **EXIT** or the key again comes back; UTILITY's
-  OSCILLATOR, SEND3,4 CONFIGURATION, OUTPUT COMP PATCH POINT, MEMORY PROTECT and
-  BATTERY CHECK; MIDI's MIDI SETUP, PROGRAM CHANGE ASSIGN, CONTROL CHANGE ASSIGN, BULK
+  OSCILLATOR, SEND3,4 CONFIGURATION, OUTPUT COMP PATCH POINT, MEMORY PROTECT,
+  BATTERY CHECK and Sidecar's INITIALIZE; MIDI's MIDI SETUP, PROGRAM CHANGE ASSIGN, CONTROL CHANGE ASSIGN, BULK
   DUMP/REQUEST, LOCAL ON/OFF and MEMORY CONTROL CHANGE OUT; PROGRAM CHANGE ASSIGN and
   CONTROL CHANGE ASSIGN have **RESET**, which asks first, NO or YES, and puts the table back
   as a new console's). STORE and RECALL show
   **SCENE MEMORY**: five memories, the list going round ("01=InitData", an empty one
   "MEMORY02"), under ≡Press "RECALL" to recall.≡, PROTECT over a protected one; a name
   is edited on its line, the characters around the cursor's scrolling above it, ENTER
-  keeps it and **CANCEL** leaves it. The cursor
+  keeps it and **CANCEL** leaves it. A stored effects or dynamics program's name page
+  shows its type in brackets under the name, "(REVERB HALL 1)". The cursor
   keys move between the page's values, the **PARAMETER** wheel changes the one under the
   cursor, **ENTER** switches it, or sets a choice that waits for it (a program to recall, a
-  processor's PATCH and KEY IN, a pair's option). The screen also takes touch: tap a
+  processor's PATCH and KEY IN, a pair's option, the CUE mode, a scene memory): such a
+  choice flashes until ENTER, the current one framed meanwhile, and the program last
+  recalled or stored is marked "=" (on LIBRARY, the strip's). The screen also takes touch: tap a
   value to put the cursor on it, drag up or down to turn it.
 - **SEL** selects a channel for EQ, PHASE and LIBRARY. In GROUP it puts the channel in
   the group shown or takes it out (a channel is in one group at most); in CUE with the MIX
@@ -1447,12 +1450,16 @@ Universal Mixer, whose **PROMIX SURFACE** key comes back.
   whatever shows. While GROUP shows (MIX or LAST CUE), the cue is the group's channels,
   after their faders. The wheel picks a mode and ENTER sets it. CUE follows the ProMix
   surface's selection while it shows; on the Universal Mixer the SOLO keys are yours. With
-  nothing to cue (an empty MIX or group) the monitor plays its source, ST OUT.
+  nothing to cue (an empty MIX or group) the monitor plays its source, ST OUT. The CUE page
+  shows the selected strip at a glance; with SEND3, SEND4 or SEND3-4 selected (RTN / SEND's
+  SEL), its ON, output fader, a processor patched to it and its meter (SEND3-4's balance
+  too). SEL CH shows **STEREO** over a pair ("CH1-2") and over SEND3-4.
 - **Messages.** The LCD says why something is refused, for two seconds, in a box over the
   page: STORE on scene 00 or a protected memory, pairing channels whose processor patch is
   cancelled ("CAUTION! COMP1 patch will be cancelled."), a patch another processor uses
   ("This COMP is still in use."), a channel already in another group ("Duplicate
-  Grouping!"), MEMORY CONTROL CHANGE OUT or a bulk dump with its Tx off.
+  Grouping!"), MEMORY CONTROL CHANGE OUT or a bulk dump with its Tx off, a parameter
+  without a control change ("Parameter not assigned."), a bulk dump cancelled.
 - **SCENE MEMORY.** INC and DEC choose a number, STORE stores the console as that scene
   of the show (a new scene at the end if the show has fewer), RECALL recalls it. 00 is the
   console's initial data: RECALL resets the mix. The LCD shows the scene last recalled.
@@ -1464,11 +1471,25 @@ Universal Mixer, whose **PROMIX SURFACE** key comes back.
   to it, named "SCENE nn"). **BULK DUMP/REQUEST** sends from the panel: its MODE (BULK
   DUMP or BULK REQUEST), then ENTER on ALL, SCENE (its first and last memories set with the
   wheel), EDIT BUFFER, SETUP MEMORY, CONTROL or PROGRAM sends that data, or asks another
-  device for it; a scene goes out as the show has it, without a recall. The MIDI page sets
+  device for it; a scene goes out as the show has it, without a recall. The blocks go
+  out **INTERVAL TIME** apart (300 ms on a new console, as the guide advises between two
+  ProMix 01s; 0 ms sends them at once), the one going named on the page's bottom line in
+  brackets; a cursor key or another function cancels the rest. The MIDI page sets
   the Tx and Rx channels, the mode and each kind's TX, RX, OMNI and ECHO; the devices are in the app
   settings (`promixmidi.input`, `.output`; the app's virtual port where the system has
-  them). A dump's bytes are Sidecar's layout: dumps come back into Sidecar, not into a
-  ProMix 01.
+  them). MIDI SETUP, both tables and the rest of the Setup Memory (MEMORY CONTROL CHANGE
+  OUT's choices, LOCAL's fader levels) are the console's memory, kept in the app settings
+  whether MIDI runs or not, and saved again when a dump or RESET changes them. ALL is the
+  scene memories, the Edit Buffer, both tables, the setup and the user programs; a user
+  program's dump received is stored as that user program. A dump's bytes are Sidecar's
+  layout: dumps come back into Sidecar, not into a ProMix 01.
+- **MEMORY CONTROL CHANGE OUT** (MIDI's menu) sends a memory's settings as control
+  changes: ENTER on OUTPUT:EXECUTE sends the data types set ON (ON/OFF, LEVEL, EQ, COMP,
+  PAN, SEND, EFFECT, OTHERS; all OFF on a new console) of the MEMORY chosen, the Edit
+  Buffer or a stored scene memory (as the show holds it, not recalled), with the pairs and
+  SEND3-4's configuration. A parameter without a control change stops it ("Parameter not
+  assigned."). Another device can ask for it too (Yamaha's Memory Control Change Out
+  request).
 
 The UTILITY page's oscillator plays: ON, its level (the fader's scale, as dBFS), 100 Hz,
 1 kHz, 10 kHz or pink noise, onto SEND3, SEND4 (with SEND3-4 a stereo pair, the left
@@ -1476,12 +1497,18 @@ and right of its bus) and ST OUT. It goes off when its page does, as on the cons
 
 **LOCAL ON/OFF** (MIDI's menu): with Local OFF, while that page shows, the faders and
 CH1-16 [SEL] control another device instead (their control changes and program
-changes go out, the mix stays).
+changes go out, the mix stays). Local OFF lasts until Sidecar quits (it is ON at start,
+as the console at power on); the faders' values are kept, and the faders go back to
+them whenever the page shows with Local OFF.
+
+**INITIALIZE** (UTILITY's last item, Sidecar's: the console initializes when switched on
+with STORE and INC+ held) clears the console's memory: ENTER on EXECUTE asks twice, then
+the scene memories 01-50 (the show's first fifty scenes) are removed, the user programs
+and both MIDI tables are as a new console's, and the mix is scene 00's. MIDI SETUP and
+MEMORY PROTECT stay. It can't be undone.
 
 Not there yet: the GAIN and PAD controls (the console's are analog; use the strip's
-trim on the Universal Mixer); the CUE function's pages for SEND3, SEND4 and SEND3-4;
-MEMORY CONTROL CHANGE OUT of a stored scene (it sends the current mix); the console's
-initialization (clearing the scenes, user programs and tables at once).
+trim on the Universal Mixer); LOCAL's fader levels in the setup dump.
 The fader's steps, the effects' algorithms and the compressor's ratio steps are Sidecar's
 reading of the User's Guide, not measured on a console.
 
@@ -1897,9 +1924,62 @@ Apply; locked scenes are passed over, and the last recalled scene stays the curr
   Surface Recall ID: the list the Scene Manager shows is looked in first, then the others. The
   Scene Manager shows that list and recalls the cue as GO would.
 
+The right screen's other pages are drawn in the console's style too (on a C1500 they fill the
+middle of its one screen):
+
+- **FX.** The FX units run along the top: touch one (the mouse wheel scrolls them). Front Panel
+  shows its device's controls either side of a plate with its name; Device changes the device, or
+  loads a plug-in, and Bypass passes the signal through. Back Panel says what the unit is used as:
+  Unassigned, Insert (choose a channel: Sidecar uses its Insert A) or Mix->Return (choose the mix
+  that feeds it); press Apply. View Outputs patches its return onto an FX return channel, Unassign
+  unpatches it. Along the bottom: Library and Store New, then for an insert its In, Dry and Wet
+  (one Wet/Dry mix behind the two boxes) and its meters, or for a Mix->Return the send's and the
+  return's meters, PAFL, Mute and faders; the return's PEQ key opens it on the Processing screen.
+- **Ganging.** Sixteen gangs, numbered along the top (yellow when one has members). Choose Ip or
+  Mix at the left, touch the members, then the attributes they share (Trim, Filter, Gate, Inserts,
+  PEQ, Compressor, Delay, Fader, Mute, Pan, Routing, Direct Out), and press Apply. A strip belongs
+  to one gang at most, and a gang of mixes takes one kind of mix. A change on one member goes to
+  the others while the dLive surface is up. Gangs are kept in Sidecar's settings, not in the show,
+  so scenes don't recall them.
+- **Util/Shows.** Memory's Show Manager lists the console's shows (the shows in Sidecar's Library
+  folder) with the four templates at the top, FoH, Mon, Surround and FoH LCR+, and the USB shows
+  (a folder you choose with Choose USB Folder; the WING library's USB folder is the same one).
+  Recall, Store Show, Overwrite, Info, Delete and Rename work on the selected show; the middle keys
+  copy one show, or all of them, between the two. A template's Recall lays the mixes out as the
+  template has them (the mixes reset, everything else stays); New Show in Sidecar's menu clears the
+  rest. Library Manager does the same for presets. Utility's History is Sidecar's event log (Copy
+  Logs To USB writes it to the USB folder) and Firmware Sidecar's version; Control's MIDI sets the
+  MIDI channel, as MixRack > Network does.
+- **Library.** Lib, or Library on a processing tab or the FX page, opens the presets of what you
+  are working on: a whole input or mix channel, its gate, PEQ or compressor, or an FX unit. Touch
+  one in User (Sidecar's Library folder) or USB, then Recall; Store New keeps what is set now under
+  a name, Overwrite replaces the chosen one, Delete moves it to the bin. Sidecar has no factory
+  presets.
+- **Setup.** Control: Surface Prefs sets the custom rotaries' functions and, on a C3500, Layer Link
+  (with both banks linked, a layer key changes both banks). Audio: PAFL (below), SIP (Enable SIP
+  solos channels in place, and Solo Safe keeps an input, Group or FX return from being muted), USB
+  Audio (Sidecar's USB player and recorder: the transport and the Play and Record folders), I/O
+  Port (the audio device: driver, output, input, sample rate and buffer) and Audio Sync (the clock
+  is the audio device's). Sidecar: the interface, delay compensation, output protection and gain
+  bypass, and Sidecar Setup for Sidecar's own setup page (remote control, the benchmark, Copy
+  From). The pages Sidecar has nothing behind (Dimmer, DCA Spills, Metering, Network, Target
+  MixRack) are dimmed. Setup lit still makes a SoftKey or rotary key open its assignment.
+- **PAFL** (on Setup > Audio and on Listen). Additive Mode on (as before) adds each PAFL to the
+  others; off, a PAFL key clears the others. Sel Follows PAFL selects the strip whose PAFL you
+  press; Mix Follows Mix PAFL makes a mix's Mix key active when you press its PAFL. Output AFL and
+  Input AFL choose AFL or PFL. Delay delays what you hear (both monitor paths), PFL Trim lowers PFL
+  against AFL, Ext Ip Talk To PAFL adds a channel or mix to it, and Mains To PAFL chooses the mix you
+  hear with no PAFL on and its level.
+- **Listen.** On the console, Listen is held and a point of the signal path touched. Here its page
+  has the selected strip's points: PAFL, Gate Key and Comp Key (each side chain after its filter);
+  the right side shows what is on the PAFL bus. Clear ends them all. Monitor has the headphones
+  and the monitor outputs (level, Dim, Mono, Mute, outputs); Sidecar Monitor opens Sidecar's own
+  monitor page for the EQ, delay, limiter and talkback.
+
 ### DM2000
 
-Its surface and dot-matrix LCD pages, with MIDI. Fader groups and pairs are saved in shows.
+Its surface and dot-matrix LCD pages, with MIDI. Fader groups and pairs are saved in shows, and
+so is the Automix.
 
 - **Delay MIX and FB.GAIN.** An Input Channel's delay mixes the delayed signal with the dry one
   and can feed it back. Push the SELECTED CHANNEL's FB/MIX knob to switch between FB.GAIN and MIX
@@ -1919,13 +1999,37 @@ Its surface and dot-matrix LCD pages, with MIDI. Fader groups and pairs are save
 - **Control room sources.** CONTROL ROOM 2TR D1-D3 and A1-A2 play the 2TR inputs as they come in;
   ASSIGN 1 and ASSIGN 2 play the Bus Out, Aux Send or Matrix Send chosen on the MONITOR page. STUDIO
   CONTROL ROOM makes the studio monitor follow the control room.
-- **Automix.** AUTO-REC records every run; with TOUCH SENSE a recording pass changes only the faders
-  you hold, and the others play their take. Choose TOUCH or LATCH on the AUTOMIX page: with LATCH a
-  fader you touch keeps recording until the pass stops. RELATIVE moves the existing take up or down by
-  as much as you move the fader, instead of replacing it. RETURN glides a fader you let go back to its
-  take over the page's TIME; TAKEOVER keeps recording it until the take meets it.
-- **Locator in and out points.** LOCATOR IN and OUT locate the recorder's loop start and end. Press
-  SET first and the next IN or OUT stores the current position there instead.
+- **Automix.** It records the Input Channels' faders and ON keys, pans, AUX 1-12 sends and their ON
+  keys, and EQ (each band's Q, F and G, the HPF and LPF switches, EQ ON), as the OVERWRITE keys
+  (FADER, ON, PAN, AUX, AUX ON, EQ) allow; SURROUND records nothing, as Sidecar's DM2000 has no
+  surround pan. RUN plays it back, REC records a pass. AUTO-REC records every run; with TOUCH SENSE
+  a recording pass changes only the faders you hold, and an ON key, pan, send or EQ value from the moment you
+  move it to the end of the pass; the others play their take. Choose TOUCH or LATCH on the AUTOMIX
+  page: with LATCH a fader you touch keeps recording until the pass stops. RELATIVE moves the existing
+  take up or down by as much as you move the fader, instead of replacing it. RETURN glides a fader you
+  let go back to its take over the page's TIME; TAKEOVER keeps recording it until the take meets it.
+  Stopping a pass with RETURN on glides the faders still recording back too. With UPDATE TO END on,
+  stopping a pass erases what follows of everything still recording, so it stays where you left it
+  to the end (with RETURN, after the glide back). ABORT/UNDO aborts a pass, throwing its take away,
+  and undoes while stopped. The Automix is saved with the show.
+- **Edit Safe.** The AUTOMIX FADER1-48 and FADER49-96 pages show the faders as bars, with arrows while
+  you record over a take (down: the fader is above it, up: below). The small button under each bar
+  makes the channel safe: it records nothing, but its take still plays and its controls still work.
+  Press ENTER twice on a button to make every channel safe (or none, from a safe one), after a
+  question. The safes can't change while a pass records.
+- **Bulk dumps.** The MIDI BULK page sends (TRANSMIT) or asks for (REQUEST) the scenes (ALL, 1-99 or
+  CURRENT, the console now), the current Automix, MIDI SETUP and the program change table. TRANSMIT
+  needs MIDI SETUP's bulk Tx on and goes out on the Tx channel; a dump or request comes in with bulk
+  Rx on, on the Rx channel, and a request is answered on it. INTERVAL spaces the packets. What a
+  DM2000 dump holds isn't published, so these hold Sidecar's own data (its scene files, its Automix,
+  its setup) inside the DM2000's dump format: they go back into Sidecar, not into a real DM2000. A
+  scene that arrives goes into its number as STORE would, CURRENT onto the console. The libraries,
+  banks, CTL TABLE and plug-in cards aren't sent.
+- **Locator.** LOCATOR IN and OUT locate the recorder's loop start and end. Press SET first and the next
+  IN or OUT stores the current position there instead. PRE locates the in point less the LOCATOR
+  page's PREROLL time, POST the out point plus POSTROLL; ROLL BACK goes back by ROLLBACK (all three
+  0-99 seconds, 5 at first, kept in the settings). With AUDITION lit, PRE, IN, OUT and POST also start
+  playback there. MTR is lit: Sidecar's recorder is the one machine the locator runs.
 
 ### PRO2
 

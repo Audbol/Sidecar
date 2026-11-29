@@ -116,7 +116,8 @@ DLiveC3500Surface::DLiveC3500Surface (UiContext& c)
     : ctx (c), theme (Theme::dark()), universalKey ("UNIVERSAL MIXER", theme.accent, theme), c1500Key ("C1500 SURFACE", theme.accent, theme),
       assignments (c.settings, "c3500", kBanks, kLayers, kBankStrips, [] (int b, int l, int strip) { return defaultLayer (b, l)[(size_t) strip]; }),
       processing (c, *this), scenes (c, *this), mixRack (c, *this), metersScreen (c, *this), ioScreen (c, *this), surfaceScreen (c, *this), status (c), bottomBand (c),
-      routingScreen (c, *this), fxRack (c, theme), monitoring (c, theme), library (c, theme), setup (c, theme)
+      routingScreen (c, *this), monitoring (c, theme), setup (c, theme), fxScreen (c, *this), gangScreen (c, *this), utilScreen (c, *this), libraryScreen (c, *this),
+      setupScreen (c, *this, setup), listenScreen (c, *this, monitoring)
 {
     using Shape = dl::Key::Shape;
     assignments.onChanged = [this] { bindStrips(); };
@@ -141,7 +142,8 @@ DLiveC3500Surface::DLiveC3500Surface (UiContext& c)
     addAndMakeVisible (rightHost);
     leftHost.addAndMakeVisible (processing);
     processing.setBounds (0, 0, dl::kTouchW, dl::kTouchH);
-    for (auto* view : std::initializer_list<juce::Component*> { &scenes, &mixRack, &metersScreen, &ioScreen, &surfaceScreen, &routingScreen, &fxRack, &monitoring, &library, &setup, &status })
+    for (auto* view : std::initializer_list<juce::Component*> { &scenes, &mixRack, &metersScreen, &ioScreen, &surfaceScreen, &routingScreen, &fxScreen, &gangScreen, &utilScreen,
+                                                                &libraryScreen, &setupScreen, &listenScreen, &status })
     {
         rightHost.addChildComponent (view);
         view->setBounds (0, 0, dl::kTouchW, dl::kTouchH);
@@ -170,6 +172,9 @@ DLiveC3500Surface::DLiveC3500Surface (UiContext& c)
     metersScreen.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
     ioScreen.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
     surfaceScreen.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
+    for (auto* rightPage : std::initializer_list<dl::RightPage*> { &fxScreen, &gangScreen, &utilScreen, &libraryScreen, &setupScreen, &listenScreen })
+        rightPage->onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
+    setupScreen.numBanks = [] { return kBanks; };
     processing.onSoftChanged = [this] { bindSoft(); };
     const auto selectPage = [this] (const juce::String& name, Page p)
     {
@@ -177,8 +182,28 @@ DLiveC3500Surface::DLiveC3500Surface (UiContext& c)
         showPage (p);
     };
     mixRack.onOpenSetup = [this, selectPage] { selectPage ("Setup", Page::Setup); };
-    processing.onLibrary = [this, selectPage] { selectPage ("Lib", Page::Library); };
-    processing.onFxUnit = [this, selectPage] { selectPage ("Page FX", Page::Fx); };
+    processing.onLibrary = [this]
+    {
+        const int tab = (int) processing.getTab();
+        openLibrary (dl::LibraryScreen::kindForTab (tab, processing.getStrip()),
+                     processing.getTab() == dl::ProcessingScreen::Tab::Ufx ? processing.getUfxSlot() : dl::FxScreen::slotFor (processing.getStrip(), tab));
+    };
+    processing.onFxUnit = [this, selectPage]
+    {
+        const int tab = (int) processing.getTab();
+        const int slot = processing.getTab() == dl::ProcessingScreen::Tab::Ufx ? processing.getUfxSlot() : dl::FxScreen::slotFor (processing.getStrip(), tab);
+        if (slot >= 0)
+            fxScreen.selectSlot (slot);
+        selectPage ("Page FX", Page::Fx);
+    };
+    fxScreen.onLibrary = [this] { openLibrary (dl::LibraryScreen::FxKind, fxScreen.getSlot()); };
+    fxScreen.onOpenStrip = [this] (Strip& s)
+    {
+        if (ctx.selectStrip)
+            ctx.selectStrip (&s);
+        selectionChanged();
+        processing.showTab (dl::ProcessingScreen::Tab::Peq);
+    };
 
     // Left of the left screen.
     key ("Home", kPaflIdle, kPaleLit, { 66, 220, 54, 26 }, Shape::Oval, false).onClick = [this] { pressHome(); };
@@ -211,7 +236,14 @@ DLiveC3500Surface::DLiveC3500Surface (UiContext& c)
         };
         return &k;
     };
-    pageKey ("Lib", Page::Library, { 66, 356, 54, 26 }, kBlueIdle);
+    // Lib opens the library of what the left screen shows (the guide's 1.2).
+    pageKey ("Lib", Page::Library, { 66, 356, 54, 26 }, kBlueIdle)->onClick = [this, selectPage]
+    {
+        if (litPageKey == "Lib")
+            selectPage ({}, Page::Status);
+        else if (processing.onLibrary)
+            processing.onLibrary();
+    };
     pageKey ("Setup", Page::Setup, { 66, 387, 54, 26 }, kBlueIdle);
     pageKey ("Listen", Page::Listen, { 66, 418, 54, 26 }, kBlueIdle);
 
@@ -583,8 +615,22 @@ juce::String DLiveC3500Surface::helpKey (bool right) const
 
 void DLiveC3500Surface::setLayer (int bank, int layer)
 {
-    layers[(size_t) bank] = juce::jlimit (0, kLayers - 1, layer);
+    // Layer Link (Setup > Control > Surface Prefs): a layer chosen on a linked bank is chosen on
+    // every linked bank.
+    layer = juce::jlimit (0, kLayers - 1, layer);
+    const int link = ctx.settings.getIntValue ("dlive.layerLink", 0);
+    for (int b = 0; b < kBanks; ++b)
+        if (b == bank || ((link >> bank & 1) != 0 && (link >> b & 1) != 0))
+            layers[(size_t) b] = layer;
     bindStrips();
+}
+
+void DLiveC3500Surface::openLibrary (int kind, int fxSlot)
+{
+    libraryScreen.setStrip (ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr);
+    libraryScreen.setKind (kind, fxSlot);
+    litPageKey = "Lib";
+    showPage (Page::Library);
 }
 
 void DLiveC3500Surface::setRotaryFunction (dl::RotaryFunction f)
@@ -621,30 +667,32 @@ void DLiveC3500Surface::showPage (Page p)
     page = p;
     scenes.setVisible (p == Page::Scenes);
     metersScreen.setVisible (p == Page::Meters);
-    fxRack.setVisible (p == Page::Fx);
+    fxScreen.setVisible (p == Page::Fx);
     ioScreen.setVisible (p == Page::Io);
     routingScreen.setVisible (p == Page::Routing);
-    library.setVisible (p == Page::Util || p == Page::Library);
+    utilScreen.setVisible (p == Page::Util);
+    libraryScreen.setVisible (p == Page::Library);
     mixRack.setVisible (p == Page::MixRack);
     surfaceScreen.setVisible (p == Page::Surface);
-    setup.setVisible (p == Page::Ganging || p == Page::Setup);
-    monitoring.setVisible (p == Page::Listen);
+    gangScreen.setVisible (p == Page::Ganging);
+    setupScreen.setVisible (p == Page::Setup);
+    listenScreen.setVisible (p == Page::Listen);
     status.setVisible (p == Page::Status);
     helpRight.setVisible (false);
     switch (p)
     {
         case Page::Meters:  metersScreen.refresh(); break;
-        case Page::Fx:      fxRack.refresh(); break;
+        case Page::Fx:      fxScreen.rebuild(); break;
         case Page::Io:      ioScreen.refresh(); break;
         case Page::Routing: routingScreen.refresh(); break;
         case Page::Scenes:  scenes.refresh(); break;
-        case Page::Util:
-        case Page::Library: library.refresh(); break;
+        case Page::Util:    utilScreen.rebuild(); break;
+        case Page::Library: libraryScreen.rebuild(); break;
         case Page::MixRack: mixRack.refresh(); break;
         case Page::Surface: surfaceScreen.refresh(); break;
-        case Page::Ganging:
-        case Page::Setup:   setup.refresh(); break;
-        case Page::Listen:  monitoring.refresh(); break;
+        case Page::Ganging: gangScreen.rebuild(); break;
+        case Page::Setup:   setupScreen.rebuild(); break;
+        case Page::Listen:  listenScreen.rebuild(); break;
         case Page::Status:  status.repaint(); break;
     }
 }
@@ -671,6 +719,8 @@ void DLiveC3500Surface::selectionChanged()
         metersScreen.setStrip (s);
         ioScreen.setStrip (s);
         surfaceScreen.setStrip (s);
+        for (auto* rightPage : std::initializer_list<dl::RightPage*> { &fxScreen, &gangScreen, &utilScreen, &libraryScreen, &setupScreen, &listenScreen })
+            rightPage->setStrip (s);
         bottomBand.setStrip (s);
     }
     bindPeq();
@@ -685,6 +735,7 @@ void DLiveC3500Surface::timerCallback()
 {
     if (++linkTick % 5 == 0)
         assignments.pullShowLayers(); // a layer made or edited in the Universal Mixer or on another surface
+    gangFollower.follow (ctx.engine, gangScreen.getGangs());
     for (auto& s : strips)
         s->refresh();
     for (auto& [name, k] : keys)

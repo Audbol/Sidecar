@@ -6,6 +6,7 @@
 //! `tools/dm2000/gen_midi_tables.py`.
 
 pub mod automix;
+pub mod bulk;
 pub mod midi;
 #[rustfmt::skip]
 pub mod tables;

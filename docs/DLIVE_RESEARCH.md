@@ -351,6 +351,42 @@ Settings lists the stereo Aux and stereo Matrices; Set All's two keys turn Follo
 all are on; the Direct Out's options (touch its words) are Sidecar's three follow settings. The I/O patch matrix that
 filled Routing before stays on the I/O page.
 
+## FX, Ganging, Util/Shows, Library, Setup and Listen (Reference Guide V1.9, chapters 1.2, 4, 8, 10, 11, Appendix C)
+
+From the guide: the FX page has the 16 RackExtra slots across the top (name, preset, meters), Front Panel and Back Panel keys
+and the Global Tap Tempo box over them, the Library and Store New, and along the bottom the insert's In, Dry/Wet and send and
+return meters, or a Mix->Return's send and return (PAFL, Mute, fader; each return has a 4-band PEQ). The Back Panel chooses
+Unassigned, Insert (Dual Mono on some devices) or Mix->Return, with Apply; the source defaults to the matching FX send and the
+output to the FX's own stereo return. Ganging: 16 gangs, members of one type (Ip or Mix tabs, pages of channels), a strip in one
+gang at most, attributes chosen then Apply; absolute, not relative; gangs follow scenes and can be made safe; Preamp Gain
+can't be ganged. Shows / Utility: Memory (Show Manager: the console's Template and User shows, USB shows, Store Show, Copy To,
+Copy All To, Recall, Overwrite, Info, Delete, Rename; Library Manager the same for libraries), Utility (History, Date/Time,
+Calibration, Diagnostic, Firmware), Control (MIDI, Security). The templates' bus architectures (Appendix C): FoH 4+4 Groups,
+8 FX sends, 8+8 Aux, 4+4 Matrices, LR; Mon 2+2, 8, 14+14, 2+2 and no LR; Surround as FoH with a 5.1 Main; FoH LCR+ as FoH with
+an LCR+ Main. Surface Setup (chapter 10): Control (Strip Assign, SoftKeys, Surface Prefs, Dimmer, DCA Spills), Audio (PAFL, SIP,
+USB Audio, I/O Port, Audio Sync, Metering Ballistics), Config (Network, Target MixRack), Controllers. Surface Prefs: four custom
+rotary functions, Display Parameter Values On LCD, No Sends On Faders, Layer Link, Roles. PAFL: PAFL Number, Mix Follows Mix
+PAFL, Mix Follows Input PAFL, Sel Follows PAFL, Additive Mode, Output and Input AFL, Ext Ip To PAFL Source, Delay (to 680 ms),
+PFL Trim (to 24 dB), Mains To PAFL (a 2x2 of levels, Set Mix). SIP: PAFL Used For SIP, Enable, Solo Safe for inputs, Groups and
+FX returns. The Lib key opens the Library window of the page shown (Factory, User, USB; Recall, Overwrite, Delete, Store New).
+Listen is a held key: with it held, a touch on a point of the signal path plays it on the PAFL bus until PAFL Clear.
+
+Sidecar's reading, where the guide doesn't settle it or Sidecar has no counterpart: the FX page shows Sidecar's 24 FX (the 8
+RackUltra too); the device is chosen from a Device menu on the Front Panel (the console loads devices from its Library), and
+its controls are knobs either side of a plate of Sidecar's (the faceplates are the maker's artwork); Dry and Wet are one mix
+(Wet's level, and Dry what it leaves); an Insert goes on the channel's Insert A; Unassign under OUTPUT unpatches the returns;
+the Global Tap Tempo is dimmed. Gangs are kept in Sidecar's settings (not the show, so scenes don't recall them); their
+attributes are Sidecar's list (Trim, Filter, Gate, Inserts, PEQ, Compressor, Delay, Fader, Mute, Pan, Routing, Direct Out),
+mixes of one kind only, and the surface copies a change on one member to the others while it is up (as the SQ-5's). The
+console's shows are the shows in Sidecar's Library folder, the USB the folder the WING library uses as its USB; a template's
+Recall lays the mixes out (Mixer Config and Main mode) and leaves the rest; History is Sidecar's event log. The Library kinds are
+Sidecar's channel presets narrowed to one section (Gate, PEQ, Compressor) or the processing sections (an input or mix channel),
+and its FX presets; there are no factory ones. Setup: a page of its own (the console's Setup key is a held key, and Strip Assign
+and SoftKeys are on Sidecar's Surface page): Surface Prefs, PAFL, SIP, USB Audio, the audio device as the I/O Port, Audio Sync,
+and Sidecar's own preferences; PAFL Number is 1 (one PAFL system), Delay and PFL Trim set both monitor paths, Ext Ip is the
+monitor's Direct In, Mains To PAFL its source (one level for both sides; the cross levels dimmed); Additive Mode is on unless
+turned off. Listen: Sidecar gives the held key a page with the selected strip's PAFL, gate key and comp key.
+
 ## Not published anywhere we could find
 
 These need a real console, or stay Sidecar's reading:

@@ -1570,9 +1570,12 @@ Dm2000Surface::Dm2000Surface (UiContext& c)
             silk ((float) x + 8.0f + (float) i * 32.0f - 8.0f, 409.0f, 38.0f, 12.0f, autos[i], 5.8f, kSilk);
         silk ((float) x + 60.0f, 422.0f, 120.0f, 10.0f, "OVERWRITE", 8.0f, kSilk, juce::Justification::centred, true);
         const char* over[] = { "FADER", "ON", "PAN", "SURROUND", "AUX", "AUX ON", "EQ" };
-        live ("OVERWRITE FADER", { x + 8, 434, 22, 14 }, [this] { display.automixPress (AK::Fader); }, [this] { return display.automixIs (AK::Fader); });
-        live ("OVERWRITE ON", { x + 40, 434, 22, 14 }, [this] { display.automixPress (AK::On); }, [this] { return display.automixIs (AK::On); });
-        drawnKeys ({ x + 72, 434, 22, 14 }, 5, 1, 32, 0);
+        // OVERWRITE (p.198); SURROUND is drawn only: Sidecar's DM2000 has no surround pan.
+        const AK overKeys[] = { AK::Fader, AK::On, AK::Pan, AK::Fader, AK::Aux, AK::AuxOn, AK::Eq };
+        for (int i = 0; i < 7; ++i)
+            if (i != 3)
+                live ("OVERWRITE " + juce::String (over[i]), { x + 8 + i * 32, 434, 22, 14 }, [this, k = overKeys[i]] { display.automixPress (k); }, [this, k = overKeys[i]] { return display.automixIs (k); });
+        drawnKeys ({ x + 104, 434, 22, 14 }, 1, 1, 0, 0);
         for (int i = 0; i < 7; ++i)
             silk ((float) x + 8.0f + (float) i * 32.0f - 8.0f, 449.0f, 38.0f, 8.0f, over[i], 5.8f, kSilk);
 
@@ -1593,14 +1596,16 @@ Dm2000Surface::Dm2000Surface (UiContext& c)
             live ("LOCATE " + juce::String (i + 1), { x + 12 + i * 27, 598, 22, 16 }, [this, i] { display.locateMemory (i); });
         for (int i = 0; i < 8; ++i)
             silk ((float) x + 12.0f + (float) i * 27.0f, 614.0f, 22.0f, 8.0f, juce::String (i + 1), 6.5f, kSilk);
-        // AUDITION, PRE, POST and MTR are drawn only; IN and OUT are the recorder's loop points, SET
-        // stores the next one.
-        drawnKeys ({ x + 12, 636, 22, 16 }, 2, 1, 27, 0);
+        // IN and OUT are the recorder's loop points, PRE and POST its pre- and post-roll points, SET
+        // stores the next IN or OUT; AUDITION plays from a point located (pp.258-259). MTR is lit:
+        // the recorder is Sidecar's one machine, so MASTER stays drawn.
+        live ("LOCATE AUDITION", { x + 12, 636, 22, 16 }, [this] { display.toggleAudition(); }, [this] { return display.isAudition(); });
+        live ("LOCATE PRE", { x + 39, 636, 22, 16 }, [this] { display.locateRoll (false); });
         live ("LOCATE IN", { x + 66, 636, 22, 16 }, [this] { display.locatePoint (false); });
         live ("LOCATE OUT", { x + 93, 636, 22, 16 }, [this] { display.locatePoint (true); });
-        drawnKeys ({ x + 120, 636, 22, 16 }, 1, 1, 0, 0);
+        live ("LOCATE POST", { x + 120, 636, 22, 16 }, [this] { display.locateRoll (true); });
         live ("LOCATE SET", { x + 147, 636, 22, 16 }, [this] { display.pressLocateSet(); }, [this] { return display.isLocateSet(); });
-        drawnKeys ({ x + 174, 636, 22, 16 }, 1, 1, 0, 0);
+        live ("LOCATE MTR", { x + 174, 636, 22, 16 }, [] {}, [this] { return ctx.recording != nullptr; });
         drawnKeys ({ x + 12, 678, 22, 16 }, 7, 1, 27, 0);
         live ("RETURN TO ZERO", { x + 12, 722, 22, 16 }, [this] { if (ctx.recording != nullptr) ctx.recording->locate (0); });
         live ("LOCATE END", { x + 39, 722, 22, 16 }, [this] { if (ctx.recording != nullptr) ctx.recording->locate (ctx.recording->getProject().getLength()); });
@@ -1608,7 +1613,7 @@ Dm2000Surface::Dm2000Surface (UiContext& c)
         live ("LOCATE LOOP", { x + 93, 722, 22, 16 }, [this] { if (ctx.recording != nullptr) ctx.recording->setLoopEnabled (! ctx.recording->isLoopEnabled()); },
               [this] { return ctx.recording != nullptr && ctx.recording->isLoopEnabled(); });
         drawnKeys ({ x + 120, 722, 22, 16 }, 1, 1, 0, 0);
-        live ("ROLL BACK", { x + 147, 722, 22, 16 }, [this] { if (ctx.recording != nullptr) ctx.recording->locate (ctx.recording->getPosition() - juce::int64 (5.0 * ctx.recording->getRecorder().getSampleRate())); });
+        live ("ROLL BACK", { x + 147, 722, 22, 16 }, [this] { display.rollBack(); });
         drawnKeys ({ x + 174, 722, 22, 16 }, 2, 1, 27, 0);
         const char* locTop[] = { "AUDITION", "PRE", "IN", "OUT", "POST", "SET", "MTR" };
         const char* locBot[] = { "RETURN TO ZERO", "END", "ONLINE", "LOOP", "QUICK PUNCH", "ROLL BACK", "REHEARSAL", "MASTER" };

@@ -1,4 +1,5 @@
 #include "ui/DLiveScreens.h"
+#include "ui/DLiveStyle.h"
 
 #include "engine/Models.h"
 #include "engine/MidiRemote.h"
@@ -13,57 +14,15 @@ namespace livedaw::ui::dl
 {
 
 using namespace universal;
+using namespace style;
 
 namespace
 {
-    // The screens' colours: the owner's photographs of a C3500, which lit blue around them.
-    const juce::Colour kBack (0xff0b1228), kFrameLight (0xff9fc6da), kFrame (0xff7aa6c2), kSteelTop (0xff7a98ab), kSteel (0xff587a90), kPanel (0xff6ca2c8), kPanelDeep (0xff4f83a6), kNavy (0xff161a44), kCyan (0xff17c6ea),
-        kTeal (0xff1fd6c8), kTabIdle (0xff5f7fa8), kTabOn (0xff0da4d2), kTabOnText (0xff0a5f86), kGraph (0xff1a1434), kYellow (0xffe1df1c), kOrange (0xfff0a030), kRed (0xffef0c42),
-        kGreen (0xff1e9920), kKnobCyan (0xff09ece6), kKnobYellow (0xfff2c10a), kKnobGreen (0xff68db0e), kKnobBlue (0xff2f7bff), kKnobViolet (0xffb070f0);
     const juce::Colour kBands[] = { juce::Colour (0xff9ba7d4), juce::Colour (0xff23a2bf), juce::Colour (0xff3e81dc), juce::Colour (0xffd36470) };
     const char* const kBandPrefix[] = { "l", "1", "2", "h" };
 
     constexpr float kEqRange = 20.0f;
     constexpr int kSafeRowsShown = 7;
-
-    void text (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& s, float size, juce::Colour c, juce::Justification j = juce::Justification::centredLeft, bool bold = false)
-    {
-        g.setColour (c);
-        g.setFont (type::font (size, bold));
-        g.drawText (s, r, j);
-    }
-
-    void panel (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour top, juce::Colour bottom, float radius = 6.0f)
-    {
-        g.setGradientFill (juce::ColourGradient (top, 0.0f, r.getY(), bottom, 0.0f, r.getBottom(), false));
-        g.fillRoundedRectangle (r, radius);
-        g.setColour (juce::Colours::white.withAlpha (0.45f));
-        g.drawRoundedRectangle (r, radius, 1.2f);
-    }
-
-    /** A value with its unit small beside it: 40 dB, 313 Hz. */
-    void drawValueText (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& s, float size, juce::Colour c)
-    {
-        const auto number = s.upToFirstOccurrenceOf (" ", false, false), unit = s.fromFirstOccurrenceOf (" ", false, false);
-        const auto big = type::font (size), small = type::font (size * 0.68f);
-        juce::GlyphArrangement a, b;
-        a.addLineOfText (big, number, 0.0f, 0.0f);
-        b.addLineOfText (small, unit, 0.0f, 0.0f);
-        const float w0 = a.getBoundingBox (0, -1, true).getWidth(), w1 = unit.isNotEmpty() ? b.getBoundingBox (0, -1, true).getWidth() + 3.0f : 0.0f;
-        const float x = r.getCentreX() - (w0 + w1) * 0.5f;
-        text (g, { x, r.getY(), w0 + 2.0f, r.getHeight() }, number, size, c);
-        if (unit.isNotEmpty())
-            text (g, { x + w0 + 3.0f, r.getY() + 2.0f, w1 + 2.0f, r.getHeight() }, unit, size * 0.68f, c);
-    }
-
-    void side (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& s, bool on, float size = 15.0f)
-    {
-        g.setColour (on ? kTabOn : kTabIdle);
-        g.fillRoundedRectangle (r, 5.0f);
-        juce::Graphics::ScopedSaveState state (g);
-        g.addTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi, r.getCentreX(), r.getCentreY()));
-        text (g, juce::Rectangle<float> (r.getHeight(), r.getWidth()).withCentre (r.getCentre()), s, size, on ? kTabOnText : juce::Colours::white, juce::Justification::centred);
-    }
 
     /** 38.2 Hz, 385 Hz, 3.79 kHz, 10.00 kHz (photographed). */
     juce::String freqText (float hz)
@@ -87,13 +46,6 @@ namespace
     {
         b.text = [&value] { return freqText (value.load()); };
         return b;
-    }
-
-    /** The strip's name, or its label if it hasn't one. */
-    juce::String nameOf (const Strip& s)
-    {
-        const auto n = s.getName();
-        return n.isNotEmpty() ? n : s.getLabel();
     }
 
     /** A dLive's mix layout (Groups, stereo Groups, Aux, stereo Aux, FX, stereo FX, Matrices,
@@ -137,18 +89,6 @@ namespace
     /** The MixRack, DX and Surface sockets Ext In and ABCD offer (as the Universal strip panel's EXT IN). */
     constexpr int kSockets = 140;
 
-    /** A titled field of a page (MixRack's areas, the Ext In tab's). */
-    void titledArea (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& title)
-    {
-        panel (g, r, kPanel, kPanelDeep);
-        if (title.isEmpty())
-            return;
-        const auto head = r.withHeight (26.0f);
-        text (g, head, title, 17.0f, juce::Colours::white, juce::Justification::centred);
-        g.setColour (juce::Colours::white.withAlpha (0.55f));
-        g.drawHorizontalLine ((int) head.getBottom(), r.getX(), r.getRight());
-    }
-
     /** The sockets, sixteen to a submenu; ids from `base` (socket 0). */
     void addSocketItems (juce::PopupMenu& menu, int base, int current)
     {
@@ -187,19 +127,6 @@ namespace
         return juce::String (selector) + ":" + (out != nullptr ? out->getLabel() + out->getName() : juce::String ("-")) + ":" + juce::String ((int) engine.getBuses().size());
     }
 
-    /** The top right box: the active Mix, or Main (photographed). */
-    void mainBox (juce::Graphics& g, juce::Rectangle<float> box, MixerEngine& engine, const Desk& desk)
-    {
-        const int bus = desk.getMixOnFaders();
-        auto* mix = bus >= 0 ? stripOf (engine, { Slot::Bus, bus }) : nullptr;
-        const auto fill = mix != nullptr ? mix->getColour() : juce::Colour (0xffc9cc4a);
-        g.setColour (fill);
-        g.fillRoundedRectangle (box, 4.0f);
-        const auto pill = box.reduced (18.0f, 13.0f);
-        g.setColour (fill.darker (0.35f));
-        g.fillRoundedRectangle (pill, 5.0f);
-        text (g, pill, mix != nullptr ? nameOf (*mix) : juce::String ("Main"), 15.0f, juce::Colours::white, juce::Justification::centred, true);
-    }
 } // namespace
 
 static void valueTextDrawn (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& s, float size, juce::Colour c) { drawValueText (g, r, s, size, c); }
@@ -2392,6 +2319,29 @@ void ProcessingScreen::buildRouting (Strip& s)
         invert.isOn = [d] { return d->followInvert.load(); };
         invert.litFill = kCyan.darker (0.45f);
     }
+    if (isGroupMix (ctx.engine, s))
+    {
+        // Group to Group (firmware V2.11, no picture in the guides we have): where this Group's
+        // signal leaves it for the Groups it is routed to.
+        static const char* const groupPoints[] = { "Post Comp", "Post Delay" };
+        auto& g2g = addButton ({ 150, 206, 320, 44 }, groupPoints[juce::jlimit (0, 1, (int) d->groupSource.load())], kCyan, {});
+        g2g.dropdown = true;
+        g2g.onClick = [this, d, &g2g]
+        {
+            juce::PopupMenu menu;
+            const int now = d->groupSource.load();
+            for (int i = 0; i < 2; ++i)
+                menu.addItem (i + 1, groupPoints[i], true, i == now);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&g2g),
+                                [safe = juce::Component::SafePointer<ProcessingScreen> (this), d] (int r)
+                                {
+                                    if (safe == nullptr || r <= 0)
+                                        return;
+                                    d->groupSource = r - 1;
+                                    safe->buildTab();
+                                });
+        };
+    }
 }
 
 void ProcessingScreen::buildFilter (Strip& s)
@@ -3481,6 +3431,8 @@ void ProcessingScreen::paint (juce::Graphics& g)
             titledArea (g, { 132.0f, 56.0f, 360.0f, 106.0f }, "Mix Source");
             if (strip->params.stereo.load() && strip->getKind() != StripKind::Main)
                 titledArea (g, { 500.0f, 56.0f, 360.0f, 106.0f }, "Follow Main Pan");
+            if (isGroupMix (ctx.engine, *strip))
+                titledArea (g, { 132.0f, 170.0f, 360.0f, 92.0f }, "Group to Group Source");
         }
     }
     else if (hostedPage == nullptr && tab == Tab::Ufx)
@@ -9969,24 +9921,24 @@ juce::String screenHelp (const juce::String& key)
         { "Processing/Comp", "The compressor. Choose its type at the top. The curve follows the settings; Gain makes up what it takes away. Parallel Path mixes the dry signal back in (Dry, Wet). SCF shows the side chain (key and filter) in place of the type's controls. Below: the gain reduction, Library and In." },
         { "Processing/Delay", "Every input's delay (32 to a page), or on a mix every Group's, Aux's, Main's or Matrix's; the selected strip's box is orange. Touch a box and turn the data rotary; In switches that delay. Inputs go to 340 ms, mixes to 680." },
         { "Processing/ExtIn", "An external input for this mix: a socket, another mix or PAFL. Choose the kind, touch the box and turn the data rotary, then Apply. It joins the mix before its inserts. SigGen and Talkback are set on Sidecar's own pages." },
-        { "Processing/Routing", "A channel's Direct Out level; the source point and the Follow keys are for every channel. On a mix: where the channels' signal leaves them for it, and Follow Main Pan for a stereo mix. Sends and assignments are on the Routing page." },
+        { "Processing/Routing", "A channel's Direct Out level; the source point and the Follow keys are for every channel. On a mix: where the channels' signal leaves them for it, and Follow Main Pan for a stereo mix; on a Group, Group to Group Source: where its signal leaves it for other Groups (Post Comp or Post Delay). Sends and assignments are on the Routing page." },
         { "Processing/FxUnit", "This return's FX unit. Open it on the FX page." },
         { "Meters", "The levels of every input, FX, mix and an RTA for the selected strip. A strip's coloured key mutes it, its meter selects it. The mouse wheel moves on through the inputs." },
-        { "Fx", "The FX units and what's patched to them." },
+        { "Fx", "The FX units: touch a slot along the top. Front Panel has its device (Device changes it) and its controls; Back Panel makes it Unassigned, an Insert on a channel (its Insert A) or a Mix->Return fed from a mix, then Apply; View Outputs patches its return. Along the bottom: Library and Store New, then the insert's In, Dry and Wet and its meters, or the send's and the return's meters, PAFL, Mute and faders (PEQ opens the return's)." },
         { "Io", "Patch sockets. Patch mode must be on before a touch changes anything; in Navigate mode dragging moves the grid." },
         { "Scenes", "Store and recall scenes. Go recalls the highlighted scene, the green one is next. Lock stops a scene being changed (until the show is closed). Copy and Paste take a scene's content and recall filter, not its name. Copy Filter To gives the scene's recall filter to one scene, a range or all of them. Embedded Recall recalls other scenes a while after this one (up to four minutes); a recall of another scene drops those still waiting. Custom MIDI is sent from Sidecar's MIDI out each time the scene is recalled. The icons: stored, locked, filtered, crossfade, embedded, last recalled. Setup held (or a right-click) and a touch on the page opens its preferences: confirmations, Go on Touch, Auto Store, Auto Increment and others. Reset held and GO is Undo Go. The Cues side tab, in place of Modify's keys: the cue list shown, Edit (it opens in the Cue List Editor), Prev and Next Cue, and the selected cue's Surface Recall ID." },
         { "Scenes/Update", "Store into several scenes at once: pick them (Range picks a run of them), then Apply. Scope: Manual stores the kinds of settings chosen; Auto Tracking stores only what you change from the moment it is touched (a pop-up shows it is on; touch it to come back here), and Apply or Cancel ends it. Mode: Absolute puts the console's values in as they are; Relative moves gains, trims, faders, sends and DCA masters by as much as you moved them, so a fader 3 dB up goes 3 dB up in every scene, and puts other changes in as they are. With Manual, Relative takes only what changed since the last recalled scene." },
         { "Scenes/Cue", "Make cue lists: the show's scenes in any order, a scene as often as you like. The menu at the top left chooses a list or adds one; Rename, Duplicate and Delete work on it. Touch scenes on the right (or Select All, Select Range; the menu over them shows all the scenes, those not in this list yet, or those in another list) and drag them into the list: they go in where they are dropped. Touch cues to choose them, then Indent, Remove or Surface Recall ID (an ID kept with the cue: a Cue List Recall with it over MIDI over TCP, on the Surface's port, recalls the cue); drag a cue to move it. Spacer puts a gap after the chosen cue. Renumber numbers the cues 1, 2, 3; Auto Number and Auto Indent number or indent the cues dropped in. On the Scene Manager the All Scenes menu shows a cue list instead: Next, Prev and GO then follow its cues." },
         { "Scenes/Import", "Select Show opens another show of this console. Touch its scenes to choose them, then drag them into Local Scenes: they go in where they are dropped, and the scenes there move down. The console stays as it is." },
         { "Scenes/Safes", "Make kinds of settings, or whole strips, safe from every scene recall. The ALL column's rows make a whole strip safe." },
-        { "Ganging", "Groups of strips that move together. For now this opens Sidecar's own setup page." },
+        { "Ganging", "Sixteen gangs (the numbers at the top; yellow when one has members). Choose Ip or Mix, touch the members (a strip is in one gang at most, mixes of one kind), then the attributes they share, and Apply. A change on one member goes to the others. Gangs are kept in Sidecar's settings; scenes don't recall them." },
         { "MixRack", "How the console is laid out: mixes and stereos (Apply resets the mixes only), names and colours, AMM. Network has the MIDI channel of MIDI over TCP and who is connected. Audio's Source Selector: touch a source to put it in the selector or take it out, touch a member to play it (the others fade out) and turn its on-level; Off plays none. Dimmed parts have nothing behind them yet." },
         { "Surface", "What this surface does: which strips sit on each layer, the SoftKeys and the four custom rotaries. All of it stays in Sidecar's settings, one set for each surface." },
-        { "Util", "Shows and libraries." },
-        { "Library", "Sidecar's preset and scene libraries." },
+        { "Util", "Memory: the Show Manager lists the console's shows (Sidecar's Library folder; the four templates at the top) and the USB shows (a folder you choose). Recall, Store Show, Overwrite, Info, Delete and Rename; the middle keys copy between the two. A template's Recall lays the mixes out as it has them. Library Manager does the same for presets. Utility: History is Sidecar's event log; Firmware its version. Control: the MIDI channel." },
+        { "Library", "The presets of the kind the page works on: a whole input or mix channel, its gate, PEQ or compressor, or an FX unit. Touch one in User (Sidecar's Library folder) or USB, then Recall; Store New keeps what is set now, Overwrite replaces the one chosen, Delete moves it to the bin." },
         { "Routing", "The selected strip's sends and assignments. An input: the overview at the left (a bar a send, green pre-fade, purple post-fade, filled when it's on; a dot a group) moves the controls beside it, which set each send's level, pan, Pre/Post and On; DCAs and mute groups at the right; the Direct Out's level under them (touch its words for its options) and the Global Direct Out Source at the top. A mix: its Source Point, the sends to it from the inputs, FX returns or groups, its own DCAs and mute groups, and Follow Main Pan's settings for every stereo Aux and Matrix (Apply sets them). Patching is on the I/O page." },
-        { "Setup", "Sidecar's setup. With this key lit, a SoftKey or a rotary key 1-4 opens its assignment instead of doing its job." },
-        { "Listen", "Headphone and PAFL listening." },
+        { "Setup", "The surface's own settings. Control: the custom rotaries' functions and Layer Link. Audio: PAFL (how the PAFL keys behave, AFL or PFL, delay and PFL trim, what the monitor plays with no PAFL), SIP and Solo Safe, USB Audio (the player and recorder), I/O Port (the audio device). Sidecar: the interface, delay compensation, output protection and Sidecar's own setup page. With this key lit, a SoftKey or a rotary key 1-4 opens its assignment instead of doing its job." },
+        { "Listen", "Listen: hear a point of the selected strip on the PAFL bus (its PAFL, its gate's key, its compressor's key); Clear ends it. PAFL: as Setup's. Monitor: the headphones and the monitor outputs, their levels, Dim, Mono, Mute and outputs; Sidecar Monitor opens Sidecar's own page (EQ, delay, limiter, talkback)." },
     };
     const auto find = [] (const juce::String& k) -> juce::String
     {

@@ -11,6 +11,10 @@
 //!
 //! - A take punches strips in for the pass: every strip, or with TOUCH SENSE
 //!   only those held (TOUCH), or held once in the pass (LATCH: no punch out).
+//!   A lane may instead punch in by being moved (`Lane::by_moving`: the
+//!   DM2000's pans, sends and EQ, which have no knob to hold): with TOUCH
+//!   SENSE it records from its first move in the take to the take's end. A
+//!   safe strip (the DM2000's Edit Safe) never punches in; its data plays.
 //! - A punched-in lane's take replaces the existing data as the pass reaches
 //!   it (ABSOLUTE); a level's may instead shift it by as much as it has been
 //!   moved (RELATIVE).
@@ -19,7 +23,9 @@
 //!   (RETURN), or goes on recording until the existing data meets it (TAKEOVER).
 //!   A punch out is a strip let go, or the take ended while running.
 //! - A take ended by a stop may rewrite the data to the end (`finish`: the
-//!   02R's END), or glide its levels back (its RET).
+//!   02R's END, the DM2000's UPDATE TO END), or glide its levels back (RET,
+//!   RETURN); with both a level goes back at once (the 02R) or over RETURN's
+//!   time (`end_glides`: the DM2000), then stays.
 //! - Cues (a scene or a library program recalled) are recorded at their time
 //!   whatever the groups, and played back for the host to do.
 //! - Events past the point a pass stops stay. UNDO swaps the mix with the one
@@ -47,15 +53,23 @@ pub enum LaneKind {
 pub struct Lane {
     pub kind: LaneKind,
     pub group: usize,
+    /// With TOUCH SENSE, the lane punches in when it is moved in a take (and
+    /// stays in to the take's end), not when its strip is held.
+    pub by_moving: bool,
 }
 
 impl Lane {
     pub const fn level(min: f32, max: f32, moved: f32, group: usize) -> Self {
-        Lane { kind: LaneKind::Level { min, max, moved }, group }
+        Lane { kind: LaneKind::Level { min, max, moved }, group, by_moving: false }
     }
 
     pub const fn step(group: usize) -> Self {
-        Lane { kind: LaneKind::Step, group }
+        Lane { kind: LaneKind::Step, group, by_moving: false }
+    }
+
+    /// The lane, punched in by moving it (`by_moving`).
+    pub const fn moved_in(self) -> Self {
+        Lane { by_moving: true, ..self }
     }
 
     pub fn is_level(&self) -> bool {
@@ -120,19 +134,25 @@ struct Cell {
     /// RELATIVE: the level's move from the existing data.
     offset: f32,
     tail: Tail,
+    /// Recording now; and (a lane punched in by moving) moved in this take.
+    punched: bool,
+    latched: bool,
 }
 
 impl Cell {
     fn new(value: f32) -> Self {
-        Self { value, base: value, offset: 0.0, tail: Tail::None }
+        Self { value, base: value, offset: 0.0, tail: Tail::None, punched: false, latched: false }
     }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct StripState {
+    /// Any of its lanes recording.
     punched: bool,
     latched: bool,
     held: bool,
+    /// Never punched in (the DM2000's Edit Safe).
+    safe: bool,
 }
 
 /// One automix: its mix, its undo buffer and its pass.
@@ -145,6 +165,9 @@ pub struct Automix {
     pub relative: bool,
     pub touch: TouchSense,
     pub edit_out: EditOut,
+    /// With `finish`'s END and RET, a level glides back over RETURN's time
+    /// before it stays (the DM2000's TO END with RETURN), not at once (the 02R's).
+    pub end_glides: bool,
     return_time: f32,
     return_max: f32,
     rec: bool,
@@ -173,6 +196,7 @@ impl Automix {
             relative: false,
             touch: TouchSense::Off,
             edit_out: EditOut::Off,
+            end_glides: false,
             // Sidecar's choice: the manuals give the range, not the initial value.
             return_time: 1.0,
             return_max: RETURN_TIME_MAX,
@@ -260,9 +284,26 @@ impl Automix {
         self.strips.get(strip).is_some_and(|s| s.held)
     }
 
-    /// Whether strip `strip` records now.
+    /// Strip `strip` made safe or not: a safe strip never punches in, and its
+    /// data plays (from the next tick).
+    pub fn set_safe(&mut self, strip: usize, safe: bool) {
+        if let Some(s) = self.strips.get_mut(strip) {
+            s.safe = safe;
+        }
+    }
+
+    pub fn is_safe(&self, strip: usize) -> bool {
+        self.strips.get(strip).is_some_and(|s| s.safe)
+    }
+
+    /// Whether strip `strip` records now (any of its lanes).
     pub fn is_punched(&self, strip: usize) -> bool {
         self.strips.get(strip).is_some_and(|s| s.punched)
+    }
+
+    /// Whether lane `lane` of strip `strip` records now.
+    pub fn is_lane_punched(&self, strip: usize, lane: usize) -> bool {
+        self.cells.get(strip * self.lanes.len() + lane).is_some_and(|c| c.punched)
     }
 
     /// While running, the existing data's value of `strip`'s lane now (a
@@ -301,6 +342,8 @@ impl Automix {
         }
         for c in &mut self.cells {
             c.tail = Tail::None;
+            c.punched = false;
+            c.latched = false;
         }
     }
 
@@ -310,6 +353,9 @@ impl Automix {
         self.undo = self.mix.clone();
         for s in &mut self.strips {
             s.latched = false;
+        }
+        for c in &mut self.cells {
+            c.latched = false;
         }
     }
 
@@ -328,10 +374,13 @@ impl Automix {
     }
 
     /// Before a stop that ends a take: each lane still recording rewrites what
-    /// follows (`end`: the 02R's END), or its level glides back to the existing
-    /// data (`ret`: its RET, with RETURN's time); with both, the level goes back
-    /// and stays to the end; with both and RELATIVE, nothing is rewritten. What
-    /// the lanes go back to now, as (strip, lane, value).
+    /// follows (`end`: the 02R's END, the DM2000's UPDATE TO END), or its level
+    /// glides back to the existing data (`ret`: RET, RETURN, with RETURN's
+    /// time); with both, the level goes back (at once, or with `end_glides`
+    /// over RETURN's time) and stays to the end; with both and RELATIVE,
+    /// nothing is rewritten (with `end_glides` the level glides back to the
+    /// existing data, which plays on). What the lanes go back to now, as
+    /// (strip, lane, value).
     pub fn finish(&mut self, end: bool, ret: bool) -> Vec<(usize, usize, f32)> {
         let mut back = Vec::new();
         if !self.rec || !self.running || self.snapshot {
@@ -345,10 +394,11 @@ impl Automix {
             }
             for (l, lane) in self.lanes.clone().iter().enumerate() {
                 let Some(c) = self.cells.get(s * lanes + l).copied() else { continue };
-                if !self.overwrite(lane.group) {
+                if !c.punched || !self.overwrite(lane.group) {
                     continue;
                 }
                 let later = |m: &Move| m.strip == s && m.lane == l && m.t > t + 1e-9;
+                let mut end = end;
                 if lane.is_level() && self.relative {
                     if end && !ret {
                         // RELATIVE to the end: what follows shifted by the move.
@@ -357,16 +407,19 @@ impl Automix {
                         }
                         continue;
                     }
-                    if end {
+                    if end && !self.end_glides {
                         continue;
                     }
+                    // RETURN in RELATIVE: back to the existing data, which then plays.
+                    end = false;
                 }
                 if end {
                     self.mix.moves.retain(|m| !later(m));
                 }
                 if ret && lane.is_level() && lane.moved(c.value, c.base) {
-                    // Back to the existing data: at once to the end with END, else over RETURN's time.
-                    let steps = if end { 0 } else { (self.return_time * 10.0).round() as usize };
+                    // Back to the existing data: at once to the end with END (unless it
+                    // glides), else over RETURN's time.
+                    let steps = if end && !self.end_glides { 0 } else { (self.return_time * 10.0).round() as usize };
                     let till = t + self.return_time as f64;
                     if !end {
                         self.mix.moves.retain(|m| !(later(m) && m.t <= till + 1e-9));
@@ -496,7 +549,7 @@ impl Automix {
             }
             self.snapshot = false;
         }
-        self.punch(n);
+        self.punch(n, values);
         let mut taken = Vec::new();
         let moved = self.touched(n, values, &mut taken);
         wrote |= self.play(n, values);
@@ -532,12 +585,14 @@ impl Automix {
         wrote
     }
 
-    /// Who is punched in now; a punch out starts each recording level's Edit Out tail.
-    fn punch(&mut self, n: usize) {
+    /// Who is punched in now (a lane punched in by moving: whether `values`
+    /// moved it); a punch out starts each recording level's Edit Out tail.
+    fn punch(&mut self, n: usize, values: &[f32]) {
         let lanes = self.lanes.len();
         for s in 0..n {
             let st = &mut self.strips[s];
-            let punched = self.rec
+            let rec = self.rec && !st.safe;
+            let held = rec
                 && match self.touch {
                     TouchSense::Off => true,
                     TouchSense::Touch => st.held,
@@ -546,14 +601,25 @@ impl Automix {
                         st.latched
                     }
                 };
-            let was = st.punched;
-            st.punched = punched;
+            let mut any = false;
             for (l, lane) in self.lanes.iter().enumerate() {
-                let c = &mut self.cells[s * lanes + l];
+                let i = s * lanes + l;
+                let over = self.overwrite.get(lane.group).copied().unwrap_or(false);
+                let c = &mut self.cells[i];
+                let punched = if lane.by_moving && self.touch != TouchSense::Off {
+                    // Moved in the take: recording from now to its end.
+                    c.latched |= rec && over && lane.moved(c.value, values[i]);
+                    rec && c.latched
+                } else {
+                    held
+                };
+                let was = c.punched;
+                c.punched = punched;
+                any |= punched;
                 if punched && !was {
                     c.offset = 0.0;
                     c.tail = Tail::None;
-                } else if !punched && was && lane.is_level() && self.overwrite.get(lane.group).copied().unwrap_or(false) {
+                } else if !punched && was && lane.is_level() && over {
                     c.tail = match self.edit_out {
                         EditOut::Off => Tail::None,
                         EditOut::Return => Tail::Return { from: c.value, at: self.now },
@@ -562,6 +628,7 @@ impl Automix {
                     };
                 }
             }
+            st.punched = any;
         }
     }
 
@@ -575,8 +642,8 @@ impl Automix {
                 continue;
             }
             let lane = self.lanes[m.lane];
-            let recording = self.strips[m.strip].punched && self.overwrite(lane.group);
             let i = m.strip * lanes + m.lane;
+            let recording = self.cells[i].punched && self.overwrite(lane.group);
             let c = &mut self.cells[i];
             if !lane.is_level() {
                 if recording {
@@ -634,7 +701,7 @@ impl Automix {
         wrote
     }
 
-    /// What the punched-in strips did since the last tick: their step lanes'
+    /// What the punched-in lanes did since the last tick: the step lanes'
     /// changes are taken, and which levels moved is answered (RELATIVE: the
     /// move is the new offset).
     fn touched(&mut self, n: usize, values: &[f32], taken: &mut Vec<Move>) -> Vec<bool> {
@@ -648,6 +715,9 @@ impl Automix {
                 let i = s * lanes + l;
                 let recording = self.overwrite.get(lane.group).copied().unwrap_or(false);
                 let c = &mut self.cells[i];
+                if !c.punched {
+                    continue;
+                }
                 if lane.is_level() {
                     if lane.moved(c.value, values[i]) || !recording {
                         moved[i] = recording;
@@ -672,12 +742,12 @@ impl Automix {
         let lanes = self.lanes.len();
         let mut wrote = false;
         for s in 0..n {
-            if self.strips[s].punched {
-                continue;
-            }
             for (l, lane) in self.lanes.iter().enumerate() {
                 let i = s * lanes + l;
                 let c = &mut self.cells[i];
+                if c.punched {
+                    continue;
+                }
                 if !lane.is_level() {
                     c.value = values[i];
                     continue;

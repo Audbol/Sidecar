@@ -1,4 +1,5 @@
 #include "ui/DLiveSurface.h"
+#include "ui/DLivePages.h"
 #include "ui/DLiveScreens.h"
 
 #include "engine/Layers.h"
@@ -962,7 +963,7 @@ namespace dl
             if (auto* d = dca())
                 d->solo = ! d->solo.load();
             else if (auto* st = strip())
-                st->params.solo = ! st->params.solo.load();
+                pafl::press (ctx, surface, *st, slot.kind == Slot::Bus ? slot.index : -1); // the PAFL preferences (Setup > Audio > PAFL)
         };
     }
 
@@ -1418,7 +1419,7 @@ dl::Key* DLiveSurface::findKey (const juce::String& name) const
 DLiveSurface::DLiveSurface (UiContext& c)
     : ctx (c), theme (Theme::dark()), universalKey ("UNIVERSAL MIXER", theme.accent, theme), c3500Key ("C3500 SURFACE", theme.accent, theme),
       assignments (c.settings, "c1500", 1, kBanks, kStrips, [] (int, int layer, int strip) { return defaultBank (layer)[(size_t) strip]; }),
-      fxRack (c, theme), monitoring (c, theme), library (c, theme), setupView (c, theme)
+      monitoring (c, theme), setupView (c, theme)
 {
     using Shape = dl::Key::Shape;
     assignments.onChanged = [this] { bindStrips(); };
@@ -1453,11 +1454,14 @@ DLiveSurface::DLiveSurface (UiContext& c)
     processing->setBounds (0, 0, dl::kTouchW, dl::kTouchH);
     processing->setOneScreen (true);
     processing->setView (1); // the four bands, as the C1500 shots have them
-    for (auto* view : std::initializer_list<juce::Component*> { &fxRack, &monitoring, &library, &setupView })
-    {
-        screenHost.addChildComponent (view);
-        view->setBounds (0, 0, dl::kTouchW, dl::kTouchH);
-    }
+    fxScreen = std::make_unique<dl::FxScreen> (c, *this);
+    gangScreen = std::make_unique<dl::GangScreen> (c, *this);
+    utilScreen = std::make_unique<dl::UtilScreen> (c, *this);
+    libraryScreen = std::make_unique<dl::LibraryScreen> (c, *this);
+    setupScreen = std::make_unique<dl::SetupScreen> (c, *this, setupView);
+    listenScreen = std::make_unique<dl::ListenScreen> (c, *this, monitoring);
+    gangFollower = std::make_unique<dl::gang::Follower>();
+    setupScreen->numBanks = [] { return 1; };
     screenHost.addChildComponent (*help);
     help->setBounds (140, 70, 720, 400);
     trackingPopup = std::make_unique<dl::TrackingPopup> (c.show);
@@ -1477,13 +1481,36 @@ DLiveSurface::DLiveSurface (UiContext& c)
     metersScreen->onTouchTurn = touchTurn;
     ioScreen->onTouchTurn = touchTurn;
     surfaceScreen->onTouchTurn = touchTurn;
+    for (auto* rightPage : std::initializer_list<dl::RightPage*> { fxScreen.get(), gangScreen.get(), utilScreen.get(), libraryScreen.get(), setupScreen.get(), listenScreen.get() })
+        rightPage->onTouchTurn = touchTurn;
     scenes->onSubChanged = [this]
     {
         if (page == Page::Scenes)
             processing->hostPage (scenes.get(), scenes->hostSource());
     };
-    processing->onLibrary = [this] { selectPage ("Lib", Page::Library); };
-    processing->onFxUnit = [this] { selectPage ("Page FX", Page::Fx); };
+    processing->onLibrary = [this]
+    {
+        const int tab = (int) processing->getTab();
+        openLibrary (dl::LibraryScreen::kindForTab (tab, processing->getStrip()),
+                     processing->getTab() == dl::ProcessingScreen::Tab::Ufx ? processing->getUfxSlot() : dl::FxScreen::slotFor (processing->getStrip(), tab));
+    };
+    processing->onFxUnit = [this]
+    {
+        const int tab = (int) processing->getTab();
+        const int slot = processing->getTab() == dl::ProcessingScreen::Tab::Ufx ? processing->getUfxSlot() : dl::FxScreen::slotFor (processing->getStrip(), tab);
+        if (slot >= 0)
+            fxScreen->selectSlot (slot);
+        selectPage ("Page FX", Page::Fx);
+    };
+    fxScreen->onLibrary = [this] { openLibrary (dl::LibraryScreen::FxKind, fxScreen->getSlot()); };
+    fxScreen->onOpenStrip = [this] (Strip& s)
+    {
+        if (ctx.selectStrip)
+            ctx.selectStrip (&s);
+        selectionChanged();
+        processing->showTab (dl::ProcessingScreen::Tab::Peq);
+        selectPage ("Page Processing", Page::Processing);
+    };
     processing->onWantsProcessing = [this] { selectPage ("Page Processing", Page::Processing); };
     mixRack->onOpenSetup = [this] { selectPage ("Setup", Page::Setup); };
 
@@ -1517,7 +1544,14 @@ DLiveSurface::DLiveSurface (UiContext& c)
                 s->params.preInsert().on = ! s->params.preInsert().on.load();
         };
     }
-    pageKey ("Lib", Page::Library, { 28, 214, 66, 32 }, kPale, kPaleLit);
+    // Lib opens the library of what the screen's processing shows (the guide's 1.2).
+    pageKey ("Lib", Page::Library, { 28, 214, 66, 32 }, kPale, kPaleLit).onClick = [this]
+    {
+        if (litPageKey == "Lib")
+            selectPage ({}, Page::Status);
+        else if (processing->onLibrary)
+            processing->onLibrary();
+    };
     pageKey ("Setup", Page::Setup, { 28, 260, 66, 32 }, kPale, kPaleLit);
     pageKey ("Listen", Page::Listen, { 28, 306, 66, 32 }, kPale, kPaleLit);
 
@@ -1833,34 +1867,23 @@ void DLiveSurface::showPage (Page p)
         case Page::MixRack:  hosted = mixRack.get(); mixRack->refresh(); break;
         case Page::Routing:  hosted = routingScreen.get(); routingScreen->refresh(); break;
         case Page::Surface:  hosted = surfaceScreen.get(); surfaceScreen->refresh(); break;
-        case Page::Processing:
-        case Page::Fx:
-        case Page::Ganging:
-        case Page::Util:
-        case Page::Library:
-        case Page::Setup:
-        case Page::Listen:   break;
+        case Page::Fx:       hosted = fxScreen.get(); fxScreen->rebuild(); break;
+        case Page::Ganging:  hosted = gangScreen.get(); gangScreen->rebuild(); break;
+        case Page::Util:     hosted = utilScreen.get(); utilScreen->rebuild(); break;
+        case Page::Library:  hosted = libraryScreen.get(); libraryScreen->rebuild(); break;
+        case Page::Setup:    hosted = setupScreen.get(); setupScreen->rebuild(); break;
+        case Page::Listen:   hosted = listenScreen.get(); listenScreen->rebuild(); break;
+        case Page::Processing: break;
     }
     processing->hostPage (hosted, source);
     help->setVisible (false);
+}
 
-    // What has no screen of its own yet fills the screen.
-    const bool universal = p == Page::Fx || p == Page::Util || p == Page::Library || p == Page::Ganging || p == Page::Setup || p == Page::Listen;
-    processing->setVisible (! universal);
-    fxRack.setVisible (p == Page::Fx);
-    library.setVisible (p == Page::Util || p == Page::Library);
-    setupView.setVisible (p == Page::Ganging || p == Page::Setup);
-    monitoring.setVisible (p == Page::Listen);
-    switch (p)
-    {
-        case Page::Fx:      fxRack.refresh(); break;
-        case Page::Util:
-        case Page::Library: library.refresh(); break;
-        case Page::Ganging:
-        case Page::Setup:   setupView.refresh(); break;
-        case Page::Listen:  monitoring.refresh(); break;
-        default: break;
-    }
+void DLiveSurface::openLibrary (int kind, int fxSlot)
+{
+    libraryScreen->setStrip (ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr);
+    libraryScreen->setKind (kind, fxSlot);
+    selectPage ("Lib", Page::Library);
 }
 
 juce::String DLiveSurface::helpKey() const
@@ -1911,6 +1934,8 @@ void DLiveSurface::selectionChanged()
         metersScreen->setStrip (s);
         ioScreen->setStrip (s);
         surfaceScreen->setStrip (s);
+        for (auto* rightPage : std::initializer_list<dl::RightPage*> { fxScreen.get(), gangScreen.get(), utilScreen.get(), libraryScreen.get(), setupScreen.get(), listenScreen.get() })
+            rightPage->setStrip (s);
     }
     bindPeq();
 }
@@ -1924,6 +1949,7 @@ void DLiveSurface::timerCallback()
 {
     if (++linkTick % 5 == 0)
         assignments.pullShowLayers(); // a layer made or edited in the Universal Mixer or on another surface
+    gangFollower->follow (ctx.engine, gangScreen->getGangs());
     for (auto& s : strips)
         s->refresh();
     for (auto& [name, k] : keys)

@@ -5,6 +5,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_data_structures/juce_data_structures.h>
 
+#include <deque>
 #include <functional>
 
 namespace livedaw
@@ -26,8 +27,12 @@ class ProMix;
       setup, the user programs; their bytes Sidecar's layout), Key Remote.
 
     MIDI SETUP (Tx / Rx channels, TX, RX, OMNI, ECHO per kind, the mode) is
-    kept in the app settings (`promixmidi.setup`), the devices in
-    `promixmidi.input` / `.output`. Console changes go out (feedback),
+    kept in the app settings (`promixmidi.setup`), the tables in `.pc` / `.cc`,
+    the rest of the Setup Memory (MEMORY CONTROL CHANGE OUT's choices, LOCAL's
+    fader levels) in `.panel`, the user programs in `promix.library`, saved
+    again whenever MIDI changes them (a dump, a RESET); the
+    devices in `promixmidi.input` / `.output`. Bulk blocks (dumps and requests)
+    go out INTERVAL TIME apart (p.85). Console changes go out (feedback),
     received values don't echo, nothing is sent at start. Message thread only. */
 class ProMixMidi final : public MidiProtocol,
                          private juce::Timer
@@ -54,22 +59,46 @@ public:
     /** Every outgoing message (tests, monitors). */
     std::function<void (const juce::MidiMessage&)> onSend;
 
+    /** BULK DUMP/REQUEST in progress (p.85): the blocks still waiting for
+        INTERVAL TIME, the name of the one last sent ("SCENE 05", "SETUP
+        MEMORY"), and cancelling the rest (a cursor key, another function). */
+    int getBulkPending() const noexcept { return (int) paced.size(); }
+    juce::String getBulkSending() const { return bulkSending; }
+    void cancelBulk();
+    /** A bulk block's name, as the BULK page shows it while it goes out. */
+    static juce::String blockName (const juce::MidiMessage&);
+
     static constexpr const char* inputKey = "promixmidi.input";
     static constexpr const char* outputKey = "promixmidi.output";
     /** PROGRAM CHANGE ASSIGN's table (the console's `getPcText`). */
     static constexpr const char* ccKey = "promixmidi.cc"; // CONTROL CHANGE ASSIGN's table
     static constexpr const char* pcKey = "promixmidi.pc";
     static constexpr const char* setupKey = "promixmidi.setup";
+    /** The rest of the Setup Memory (ProMix::getPanelText). */
+    static constexpr const char* panelKey = "promixmidi.panel";
+    /** The user programs (ProMix::getLibraryText; the surface's STORE keeps them there too). */
+    static constexpr const char* libraryKey = "promix.library";
+    /** Loads what the app settings keep of the console's MIDI into it, and saves it. */
+    static void loadMemory (ProMix&, juce::PropertiesFile&);
+    static void saveMemory (const ProMix&, juce::PropertiesFile&);
 
 private:
     void timerCallback() override { sendFeedback(); }
     /** Sends what livedaw-promix queued, and does what it asks (scenes). */
     void flush();
+    void send (const juce::MidiMessage&);
+    void sendPaced();
 
     Show& show;
     ProMix& promix;
     int lastScene = -1; // the current scene as last seen (a change goes out)
     MidiPorts ports;
+    juce::PropertiesFile* settings = nullptr;
+    uint64_t savedMemory = 0;
+    /** Bulk blocks waiting for INTERVAL TIME, and when the next may go. */
+    std::deque<juce::MidiMessage> paced;
+    double nextBulkTime = 0.0;
+    juce::String bulkSending;
 
     JUCE_DECLARE_NON_COPYABLE (ProMixMidi)
 };

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/DLivePages.h"
 #include "ui/DLiveScreens.h"
 #include "ui/DLiveSurface.h"
 #include "ui/PaintCache.h"
@@ -86,6 +87,12 @@ public:
     dl::MetersScreen& getMeters() noexcept { return metersScreen; }
     dl::IoScreen& getIo() noexcept { return ioScreen; }
     dl::SurfaceScreen& getSurfaceScreen() noexcept { return surfaceScreen; }
+    dl::FxScreen& getFxScreen() noexcept { return fxScreen; }
+    dl::GangScreen& getGangScreen() noexcept { return gangScreen; }
+    dl::UtilScreen& getUtilScreen() noexcept { return utilScreen; }
+    dl::LibraryScreen& getLibraryScreen() noexcept { return libraryScreen; }
+    dl::SetupScreen& getSetupScreen() noexcept { return setupScreen; }
+    dl::ListenScreen& getListenScreen() noexcept { return listenScreen; }
     dl::StatusScreen& getStatus() noexcept { return status; }
     dl::BottomBand& getBottomBand() noexcept { return bottomBand; }
     dl::HelpPanel& getHelp (bool right) noexcept { return right ? helpRight : helpLeft; }
@@ -107,6 +114,8 @@ private:
     void bindPeq();
     void bindSoft();
     void softKeyPressed (int index);
+    /** The Library page on what the left screen shows, or on an FX unit. */
+    void openLibrary (int kind, int fxSlot);
     juce::String helpKey (bool right) const;
     dl::Key& key (const juce::String& name, juce::Colour idle, juce::Colour lit, juce::Rectangle<int>, dl::Key::Shape shape = dl::Key::Shape::Block, bool led = true);
     void silk (float x, float y, float w, float h, const juce::String& text, float size, juce::Justification j = juce::Justification::centred, bool dim = false);
@@ -138,10 +147,16 @@ private:
     dl::BottomBand bottomBand;
     dl::HelpPanel helpLeft, helpRight;
     dl::RoutingScreen routingScreen;
-    universal::FxRackView fxRack;
+    // Sidecar's own monitor and setup pages, behind a key on Listen and Setup.
     universal::MonitorView monitoring;
-    universal::LibraryView library;
     universal::SetupView setup;
+    dl::FxScreen fxScreen;
+    dl::GangScreen gangScreen;
+    dl::UtilScreen utilScreen;
+    dl::LibraryScreen libraryScreen;
+    dl::SetupScreen setupScreen;
+    dl::ListenScreen listenScreen;
+    dl::gang::Follower gangFollower;
     std::array<std::unique_ptr<dl::StripUnit>, kStrips> strips;
     std::vector<std::pair<juce::String, std::unique_ptr<dl::Key>>> keys;
     std::array<std::unique_ptr<dl::Rotary>, 8> peq;

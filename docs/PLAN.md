@@ -80,7 +80,8 @@ Console features:
       Mix Source and Follow Main Pan), MixRack > Audio > Source Selector live, the MIDI channel and the MIDI over TCP
       connections on MixRack > Network (the console has them on Utility > Control > MIDI). FFI getters for the selectors
       (`ld_selector_output`, `_source`, `_fades`).
-- [ ] Still without a screen: Group to Group's source point, a channel's 5.1 panning (panning mode, the 5.0 picture, Divergence,
+- [x] Group to Group's source point: a Group's Processing > Routing tab (Post Comp or Post Delay; no picture of the console's).
+- [ ] Still without a screen: a channel's 5.1 panning (panning mode, the 5.0 picture, Divergence,
       LFE and Non-LFE levels), SigGen and Talkback on the Ext In tab, a Source Selector member's own name and colour, the
       Follow and ABCD settings behind a held Setup key.
 - [x] The Main mode's strips on the surfaces: a C1500's mix layer ends on LR and makes room beside it for M or C, LFE and
@@ -98,8 +99,8 @@ Console features:
 - [x] The Meters page and its RTAs, from photos; the four PEQ bands on View. Sono, LF Damp, Dual View, the
       ballistics knobs and the User pages' Setup aren't built, and UFX stays idle until RackUltra.
 - [ ] MixRack's Talkback, Mute Groups, SigGen and Controllers tabs, once photographed.
-- [x] The C1500's screen in the same style: Processing, Scenes, Meters, MixRack and I/O in one frame, from photos. FX, Routing,
-      Ganging, Util, Setup and Listen still fill the screen with the Universal pages.
+- [x] The C1500's screen in the same style: Processing, Scenes, Meters, MixRack and I/O in one frame, from photos; Routing, FX,
+      Ganging, Util/Shows, Library, Setup and Listen in the same frame.
 - [x] SoftKeys and the custom rotaries assignable (Setup lit and the key, or the Surface page), Strip Assign, Help, the right
       screen's View, the Scene Manager's Lock and Copy/Paste. Strip Assign and the assignments live in Sidecar's settings, per
       surface, until the show file can hold them; Lock lasts while the show is open.
@@ -115,8 +116,21 @@ Console features:
 - [x] The right screen's Routing page from the guide's pictures (chapter 6): an input's sends overview and controls, DCAs and
       mute groups, Direct Out; a mix's Source Point, sends from inputs, FX returns and groups, its own assignments, Follow Main Pan
       Settings. On both surfaces (the I/O patch matrix stays on I/O).
-- [ ] The right screen's other pages in the console's own style: FX, Ganging, Util/Shows, Library, Setup and Listen still host
-      the Universal pages.
+- [x] The right screen's other pages in the console's own style (`DLivePages`, `DLiveSetupPages`), on both surfaces:
+      FX from the guide's pictures (chapter 4: the slots, Front Panel with the device's controls, Back Panel's Unassigned, Insert
+      and Mix->Return with Apply, View Outputs; Library, Store New; the insert's In, Dry/Wet and meters, or the send's and the
+      return's meters, PAFL, Mute, faders and the return's PEQ); Ganging (chapter 8: 16 gangs of inputs or of one kind of mix,
+      twelve attributes, the surface making the members follow each other); Util/Shows (chapter 11: Show Manager with the FoH,
+      Mon, Surround and FoH LCR+ templates laying out the mixes, a USB folder and the copy keys, Library Manager, History as
+      Sidecar's log, Firmware, MIDI); the Library window (Factory, User, USB for a channel, its gate, PEQ or compressor, or an FX
+      unit); Setup (chapter 10: Surface Prefs with the custom rotaries and Layer Link, PAFL with its preferences on the strips'
+      PAFL keys, SIP and Solo Safe, USB Audio, I/O Port as the audio device, Audio Sync, Sidecar's preferences); Listen (the
+      selected strip's PAFL, gate key and comp key, the PAFL tab, the monitor outputs). Sidecar's own Setup and Monitor pages sit
+      behind a key on Setup and Listen for what the console has no page for.
+- [ ] Gangs saved with the show and recalled by scenes (Global Scene Safes for them); for now they are in Sidecar's settings.
+- [ ] Still dimmed on those pages, nothing behind them: Global Tap Tempo, Mix Follows Input PAFL, PAFL Number (one PAFL system),
+      Display Parameter Values On LCD, No Sends On Faders, Roles, Dimmer, DCA/MCA Spills, Metering Ballistics, Network, Target
+      MixRack, Utility's Date/Time, Calibration, Diagnostic and Security, factory libraries, Allow Surface Only Recall.
 - [x] Scenes' other tabs and the I/O page from photos. Update stores into chosen scenes; Global Safes works by
       whole rows and columns; Outputs and Inputs patch for real.
 - [x] dLive routing grid: drag the page to move around the whole matrix (owner), on both surfaces. The I/O page's grids still to check.
@@ -142,8 +156,12 @@ Console features:
       tables; SEND1-2's and COMP's EDIT coming back, ENTER twice to leave; PAN's second display and [SEL] on PAN and PHASE;
       SEND3-4's two displays, RTN / SEND and SEL CH as a stereo pair; the flashing fader icon; the MIDI indicator; OSC off
       with its page.
-- [ ] ProMix 01, the audit's rest: CUE's pages for SEND3, SEND4 and SEND3-4; MEMORY CONTROL CHANGE OUT of a stored
-      scene; the program's type on the NAME pages; a chosen item flashing; the bulk interval; initialization.
+- [x] ProMix 01, the audit's second round: CUE's pages for SEND3, SEND4 and SEND3-4 (and STEREO over a pair in SEL CH);
+      MEMORY CONTROL CHANGE OUT of a stored scene, "Parameter not assigned."; a chosen program, memory, mode or option
+      flashing until ENTER; the type in brackets on the NAME pages; INTERVAL TIME between bulk blocks, the status line
+      and cancelling; UTILITY's INITIALIZE, asked twice; the Setup Memory's LOCAL and MEMORY CONTROL CHANGE OUT kept;
+      received user program dumps stored; ALL with the user programs.
+- [ ] ProMix 01, the audit's rest: LOCAL's fader levels in the setup dump; the Backup Memory dump.
 - [x] 02R's colours, plates and hood, from public photos (no console to photograph).
 - [x] 02R: its LCD as dots, 320 x 240 (counted from photos of its pages, `CONSOLE_RESEARCH.md`), 4:3, in the photos' look.
 - [x] 02R: audited against Yamaha's own Version 2 Owner's Manual (`CONSOLE_RESEARCH.md`); the EQ, dynamics, effects and channel
@@ -256,19 +274,28 @@ Research is in `NEW_CONSOLES_RESEARCH.md`; documents and photos are outside the 
         BUS TO ST, AUX and MATRIX SEND, ENCODER ASSIGN, PARAMETER VIEW, FADER VIEW, METER, the fader and
         mute groups, GROUP MASTER, FX EDIT and TYPE, GEQ EDIT (six units), SCENE MEMORY, INPUT PATCH,
         MONITOR (`UNIVERSAL_MIXER.md`).
-  - [x] Its other pages: the libraries, OUTPUT PATCH, PAIR, MIDI (SETUP, PGM, CTL), REMOTE 1-4, SETUP (PREFER1-2), UTILITY,
-        Automix, Locator, Track Arming, User Defined Keys, Data; the plug-in cards open Sidecar's plug-in overview. MIDI's BULK
-        tab is empty, and several groups have fewer pages than the console (Automix has one).
+  - [x] Its other pages: the libraries, OUTPUT PATCH, PAIR, MIDI (SETUP, PGM, CTL, BULK), REMOTE 1-4, SETUP (PREFER1-2), UTILITY,
+        Automix (MAIN and the two Fader Edit pages), Locator, Track Arming, User Defined Keys, Data; the plug-in cards open
+        Sidecar's plug-in overview. Several groups have fewer pages than the console (Automix has no Memory, Event Copy or
+        Event Edit page).
   - [x] Its MIDI (`livedaw-dm2000`, from Yamaha's V2 MIDI specification): parameter changes and requests, Control and
-        Program Changes, Key Remote, meter data, MMC out. Not done: bulk dumps, NRPN numbers and effect parameter tables (unpublished).
+        Program Changes, Key Remote, meter data, MMC out, bulk dumps and requests (the scenes 1-99 and the edit buffer, the
+        current Automix, the setup, the program change table: Sidecar's own data inside Yamaha's frame, `bulk.rs`).
+        Not done: NRPN numbers and effect parameter tables (unpublished); the libraries', banks', CTL table's and plug-in
+        cards' dumps.
   - [x] Automix (fader and ON takes against a clock or the scene), Track Arming and Locator on the multitrack recorder, Data on shows, monitor source keys, PLUG-INS, CHANNEL INSERTS, Output Insert In patch.
   - [x] DELAY MIX/FB, VERTICAL pairs, Direct Out PRE EQ, the CONTROL ROOM 2TR, ASSIGN and STUDIO keys, Automix AUTO-REC and TOUCH SENSE
         (readings to check on the owner's console: `NEW_CONSOLES_RESEARCH.md`, DM2000 item 6).
   - [x] The Delay pages' DELAY SCALE (meter, feet, sample, beat with NOTE and BPM, frame) and GANG; pan MODE (INDIVIDUAL,
         GANG, INVERSE GANG); the Input Patch pages' vertical order; Automix TOUCH/LATCH, RELATIVE, and Edit Out RETURN (with its
         TIME) and TAKEOVER, the takes in Rust (`livedaw_dm2000::automix`); LOCATOR IN, OUT and SET (the recorder's loop points).
-  - [ ] Still inert: PAN LINK/GRAB/EFFECT (surround and the joystick), surround, Bulk; Automix's UPDATE TO END, Edit Safe,
-        and its PAN, SURROUND, AUX, AUX ON and EQ overwrites (faders and ONs only); LOCATOR AUDITION, PRE, POST and MTR.
+  - [x] Automix's PAN, AUX, AUX ON and EQ overwrites (run on the engine's Input Channels through the shared automix, a
+        moved value punching in under TOUCH SENSE), UPDATE TO END, Edit Safe (the Fader Edit pages), ABORT; the Automix
+        saved with the show (`Engine::console_data`). LOCATOR AUDITION, PRE, POST, MTR and the PREROLL, POSTROLL and
+        ROLLBACK times (readings to check: `NEW_CONSOLES_RESEARCH.md`, DM2000 item 6).
+  - [ ] Still inert: PAN LINK/GRAB/EFFECT (surround and the joystick), surround and the SURROUND overwrite; the strip
+        [AUTO] keys; Automix's timecode (MTC, MIDI Clock), its 16 memories, Event Copy and Event Edit, INSERT and MOTOR;
+        the libraries' bulk dumps; LOCATOR ONLINE, QUICK PUNCH, REHEARSAL and MASTER.
   - [ ] Surround-format effects and monitoring. VCM Add-On effects: proprietary, not planned.
 - [ ] Midas PRO series: the PRO2 first (`midas_pro`, `Profile::MidasPro2`).
   - [x] Its processing blocks and profile, in the Normal (FOH) mode's state, on Universal strips as well.
@@ -302,3 +329,6 @@ Research is in `NEW_CONSOLES_RESEARCH.md`; documents and photos are outside the 
 - dLive: its Surface's fader taper, whether a mix's compressor can go before its PEQ, where AMM's
   gain sits, its manual compressors' attack and release ranges, most effect knob ranges.
 - 01V: PAD's exact behaviour in Sidecar's gain structure, the levels of the fader steps.
+- ProMix 01: how a chosen item flashes (its text or its highlight), whether the current one stays
+  highlighted meanwhile, the bracketed type's padding and what it shows for a user program, the
+  CUE page of a send in MIX mode, the bulk status line while a dump goes out.

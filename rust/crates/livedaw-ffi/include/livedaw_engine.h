@@ -2263,16 +2263,45 @@ extern "C"
         4 PAN, 5 EQ ATT H, 6 EQ ATT L, 7 EQ ON; target 0-95 INPUT, 96-103 BUS, 104-115 AUX, 116-119
         MATRIX, 120 STEREO); 0 for none. */
     int32_t ld_dm2000_cc_initial (int32_t table, int32_t cc);
+    /** Bulk dumps (p.220; Appendix C 13.3) in Sidecar's own layout inside Yamaha's frame. ld_dm2000_event's
+        kind 3 asks for the app's data (value: the type's letter * 65536 + its number; `m` a scene 1-99,
+        256 the edit buffer), answered with ld_dm2000_send_dump (reply); kind 4 is such a dump in whole,
+        its data from ld_dm2000_take_dump (its length, 0 none, minus its length if `max` is too small).
+        send_dump answers on the Rx channel (reply) or sends on the Tx channel: how many packets (0: too
+        big). bulk_transmit sends the MIDI's own (`S` setup, `P` program change table, `a` the current
+        Automix, number 256) on the Tx channel; bulk_request asks for a dump. memory_version counts the
+        changes MIDI made to the setup and the program change table, for the host to keep them. */
+    int32_t ld_dm2000_take_dump (LdDm2000*, uint8_t* out, size_t max);
+    int32_t ld_dm2000_send_dump (LdDm2000*, uint8_t kind, int32_t number, const uint8_t* data, size_t len, bool reply);
+    int32_t ld_dm2000_bulk_transmit (LdDm2000*, uint8_t kind, int32_t number);
+    void ld_dm2000_bulk_request (LdDm2000*, uint8_t kind, int32_t number);
+    uint64_t ld_dm2000_memory_version (const LdDm2000*);
 
-    // The DM2000's Automix (livedaw_dm2000::automix): the takes of the Input Channels' faders and
-    // ONs (message thread). It holds no engine: each tick is handed the faders and ONs. New
-    // functions only, not an ABI bump.
+    // The DM2000's Automix (livedaw_dm2000::automix): the takes of the Input Channels' faders,
+    // ONs, pans, AUX sends and their ONs, and EQ (message thread). Attached to an engine it runs on
+    // its Input Channels and keeps itself in the engine's console data (the show's); unattached,
+    // each tick is handed the faders and ONs. New functions only, not an ABI bump.
     struct LdDm2000Automix;
     LdDm2000Automix* ld_dm2000_automix_create();
     void ld_dm2000_automix_destroy (LdDm2000Automix*);
-    /** Key `key` pressed at `now` (seconds, a steady clock): 0 ENABLE, 1 REC, 2 RUN, 3 CLEAR, 4 UNDO,
+    /** Runs on `engine`'s Input Channels from now on (it outlives the handle), kept in its console
+        data: what that holds is read now. */
+    void ld_dm2000_automix_attach (LdDm2000Automix*, const Engine* engine);
+    /** Runs the clock to `now` on the attached engine: plays what is due, records the punched-in
+        lanes. True when it set any. */
+    bool ld_dm2000_automix_run (LdDm2000Automix*, double now);
+    /** Edit Safe of Input Channel `channel` (0-95); setting it (-1: every channel) is refused, false,
+        while a take records. */
+    bool ld_dm2000_automix_safe (const LdDm2000Automix*, int32_t channel);
+    bool ld_dm2000_automix_set_safe (LdDm2000Automix*, int32_t channel, bool safe);
+    /** While running, the existing data's fader level (dB) of Input Channel `channel` (NaN: none),
+        and whether its fader records now (the Fader Edit page's arrows). */
+    float ld_dm2000_automix_existing (const LdDm2000Automix*, int32_t channel);
+    bool ld_dm2000_automix_recording (const LdDm2000Automix*, int32_t channel);
+    /** Key `key` pressed at `now` (seconds, a steady clock): 0 ENABLE, 1 REC, 2 RUN, 3 CLEAR, 4 ABORT/UNDO,
         5 SCENE CLOCK, 6 OVERWRITE FADER, 7 OVERWRITE ON, 8 AUTO-REC, 9 TOUCH, 10 LATCH, 11 [TOUCH SENSE],
-        12 RELATIVE, 13 ABSOLUTE, 14 RETURN, 15 TAKEOVER. */
+        12 RELATIVE, 13 ABSOLUTE, 14 RETURN, 15 TAKEOVER, 16 OVERWRITE PAN, 17 AUX, 18 AUX ON, 19 EQ,
+        20 UPDATE TO END. */
     void ld_dm2000_automix_press (LdDm2000Automix*, int32_t key, double now);
     bool ld_dm2000_automix_is (const LdDm2000Automix*, int32_t key);
     /** Input Channel `channel`'s (0-95) fader knob held or let go (Touch Sense). */
@@ -2344,6 +2373,29 @@ extern "C"
     bool ld_promix_bulk (LdProMix*, bool request, int32_t kind, int32_t from, int32_t to);
     /** RESET of PROGRAM CHANGE ASSIGN (`which` 0) or CONTROL CHANGE ASSIGN (1). */
     void ld_promix_reset_table (LdProMix*, int32_t which);
+    /** MEMORY CONTROL CHANGE OUT of the Edit Buffer (`bytes` null) or of a scene memory's
+        bytes (`ld_promix_show_scene_bytes`'): the data types in `mask`, queued. 0 sent,
+        1 CONTROL Tx off, 2 a parameter without a control change ("Parameter not
+        assigned.", nothing sent), 3 nothing to send. */
+    int32_t ld_promix_cc_out (LdProMix*, const uint8_t* bytes, size_t len, uint32_t mask);
+    /** The type of effect slot `target` (`kind` 0) or processor `target` (1) as a NAME
+        page shows it in brackets (a preset's name); null for none (the EQ). Caller frees. */
+    LdString* ld_promix_program_type (LdProMix*, int32_t kind, int32_t target);
+    /** The Setup Memory's panel settings: LOCAL ON/OFF (OFF true; ON at power on),
+        LOCAL OFF's fader levels (0-127, set without sending), MEMORY CONTROL CHANGE
+        OUT's memory (0 Edit Buffer, 1-50) << 8 | its data types. */
+    bool ld_promix_local_off (const LdProMix*);
+    void ld_promix_set_local_off (LdProMix*, bool off);
+    int32_t ld_promix_local_level (const LdProMix*, int32_t fader);
+    void ld_promix_set_local_level (LdProMix*, int32_t fader, int32_t value);
+    int32_t ld_promix_cc_out_settings (const LdProMix*);
+    void ld_promix_set_cc_out_settings (LdProMix*, int32_t memory, int32_t mask);
+    /** Bumped when received MIDI, a RESET or an initialization changes the setup, the
+        tables or the panel's settings: the host saves them again. */
+    uint64_t ld_promix_memory_version (const LdProMix*);
+    /** Initialization: the user programs, both tables and the Edit Buffer (scene 00) as
+        new, Local ON; the MIDI setup stays. The scene memories are the host's. */
+    void ld_promix_initialize (LdProMix*);
     /** Scene `scene` (0-50, 0 scene 00) was recalled: its program change goes out. */
     void ld_promix_scene_recalled (LdProMix*, int32_t scene);
     /** The next message to send: its length, 0 for none, minus its length if `max` is too small. */
@@ -2351,7 +2403,8 @@ extern "C"
     struct LdProMixEvent
     {
         int32_t kind; // 0 recall scene `value` (0-50), 1 request for scene `value`'s dump,
-                      // 2 dump of scene `value` (`size` bytes), 3 Key Remote button `value`
+                      // 2 dump of scene `value` (`size` bytes), 3 Key Remote button `value`,
+                      // 4 a Memory Control Change Out request for scene `value`
         int32_t value, data, size;
     };
     bool ld_promix_event (LdProMix*, LdProMixEvent* out, uint8_t* bytes, size_t max);

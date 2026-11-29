@@ -60,6 +60,8 @@ namespace
     const char* const kStampGrOut[] = { "..##..###.....##..#..#.###...", ".#..#.#..#...#..#.#..#..#....", ".#....#..#...#..#.#..#..#....", ".#.##.###....#..#.#..#..#....", ".#..#.#.#....#..#.#..#..#....", "..###.#..#....##...##...#...." };
     // A fader, flashing in the FUNCTION area while the faders are sends (p.25; Sidecar's drawing).
     const char* const kStampFader[] = { "..#..", "..#..", "#####", "#...#", "#####", "..#..", "..#..", "..#.." };
+    // SEL CH's stereo mark beside "STEREO" (pp.52-53; Sidecar's drawing): two arrows apart between two bars.
+    const char* const kStampStereo[] = { "#.....#", "#.#.#.#", "##...##", "#.#.#.#", "#.....#" };
     const char* const kStampEdit[] = { "#########################", "###.....#....##.#.....###", "###.######.##.#.###.#####", "###....###.##.#.###.#####", "###.######.##.#.###.#####", "###.....#....##.###.#####", "#########################" };
     const char* const kStampPan[] = { ".................................###..", "#####....##...##..##............##....", "##..##..####..##..##........#...##....", "##..##.##..##.###.##.......#..######..", "##..##.##..##.###.##......#..##.##.##.", "#####..######.######.....#...##.##.##.", "##.....##..##.##.###....#....##.##.##.", "##.....##..##.##.###...#......######..", "##.....##..##.##..##..#.........##....", "##.....##..##.##..##............##....", "..............................###....." };
     struct DotGlyph { char c; const char* rows[10]; };
@@ -396,7 +398,7 @@ namespace promix
     void Fader::refresh()
     {
         const bool local = isLocal && isLocal();
-        const int now = local ? (onLocal ? localStep : 0) : param >= 0 ? juce::jmax (0, ctx.engine.getProMix().get (param)) : 0;
+        const int now = local ? (getLocal ? juce::jlimit (0, 127, getLocal()) : 0) : param >= 0 ? juce::jmax (0, ctx.engine.getProMix().get (param)) : 0;
         if (now != step)
         {
             step = now;
@@ -421,9 +423,8 @@ namespace promix
         s = juce::jlimit (0, 127, s);
         if (isLocal && isLocal())
         {
-            if (onLocal && s != localStep)
+            if (onLocal && s != step)
             {
-                localStep = s;
                 onLocal (s);
                 refresh();
             }
@@ -508,18 +509,59 @@ namespace promix
     //==========================================================================
     Display::Display (UiContext& c, const Theme& t) : ctx (c), theme (t), pm (c.engine.getProMix())
     {
+        eqRecalled.fill (-1);
         build();
     }
 
     Display::~Display() = default;
 
-    /** The UTILITY and MIDI menus, as p.96's map lists them. */
-    const char* const kUtilityItems[] = { "OSCILLATOR", "SEND3,4 CONFIGURATION", "OUTPUT COMP PATCH POINT", "MEMORY PROTECT", "BATTERY CHECK" };
+    /** The UTILITY and MIDI menus, as p.96's map lists them; INITIALIZE is Sidecar's
+        (the console's initialization is at power on, STORE and INC+ held: p.92). */
+    const char* const kUtilityItems[] = { "OSCILLATOR", "SEND3,4 CONFIGURATION", "OUTPUT COMP PATCH POINT", "MEMORY PROTECT", "BATTERY CHECK",
+                                          "INITIALIZE" };
     const char* const kMidiItems[] = { "MIDI SETUP", "PROGRAM CHANGE ASSIGN", "CONTROL CHANGE ASSIGN", "BULK DUMP/REQUEST", "LOCAL ON/OFF",
                                        "MEMORY CONTROL CHANGE OUT" };
 
+    bool Display::isLocalOff() const
+    {
+        return function == Function::Midi && page == 5 && pm.isLocalOff(); // LOCAL ON/OFF, the MIDI menu's fifth item
+    }
+
+    bool Display::flashOn() const noexcept
+    {
+        // As the fader icon flashes: half a second on, half off.
+        return flashPhase >= 0 ? flashPhase == 1 : (juce::Time::getMillisecondCounter() / 500) % 2 == 0;
+    }
+
+    bool Display::isFlashing (const Field& f) const
+    {
+        // Another program, memory, mode or option than the current one, chosen
+        // and waiting for ENTER (pp.22, 34, 51, 58, 63, 72).
+        if (! f.flashes || ! f.onEnter || f.pending < 0 || (! f.item && ! f.textOf))
+            return false;
+        const int current = f.get();
+        return current >= 0 && f.pending != current;
+    }
+
+    bool Display::cancelBulk()
+    {
+        if (! bulkRunning)
+            return false;
+        bulkRunning = false;
+        if (auto* midi = dynamic_cast<ProMixMidi*> (ctx.consoleMidi))
+            midi->cancelBulk();
+        return true;
+    }
+
+    void Display::savePanel()
+    {
+        ctx.settings.setValue (ProMixMidi::panelKey, pm.getPanelText());
+    }
+
     void Display::setFunction (Function f)
     {
+        // Another function cancels a bulk dump still going out (p.85).
+        const bool cancelled = cancelBulk();
         leavingPage();
         enterArmed = false;
         confirmText.clear();
@@ -564,6 +606,8 @@ namespace promix
         }
         focus = 0;
         build();
+        if (cancelled)
+            showMessage ("BULK transmission\nwill be cancelled.");
     }
 
     void Display::leavingPage()
@@ -595,7 +639,12 @@ namespace promix
 
     void Display::setSelSend (int s)
     {
-        selSend = s == 2 || s == 3 ? s : -1;
+        s = s == 2 || s == 3 ? s : -1;
+        if (s != selSend)
+        {
+            selSend = s;
+            build(); // CUE's page is a send's (p.53)
+        }
         repaint();
     }
 
@@ -695,11 +744,14 @@ namespace promix
 
     void Display::setPage (int p)
     {
+        const bool cancelled = cancelBulk();
         leavingPage();
         enterArmed = false;
         page = juce::jlimit (0, numPages() - 1, p);
         focus = 0;
         build();
+        if (cancelled)
+            showMessage ("BULK transmission\nwill be cancelled.");
     }
 
     void Display::setProcessor (int p)
@@ -710,9 +762,10 @@ namespace promix
 
     void Display::setEqStrip (int s)
     {
+        const bool wasSend = selSend >= 0;
         selSend = -1;
         s = juce::jlimit (0, 19, s);
-        if (s != eqStrip)
+        if (s != eqStrip || wasSend)
         {
             eqStrip = s;
             build();
@@ -951,14 +1004,21 @@ namespace promix
                 Field f;
                 auto& p = pm;
                 f.text = [] { return juce::String(); };
-                f.get = [] { return -1; };
+                // The program last recalled or stored on the strip is the current one (its "=").
+                f.get = [this] { return eqRecalled[(size_t) eqStrip]; };
                 f.steps = [] { return 50; };
-                f.set = [&p, this] (int n) { p.recallEq (eqStrip, n); };
+                f.set = [&p, this] (int n)
+                {
+                    p.recallEq (eqStrip, n);
+                    eqRecalled[(size_t) eqStrip] = n;
+                    if (eqStrip < 16 && p.get (kPairFlag + eqStrip / 2) == 1)
+                        eqRecalled[(size_t) (eqStrip ^ 1)] = n; // a pair's partner too
+                };
                 f.onEnter = true;
                 f.item = [&p] (int i) { return juce::String (i + 1) + "." + p.programName (ProMix::Eq, i); };
                 f.box = { 0.0f, 0.0f, 0.64f, 0.76f };
                 f.rows = 4;
-                f.pending = 0;
+                f.pending = juce::jmax (0, eqRecalled[(size_t) eqStrip]);
                 const int list = (int) fields.size();
                 fields.push_back (std::move (f));
                 fields.push_back (storeField (ProMix::Eq, 30, 20, eqStrip, { 0.0f, 0.8f, 0.18f, 0.2f }));
@@ -1181,6 +1241,11 @@ namespace promix
                 cue.set = [this] (int v) { pm.set (kCueMode, v == 2 ? 3 : v); };
                 cue.textOf = [this] (int v) { return pm.text (kCueMode, v == 2 ? 3 : v); };
                 fields.push_back (std::move (cue));
+                if (selSend >= 0)
+                {
+                    buildCueSend();
+                    break;
+                }
                 const bool input = e <= 16, stOut = e == 19;
                 const int level = stOut ? 21 : e; // CH1-16, ST IN, RTN1-2 are their own levels' numbers
                 auto on = paramField (kChOn + level, { 0.0f, 0.3f, 0.08f, 0.12f });
@@ -1339,7 +1404,7 @@ namespace promix
                         fields.push_back (std::move (f));
                     }
                 }
-                else
+                else if (item == 4)
                 {
                     // BATTERY CHECK (p.91): the memory's backup battery.
                     Field f;
@@ -1350,6 +1415,33 @@ namespace promix
                     f.style = Field::Style::Text;
                     f.box = { 0.04f, 0.42f, 0.9f, 0.18f };
                     fields.push_back (std::move (f));
+                }
+                else
+                {
+                    // INITIALIZE (p.92): what it clears, painted; EXECUTE asks twice
+                    // (Sidecar's: the console has no question, it initializes at power on).
+                    Field go;
+                    go.label = "EXECUTE";
+                    go.style = Field::Style::Button;
+                    go.get = [] { return -1; };
+                    go.steps = [] { return 1; };
+                    go.text = [] { return juce::String(); };
+                    go.set = [] (int) {};
+                    go.enterAction = [this]
+                    {
+                        askConfirm ("Initialize the memory?", [this]
+                        {
+                            askConfirm ("All data will be lost.\nAre you sure?", [this]
+                            {
+                                if (initializeAll)
+                                    initializeAll();
+                                eqRecalled.fill (-1);
+                                showMessage ("Initializing Memory");
+                            });
+                        });
+                    };
+                    go.box = { 0.3f, 0.8f, 0.3f, 0.2f };
+                    fields.push_back (std::move (go));
                 }
                 break;
             }
@@ -1363,73 +1455,76 @@ namespace promix
                 const int mp = midiPage();
                 if (mp == 5)
                 {
-                    // MEMORY CONTROL CHANGE OUT (p.87): the Edit Buffer's data types
-                    // chosen, out as control changes; ENTER on OUTPUT executes it.
-                    // (The console's other memories go out by recalling them first.)
+                    // MEMORY CONTROL CHANGE OUT (p.87), as its picture: OUTPUT:EXECUTE
+                    // (ENTER sends), MEMORY (the Edit Buffer or a stored scene
+                    // memory), the data types in two columns. The choices are the
+                    // Setup Memory's (p.99), kept in the app settings.
+                    Field out;
+                    out.label = "OUTPUT";
+                    out.get = [] { return -1; };
+                    out.steps = [] { return 1; };
+                    out.text = [this] { return ccOutMessage.isEmpty() ? juce::String ("EXECUTE") : ccOutMessage; };
+                    out.set = [] (int) {};
+                    out.enterAction = [this] { runCcOut(); };
+                    out.style = Field::Style::Inline;
+                    out.box = { 0.0f, 0.17f, 0.6f, 0.14f };
+                    fields.push_back (std::move (out));
                     Field memory;
                     memory.label = "MEMORY";
-                    memory.get = [] { return 0; };
-                    memory.steps = [] { return 1; };
-                    memory.set = [] (int) {};
-                    memory.text = [] { return juce::String ("EDIT BUFFER"); };
+                    // The Edit Buffer (0), then the memories the show holds (01-50).
+                    const auto stored = [this] { return juce::jmin (50, ctx.show.getNumScenes()); };
+                    memory.get = [this, stored] { return juce::jlimit (0, stored(), pm.ccOutMemory()); };
+                    memory.steps = [stored] { return 1 + stored(); };
+                    memory.set = [this] (int v)
+                    {
+                        pm.setCcOut (v, pm.ccOutMask());
+                        ccOutMessage.clear();
+                        savePanel();
+                    };
+                    memory.text = [this, stored]
+                    {
+                        const int m = juce::jlimit (0, stored(), pm.ccOutMemory());
+                        if (m == 0)
+                            return juce::String ("EDIT BUFFER");
+                        const auto title = memoryTitle ? memoryTitle (m) : juce::String();
+                        return juce::String (m).paddedLeft ('0', 2) + "." + title.substring (0, 8);
+                    };
                     memory.style = Field::Style::Inline;
-                    memory.box = { 0.0f, 0.31f, 0.6f, 0.13f };
+                    memory.box = { 0.0f, 0.31f, 0.8f, 0.13f };
                     fields.push_back (std::move (memory));
                     const char* const types[] = { "ON/OFF", "LEVEL", "EQ", "COMP", "PAN", "SEND", "EFFECT", "OTHERS" };
                     for (int k = 0; k < 8; ++k)
                     {
                         Field f;
                         f.label = types[k];
-                        f.get = [this, k] { return (ccOutMask >> k & 1) != 0 ? 1 : 0; };
+                        f.get = [this, k] { return (pm.ccOutMask() >> k & 1) != 0 ? 1 : 0; };
                         f.steps = [] { return 2; };
-                        f.set = [this, k] (int v) { ccOutMask = v != 0 ? ccOutMask | 1u << k : ccOutMask & ~(1u << k); };
-                        f.text = [this, k] { return juce::String ((ccOutMask >> k & 1) != 0 ? "ON" : "OFF"); };
+                        f.set = [this, k] (int v)
+                        {
+                            const auto mask = pm.ccOutMask();
+                            pm.setCcOut (pm.ccOutMemory(), v != 0 ? mask | 1u << k : mask & ~(1u << k));
+                            ccOutMessage.clear();
+                            savePanel();
+                        };
+                        f.text = [this, k] { return juce::String ((pm.ccOutMask() >> k & 1) != 0 ? "ON" : "OFF"); };
                         f.style = Field::Style::Inline;
                         f.box = { k < 4 ? 0.0f : 0.4f, 0.44f + 0.14f * (float) (k % 4), 0.38f, 0.14f };
                         fields.push_back (std::move (f));
                     }
-                    Field out;
-                    out.label = "OUTPUT";
-                    out.get = [] { return -1; };
-                    out.steps = [] { return 1; };
-                    out.text = [this] { return ccOutMessage.isEmpty() ? juce::String ("ENTER: EXECUTE") : ccOutMessage; };
-                    out.textOf = [] (int) { return juce::String ("EXECUTE"); };
-                    out.set = [this] (int)
-                    {
-                        if (ctx.consoleMidi == nullptr)
-                        {
-                            ccOutMessage = "MIDI IS OFF";
-                            return;
-                        }
-                        juce::StringArray setup;
-                        setup.addTokens (pm.getSetupText(), " ", "");
-                        if (setup[6] == "0") // CONTROL Tx
-                        {
-                            ccOutMessage.clear();
-                            showMessage ("Control Change\nTransmit(TX) OFF!");
-                            return;
-                        }
-                        pm.memoryCcOut (ccOutMask);
-                        ccOutMessage = "....DONE";
-                    };
-                    out.onEnter = true;
-                    out.pending = 0;
-                    out.style = Field::Style::Inline;
-                    out.box = { 0.0f, 0.17f, 0.6f, 0.14f };
-                    fields.push_back (std::move (out));
                     break;
                 }
                 if (mp == 4)
                 {
                     // LOCAL ON/OFF (p.86): with Local OFF the faders and CH1-16 [SEL]
                     // control another device (control and program changes), only
-                    // while this page shows; the faders' values in hex.
+                    // while this page shows; the faders' values in hex. Both are the console's
+                    // Setup Memory (p.99): the levels kept in the app settings, Local ON at power on.
                     Field local;
                     local.label = "LOCAL ON/OFF";
-                    local.get = [this] { return localOff ? 0 : 1; };
+                    local.get = [this] { return pm.isLocalOff() ? 0 : 1; };
                     local.steps = [] { return 2; };
-                    local.set = [this] (int v) { localOff = v == 0; localMessage.clear(); };
-                    local.text = [this] { return juce::String (localOff ? "OFF" : "ON"); };
+                    local.set = [this] (int v) { pm.setLocalOff (v == 0); localMessage.clear(); };
+                    local.text = [this] { return juce::String (pm.isLocalOff() ? "OFF" : "ON"); };
                     local.style = Field::Style::Inline;
                     local.box = { 0.0f, 0.2f, 0.66f, 0.16f };
                     fields.push_back (std::move (local));
@@ -1448,7 +1543,7 @@ namespace promix
                         f.get = [] { return 0; };
                         f.steps = [] { return 1; };
                         f.set = [] (int) {};
-                        f.text = [this, k] { return juce::String::toHexString (localValues[(size_t) k]).paddedLeft ('0', 2).toUpperCase(); };
+                        f.text = [this, k] { return juce::String::toHexString (juce::jmax (0, pm.localLevel (k))).paddedLeft ('0', 2).toUpperCase(); };
                         f.style = Field::Style::Grid;
                         f.box = { 0.02f + 0.1f * (float) (k % 8), k < 8 ? 0.44f : 0.72f, 0.1f, 0.28f };
                         fields.push_back (std::move (f));
@@ -1635,11 +1730,13 @@ namespace promix
                     mode.set = [this] (int v) { bulkMode = v; };
                     mode.text = [this] { return juce::String (bulkMode == 0 ? "BULK DUMP" : "BULK REQUEST"); };
                     mode.style = Field::Style::Inline;
-                    mode.box = { 0.0f, 0.17f, 0.8f, 0.15f };
+                    mode.box = { 0.0f, 0.15f, 0.8f, 0.135f };
                     fields.push_back (std::move (mode));
+                    // Six lines as p.85's picture: MODE, the data types' three, INTERVAL
+                    // TIME, and the status line in brackets (painted).
                     const char* const types[] = { "ALL", "SCENE", "EDIT BUFFER", "SETUP MEMORY", "CONTROL", "PROGRAM" };
-                    const juce::Rectangle<float> boxes[] = { { 0.0f, 0.33f, 0.2f, 0.15f },  { 0.3f, 0.33f, 0.24f, 0.15f }, { 0.0f, 0.49f, 0.42f, 0.15f },
-                                                             { 0.44f, 0.49f, 0.5f, 0.15f }, { 0.0f, 0.65f, 0.42f, 0.15f },  { 0.44f, 0.65f, 0.4f, 0.15f } };
+                    const juce::Rectangle<float> boxes[] = { { 0.0f, 0.285f, 0.2f, 0.135f },  { 0.3f, 0.285f, 0.24f, 0.135f }, { 0.0f, 0.42f, 0.42f, 0.135f },
+                                                             { 0.44f, 0.42f, 0.5f, 0.135f }, { 0.0f, 0.555f, 0.42f, 0.135f },  { 0.44f, 0.555f, 0.4f, 0.135f } };
                     for (int k = 0; k < 6; ++k)
                     {
                         Field f;
@@ -1661,12 +1758,12 @@ namespace promix
                                 n.set = [this, end] (int v) { (end == 0 ? bulkFrom : bulkTo) = v + 1; };
                                 n.text = [this, end] { return juce::String (end == 0 ? bulkFrom : bulkTo).paddedLeft ('0', 2); };
                                 n.style = Field::Style::Bare;
-                                n.box = { end == 0 ? 0.52f : 0.655f, 0.33f, end == 0 ? 0.11f : 0.09f, 0.15f };
+                                n.box = { end == 0 ? 0.52f : 0.655f, 0.285f, end == 0 ? 0.11f : 0.09f, 0.135f };
                                 n.enterAction = [this] { runBulk (1); };
                                 fields.push_back (std::move (n));
                             }
                     }
-                    field ("INTERVAL", 15, 11, 0, { 0.0f, 0.81f, 0.6f, 0.16f }, [] (int x) { return juce::String (x * 100) + "ms"; });
+                    field ("INTERVAL TIME", 15, 11, 0, { 0.0f, 0.69f, 0.72f, 0.135f }, [] (int x) { return juce::String (x * 100) + "ms"; });
                     fields.back().style = Field::Style::Inline;
                     break;
                 }
@@ -1759,16 +1856,153 @@ namespace promix
         repaint();
     }
 
+    void Display::buildCueSend()
+    {
+        // SEND3, SEND4 or SEND3-4 as SEL CH (p.53): CUE: (already the first field);
+        // the send's ON over its output fader ("SEND"); SEND3-4's output balance
+        // as a knob under BAL. A send has no EQ, group, phase or sends of its own.
+        using S = Field::Style;
+        const bool stereo = pm.get (kSend34Flag) == 1;
+        const int level = stereo ? 19 : 17 + selSend; // SEND3 19, SEND4 20; the pair's is SEND3's
+        auto on = paramField (kChOn + level, { 0.0f, 0.3f, 0.08f, 0.12f });
+        on.style = S::Value;
+        on.label = {};
+        fields.push_back (std::move (on));
+        auto fader = paramField (level, { 0.0f, 0.42f, 0.08f, 0.58f });
+        fader.style = S::Fader;
+        fader.label = "SEND";
+        fields.push_back (std::move (fader));
+        if (stereo)
+        {
+            auto bal = paramField (66, { 0.22f, 0.07f, 0.1f, 0.22f }); // Send 3/4 Balance
+            bal.style = S::Knob;
+            bal.label = {};
+            fields.push_back (std::move (bal));
+        }
+    }
+
+    void Display::paintCueSend (juce::Graphics& g)
+    {
+        // As p.53's pictures: the page's left empty but for ON and the fader, BAL over
+        // SEND3-4's knob; CUE: and a processor patched to the send (COMPn:ON) at the top;
+        // no EQ curve; at the right the processor's GR and the send's meter (SEND3-4's
+        // two), "3", "4" or "34" under them.
+        const auto area = pageArea();
+        const bool stereo = pm.get (kSend34Flag) == 1;
+        const int send = stereo ? 2 : selSend;
+        g.setColour (kPixel);
+        g.setFont (lcdFont (type::kValue, true));
+        if (stereo)
+        {
+            dotText (g, "BAL", juce::Rectangle<float> (area.getX() + area.getWidth() * 0.22f, area.getY(), area.getWidth() * 0.1f, 14.0f), juce::Justification::centred);
+            g.fillRect (area.getX() + area.getWidth() * 0.215f, area.getY(), 1.5f, area.getHeight() * 0.29f);
+        }
+        int patched = -1;
+        for (int k = 0; k < 3; ++k)
+            if (const int at = pm.get (kCompPatch + k); at == 15 + send || (stereo && at == 18)) // 17 SEND3, 18 SEND4
+                patched = k;
+        if (patched >= 0)
+            dotText (g, "COMP" + juce::String (patched + 1) + ":" + pm.text (kCompOn + patched),
+                     juce::Rectangle<float> (area.getX() + area.getWidth() * 0.36f, area.getY() + area.getHeight() * 0.15f, area.getWidth() * 0.4f, area.getHeight() * 0.14f),
+                     juce::Justification::centredLeft);
+        g.fillRect (area.getX(), area.getY() + area.getHeight() * 0.29f, area.getWidth() * 0.82f, 1.5f);
+        g.fillRect (area.getX() + area.getWidth() * 0.345f, area.getY(), 1.5f, area.getHeight());
+        g.fillRect (area.getX() + area.getWidth() * 0.82f, area.getY(), 1.5f, area.getHeight());
+        if (pm.get (kCueMode) == 0)
+        {
+            // MIX: [SEL] puts strips in the CUE (p.50), RTN / SEND's too.
+            const auto box = juce::Rectangle<float> (area.getX() + area.getWidth() * 0.36f, area.getY() + area.getHeight() * 0.32f, area.getWidth() * 0.44f, area.getHeight() * 0.5f);
+            g.drawRect (box.reduced (2.0f, 6.0f), 1.5f);
+            g.setFont (lcdFont (type::kValue + 2.0f, false));
+            auto lines = box.reduced (6.0f, 10.0f);
+            const float lineH = lines.getHeight() / 3.0f;
+            for (auto* text : { "Select a", "channel", "to CUE" })
+                dotText (g, text, lines.removeFromTop (lineH), juce::Justification::centred);
+        }
+        const auto& buses = ctx.engine.getBuses();
+        Strip* bus = juce::isPositiveAndBelow (send, (int) buses.size()) ? buses[(size_t) send].get() : nullptr;
+        auto m = juce::Rectangle<float> (area.getX() + area.getWidth() * 0.84f, area.getY(), area.getWidth() * 0.16f, area.getHeight() * 0.8f);
+        auto caption = m.removeFromBottom (16.0f);
+        auto bars = m.withTrimmedLeft (m.getWidth() * 0.5f).reduced (2.0f, 4.0f);
+        // The scale as METER's (the CUE page's own lambda isn't reachable here).
+        {
+            const auto col = m.withWidth (m.getWidth() * 0.48f).withTrimmedTop (4.0f).withTrimmedBottom (4.0f);
+            const float rowH = col.getHeight() / 5.0f, dy = 1.0f / dotsPerY;
+            for (int r = 0; r < 5; ++r)
+            {
+                const auto row = col.withY (col.getY() + rowH * (float) r).withHeight (rowH);
+                const int ruleY = juce::roundToInt ((row.getBottom() - dy) * dotsPerY), right = juce::roundToInt (col.getRight() * dotsPerX);
+                for (int k = 0; k < 6; ++k)
+                    for (int c = 0; kStampScale[8 * r + k][c] != 0; ++c)
+                        if (kStampScale[8 * r + k][c] == '#')
+                            dotRect (g, right - 16 + c, ruleY - 6 + k, 1, 1);
+                g.fillRect (bars.getX(), (float) ruleY / dotsPerY, bars.getWidth(), dy);
+            }
+        }
+        const int sides = stereo ? 2 : 1, cols = sides + (patched >= 0 ? 1 : 0);
+        for (int c = 0; c < cols; ++c)
+        {
+            auto col = bars.withWidth (bars.getWidth() / (float) cols).withX (bars.getX() + bars.getWidth() / (float) cols * (float) c).reduced (1.5f, 0.0f);
+            if (patched >= 0 && c == 0)
+            {
+                // GR, from the top (p.72).
+                const float gr = bus != nullptr ? std::abs (bus->meters.dynReductionDb.load()) : 0.0f;
+                g.fillRect (col.withHeight (col.getHeight() * juce::jlimit (0.0f, 1.0f, gr / 30.0f)));
+                continue;
+            }
+            const int ch = c - (patched >= 0 ? 1 : 0);
+            const float db = juce::Decibels::gainToDecibels (bus != nullptr ? ctx.meters.get (bus, MeterPoint::Output, ch) : 0.0f, -100.0f);
+            g.fillRect (col.withTop (col.getBottom() - col.getHeight() * (float) meterBands (db) / 5.0f));
+        }
+        g.setFont (lcdFont (type::kLabel, true));
+        dotText (g, (patched >= 0 ? "GR" + juce::String (patched + 1) + " " : juce::String()) + (stereo ? "34" : send == 2 ? "3" : "4"), caption,
+                 juce::Justification::centredRight);
+    }
+
+    void Display::runCcOut()
+    {
+        // MEMORY CONTROL CHANGE OUT's OUTPUT:EXECUTE (p.87): the chosen memory's data
+        // types as control changes, the Edit Buffer's or a stored scene memory's (as
+        // the show holds it, not recalled); the console's messages when it can't (p.103).
+        if (ctx.consoleMidi == nullptr)
+        {
+            ccOutMessage = "MIDI IS OFF";
+            return;
+        }
+        ccOutMessage.clear();
+        const int m = juce::jlimit (0, juce::jmin (50, ctx.show.getNumScenes()), pm.ccOutMemory());
+        std::vector<uint8_t> scene;
+        if (m > 0)
+        {
+            scene = ctx.show.getProMixSceneBytes (pm.getHandle(), m);
+            if (scene.empty())
+            {
+                showMessage ("Scene memory " + juce::String (m).paddedLeft ('0', 2) + "\nholds no mix."); // Sidecar's: an item, not a mix
+                return;
+            }
+        }
+        switch (pm.ccOut (scene, pm.ccOutMask()))
+        {
+            case ProMix::CcOutSent: ccOutMessage = "....DONE"; break;
+            case ProMix::CcOutTxOff: showMessage ("Control Change\nTransmit(TX) OFF!"); break;
+            case ProMix::CcOutNotAssigned: showMessage ("Parameter not assigned."); break;
+            case ProMix::CcOutNoData: showMessage ("MIDI IS OFF"); break;
+        }
+    }
+
     void Display::runBulk (int kind)
     {
         // BULK DUMP/REQUEST's ENTER (p.85): the data out, or its request; the
-        // console's messages (p.103) when it can't.
+        // console's messages (p.103) when it can't. The blocks go out INTERVAL
+        // TIME apart, the one going named on the status line; DONE when the last has.
         const char* const names[] = { "ALL", "SCENE", "EDIT BUFFER", "SETUP MEMORY", "CONTROL", "PROGRAM" };
-        if (ctx.consoleMidi == nullptr)
+        auto* midi = dynamic_cast<ProMixMidi*> (ctx.consoleMidi);
+        if (midi == nullptr)
         {
             showMessage ("MIDI IS OFF");
             return;
         }
+        cancelBulk();
         if (! pm.bulk (bulkMode == 1, kind, bulkFrom, bulkTo))
         {
             showMessage ("BULK Transmit(TX) OFF!");
@@ -1777,7 +2011,15 @@ namespace promix
         juce::String what = names[juce::jlimit (0, 5, kind)];
         if (kind == 1)
             what << " " << juce::String (juce::jmin (bulkFrom, bulkTo)).paddedLeft ('0', 2) << "-" << juce::String (juce::jmax (bulkFrom, bulkTo)).paddedLeft ('0', 2);
-        showMessage (juce::String (bulkMode == 0 ? "BULK DUMP" : "BULK REQUEST") + "\n" + what + " ....DONE");
+        bulkDone = juce::String (bulkMode == 0 ? "BULK DUMP" : "BULK REQUEST") + "\n" + what + " ....DONE";
+        midi->sendFeedback(); // the blocks to the interval's queue now (scenes through the show)
+        if (midi->getBulkPending() > 0)
+        {
+            bulkRunning = true;
+            repaint();
+        }
+        else
+            showMessage (bulkDone);
     }
 
     void Display::menu (const char* const* items, int count)
@@ -1791,6 +2033,7 @@ namespace promix
         f.item = [items] (int i) { return juce::String (i + 1) + "." + items[i]; };
         f.set = [this] (int i) { menuChoice = i; setPage (i + 1); };
         f.onEnter = true;
+        f.flashes = false; // a menu has no current item
         f.pending = juce::jlimit (0, count - 1, menuChoice);
         f.rows = 6;
         f.box = { 0.0f, 0.18f, 1.0f, 0.82f }; // the longest item still in the LCD's 5 x 7
@@ -1813,6 +2056,12 @@ namespace promix
                             || function == Function::Send1 || function == Function::Send2 || numPages() == 2) // SEND3-4's (p.47)
                            && confirmText.isEmpty();
         enterArmed = false;
+        if (cancelBulk())
+        {
+            // A cursor key cancels a bulk dump still going out (p.85).
+            showMessage ("BULK transmission\nwill be cancelled.");
+            return;
+        }
         const int n = (int) fields.size(), next = focus + delta;
         if (paged && (n == 0 || next < 0 || next >= n))
         {
@@ -1871,8 +2120,15 @@ namespace promix
                 title << kTitleChars[titleChars[(size_t) k]];
             if (nameLibrary >= 0)
             {
-                // The program stored under its name; back to its page.
-                pm.storeProgram (nameLibrary, nameProgram, nameTarget, title.trimEnd());
+                // The program stored under its name, now the current one (highlighted, its
+                // "=": pp.22, 36, 77); back to its page.
+                if (pm.storeProgram (nameLibrary, nameProgram, nameTarget, title.trimEnd()))
+                {
+                    if (nameLibrary == ProMix::Eq)
+                        eqRecalled[(size_t) juce::jlimit (0, 19, nameTarget)] = nameProgram;
+                    else // recalling what was just stored changes nothing on the slot or processor
+                        pm.set ((nameLibrary == ProMix::Effects ? kFxType : kCompType) + nameTarget, nameProgram);
+                }
                 if (libraryChanged)
                     libraryChanged();
                 nameLibrary = -1;
@@ -1932,9 +2188,12 @@ namespace promix
 
     void Display::localMoved (int fader, int value)
     {
-        localValues[(size_t) juce::jlimit (0, 15, fader)] = value;
+        // Sent and kept (the Setup Memory's fader levels, p.99), or only kept with MIDI off.
         if (ctx.consoleMidi != nullptr)
             pm.localFader (fader, value);
+        else
+            pm.setLocalLevel (fader, value);
+        savePanel();
         repaint();
     }
 
@@ -1948,12 +2207,29 @@ namespace promix
 
     void Display::refresh()
     {
+        // A bulk dump going out INTERVAL TIME apart: DONE once the last block has (p.85).
+        auto* midi = dynamic_cast<ProMixMidi*> (ctx.consoleMidi);
+        if (bulkRunning && (midi == nullptr || midi->getBulkPending() == 0))
+        {
+            bulkRunning = false;
+            showMessage (bulkDone);
+        }
         juce::String now = title() + "|" + subtitle() + "|" + (memoryName ? memoryName() : juce::String()) + "|"
                            + juce::String (chosenMemory ? chosenMemory() : 0) + (memoryEdited && memoryEdited() ? "E" : "");
-        // The message, the MIDI indicator, SEL CH's SEND, the question.
+        // The message, the MIDI indicator, SEL CH's SEND, the question, the bulk status.
         now << "|" << getMessage() << (pm.receivedWithin (300) ? "M" : "") << selSend << confirmText << (rtnSendShown ? rtnSendShown() : 0);
-        for (auto& f : fields)
+        if (bulkRunning && midi != nullptr)
+            now << "|" << midi->getBulkSending() << midi->getBulkPending();
+        bool flashing = false;
+        for (size_t i = 0; i < fields.size(); ++i)
+        {
+            const auto& f = fields[i];
             now << "|" << f.text() << f.pending;
+            // A choice waiting for ENTER; STORE's user program while the cursor is on it.
+            flashing = flashing || isFlashing (f) || ((int) i == focus && f.style == Field::Style::Button && f.textOf && f.pending >= 0);
+        }
+        if (flashing)
+            now << (flashOn() ? "|F" : "|f"); // a choice waiting for ENTER flashes
         if (function == Function::Meter || function == Function::Send1 || function == Function::Send2 || function == Function::Send3
             || function == Function::Send4 || function == Function::Comp)
             now << juce::String (juce::Time::getMillisecondCounter() / 100); // meters move
@@ -2074,17 +2350,20 @@ namespace promix
             const float rowH = f.rows > 0 ? box.getHeight() / (float) f.rows : 22.0f;
             const int rows = f.rows > 0 ? f.rows : juce::jmax (1, (int) (box.getHeight() / rowH));
             const int first = f.wrap ? chosen - rows / 2 : juce::jlimit (0, juce::jmax (0, count - rows), chosen - rows / 2);
+            const bool flashing = isFlashing (f);
             for (int j = first; j < (f.wrap ? first + rows : juce::jmin (count, first + rows)); ++j)
             {
                 const int i = count > 0 ? (j % count + count) % count : j;
                 auto r = box.removeFromTop (rowH);
-                const bool sel = i == chosen;
                 // The chosen one inverted under the cursor (pp.22, 32); a short
-                // list's framed when the cursor is elsewhere (the COMP photo).
+                // list's framed when the cursor is elsewhere (the COMP photo). Another
+                // than the current one flashes until ENTER, the current one framed
+                // meanwhile (pp.22, 34, 63).
+                const bool sel = i == chosen && (! flashing || flashOn());
                 g.setColour (kPixel);
                 if (sel && focused)
                     g.fillRect (r);
-                else if (sel && f.rows > 0)
+                else if ((sel || (flashing && i == current)) && f.rows > 0)
                     g.drawRect (r.reduced (0.0f, 1.0f), 2.0f);
                 g.setColour (sel && focused ? kLcd : i == current || f.rows > 0 ? kPixel : kPixelDim);
                 g.setFont (lcdFont (f.rows > 0 ? type::kValue + 2.0f : type::kLabel, i == current));
@@ -2115,9 +2394,16 @@ namespace promix
         }
         if (f.style == Style::Inline)
         {
-            // "LABEL :VALUE", the value inverted under the cursor.
+            // "LABEL :VALUE", the value inverted under the cursor; a choice waiting
+            // for ENTER flashing (pp.51, 72).
             juce::String value = f.text();
-            if (f.onEnter && f.pending >= 0 && f.pending != f.get() && f.textOf)
+            const bool flashing = isFlashing (f);
+            if (flashing)
+            {
+                value = f.textOf (f.pending);
+                focused = flashOn();
+            }
+            else if (f.onEnter && f.pending >= 0 && f.pending != f.get() && f.textOf)
                 value = f.textOf (f.pending) + "?"; // waiting for ENTER
             g.setFont (lcdFont (type::kValue + 1.0f, true));
             // The name in its full width, leaving the value's.
@@ -2403,8 +2689,10 @@ namespace promix
         g.setFont (lcdFont (type::kCaption, true));
         dotText (g, f.label, inner.removeFromTop (juce::jmin (18.0f, inner.getHeight() / 2.0f)).toNearestInt(), juce::Justification::centred, 1, 0.6f);
         juce::String value = f.text();
-        if (f.onEnter && f.pending >= 0 && f.pending != f.get() && f.textOf)
-            value = "> " + f.textOf (f.pending); // a choice waiting for ENTER
+        if (isFlashing (f))
+            value = flashOn() ? f.textOf (f.pending) : juce::String(); // a choice waiting for ENTER, flashing
+        else if (f.onEnter && f.pending >= 0 && f.pending != f.get() && f.textOf)
+            value = "> " + f.textOf (f.pending);
         g.setColour (ink);
         g.setFont (lcdFont (type::kValue, true));
         dotText (g, value, inner.toNearestInt(), juce::Justification::centred, 1, 0.6f);
@@ -2625,8 +2913,17 @@ namespace promix
 
         const char* stripNames[] = { "ST IN", "RTN 1", "RTN 2", "ST OUT" };
         juce::String selCh = eqStrip < 16 ? "CH " + juce::String (eqStrip + 1) : juce::String (stripNames[juce::jlimit (0, 3, eqStrip - 16)]);
+        // A stereo pair (p.52) and SEND3-4 as one (p.53): "STEREO" and its mark over its name.
+        const bool pairCh = selSend < 0 && eqStrip < 16 && pm.get (kPairFlag + eqStrip / 2) == 1;
+        if (pairCh)
+            selCh = "CH" + juce::String ((eqStrip & ~1) + 1) + "-" + juce::String ((eqStrip & ~1) + 2);
         if (selSend >= 0) // the RTN / SEND [SEL]'s SEND3, SEND4, SEND3-4 (p.12)
             selCh = pm.get (kSend34Flag) == 1 ? "SEND3-4" : selSend == 2 ? "SEND3" : "SEND4";
+        if (pairCh || (selSend >= 0 && pm.get (kSend34Flag) == 1))
+        {
+            dotSmall (g, "STEREO", 4, 50);
+            dotBitmap (g, kStampStereo, 6 + dotSmallWidth ("STEREO"), 50);
+        }
         dotLabel (g, selCh, selCh.length() > 6 ? 4 : 8, 56);
     }
 
@@ -2725,10 +3022,13 @@ namespace promix
             dotLabel (g, s, tx, ty);
             g.setColour (kPixel);
         };
-        const auto shown = [] (const Field& f)
+        // A value as shown: a choice waiting for ENTER (PATCH, KEYIN) instead of the current one.
+        const auto valueOf = [this] (const Field& f)
         {
-            return f.onEnter && f.pending >= 0 && f.pending != f.get() && f.textOf ? f.textOf (f.pending) + "?" : f.text().trim();
+            return isFlashing (f) ? f.textOf (f.pending) : f.onEnter && f.pending >= 0 && f.pending != f.get() && f.textOf ? f.textOf (f.pending) + "?" : f.text().trim();
         };
+        // Inverted under the cursor; a choice waiting for ENTER flashing wherever the cursor is.
+        const auto inverse = [this] (const Field& f, bool focused) { return isFlashing (f) ? flashOn() : focused; };
         const auto bands = [&g] (int x, int rule, int w, int lit)
         {
             for (int b = 0; b < lit; ++b)
@@ -2775,24 +3075,26 @@ namespace promix
             {
                 const int y = 8 * k;
                 dotLabel (g, names[k], 98, y);
-                const auto value = shown (fields[(size_t) k]);
-                if (focus == k)
+                const auto value = valueOf (fields[(size_t) k]);
+                if (inverse (fields[(size_t) k], focus == k))
                     inverted (139, juce::jmax (0, y - 1), 6 * value.length() + 1, y == 0 ? 8 : 9, value, 140, y);
                 else
                     dotLabel (g, value, 140, y);
             }
             {
                 // Sidecar's own: the key's input (no such word on the photographed page).
-                const auto in = shown (fields[3]);
+                const auto in = valueOf (fields[3]);
                 const int x = 184 - 6 * in.length();
-                if (focus == 3)
+                if (inverse (fields[3], focus == 3))
                     inverted (x - 1, 7, 6 * in.length() + 1, 9, in, x, 8);
                 else
                     dotLabel (g, in, x, 8);
             }
             {
+                // Another program than the current one flashes, the current one framed meanwhile (p.77).
                 auto& list = fields[4];
                 const int count = list.steps(), current = list.get(), chosen = list.pending >= 0 ? list.pending : juce::jmax (0, current);
+                const bool flashing = isFlashing (list);
                 for (int k = 0; k < 3; ++k)
                 {
                     const int i = chosen - 1 + k, y = 24 + 8 * k;
@@ -2803,11 +3105,12 @@ namespace promix
                     if (i == current)
                         text = text.replaceSection (digits, 1, "=");
                     const int x = 74 - 6 * digits;
-                    if (i == chosen && focus == 4)
+                    const bool sel = i == chosen && (! flashing || flashOn());
+                    if (sel && focus == 4)
                         inverted (58, y - 1, 119, 9, text, x, y);
                     else
                     {
-                        if (i == chosen)
+                        if (sel || (flashing && i == current))
                             dotFrame (g, 58, y - 1, 119, 9);
                         dotLabel (g, text, x, y);
                     }
@@ -2828,8 +3131,8 @@ namespace promix
                 }
             }
             if (juce::isPositiveAndBelow (focus, (int) fields.size()) && fields[(size_t) focus].style == Field::Style::Button
-                && fields[(size_t) focus].textOf && fields[(size_t) focus].pending >= 0)
-                dotLabel (g, ("> " + fields[(size_t) focus].textOf (fields[(size_t) focus].pending)).substring (0, 11), 172, 53); // STORE's choice, waiting for ENTER
+                && fields[(size_t) focus].textOf && fields[(size_t) focus].pending >= 0 && flashOn())
+                dotLabel (g, ("> " + fields[(size_t) focus].textOf (fields[(size_t) focus].pending)).substring (0, 11), 172, 53); // STORE's choice, flashing until ENTER
             // At the right the processor's gain reduction (top down, p.72) and its output.
             dotRect (g, 185, 0, 1, 47);
             dotBitmap (g, kStampScale, 191, 1);
@@ -3119,7 +3422,7 @@ namespace promix
                 {
                     // STORE's choice, waiting for ENTER.
                     const auto& f = fields[(size_t) focus];
-                    if (f.style == Field::Style::Button && f.textOf && f.pending >= 0)
+                    if (f.style == Field::Style::Button && f.textOf && f.pending >= 0 && flashOn()) // flashing until ENTER
                     {
                         g.setFont (lcdFont (type::kLabel, true));
                         dotText (g, "> " + f.textOf (f.pending),
@@ -3206,7 +3509,7 @@ namespace promix
                     if (juce::isPositiveAndBelow (focus, (int) fields.size()))
                     {
                         const auto& f = fields[(size_t) focus];
-                        if (f.style == Field::Style::Button && f.textOf && f.pending >= 0)
+                        if (f.style == Field::Style::Button && f.textOf && f.pending >= 0 && flashOn()) // flashing until ENTER
                             dotText (g, "> " + f.textOf (f.pending),
                                               juce::Rectangle<float> (area.getX(), area.getY() + area.getHeight() * 0.62f, area.getWidth() * 0.71f, area.getHeight() * 0.15f).toNearestInt(),
                                               juce::Justification::centredRight, 1, 0.6f);
@@ -3327,7 +3630,7 @@ namespace promix
                 // The page's name in a banner, hatched both sides (pp.81-91).
 
 
-                const juce::String name = page == 0 ? juce::String (function == Function::Utility ? "UTILITY MENU" : "MIDI MENU") : juce::String (function == Function::Utility ? kUtilityItems[juce::jlimit (0, 4, page - 1)] : kMidiItems[juce::jlimit (0, 5, page - 1)]);
+                const juce::String name = page == 0 ? juce::String (function == Function::Utility ? "UTILITY MENU" : "MIDI MENU") : juce::String (function == Function::Utility ? kUtilityItems[juce::jlimit (0, (int) std::size (kUtilityItems) - 1, page - 1)] : kMidiItems[juce::jlimit (0, 5, page - 1)]);
                 auto banner = area.withHeight (area.getHeight() * 0.15f);
                 g.setFont (lcdFont (banner.getHeight() * 0.85f, true));
                 if (dotWidth (g.getCurrentFont(), name) + 16.0f > banner.getWidth())
@@ -3396,8 +3699,24 @@ namespace promix
                 {
                     // SCENE's first and last memories: "01-50".
                     g.setFont (lcdFont (type::kValue + 2.0f, false));
-                    dotText (g, "-", juce::Rectangle<float> (area.getX() + area.getWidth() * 0.625f, area.getY() + area.getHeight() * 0.33f, area.getWidth() * 0.035f,
-                                                             area.getHeight() * 0.15f), juce::Justification::centred);
+                    dotText (g, "-", juce::Rectangle<float> (area.getX() + area.getWidth() * 0.625f, area.getY() + area.getHeight() * 0.285f, area.getWidth() * 0.035f,
+                                                             area.getHeight() * 0.135f), juce::Justification::centred);
+                    // The status line, in brackets: the data going out (p.85).
+                    const auto status = juce::Rectangle<float> (area.getX(), area.getY() + area.getHeight() * 0.835f, area.getWidth() * 0.83f, area.getHeight() * 0.135f);
+                    dotText (g, "[", status, juce::Justification::centredLeft);
+                    dotText (g, "]", status, juce::Justification::centredRight);
+                    auto* midi = dynamic_cast<ProMixMidi*> (ctx.consoleMidi);
+                    if (bulkRunning && midi != nullptr)
+                        dotText (g, midi->getBulkSending(), status.reduced (12.0f, 0.0f), juce::Justification::centredLeft);
+                }
+                if (function == Function::Utility && page == (int) std::size (kUtilityItems) && confirmText.isEmpty())
+                {
+                    // INITIALIZE: what it does (p.92).
+                    g.setFont (lcdFont (type::kValue + 2.0f, false));
+                    auto lines = juce::Rectangle<float> (area.getX(), area.getY() + area.getHeight() * 0.22f, area.getWidth(), area.getHeight() * 0.54f);
+                    const float lineH = lines.getHeight() / 3.0f;
+                    for (auto* text : { "Clears memories 01-50,", "user programs, tables;", "Edit Buffer: scene 00." })
+                        dotText (g, text, lines.removeFromTop (lineH), juce::Justification::centred);
                 }
                 if (midiPage() == 2 && confirmText.isEmpty())
                 {
@@ -3433,7 +3752,8 @@ namespace promix
             case Function::Pair:
                 if (juce::isPositiveAndBelow (focus, (int) fields.size()))
                 {
-                    // "CH1-2 :MONO x 2", the setting inverted.
+                    // "CH1-2 :MONO x 2", the setting inverted; another option chosen
+                    // flashes until ENTER (p.58).
                     const auto& f = fields[(size_t) focus];
                     const auto value = f.pending >= 0 && f.textOf ? f.textOf (f.pending) : f.text();
                     auto line = juce::Rectangle<float> (area.getX() + area.getWidth() * 0.2f, area.getY() + area.getHeight() * 0.7f, area.getWidth() * 0.7f, area.getHeight() * 0.24f);
@@ -3442,8 +3762,11 @@ namespace promix
                     const auto name = "CH" + juce::String (2 * f.index + 1) + "-" + juce::String (2 * f.index + 2) + "  :";
                     dotText (g, name, line.removeFromLeft (line.getWidth() * 0.4f), juce::Justification::centredRight);
                     auto v = line.withWidth (dotWidth (g.getCurrentFont(), value) + 14.0f);
-                    g.fillRect (v);
-                    g.setColour (kLcd);
+                    if (! isFlashing (f) || flashOn())
+                    {
+                        g.fillRect (v);
+                        g.setColour (kLcd);
+                    }
                     dotText (g, value, v, juce::Justification::centred);
                 }
                 break;
@@ -3460,6 +3783,11 @@ namespace promix
             }
             case Function::Cue:
             {
+                if (selSend >= 0)
+                {
+                    paintCueSend (g);
+                    break;
+                }
                 const int e = eqStrip;
                 const bool input = e <= 16, stOut = e == 19;
                 g.setColour (kPixel);
@@ -3479,7 +3807,7 @@ namespace promix
                         g.setFont (lcdFont (type::kValue, true));
                     }
                 // COMPn:ON under CUE: when a processor is patched to the strip.
-                const int patchOf = e < 16 ? e + 1 : stOut ? 19 : -1;
+                const int patchOf = e < 16 ? (pm.get (kPairFlag + e / 2) == 1 ? e & ~1 : e) + 1 : stOut ? 19 : -1; // a pair's is its odd channel's
                 int patched = -1;
                 for (int k = 0; k < 3; ++k)
                     if (patchOf > 0 && pm.get (kCompPatch + k) == patchOf)
@@ -3509,8 +3837,11 @@ namespace promix
                 // patched processor's GR beside them; the strip's name under them.
                 auto& eng = ctx.engine;
                 auto pick = [] (const MixerEngine::StripList& l, int k) -> Strip* { return juce::isPositiveAndBelow (k, (int) l.size()) ? l[(size_t) k].get() : nullptr; };
-                Strip* st = e < 16 ? pick (eng.getChannels(), e) : e <= 18 ? pick (eng.getAux(), e - 16) : pick (eng.getMains(), 0);
-                const int sides = e == 16 || stOut ? 2 : 1;
+                // A pair's two channels (p.52: "Meters for selected pair").
+                const bool pairCh = e < 16 && pm.get (kPairFlag + e / 2) == 1;
+                Strip* st = e < 16 ? pick (eng.getChannels(), pairCh ? (e & ~1) : e) : e <= 18 ? pick (eng.getAux(), e - 16) : pick (eng.getMains(), 0);
+                Strip* partner = pairCh ? pick (eng.getChannels(), e | 1) : nullptr;
+                const int sides = e == 16 || stOut || pairCh ? 2 : 1;
                 auto m = juce::Rectangle<float> (area.getX() + area.getWidth() * 0.84f, area.getY(), area.getWidth() * 0.16f, area.getHeight() * 0.8f);
                 auto caption = m.removeFromBottom (16.0f);
                 auto bars = m.withTrimmedLeft (m.getWidth() * 0.5f).reduced (2.0f, 4.0f);
@@ -3528,10 +3859,13 @@ namespace promix
                         continue;
                     }
                     const int ch = c - (patched >= 0 ? 1 : 0);
-                    const float db = juce::Decibels::gainToDecibels (st != nullptr ? ctx.meters.get (st, input ? MeterPoint::Input : MeterPoint::Output, ch) : 0.0f, -100.0f);
+                    Strip* metered = pairCh && ch == 1 ? partner : st;
+                    const float db = juce::Decibels::gainToDecibels (metered != nullptr ? ctx.meters.get (metered, input ? MeterPoint::Input : MeterPoint::Output, pairCh ? 0 : ch) : 0.0f,
+                                                                     -100.0f);
                     g.fillRect (col.withTop (col.getBottom() - col.getHeight() * (float) meterBands (db) / 5.0f));
                 }
-                const juce::String name = e < 16 ? juce::String (e + 1) : e == 16 ? juce::String ("STIN") : e <= 18 ? "RTN" + juce::String (e - 16) : juce::String ("L R");
+                const juce::String name = pairCh ? juce::String ((e & ~1) + 1) + juce::String ((e | 1) + 1)
+                                          : e < 16 ? juce::String (e + 1) : e == 16 ? juce::String ("STIN") : e <= 18 ? "RTN" + juce::String (e - 16) : juce::String ("L R");
                 g.setFont (lcdFont (type::kLabel, true));
                 dotText (g, (patched >= 0 ? "GR" + juce::String (patched + 1) + " " : juce::String()) + name, caption, juce::Justification::centredRight);
                 break;
@@ -3596,6 +3930,20 @@ namespace promix
                 const auto number = nameLibrary >= 0 ? juce::String (nameProgram + 1) + ". " : juce::String (titleMemory).paddedLeft ('0', 2) + ".";
                 dotText (g, number, juce::Rectangle<float> (area.getX(), area.getY() + area.getHeight() * 0.5f, area.getWidth() * 0.3f - 2.0f, area.getHeight() * 0.2f),
                             juce::Justification::centredRight);
+                if (nameLibrary == ProMix::Effects || nameLibrary == ProMix::Dynamics)
+                {
+                    // The program's type in brackets under its name (pp.36, 77): the
+                    // dynamics' padded to fifteen as p.77 prints it, an effect's to thirteen.
+                    const auto type = pm.programType (nameLibrary, nameTarget);
+                    if (type.isNotEmpty())
+                    {
+                        const float w = 0.026f * area.getWidth();
+                        g.setFont (lcdFont (type::kValue + 1.0f, true));
+                        dotText (g, "(" + type.paddedRight (' ', nameLibrary == ProMix::Dynamics ? 15 : 13) + ")",
+                                 juce::Rectangle<float> (area.getX() + area.getWidth() * 0.3f - w, area.getY() + area.getHeight() * 0.7f, area.getWidth() * 0.46f, area.getHeight() * 0.15f),
+                                 juce::Justification::centredLeft);
+                    }
+                }
                 break;
             }
             default:
@@ -3704,7 +4052,10 @@ ProMixSurface::ProMixSurface (UiContext& c)
         faders[(size_t) i] = std::make_unique<promix::Fader> (ctx, theme);
         faders[(size_t) i]->isLocal = [this] { return display.isLocalOff(); };
         if (i < 16)
+        {
             faders[(size_t) i]->onLocal = [this, i] (int v) { display.localMoved (i, v); };
+            faders[(size_t) i]->getLocal = [this, i] { return pm.localLevel (i); };
+        }
         addAndMakeVisible (*faders[(size_t) i]);
         tapes[(size_t) i] = std::make_unique<ConsoleTape> (i + 1);
         tapes[(size_t) i]->setComponentID ("TAPE" + juce::String (i + 1));
@@ -3879,9 +4230,24 @@ ProMixSurface::ProMixSurface (UiContext& c)
         ctx.settings.setValue (protectKey, v.joinIntoString (" "));
     };
     display.rtnSendShown = [this] { return rtnSend; };
-    // The user programs: the console's memory, kept in the app settings.
-    pm.setLibraryText (ctx.settings.getValue (libraryKey));
+    // The user programs and the Setup Memory (MIDI SETUP, the tables, MEMORY CONTROL
+    // CHANGE OUT's choices, LOCAL's levels): the console's memory, kept in the app
+    // settings, with MIDI running or not.
+    ProMixMidi::loadMemory (pm, ctx.settings);
     display.libraryChanged = [this] { ctx.settings.setValue (libraryKey, pm.getLibraryText()); };
+    display.initializeAll = [this]
+    {
+        // Initialization (p.92): the scene memories 01-50 (the show's first fifty
+        // scenes) cleared, the user programs, the tables and the Edit Buffer as new;
+        // the console then shows memory 01 holding the initial data.
+        for (int i = juce::jmin (50, ctx.show.getNumScenes()) - 1; i >= 0; --i)
+            ctx.show.removeScene (i);
+        pm.initialize();
+        ProMixMidi::saveMemory (pm, ctx.settings); // the user programs too
+        setMemory (1);
+        recalledIndex = -2;
+        bindFaders();
+    };
     addAndMakeVisible (display);
 
     universalKey.onClick = [&context = ctx]
@@ -4107,6 +4473,8 @@ void ProMixSurface::timerCallback()
     {
         rtnSend = 2;
         bindFaders();
+        if (display.getSelSend() == 3)
+            display.setSelSend (2);
     }
     // CUE follows SEL CH and the function shown (pp.50, 56).
     {

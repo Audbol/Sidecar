@@ -18,9 +18,11 @@
 //!   data bytes sent as two hex digits, a checksum. Sidecar sends and takes
 //!   the Edit Buffer (`M`, memory 127), the program change table (`P`), the
 //!   control change table (`C`), the MIDI setup (`S`) and the effects, dynamics
-//!   and EQ user programs (`E`, `O`, `Q`); scenes 1-50 come with the scene
-//!   memories (`Event::SceneDumpRequest`, `SceneDump`). Key Remote (`K`)
-//!   presses a panel button. The guide gives the formats, not the bytes inside
+//!   and EQ user programs (`E`, `O`, `Q`: received ones through
+//!   `Midi::take_program` for the library's owner); scenes 1-50 come with the
+//!   scene memories (`Event::SceneDumpRequest`, `SceneDump`), and a Memory
+//!   Control Change Out request (`Y`) for one through `Event::CcOutRequest`.
+//!   Key Remote (`K`) presses a panel button. The guide gives the formats, not the bytes inside
 //!   a dump: their layout is Sidecar's ([`scene_bytes`]), so a dump comes back
 //!   into Sidecar, not into a ProMix 01.
 //! * Setup (p.81): Tx and Rx channels; per kind (program, control, bulk) TX,
@@ -174,6 +176,20 @@ pub enum Event {
     /// A Key Remote button (Add-28) the app's panel handles: its number and
     /// data (127 a press of a switch).
     Key(u8, u8),
+    /// A Memory Control Change Out request (Add-27) for scene 1-50: the app
+    /// answers with `Midi::cc_out` over the scene's bytes.
+    CcOutRequest(u8),
+}
+
+/// What MEMORY CONTROL CHANGE OUT did (p.87, p.103).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CcOut {
+    /// The control changes are queued.
+    Sent,
+    /// CONTROL Tx is off: nothing sent ("Control Change Transmit(TX) OFF!").
+    TxOff,
+    /// A parameter to send has no control change: nothing sent ("Parameter not assigned.").
+    NotAssigned,
 }
 
 /// The type letters of the bulk formats (Add-19 to Add-27).
@@ -433,6 +449,17 @@ pub struct Midi {
     pub setup: Setup,
     pub cc_map: CcMap,
     pub pc_table: PcTable,
+    /// The rest of the Setup Memory (p.99), the panel's: LOCAL ON/OFF (ON at
+    /// power on, p.86), the faders' last values while Local is OFF (0-127),
+    /// MEMORY CONTROL CHANGE OUT's memory (0 the Edit Buffer, 1-50 a scene) and
+    /// its data types (bits of `CC_OUT_CATEGORIES`).
+    pub local_off: bool,
+    pub local_levels: [u8; 16],
+    pub cc_out_memory: u8,
+    pub cc_out_mask: u8,
+    /// Bumped whenever a received dump, a RESET or an initialization changes
+    /// the setup, the tables or the panel's settings (the host keeps them).
+    pub memory_version: u64,
     /// The bank Register mode's CC 98 named last (received).
     rx_bank: u8,
     /// Each parameter's value as last sent or received.
@@ -442,6 +469,9 @@ pub struct Midi {
     pending_high: [[Option<u16>; 10]; 2],
     out: VecDeque<Vec<u8>>,
     events: VecDeque<Event>,
+    /// User programs received in dumps (kind `E`, `O` or `Q`, number, data), for
+    /// the library's owner to store (`take_program`).
+    programs: VecDeque<(u8, u8, Vec<u8>)>,
 }
 
 /// BULK DUMP/REQUEST's data types (p.85), in the page's order.
@@ -470,12 +500,19 @@ impl Default for Midi {
             setup: Setup::default(),
             cc_map: CcMap::default(),
             pc_table: PcTable::default(),
+            local_off: false,
+            local_levels: [0; 16],
+            cc_out_memory: 0,
+            // Every data type OFF, as p.87's picture of a new console.
+            cc_out_mask: 0,
+            memory_version: 0,
             rx_bank: 0,
             last: vec![None; COUNT as usize],
             primed: false,
             pending_high: [[None; 10]; 2],
             out: VecDeque::new(),
             events: VecDeque::new(),
+            programs: VecDeque::new(),
         }
     }
 }
@@ -489,6 +526,13 @@ impl Midi {
     /// Queues a message to send (after those waiting).
     pub fn push_out(&mut self, msg: Vec<u8>) {
         self.out.push_back(msg);
+    }
+
+    /// The next user program received in a dump: its kind (`E` effects 31-40,
+    /// `O` dynamics 11-20, `Q` EQ 31-50), its number in its user programs (from
+    /// 0) and its bytes (`fx_program_bytes`' layout and the others').
+    pub fn take_program(&mut self) -> Option<(u8, u8, Vec<u8>)> {
+        self.programs.pop_front()
     }
 
     /// The next thing for the app to do.
@@ -636,38 +680,90 @@ impl Midi {
         }
     }
 
+    /// MEMORY CONTROL CHANGE OUT of the Edit Buffer (`send_categories`'s old
+    /// name): see `cc_out`.
+    pub fn send_categories(&mut self, c: &Console, mask: u32) -> CcOut {
+        self.cc_out(c, mask, true)
+    }
+
     /// MEMORY CONTROL CHANGE OUT (p.87): the control changes of the parameters
-    /// of the categories in `mask` (bits of `CC_OUT_CATEGORIES`), with the pair
-    /// flags and SEND3,4's configuration flag; nothing while CONTROL Tx is off.
-    pub fn send_categories(&mut self, c: &Console, mask: u32) {
+    /// of the data types in `mask` (bits of `CC_OUT_CATEGORIES`), with the pair
+    /// flags and SEND3,4's configuration flag, from console `c` (the Edit
+    /// Buffer, `edit_buffer`; else a scratch console holding a scene memory,
+    /// whose values aren't the Edit Buffer's, so what was last sent stays).
+    /// Nothing while CONTROL Tx is off, nor when one of them has no control
+    /// change (p.103: "Parameter not assigned.").
+    pub fn cc_out(&mut self, c: &Console, mask: u32, edit_buffer: bool) -> CcOut {
         if !self.setup.control.tx {
-            return;
+            return CcOut::TxOff;
         }
+        let mut out = Vec::new();
         for n in 0..COUNT {
             let always = (396..=403).contains(&n) || n == 476;
             if !always && !CC_OUT_RANGES.iter().any(|&(bit, ref r)| mask & 1 << bit != 0 && r.contains(&n)) {
                 continue;
             }
-            let Some(v) = params::get(c, n) else { continue };
-            self.last[n as usize] = Some(v);
+            if matches!(params::param(n), Some(Param::FxParam(_, _, false))) {
+                continue; // with its high byte
+            }
+            if let Some(v) = params::get(c, n) {
+                out.push((n, v));
+            }
+        }
+        let unassigned = |n: u16| match params::param(n) {
+            Some(Param::FxParam(_, _, true)) => self.cc_map.of(n).is_none() || self.cc_map.of(n + 1).is_none(),
+            _ => self.cc_map.of(n).is_none(),
+        };
+        if out.iter().any(|&(n, _)| unassigned(n)) {
+            return CcOut::NotAssigned;
+        }
+        for (n, v) in out {
             match params::param(n) {
                 Some(Param::FxParam(_, _, true)) => {
                     let m = to_midi(v, params::steps(c, n), 16383);
+                    if edit_buffer {
+                        self.last[n as usize] = Some(v);
+                        self.last[n as usize + 1] = Some(v);
+                    }
                     self.send_cc(n, m >> 7);
                     self.send_cc(n + 1, m & 0x7f);
                 }
-                Some(Param::FxParam(_, _, false)) => {}
-                _ => self.send_cc(n, to_midi(v, params::steps(c, n), 127)),
+                _ => {
+                    if edit_buffer {
+                        self.last[n as usize] = Some(v);
+                    }
+                    self.send_cc(n, to_midi(v, params::steps(c, n), 127));
+                }
             }
         }
+        CcOut::Sent
     }
 
     /// LOCAL OFF (p.86): fader `f` (0-15) moved to `value` (0-127) controls
-    /// nothing here and goes out as its control change (parameters 515-530).
+    /// nothing here and goes out as its control change (parameters 515-530);
+    /// its value is kept (the Setup Memory's fader levels, p.99).
     pub fn local_fader(&mut self, f: u16, value: u8) {
+        if let Some(l) = self.local_levels.get_mut(f as usize) {
+            *l = value.min(127);
+        }
         if f < 16 && self.setup.control.tx {
             self.send_cc(515 + f, value as u16);
         }
+    }
+
+    /// What the host keeps changed (a received dump, a reset, a user program
+    /// stored from a dump): noted for it (`memory_version`).
+    pub fn memory_changed(&mut self) {
+        self.memory_version += 1;
+    }
+
+    /// Initialization (p.92): both tables as a new console's. The MIDI setup,
+    /// LOCAL's levels and MEMORY CONTROL CHANGE OUT's settings stay; Local is ON.
+    pub fn initialize(&mut self) {
+        self.pc_table = PcTable::default();
+        self.cc_map = CcMap::default();
+        self.local_off = false;
+        self.memory_changed();
     }
 
     /// LOCAL OFF: channel `ch`'s [SEL] (0-15) sends program change `ch`.
@@ -703,20 +799,44 @@ impl Midi {
                 for (s, &d) in self.pc_table.scenes.iter_mut().zip(&data) {
                     *s = (d <= 50).then_some(d);
                 }
+                self.memory_changed();
             }
             b'C' => {
                 for (n, pair) in self.cc_map.map.iter_mut().zip(data.chunks(2)) {
                     *n = (pair[0] < BANKS && pair[1] < CCS_PER_BANK).then_some((pair[0], pair[1]));
                 }
+                self.memory_changed();
             }
-            b'S' => self.setup = setup_of(&data, self.setup),
+            b'S' => {
+                self.setup = setup_of(&data, self.setup);
+                if let [local, memory, mask, ..] = data[16..] {
+                    self.local_off = local != 0;
+                    self.cc_out_memory = memory.min(50);
+                    self.cc_out_mask = mask;
+                }
+                self.memory_changed();
+            }
             b'K' => {
                 if let [key, value, ..] = data[..] {
                     self.key(c, key, value);
                 }
             }
+            b'E' if number < 10 => self.programs.push_back((kind, number, data)),
+            b'O' if number < 10 => self.programs.push_back((kind, number, data)),
+            b'Q' if number < 20 => self.programs.push_back((kind, number, data)),
             _ => {}
         }
+    }
+
+    /// ALL's data (Add-29, note 18), in the order it goes: the scene memories,
+    /// the Edit Buffer, the two tables, the setup, then the user programs.
+    fn all_items() -> Vec<(u8, u8)> {
+        let mut items: Vec<(u8, u8)> = (1..=50).map(|n| (b'M', n)).collect();
+        items.extend([(b'M', 127), (b'P', 0), (b'C', 0), (b'S', 0)]);
+        items.extend((0..10).map(|n| (b'E', n)));
+        items.extend((0..10).map(|n| (b'O', n)));
+        items.extend((0..20).map(|n| (b'Q', n)));
+        items
     }
 
     /// Answers a bulk request (memory 127: the Edit Buffer).
@@ -730,7 +850,7 @@ impl Midi {
                 self.out.push_back(dump(tx, b'P', 0, &data));
             }
             b'C' => self.out.push_back(dump(tx, b'C', 0, &self.cc_table_bytes())),
-            b'S' => self.out.push_back(dump(tx, b'S', 0, &setup_bytes(&self.setup))),
+            b'S' => self.out.push_back(dump(tx, b'S', 0, &self.setup_memory_bytes())),
             b'E' => {
                 if let Some(p) = c.library.fx_program(30 + number as usize) {
                     self.out.push_back(dump(tx, b'E', number, &fx_program_bytes(&p)));
@@ -747,14 +867,26 @@ impl Midi {
                 }
             }
             b'A' => {
-                for k in *b"PCS" {
-                    self.answer_request(c, k, 0);
+                for (k, n) in Self::all_items() {
+                    self.answer_request(c, k, n);
                 }
-                self.answer_request(c, b'M', 127);
             }
             b'Y' if number == 127 => self.send_all(c),
+            b'Y' if (1..=50).contains(&number) => self.events.push_back(Event::CcOutRequest(number)),
             _ => {}
         }
+    }
+
+    /// The Setup Memory's 26 bytes (Sidecar's layout): the MIDI setup
+    /// (`setup_bytes`), then LOCAL ON/OFF (1 OFF), MEMORY CONTROL CHANGE OUT's
+    /// memory and data types. LOCAL's sixteen fader levels don't fit the
+    /// guide's 26 bytes: the host keeps them (`local_levels`).
+    pub fn setup_memory_bytes(&self) -> Vec<u8> {
+        let mut out = setup_bytes(&self.setup);
+        out[16] = self.local_off as u8;
+        out[17] = self.cc_out_memory;
+        out[18] = self.cc_out_mask;
+        out
     }
 
     /// BULK DUMP/REQUEST from the panel (p.85): data type `kind` (an index of
@@ -768,16 +900,14 @@ impl Midi {
             return false;
         }
         let (lo, hi) = (from.clamp(1, 50).min(to.clamp(1, 50)), from.clamp(1, 50).max(to.clamp(1, 50)));
-        let scenes: Vec<u8> = match kind {
-            0 => (1..=50).collect(),
-            1 => (lo..=hi).collect(),
+        // The data's (kind, number) in the order they go: ALL's (`all_items`), or
+        // the scenes, the Edit Buffer, the setup or a table.
+        let mut items: Vec<(u8, u8)> = match kind {
+            1 => (lo..=hi).map(|n| (b'M', n)).collect(),
             _ => vec![],
         };
-        // The data's (kind, number) in the order they go: the scenes, the Edit
-        // Buffer, the setup, the tables (p.98's data types).
-        let mut items: Vec<(u8, u8)> = scenes.iter().map(|&n| (b'M', n)).collect();
         match kind {
-            0 => items.extend([(b'M', 127), (b'S', 0), (b'C', 0), (b'P', 0)]),
+            0 => items = Self::all_items(),
             2 => items.push((b'M', 127)),
             3 => items.push((b'S', 0)),
             4 => items.push((b'C', 0)),
@@ -807,8 +937,9 @@ impl Midi {
         match which {
             0 => self.pc_table = PcTable::default(),
             1 => self.cc_map = CcMap::default(),
-            _ => {}
+            _ => return,
         }
+        self.memory_changed();
     }
 
     /// The control change table's 1152 bytes: 576 entries (the 531 parameters,
@@ -895,6 +1026,55 @@ pub fn dyn_program_bytes(p: &crate::library::DynProgram) -> Vec<u8> {
     out.extend(name_bytes(&p.name, 15));
     out.resize(22, 0);
     out
+}
+
+/// A name from `len` bytes (its trailing spaces off).
+fn name_of(d: &[u8]) -> String {
+    d.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { ' ' }).collect::<String>().trim_end().to_string()
+}
+
+/// An effects user program from its 36 bytes (`fx_program_bytes`); None if its type isn't one.
+pub fn fx_program_of_bytes(d: &[u8]) -> Option<FxProgram> {
+    use livedaw_dsp::promix::FX_MODELS;
+    let spec = FX_MODELS.get(*d.first()? as usize).filter(|m| crate::library::FX_PRESETS.iter().any(|p| p.1 == m.token))?;
+    if d.len() < 36 {
+        return None;
+    }
+    let values = spec
+        .params
+        .iter()
+        .enumerate()
+        .map(|(k, s)| crate::console::step_param(s, (d[1 + 2 * k] as u16) << 8 | d[2 + 2 * k] as u16))
+        .collect();
+    Some(FxProgram { name: name_of(&d[21..36]), token: spec.token, values })
+}
+
+/// A dynamics user program from its 22 bytes (`dyn_program_bytes`).
+pub fn dyn_program_of_bytes(d: &[u8]) -> Option<crate::library::DynProgram> {
+    let model = *d.first()?;
+    let spec = livedaw_dsp::promix::DYN_MODELS.get(model as usize)?;
+    if d.len() < 21 {
+        return None;
+    }
+    let mut values = [0.0; 5];
+    for (k, s) in spec.params.iter().enumerate().take(5) {
+        values[k] = crate::console::step_param(s, d[1 + k] as u16);
+    }
+    Some(crate::library::DynProgram { name: name_of(&d[6..21]), model, values })
+}
+
+/// An EQ user program from its 24 bytes (`eq_program_bytes`).
+pub fn eq_program_of_bytes(d: &[u8]) -> Option<EqProgram> {
+    use livedaw_dsp::promix::{HIGH_FREQS, LOW_FREQS, MID_FREQS};
+    if d.len() < 24 {
+        return None;
+    }
+    let band = |b: usize| {
+        let table = [LOW_FREQS, MID_FREQS, HIGH_FREQS][b];
+        let f = *table.get(d[3 * b] as usize)?;
+        Some(((d[3 * b + 1].min(30) as f32) - 15.0, f, d[3 * b + 2].min(if b == 1 { 8 } else { 9 })))
+    };
+    Some(EqProgram { name: name_of(&d[9..24]), bands: [band(0)?, band(1)?, band(2)?] })
 }
 
 /// An EQ user program as 24 bytes: LOW, MID, HIGH (F's index, G + 15, Q), its name in 15.
@@ -1065,6 +1245,90 @@ mod tests {
     }
 
     #[test]
+    fn memory_cc_out_of_a_scene_and_unassigned_parameters() {
+        let e = promix();
+        let (mut s, lib) = (State::default(), Library::default());
+        let mut c = Console::new(&e, &mut s, &lib);
+        let mut m = Midi::default();
+        m.poll(&c);
+        // A scene memory: its bytes on a scratch console, CH2 at 90 there, 30 here.
+        c.set_level(PmStrip::Ch(1), 90, Origin::Midi);
+        let scene = scene_bytes(&c);
+        c.set_level(PmStrip::Ch(1), 30, Origin::Midi);
+        m.poll(&c);
+        while m.take_out().is_some() {}
+        let e2 = promix();
+        let mut s2 = State::default();
+        let mut scratch = Console::new(&e2, &mut s2, &lib);
+        load_scene_bytes(&mut scratch, &scene);
+        assert_eq!(m.cc_out(&scratch, 1 << 1, false), CcOut::Sent);
+        let mut ch2 = None;
+        while let Some(msg) = m.take_out() {
+            if m.cc_map.lookup(msg[0] & 0xf, msg[1]) == Some(1) {
+                ch2 = Some(msg[2]);
+            }
+        }
+        assert_eq!(ch2, Some(90), "the scene's level, not the Edit Buffer's");
+        m.poll(&c);
+        assert_eq!(m.take_out(), None, "what the Edit Buffer last sent is as it was");
+        // A parameter of a chosen data type without a control change: nothing goes out.
+        m.cc_map.map[1] = None;
+        assert_eq!(m.cc_out(&c, 1 << 1, true), CcOut::NotAssigned);
+        assert_eq!(m.take_out(), None, "Parameter not assigned.");
+        assert_eq!(m.cc_out(&c, 1 << 0, true), CcOut::Sent, "ON/OFF alone has them all");
+        while m.take_out().is_some() {}
+        // An effect parameter needs both its bytes' controllers.
+        m.cc_map = CcMap::default();
+        m.cc_map.map[407] = None;
+        assert_eq!(m.cc_out(&c, 1 << 6, true), CcOut::NotAssigned);
+        m.setup.control.tx = false;
+        assert_eq!(m.cc_out(&c, 1 << 6, true), CcOut::TxOff);
+        // A Memory Control Change Out request for a scene goes to the app; the Edit Buffer's here.
+        m.setup.control.tx = true;
+        m.cc_map = CcMap::default();
+        m.receive(&mut c, &request(0, b'Y', 12));
+        assert_eq!(m.take_event(), Some(Event::CcOutRequest(12)));
+        assert_eq!(m.take_out(), None);
+    }
+
+    #[test]
+    fn the_setup_memory_keeps_local_and_cc_out() {
+        let e = promix();
+        let (mut s, lib) = (State::default(), Library::default());
+        let mut c = Console::new(&e, &mut s, &lib);
+        let mut m = Midi::default();
+        assert!(!m.local_off, "Local ON at power on");
+        assert_eq!((m.cc_out_memory, m.cc_out_mask), (0, 0), "every data type OFF (p.87)");
+        // LOCAL OFF keeps the faders' values, also with CONTROL Tx off.
+        m.setup.control.tx = false;
+        m.local_fader(4, 0x55);
+        assert_eq!(m.local_levels[4], 0x55);
+        m.setup.control.tx = true;
+        // The setup dump carries LOCAL and MEMORY CONTROL CHANGE OUT's settings.
+        m.local_off = true;
+        m.cc_out_memory = 7;
+        m.cc_out_mask = 0b1010_0101;
+        m.receive(&mut c, &request(0, b'S', 0));
+        let setup_dump = m.take_out().unwrap();
+        let (_, kind, _, data) = parse_dump(&setup_dump).unwrap();
+        assert_eq!((kind, data.len(), data[16], data[17], data[18]), (b'S', 26, 1, 7, 0b1010_0101));
+        let mut m2 = Midi::default();
+        m2.receive(&mut c, &setup_dump);
+        assert!(m2.local_off);
+        assert_eq!((m2.cc_out_memory, m2.cc_out_mask), (7, 0b1010_0101));
+        assert_eq!(m2.memory_version, 1, "the host saves it");
+        // A table received, a RESET, an initialization: noted too.
+        m2.receive(&mut c, &dump(0, b'P', 0, &[3; 128]));
+        assert_eq!((m2.pc_table.scenes[0], m2.memory_version), (Some(3), 2));
+        m2.reset_table(0);
+        m2.cc_map.map[0] = None;
+        m2.initialize();
+        assert_eq!((m2.pc_table.scenes[0], m2.cc_map.of(0), m2.local_off), (Some(1), Some((0, 0)), false));
+        assert_eq!(m2.memory_version, 4);
+        assert_eq!((m2.cc_out_memory, m2.setup.register_mode), (7, m.setup.register_mode), "the setup stays");
+    }
+
+    #[test]
     fn bulk_dumps_and_requests() {
         // The guide's checksum and framing: a request for the Edit Buffer.
         assert_eq!(
@@ -1157,10 +1421,14 @@ mod tests {
             asked.push(n);
         }
         assert_eq!(asked, (5..=15).collect::<Vec<u8>>());
-        // ALL: the 50 scenes, then the Edit Buffer, the setup and the tables.
+        // ALL (Add-29, note 18): the 50 scenes, then the Edit Buffer, the tables,
+        // the setup and the 40 user programs.
         assert!(m.panel_bulk(&c, false, 0, 0, 0));
         assert_eq!(std::iter::from_fn(|| m.take_event()).count(), 50);
-        assert_eq!(kinds(&mut m).len(), 4);
+        let all = kinds(&mut m);
+        assert_eq!(all.len(), 44);
+        assert_eq!(&all[..5], [(b'M', 127), (b'P', b' '), (b'C', b' '), (b'S', b' '), (b'E', 0)]);
+        assert_eq!(all[43], (b'Q', 19));
         // BULK REQUEST: the requests; ALL as the All request.
         assert!(m.panel_bulk(&c, true, 1, 3, 4));
         assert!(m.panel_bulk(&c, true, 0, 0, 0));
@@ -1169,6 +1437,41 @@ mod tests {
         m.setup.bulk.tx = false;
         assert!(!m.panel_bulk(&c, false, 2, 0, 0));
         assert_eq!(m.take_out(), None);
+    }
+
+    #[test]
+    fn user_program_dumps_come_back() {
+        let e = promix();
+        let (mut s, mut lib) = (State::default(), Library::default());
+        lib.store_fx(32, FxProgram { name: "Big Hall".into(), ..lib.fx_program(4).unwrap() });
+        lib.store_dyn(13, crate::library::DynProgram { name: "Soft Gate".into(), ..lib.program(7).unwrap() });
+        lib.store_eq(49, EqProgram { name: "Air".into(), ..lib.eq_program(26).unwrap() });
+        let mut c = Console::new(&e, &mut s, &lib);
+        let mut m = Midi::default();
+        // Their dumps, answered, into another console.
+        for (kind, n) in [(b'E', 2), (b'O', 3), (b'Q', 19)] {
+            m.receive(&mut c, &request(0, kind, n));
+        }
+        let mut other = Midi::default();
+        while let Some(d) = m.take_out() {
+            other.receive(&mut c, &d);
+        }
+        let (k, n, d) = other.take_program().unwrap();
+        assert_eq!((k, n), (b'E', 2));
+        let fx = fx_program_of_bytes(&d).unwrap();
+        assert_eq!((fx.name.as_str(), fx.token), ("Big Hall", "PMREV"));
+        assert_eq!(fx_program_bytes(&fx), d, "its values on their steps");
+        let (k, n, d) = other.take_program().unwrap();
+        assert_eq!((k, n), (b'O', 3));
+        let dy = dyn_program_of_bytes(&d).unwrap();
+        assert_eq!((dy.name.as_str(), dy.model), ("Soft Gate", 1));
+        assert_eq!(dy.values, lib.program(7).unwrap().values, "on their steps");
+        let (k, n, d) = other.take_program().unwrap();
+        assert_eq!((k, n), (b'Q', 19));
+        assert_eq!(eq_program_of_bytes(&d).unwrap(), EqProgram { name: "Air".into(), ..lib.eq_program(26).unwrap() });
+        assert_eq!(other.take_program(), None);
+        // A type that isn't one of the console's: refused.
+        assert_eq!(fx_program_of_bytes(&[0; 36]), None, "the empty slot");
     }
 
     #[test]

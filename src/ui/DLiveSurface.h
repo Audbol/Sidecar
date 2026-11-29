@@ -34,6 +34,16 @@ namespace dl
     class StatusScreen;
     class HelpPanel;
     class TrackingPopup;
+    class FxScreen;
+    class GangScreen;
+    class UtilScreen;
+    class LibraryScreen;
+    class SetupScreen;
+    class ListenScreen;
+    namespace gang
+    {
+        class Follower;
+    }
 
     /** What a fader strip shows. */
     struct Slot
@@ -458,6 +468,12 @@ public:
     dl::SurfaceScreen& getSurfaceScreen() noexcept { return *surfaceScreen; }
     dl::StatusScreen& getStatus() noexcept { return *status; }
     dl::HelpPanel& getHelp() noexcept { return *help; }
+    dl::FxScreen& getFxScreen() noexcept { return *fxScreen; }
+    dl::GangScreen& getGangScreen() noexcept { return *gangScreen; }
+    dl::UtilScreen& getUtilScreen() noexcept { return *utilScreen; }
+    dl::LibraryScreen& getLibraryScreen() noexcept { return *libraryScreen; }
+    dl::SetupScreen& getSetupScreen() noexcept { return *setupScreen; }
+    dl::ListenScreen& getListenScreen() noexcept { return *listenScreen; }
 
     /** What opens the assignment menus (tests replace them). */
     std::function<void (int softKey, juce::Component*)> assignSoftKey;
@@ -474,6 +490,8 @@ private:
     void softKeyPressed (int index);
     juce::String helpKey() const;
     void selectPage (const juce::String& keyName, Page);
+    /** The Library page on what the screen's processing shows, or on an FX unit. */
+    void openLibrary (int kind, int fxSlot);
     dl::Key& key (const juce::String& name, juce::Colour idle, juce::Colour lit, juce::Rectangle<int>, dl::Key::Shape shape = dl::Key::Shape::Block, bool led = true);
 
     struct Silk
@@ -502,10 +520,16 @@ private:
     std::unique_ptr<dl::StatusScreen> status;
     std::unique_ptr<dl::HelpPanel> help;
     std::unique_ptr<dl::TrackingPopup> trackingPopup; // over the screen while Update's Auto Tracking is on
-    universal::FxRackView fxRack;
+    // Sidecar's own monitor and setup pages, behind a key on Listen and Setup.
     universal::MonitorView monitoring;
-    universal::LibraryView library;
     universal::SetupView setupView;
+    std::unique_ptr<dl::FxScreen> fxScreen;
+    std::unique_ptr<dl::GangScreen> gangScreen;
+    std::unique_ptr<dl::UtilScreen> utilScreen;
+    std::unique_ptr<dl::LibraryScreen> libraryScreen;
+    std::unique_ptr<dl::SetupScreen> setupScreen;
+    std::unique_ptr<dl::ListenScreen> listenScreen;
+    std::unique_ptr<dl::gang::Follower> gangFollower;
     std::array<std::unique_ptr<dl::StripUnit>, kStrips> strips;
     std::vector<std::pair<juce::String, std::unique_ptr<dl::Key>>> keys;
     std::array<std::unique_ptr<dl::Rotary>, 8> peq; // Gain, Freq of each band

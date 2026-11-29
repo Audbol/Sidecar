@@ -217,3 +217,88 @@ fn trim_moves_the_levels_with_its_fades() {
     assert_eq!(m.value_at(0, 0, 4.0), Some(90.0));
     assert!((m.value_at(0, 0, 7.5).unwrap() - 85.0).abs() < 0.01);
 }
+
+/// Two strips with a level held to punch in (group 0) and a pan punched in by moving it (group 1).
+fn moved_rig() -> (Automix, Vec<f32>) {
+    let lanes = vec![Lane::level(0.0, 127.0, 0.5, 0), Lane::step(1).moved_in()];
+    (Automix::new(2, lanes, 2), vec![100.0, 16.0, 100.0, 16.0])
+}
+
+#[test]
+fn a_lane_punched_in_by_moving_records_from_its_move_to_the_end_of_the_take() {
+    let (mut am, mut v) = moved_rig();
+    assert!(am.lanes()[1].by_moving && !am.lanes()[0].by_moving);
+    // A first take of both pans (no TOUCH SENSE: every lane of every strip).
+    am.start(0.0);
+    am.begin_take();
+    am.tick(0.0, &mut v);
+    v[1] = 10.0;
+    v[3] = 10.0;
+    am.tick(1.0, &mut v);
+    v[1] = 20.0;
+    v[3] = 20.0;
+    am.tick(3.0, &mut v);
+    am.stop();
+    // TOUCH: strip 0 held moves its level; its pan isn't punched in, strip 1's pan is when moved.
+    am.touch = TouchSense::Touch;
+    v = vec![100.0, 16.0, 100.0, 16.0];
+    am.start(0.0);
+    am.begin_take();
+    am.tick(0.0, &mut v);
+    am.hold(0, true);
+    v[0] = 80.0;
+    am.tick(0.5, &mut v);
+    assert!(am.is_lane_punched(0, 0) && !am.is_lane_punched(0, 1) && !am.is_punched(1));
+    am.tick(1.0, &mut v);
+    assert_eq!(v[1], 10.0, "the held strip's pan plays");
+    v[3] = 5.0;
+    am.tick(2.0, &mut v);
+    assert!(am.is_lane_punched(1, 1) && am.is_punched(1));
+    am.hold(0, false);
+    am.tick(3.0, &mut v);
+    assert!(!am.is_punched(0) && am.is_lane_punched(1, 1), "a moved lane stays in to the take's end");
+    assert_eq!((v[1], v[3]), (20.0, 5.0));
+    am.stop();
+    let pans =
+        |s: usize| am.mix().moves.iter().filter(|m| m.strip == s && m.lane == 1).map(|m| (m.t, m.value)).collect::<Vec<_>>();
+    assert_eq!(pans(0), vec![(1.0, 10.0), (3.0, 20.0)]);
+    assert_eq!(pans(1), vec![(1.0, 10.0), (2.0, 5.0)]);
+}
+
+#[test]
+fn a_safe_strip_never_punches_in() {
+    let (mut am, mut v) = moved_rig();
+    am.set_safe(1, true);
+    assert!(am.is_safe(1) && !am.is_safe(0) && !am.is_safe(9));
+    am.start(0.0);
+    am.begin_take();
+    am.tick(0.0, &mut v);
+    v[0] = 50.0;
+    v[2] = 50.0;
+    v[3] = 1.0;
+    am.tick(1.0, &mut v);
+    assert!(am.is_punched(0) && !am.is_punched(1));
+    am.stop();
+    assert!(am.mix().moves.iter().all(|m| m.strip == 0));
+}
+
+#[test]
+fn end_glides_goes_back_over_returns_time_then_stays() {
+    let steps = [(1.0, 0, 50.0), (2.0, 0, 60.0), (3.0, 0, 70.0), (4.0, 0, 80.0)];
+    let (mut am, mut v) = rig();
+    take(&mut am, &mut v, &steps);
+    am.end_glides = true;
+    am.set_return_time(1.0);
+    am.start(0.0);
+    am.begin_take();
+    am.tick(1.2, &mut v);
+    am.hold(0, true);
+    am.tick(1.5, &mut v);
+    v[0] = 30.0;
+    am.tick(1.6, &mut v);
+    assert_eq!(am.finish(true, true), vec![(0, 0, 50.0)]);
+    am.stop();
+    let moves = lane(&am, 0);
+    assert!(moves.contains(&(2.1, 40.0)), "half way at half the time: {moves:?}");
+    assert_eq!(moves.last(), Some(&(2.6, 50.0)), "then nothing: {moves:?}");
+}

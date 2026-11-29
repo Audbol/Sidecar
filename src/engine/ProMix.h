@@ -78,6 +78,65 @@ public:
     bool bulk (bool request, int kind, int from, int to) { return ld::ld_promix_bulk (handle, request, kind, from, to); }
     /** RESET of PROGRAM CHANGE ASSIGN (`which` 0) or CONTROL CHANGE ASSIGN (1). */
     void resetTable (int which) { ld::ld_promix_reset_table (handle, which); }
+    /** MEMORY CONTROL CHANGE OUT (p.87) of the Edit Buffer (`scene` empty) or of a scene
+        memory's bytes (Show::getProMixSceneBytes), the data types in `mask`. */
+    enum CcOutResult
+    {
+        CcOutSent = 0,
+        CcOutTxOff = 1,
+        CcOutNotAssigned = 2, // "Parameter not assigned." (p.103): nothing sent
+        CcOutNoData = 3
+    };
+    CcOutResult ccOut (const std::vector<uint8_t>& scene, uint32_t mask)
+    {
+        return (CcOutResult) ld::ld_promix_cc_out (handle, scene.empty() ? nullptr : scene.data(), scene.size(), mask);
+    }
+    /** The type of effect slot or processor `target` (`library` Effects or Dynamics) as a
+        NAME page shows it in brackets (pp.36, 77); empty for the EQ library. */
+    juce::String programType (int library, int target) const { return takeString (ld::ld_promix_program_type (handle, library, target)); }
+    /** LOCAL ON/OFF (p.86; ON at power on), and LOCAL OFF's fader levels (0-127). */
+    bool isLocalOff() const { return ld::ld_promix_local_off (handle); }
+    void setLocalOff (bool off) { ld::ld_promix_set_local_off (handle, off); }
+    int localLevel (int fader) const { return ld::ld_promix_local_level (handle, fader); }
+    /** A LOCAL OFF fader's value kept without sending it (MIDI isn't running). */
+    void setLocalLevel (int fader, int value) { ld::ld_promix_set_local_level (handle, fader, value); }
+    /** MEMORY CONTROL CHANGE OUT's memory (0 the Edit Buffer, 1-50) and data types (bits). */
+    int ccOutMemory() const { return ld::ld_promix_cc_out_settings (handle) >> 8; }
+    uint32_t ccOutMask() const { return (uint32_t) ld::ld_promix_cc_out_settings (handle) & 0xffu; }
+    void setCcOut (int memory, uint32_t mask) { ld::ld_promix_set_cc_out_settings (handle, memory, (int) mask); }
+    /** What the app settings keep of the Setup Memory besides MIDI SETUP (p.99):
+        MEMORY CONTROL CHANGE OUT's memory and data types, then LOCAL's sixteen fader
+        levels; and back (missing values: left as they are). LOCAL ON/OFF itself
+        isn't kept: it is ON at power on (p.86). */
+    juce::String getPanelText() const
+    {
+        juce::StringArray v { juce::String (ccOutMemory()), juce::String ((int) ccOutMask()) };
+        for (int f = 0; f < 16; ++f)
+            v.add (juce::String (localLevel (f)));
+        return v.joinIntoString (" ");
+    }
+    void setPanelText (const juce::String& text)
+    {
+        juce::StringArray v;
+        v.addTokens (text, " ", "");
+        v.removeEmptyStrings();
+        if (v.size() >= 2)
+            setCcOut (v[0].getIntValue(), (uint32_t) v[1].getIntValue());
+        for (int f = 0; f < 16 && 2 + f < v.size(); ++f)
+            setLocalLevel (f, v[2 + f].getIntValue());
+    }
+    /** Bumped when received MIDI, a RESET or an initialization changes what the app keeps. */
+    uint64_t memoryVersion() const { return ld::ld_promix_memory_version (handle); }
+    /** Initialization (p.92): the user programs, both tables and the Edit Buffer as a new
+        console's, Local ON. The scene memories (the show's) are the caller's. */
+    void initialize() { ld::ld_promix_initialize (handle); }
+    /** BULK DUMP/REQUEST's INTERVAL TIME (p.85), in 100 ms steps (0-10). */
+    int bulkInterval() const
+    {
+        ld::LdProMixSetup s {};
+        ld::ld_promix_get_setup (handle, &s);
+        return (int) s.interval;
+    }
     /** MIDI received (ProMixMidi), for the LCD's MIDI indicator (p.80). */
     void noteReceived() noexcept { lastReceived = juce::Time::getMillisecondCounter(); }
     bool receivedWithin (juce::uint32 ms) const noexcept

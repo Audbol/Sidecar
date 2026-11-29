@@ -1632,12 +1632,20 @@ CONTROL ROOM keys play the 2TR inputs as a monitor SOURCE of their own (`params:
 or the Output Channels on ASSIGN 1 and 2. AUTOMIX's takes are `livedaw_dm2000::automix` (tested in Rust,
 reached by `ld_dm2000_automix_*`; since November 2026 over Sidecar's automix, `livedaw-automix`, which the
 02R's AUTOMIX shares): AUTO-REC, TOUCH SENSE by TOUCH or LATCH, the Fader Edit modes ABSOLUTE and
-RELATIVE (a dB offset on the existing data), and the Edit Out modes OFF, TAKEOVER and RETURN with its TIME.
+RELATIVE (a dB offset on the existing data), and the Edit Out modes OFF, TAKEOVER and RETURN with its TIME,
+UPDATE TO END and Edit Safe. Attached to the engine (`ld_dm2000_automix_attach`, `_run`) it reads and
+writes the Input Channels' faders, ONs, pans, AUX sends and their ONs and EQ itself (42 lanes a channel;
+the values a knob sets punch in by moving under TOUCH SENSE, `Lane::moved_in`), and keeps itself in the
+engine's console data, which shows save (`<ConsoleData>`, "dm2000automix 1"). MIDI's bulk dumps
+(`livedaw_dm2000::bulk`) frame Sidecar's own data (`SIDECAR1`, its length, an LZ77 of Sidecar's) in
+Yamaha's published dump format: the scenes and the edit buffer as scene files (`Dm2000Midi`), the
+current Automix (the console data), MIDI SETUP and the program change table.
 The Delay pages' DELAY SCALE shows meters, feet (340 m/s), samples, beats (a NOTE at a BPM, the effects'
 NOTE x 4 x 60 / TEMPO) or frames (30 a second); their GANG moves a pair's delays by the same amount, and the
 pan page's MODE pans pairs alike (GANG) or mirrored (INVERSE GANG), both followed on the surface's timer like
 the pairs. In VERTICAL pair mode the Input Patch pages show the partners side by side. LOCATOR IN and OUT
-are the recorder's loop points (SET, a latch here, stores the next one). The
+are the recorder's loop points (SET, a latch here, stores the next one), PRE and POST those less
+PREROLL and plus POSTROLL, and AUDITION plays from a point located. The
 ASSIGN keys' initial assignments are Sidecar's (Attenuator, Delay, EQ On, Comp On) rather than the manual's
 Input Patch, Direct Out, Surr LFE, Pan Wheel, which aren't encoder parameters here. A GEQ is an EQ block
 added after the strip's PEQ, one of six in all, rather than a GEQ patched at an insert point.

@@ -307,6 +307,45 @@ private:
             p->handleMessage (0, juce::MidiMessage::programChange (1, 127));
             expectEquals (pm.get (5), 0, "scene 00: faders down");
             expectEquals (pm.get (396), 0, "no pairs");
+
+            // A Memory Control Change Out request for a scene memory (Add-27): its
+            // control changes, the scene not recalled.
+            pm.set (5, 100);
+            show.storeScene (scene);
+            pm.set (5, 20);
+            p->sendFeedback();
+            sent.clear();
+            const uint8_t ccOut[] = { 0xf0, 0x43, 0x20, 0x7e, 'L', 'M', ' ', ' ', '8', 'A', '4', '1', 'Y', (uint8_t) (scene + 1), 0xf7 };
+            p->handleMessage (0, juce::MidiMessage (ccOut, (int) sizeof (ccOut)));
+            bool level = false;
+            for (const auto& m : sent)
+                level = level || (m.isController() && m.getChannel() == 1 && m.getControllerNumber() == 5 && m.getControllerValue() == 100);
+            expect (level, "CH6's level as the scene has it");
+            expectEquals (pm.get (5), 20);
+
+            // The tables and the setup received are kept in the settings (the console's memory).
+            juce::PropertiesFile props (juce::File::createTempFile ("promix-settings"), {});
+            p->loadSettings (props);
+            // A program change table dump (Add-19's frame): every program to memory 03.
+            std::vector<uint8_t> table { 0xf0, 0x43, 0x00, 0x7e, 0x02, 0x0a };
+            for (const char* c = "LM  8A41P "; *c != 0; ++c)
+                table.push_back ((uint8_t) *c);
+            for (int pc = 0; pc < 128; ++pc)
+                table.insert (table.end(), { (uint8_t) '0', (uint8_t) '3' });
+            int sum = 0;
+            for (size_t i = 6; i < table.size(); ++i)
+                sum += table[i];
+            table.push_back ((uint8_t) ((-sum) & 0x7f));
+            table.push_back (0xf7);
+            p->handleMessage (0, juce::MidiMessage (table.data(), (int) table.size()));
+            expectEquals (pm.pcScene (0), 3);
+            p->sendFeedback();
+            expect (props.getValue (ProMixMidi::pcKey).startsWith ("3 3 3"), props.getValue (ProMixMidi::pcKey));
+            pm.resetTable (0);
+            p->sendFeedback();
+            expect (props.getValue (ProMixMidi::pcKey).startsWith ("1 2 3"), "a RESET too");
+            props.setNeedsToBeSaved (false);
+            props.getFile().deleteFile();
         }
         expectEquals (engine.getFaderLaw().steps, 128);
         expectEquals (engine.getAux()[1]->getName(), juce::String ("RTN1"));
@@ -391,6 +430,61 @@ private:
             show.addScene ("B");
             p->handleMessage (0, juce::MidiMessage::programChange (1, 1));
             expectEquals (show.getCurrentSceneIndex(), 1);
+
+            // Bulk dumps (p.220): scene 2 and the edit buffer out and back in, as Sidecar's scene
+            // files; the setup the same, kept in the settings.
+            juce::PropertiesFile::Options o;
+            o.applicationName = "sidecar-dm2000-bulk-test";
+            o.folderName = juce::File::getSpecialLocation (juce::File::tempDirectory).getFullPathName();
+            o.filenameSuffix = ".settings";
+            juce::PropertiesFile settings (juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sidecar-dm2000-bulk-test.settings"), o);
+            p->loadSettings (settings);
+            p->setSetupText ("1 1  1 1 1 1 1 1  1 1 1 1 1 1  0 0 0 0 0 0  0 0 0 0 0 0  0 0");
+            sent.clear();
+            const int scenes = show.getNumScenes();
+            const auto name2 = show.getScene (1)->name;
+            expectEquals (p->transmitBulk (Dm2000Midi::BulkScenes, 2), 1);
+            const auto sceneDump = sent;
+            expect (! sceneDump.empty() && sceneDump[0].isSysEx() && sceneDump[0].getSysExData()[2] == 0x7e);
+            show.setSceneName (1, "Changed");
+            for (const auto& m : sceneDump)
+                p->handleMessage (0, m);
+            expectEquals (show.getNumScenes(), scenes);
+            expectEquals (show.getScene (1)->name, name2, "scene 2 back from its dump");
+            expectEquals (p->getBulkStatus(), juce::String ("Scene 2 received."));
+            sent.clear();
+            engine.getChannels()[3]->params.faderDb = -7.0f;
+            expectEquals (p->transmitBulk (Dm2000Midi::BulkScenes, Dm2000Midi::bulkEditBuffer), 1);
+            const auto editDump = sent;
+            engine.getChannels()[3]->params.faderDb = 0.0f;
+            for (const auto& m : editDump)
+                p->handleMessage (0, m);
+            expectWithinAbsoluteError (engine.getChannels()[3]->params.faderDb.load(), -7.0f, 0.01f, "the edit buffer onto the console");
+            sent.clear();
+            p->setSetupText ("1 1  1 1 1 1 1 1  1 1 1 1 1 1  0 0 0 0 0 0  0 0 0 0 0 0  0 1");
+            expectEquals (p->transmitBulk (Dm2000Midi::BulkSetup, 0), 1);
+            const auto setupDump = sent;
+            p->setSetupText ("1 1  1 1 1 1 1 1  1 1 1 1 1 1  0 0 0 0 0 0  0 0 0 0 0 0  0 0");
+            for (const auto& m : setupDump)
+                p->handleMessage (0, m);
+            expect (p->getSetupText().endsWith ("1"), "FADER LOW from the dump");
+            expect (settings.getValue (Dm2000Midi::setupKey).endsWith ("1"), "and kept in the settings");
+            // INTERVAL spaces the packets: the second waits.
+            p->setBulkInterval (100);
+            expectEquals (settings.getIntValue (Dm2000Midi::intervalKey), 100);
+            sent.clear();
+            p->transmitBulk (Dm2000Midi::BulkSetup, 0);
+            p->transmitBulk (Dm2000Midi::BulkPgmTable, 0);
+            const auto bulks = [&sent] { return (int) std::count_if (sent.begin(), sent.end(), [] (const juce::MidiMessage& m) { return m.isSysEx() && m.getSysExDataSize() > 3 && m.getSysExData()[2] == 0x7e; }); };
+            expectEquals (bulks(), 1, "one at once");
+            juce::Thread::sleep (150);
+            p->sendFeedback();
+            expectEquals (bulks(), 2, "the next an INTERVAL later");
+            p->setBulkInterval (0);
+            // Bulk Tx off: TRANSMIT does nothing.
+            p->setSetupText ("1 1  1 1 1 0 1 1  1 1 1 1 1 1  0 0 0 0 0 0  0 0 0 0 0 0  0 0");
+            expectEquals (p->transmitBulk (Dm2000Midi::BulkAll, 0), -1);
+            settings.getFile().deleteFile();
         }
         engine.configure (nullptr);
 

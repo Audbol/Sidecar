@@ -352,6 +352,8 @@ set(LIVEDAW_UI_SOURCES
     src/ui/DLiveSurface.cpp
     src/ui/DLiveC3500Surface.cpp
     src/ui/DLiveScreens.cpp
+    src/ui/DLivePages.cpp
+    src/ui/DLiveSetupPages.cpp
     src/ui/Pro2Surface.cpp
     src/ui/Pro2Screen.cpp
     src/ui/Dm2000Surface.cpp
