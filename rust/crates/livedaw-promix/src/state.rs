@@ -4,7 +4,7 @@
 //! dynamics blocks); this holds what ties them together the ProMix's way: the
 //! three dynamics processors (where each is patched, its key, its program),
 //! the channel pairs, the fader groups A-D, SEND3-4 as a stereo pair and its
-//! pans, the stereo strips' dual pans, the oscillator and the CUE mode
+//! pans, the stereo strips' dual pans, the oscillator, the CUE mode and MIX
 //! (User's Guide chapters 4-8, 10). [`State::to_text`] and
 //! [`State::from_text`] write and read it as `key=value` lines, so a show
 //! (and a scene) can keep it.
@@ -168,6 +168,9 @@ pub struct State {
     pub oscillator: Oscillator,
     /// CUE mode: 0 MIX, 1 LAST CUE, 2 GROUP CUE, 3 STEREO OUT FIX.
     pub cue_mode: u8,
+    /// The CUE function's MIX (p.50): CUE ON of the 22 strips in the CC
+    /// table's order (CH1-16, ST IN, RTN1-2, SEND3-4, ST OUT).
+    pub cue_mix: [bool; 22],
     /// The effects programs last recalled into effects 1-2 (0-39).
     pub fx_programs: [u8; 2],
     /// BAL ADJ (p.56): the groups let go for a while, a grouped fader moving
@@ -188,6 +191,7 @@ impl Default for State {
             stereo_pans: [[0, 32]; 3],
             oscillator: Oscillator::default(),
             cue_mode: 1,
+            cue_mix: [false; 22],
             // REVERB HALL 1 and DELAY L-C-R (the factory rack: Sidecar's choice).
             fx_programs: [0, 13],
             bal_adj: false,
@@ -241,6 +245,7 @@ impl State {
         let o = &self.oscillator;
         put("osc", list(&[o.on as u8, o.level, o.freq, o.to_send3 as u8, o.to_send4 as u8, o.to_stereo as u8]));
         put("cue_mode", self.cue_mode.to_string());
+        put("cue_mix", list(&self.cue_mix.map(u8::from)));
         put("fx_programs", list(&self.fx_programs));
         out
     }
@@ -306,6 +311,11 @@ impl State {
                     };
                 }
                 "cue_mode" => fill(std::slice::from_mut(&mut s.cue_mode), v, 3),
+                "cue_mix" => {
+                    let mut mix = [0u8; 22];
+                    fill(&mut mix, v, 1);
+                    s.cue_mix = mix.map(|x| x != 0);
+                }
                 "fx_programs" => fill(&mut s.fx_programs, v, 39),
                 _ => {}
             }
@@ -348,6 +358,8 @@ mod tests {
         s.stereo_pans[2] = [4, 30];
         s.oscillator = Oscillator { on: true, level: 100, freq: 2, to_send3: false, to_send4: true, to_stereo: true };
         s.cue_mode = 3;
+        s.cue_mix[5] = true;
+        s.cue_mix[21] = true;
         s.fx_programs = [22, 39];
         assert_eq!(State::from_text(&s.to_text()), s);
         assert_eq!(State::from_text(""), State::default());

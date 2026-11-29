@@ -22,7 +22,8 @@
 
 use crate::atomic::AtomicF32;
 use crate::groups::{GroupSet, MAX_GROUPS};
-use crate::params::EngineControls;
+use crate::params::{EngineControls, StripKind};
+use crate::pro2::Pro2MonitorParams;
 use crate::strip::Strip;
 use crate::talk;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -148,13 +149,22 @@ fn group_cause(s: &Strip, c: &EngineControls, mute_groups: &GroupSet, dca_mute_g
 
 /// Audio thread, before the channels run: every strip's effective solo, then
 /// SIP and the mute decisions (talk tags, SIP, MUTEGROUP/SIP OVERRIDE).
-/// `source_solo`: the SOURCE SOLO host playing a soloed source.
-pub(crate) fn console_pass<'a, I>(c: &EngineControls, strips: I, talk_active: u32, source_solo: Option<&Strip>) -> SoloBlock
+/// `source_solo`: the SOURCE SOLO host playing a soloed source. `pro2`: a PRO2's
+/// monitors, whose SIP is its own ([`pro2_sip_mutes`]).
+pub(crate) fn console_pass<'a, I>(
+    c: &EngineControls,
+    strips: I,
+    talk_active: u32,
+    source_solo: Option<&Strip>,
+    pro2: Option<&Pro2MonitorParams>,
+) -> SoloBlock
 where
     I: Iterator<Item = &'a Arc<Strip>> + Clone,
 {
     let mut any_solo = false;
     let mut any_input_solo = false;
+    let broadcast = pro2.is_some_and(|m| m.broadcast());
+    let mut pro2_solo_a = false;
     for s in strips.clone() {
         let tags = s.console.talk_tags.load(Relaxed);
         let soloed = s.is_soloed(&c.dcas)
@@ -163,8 +173,12 @@ where
         s.console.soloed.store(soloed, Relaxed);
         any_solo |= soloed;
         any_input_solo |= soloed && s.kind().is_input();
+        pro2_solo_a |= soloed && pro2_sip_eligible(s, broadcast);
     }
-    let sip = c.solo_mode.load(Relaxed) == solo_mode::SIP && any_input_solo;
+    let sip = match pro2 {
+        Some(m) => m.sip.load(Relaxed) && pro2_solo_a,
+        None => c.solo_mode.load(Relaxed) == solo_mode::SIP && any_input_solo,
+    };
     c.sip_active.store(sip, Relaxed);
 
     let mute_groups = c.mute_groups.load();
@@ -173,7 +187,12 @@ where
     for s in strips {
         let k = &s.console;
         let own = s.params.mute.load(Relaxed);
-        let sip_mute = sip && s.kind().is_input() && !k.soloed.load(Relaxed) && !s.params.solo_safe.load(Relaxed);
+        let sip_mute = sip
+            && !k.soloed.load(Relaxed)
+            && match pro2 {
+                Some(_) => pro2_sip_mutes(s, broadcast),
+                None => s.kind().is_input() && !s.params.solo_safe.load(Relaxed),
+            };
         let cause = group_cause(s, c, &mute_groups, dca_mute_groups) | if sip_mute { CAUSE_SIP } else { 0 };
         let last_cause = k.cause.swap(cause, Relaxed);
 
@@ -201,6 +220,20 @@ where
         k.mute_state.store(state, Relaxed);
     }
     SoloBlock { any_solo }
+}
+
+/// A PRO2's SIP (OM pp.104, 112): "To be eligible for SIP muting, channels must be input
+/// channels and set up to solo to the solo A bus" (an aux return isn't an input channel).
+fn pro2_sip_eligible(s: &Strip, broadcast: bool) -> bool {
+    s.kind() == StripKind::Channel && crate::pro2::solo_buses(&s.params, broadcast) & crate::pro2::BUS_A != 0
+}
+
+/// While SIP is on and an input channel solos to A, an eligible channel not soloed is muted,
+/// but not one whose MUTE safe is on ("You can protect a channel from this function by
+/// switching on its mute safe"). A channel muted another way stays muted, and its own mute
+/// comes back to the SIP mute (the console's decision is over its own mute).
+fn pro2_sip_mutes(s: &Strip, broadcast: bool) -> bool {
+    pro2_sip_eligible(s, broadcast) && s.pro2.safes.load(Relaxed) & crate::pro2::safe::MUTE == 0
 }
 
 /// Message thread: the MUTE key of a strip. Releases its own mute; with

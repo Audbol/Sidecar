@@ -684,6 +684,8 @@ namespace y01v
         else
             seenConsole = ctx.engine.getConsoleVersion();
         loadLibrary();
+        pushInternalBanks();
+        seenMemory = ctx.engine.getYamaha01V().getMemoryVersion();
         relink();
         rebuild();
     }
@@ -977,7 +979,7 @@ namespace y01v
             case Function::EqAtt:
             case Function::Dynamics: return 2;   // the edit page, the library (pp.67, 173)
             case Function::Remote:  return 3;    // INTERNAL PARAMETER, MMC CONTROL, USER DEFINE (pp.194, 236, 238)
-            case Function::View:    return 2;
+            case Function::View:    return 3; // CHANNEL VIEW, FADER VIEW, CH COPY (pp.57-59)
             case Function::Midi:    return 5; // MIDI SETUP, PROGRAM CHANGE, CONTROL CHANGE, BULK, LOCAL CONTROL (pp.224-234)
             default:                return 1;
         }
@@ -1114,6 +1116,8 @@ namespace y01v
     {
         cells.clear();
         auto* s = selected();
+        // USER DEFINE learns while its page shows (p.238).
+        ctx.engine.getYamaha01V().setLearn (isUserDefineActive() ? userControl : -1, userPart);
         switch (function)
         {
             case Function::EqAtt:
@@ -1137,7 +1141,9 @@ namespace y01v
                     buildDelay();
                 break;
             case Function::View:
-                if (s != nullptr)
+                if (page == 2)
+                    buildChCopy();
+                else if (s != nullptr)
                     buildView (*s);
                 break;
             case Function::PanRouting:
@@ -2086,9 +2092,10 @@ namespace y01v
 
         const struct { const char* name; juce::Rectangle<int> area; } categories[] = {
             { "ALL", { 64, 24, 56, 11 } },         { "SETUP MEM.", { 64, 38, 56, 11 } }, { "PGM. TABLE", { 64, 51, 56, 11 } },
-            { "CTL. TABLE", { 64, 64, 56, 11 } },  { "SCENE MEM.", { 124, 38, 57, 11 } }
+            { "CTL. TABLE", { 64, 64, 56, 11 } },  { "SCENE MEM.", { 124, 38, 57, 11 } }, { "LIBRARY", { 124, 51, 57, 11 } },
+            { "REMOTE", { 124, 64, 57, 11 } }
         };
-        for (int k = 0; k < 5; ++k)
+        for (int k = 0; k < 7; ++k)
         {
             KnobBinding b;
             b.label = categories[k].name;
@@ -2117,6 +2124,31 @@ namespace y01v
         to.text = [this] { return bulkFrom < 2 ? juce::String ("---") : juce::String (juce::jmax (bulkTo, bulkFrom - 1)); };
         auto& t = add (Cell::Text, { 259, 38, 26, 8 }, to);
         t.dotted = t.raw = true;
+
+        // LIBRARY: the EQ's or the dynamics' user programs 41-80 (the effects' aren't sent); REMOTE:
+        // page 1's banks, page 2's locate points, page 3's banks.
+        const auto field = [this] (juce::Rectangle<int> area, const char* label, int count, std::function<int&()> value, std::function<juce::String()> text)
+        {
+            KnobBinding b;
+            b.label = label;
+            b.steps = (float) count;
+            b.get = [value, count] { return count > 1 ? (float) value() / (float) (count - 1) : 0.0f; };
+            b.set = [value, count] (float v) { value() = juce::jlimit (0, count - 1, juce::roundToInt (v * (float) (count - 1))); };
+            b.text = std::move (text);
+            auto& c = add (Cell::Text, area, std::move (b));
+            c.dotted = c.raw = true;
+        };
+        field ({ 190, 51, 26, 8 }, "TYPE", 2, [this]() -> int& { return bulkLibraryType; }, [this] { return juce::String (bulkLibraryType == 0 ? "EQ" : "DYNA"); });
+        field ({ 224, 51, 26, 8 }, "FROM", 41, [this]() -> int& { return bulkLibraryFrom; },
+               [this] { return bulkLibraryFrom == 0 ? juce::String ("ALL") : juce::String (40 + bulkLibraryFrom); });
+        field ({ 259, 51, 26, 8 }, "TO", 40, [this]() -> int& { return bulkLibraryTo; },
+               [this] { return bulkLibraryFrom == 0 ? juce::String ("---") : juce::String (41 + juce::jmax (bulkLibraryTo, bulkLibraryFrom - 1)); });
+        field ({ 190, 64, 26, 8 }, "TYPE", 3, [this]() -> int& { return bulkRemoteType; },
+               [this] { return juce::String (bulkRemoteType == 0 ? "INTP" : bulkRemoteType == 1 ? "MMC" : "UDEF"); });
+        field ({ 224, 64, 26, 8 }, "FROM", 5, [this]() -> int& { return bulkRemoteFrom; },
+               [this] { return bulkRemoteFrom == 0 || bulkRemoteType == 1 ? juce::String ("ALL") : juce::String (bulkRemoteFrom); });
+        field ({ 259, 64, 26, 8 }, "TO", 4, [this]() -> int& { return bulkRemoteTo; },
+               [this] { return bulkRemoteFrom == 0 || bulkRemoteType == 1 ? juce::String ("---") : juce::String (1 + juce::jmax (bulkRemoteTo, bulkRemoteFrom - 1)); });
     }
 
     void Display::drawMidiBulk()
@@ -2145,33 +2177,6 @@ namespace y01v
         hLine (181, 189, 55);
         hLine (181, 189, 68);
 
-        // LIBRARY and REMOTE: Sidecar's 01V has no user library or REMOTE page yet.
-        for (auto [name, y] : { std::pair { "LIBRARY", 51 }, std::pair { "REMOTE", 64 } })
-        {
-            box ({ 124, y, 57, 11 });
-            hLine (125, 181, y + 11);
-            vLine (181, y + 1, y + 11);
-            textCentred ({ 124, y, 57, 11 }, name);
-            for (int yy = y + 1; yy < y + 10; ++yy)
-                for (int x = 125; x < 180; ++x)
-                    if (((x + yy) & 1) == 0)
-                        dot (x, yy, false);
-        }
-        const auto dimmedField = [this] (juce::Rectangle<int> r, const juce::String& s)
-        {
-            dottedH (r.getX() - 1, r.getRight(), r.getY() - 1);
-            dottedH (r.getX() - 1, r.getRight(), r.getBottom());
-            dottedV (r.getX() - 1, r.getY() - 1, r.getBottom());
-            dottedV (r.getRight(), r.getY() - 1, r.getBottom());
-            textCentred (r, s, true);
-        };
-        dimmedField ({ 190, 51, 26, 8 }, "EQ");
-        dimmedField ({ 190, 64, 26, 8 }, "INTP");
-        for (int y : { 51, 64 })
-        {
-            dimmedField ({ 224, y, 26, 8 }, "ALL");
-            dimmedField ({ 259, y, 26, 8 }, "---");
-        }
     }
 
     void Display::bulk (bool transmit)
@@ -2192,6 +2197,17 @@ namespace y01v
                 send ('M', m);
         };
         const int lastScene = transmit ? juce::jmin (99, ctx.show.getNumScenes()) : 99;
+        // Library programs by their dump number (0-79); an empty one sends nothing.
+        const auto programs = [&] (char kind, int first, int last)
+        {
+            for (int n = first; n <= last; ++n)
+                send (kind, n - 1);
+        };
+        const auto banks = [&] (char kind, int first, int last)
+        {
+            for (int b = first; b <= last; ++b)
+                send (kind, b);
+        };
         switch (bulkCategory)
         {
             case 0: // ALL: everything below
@@ -2200,10 +2216,38 @@ namespace y01v
                 send ('C', 0);
                 send ('M', 127);
                 scenes (1, lastScene);
+                programs ('Q', 41, 80);
+                programs ('Y', 41, 80);
+                banks ('I', 0, 3);
+                send ('L', 0);
+                banks ('U', 0, 3);
                 break;
             case 1: send ('S', 0); break;
             case 2: send ('P', 0); break;
             case 3: send ('C', 0); break;
+            case 5:
+            {
+                const char kind = bulkLibraryType == 0 ? 'Q' : 'Y';
+                if (bulkLibraryFrom == 0)
+                    programs (kind, 41, 80);
+                else
+                    programs (kind, 40 + bulkLibraryFrom, 41 + juce::jmax (bulkLibraryTo, bulkLibraryFrom - 1));
+                break;
+            }
+            case 6:
+            {
+                if (bulkRemoteType == 1)
+                    send ('L', 0);
+                else
+                {
+                    const char kind = bulkRemoteType == 0 ? 'I' : 'U';
+                    if (bulkRemoteFrom == 0)
+                        banks (kind, 0, 3);
+                    else
+                        banks (kind, bulkRemoteFrom - 1, juce::jmax (bulkRemoteTo, bulkRemoteFrom - 1));
+                }
+                break;
+            }
             default:
                 if (bulkFrom == 0)
                 {
@@ -2893,12 +2937,13 @@ namespace y01v
     //==========================================================================
     // The second pass: SETUP, the outputs, REMOTE and the libraries. The layouts are the
     // Owner's Manual's pictures of these pages; what each field does is its text. What the
-    // engine doesn't keep (groups, pairs, REMOTE's banks, the user programs) is the surface's
-    // own, in the app's settings: not in a scene and not on MIDI.
+    // engine doesn't keep (groups, pairs, REMOTE's banks) is the surface's own, in the app's
+    // settings; the groups and pairs, OMNI OUT delays, monitor sources and STEREO CASCADE also
+    // go in the console text (shows and scenes, livedaw_01v::console). The libraries and
+    // REMOTE's MIDI banks are livedaw-01v's (Yamaha01V), kept in the settings by Y01VMidi.
     namespace
     {
         constexpr const char* kPanelKey = "y01v.panel";
-        constexpr const char* kLibraryKey = "y01v.library";
         /** The output ports (livedaw_engine::profile's y01v_factory_outputs): OMNI OUT 1-4, the card's eight. */
         constexpr int kOmniPort = 2, kOptionPort = 16;
         /** The input ports: the card's eight after CH 1-16's jacks, 2TR IN, the coaxial DIGITAL IN. */
@@ -2953,13 +2998,16 @@ namespace y01v
             rPrePost,
             rDelayOn,
             rEqOn,
-            rDynOn
+            rDynOn,
+            rDyn // a dynamics parameter by its place (n): RATIO, KNEE/HOLD, THRESHOLD, ATTACK, G/RANGE, REL/DECAY
         };
 
         struct RemoteTarget
         {
             juce::String a, b, c;
             int what, strip, n;
+            /** Not in the lists before the dynamics were added (the settings' version 1 indexes). */
+            bool added = false;
         };
 
         juce::String remoteStripName (int s)
@@ -3013,6 +3061,11 @@ namespace y01v
                         }
                 for (int s = 0; s < 22; ++s)
                     v.push_back ({ "EQ", "ATT", remoteStripName (s), rAtt, s, 0 });
+                // CH 1-16, AUX 1-4, ST OUT (p.195).
+                static const char* const dyn[] = { "RATIO", "KNEE/HOLD", "THRESHOLD", "ATTACK", "G/RANGE", "REL/DECAY" };
+                for (int k = 0; k < 6; ++k)
+                    for (int s : { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 24, 25, 26, 27, 34 })
+                        v.push_back ({ "DYNAMICS", dyn[k], remoteStripName (s), rDyn, s, k, true });
                 for (int slot = 0; slot < 2; ++slot)
                     for (int n = 0; n < 19; ++n)
                         v.push_back ({ "EFFECT", "EFFECT" + juce::String (slot + 1), "PARAM" + juce::String (n + 1), rFx, slot, n });
@@ -3051,6 +3104,16 @@ namespace y01v
                 return v;
             }();
             return on ? keys : faders;
+        }
+
+        /** A version 1 setting's index (the lists before the dynamics) as today's. */
+        int remoteTargetOfVersion1 (bool on, int index)
+        {
+            const auto& list = remoteTargets (on);
+            for (int i = 0, old = 0; i < (int) list.size(); ++i)
+                if (! list[(size_t) i].added && old++ == index)
+                    return i;
+            return 0;
         }
 
         int findRemoteTarget (bool on, const juce::String& a, const juce::String& b, const juce::String& c)
@@ -3125,7 +3188,7 @@ namespace y01v
     // The panel's own state.
     void Display::savePanel()
     {
-        juce::StringArray v { "1" };
+        juce::StringArray v { "2" };
         for (int g : panel.faderGroup)
             v.add (juce::String (g));
         for (int g : panel.muteGroup)
@@ -3142,6 +3205,7 @@ namespace y01v
                 v.add (juce::String (t));
         ctx.settings.setValue (kPanelKey, v.joinIntoString (" "));
         seenConsole = ctx.engine.setConsoleText (groupsText());
+        pushInternalBanks();
     }
 
     // The fader groups, [ON] groups, group enables and pairs as the show and scenes keep them.
@@ -3156,6 +3220,18 @@ namespace y01v
             v.add (on ? "1" : "0");
         for (bool on : panel.pair)
             v.add (on ? "1" : "0");
+        // The 01V's own words after the groups (livedaw_01v::console reads them for the engine).
+        juce::StringArray on, ms;
+        for (int i = 0; i < 4; ++i)
+        {
+            on.add (panel.omniOn[(size_t) i] ? "1" : "0");
+            ms.add (juce::String (panel.omniMs[(size_t) i], 1));
+        }
+        v.add ("omni=" + on.joinIntoString (","));
+        v.add ("omnims=" + ms.joinIntoString (","));
+        v.add ("monitor=" + juce::String ((int) panel.monitor));
+        v.add (juce::String ("cascade=") + (panel.cascade ? "1" : "0"));
+        v.add (juce::String ("flip=") + (panel.flip ? "1" : "0"));
         return v.joinIntoString (" ");
     }
 
@@ -3164,7 +3240,7 @@ namespace y01v
         juce::StringArray v;
         v.addTokens (text, " ", "");
         v.removeEmptyStrings();
-        if (v.size() != 1 + 14 + 14 + 6 + 10 || v[0] != "y01vgroups1")
+        if (v.size() < 1 + 14 + 14 + 6 + 10 || v[0] != "y01vgroups1")
             return false;
         int at = 1;
         const auto next = [&v, &at] { return v[at++].getIntValue(); };
@@ -3176,7 +3252,108 @@ namespace y01v
             on = next() != 0;
         for (auto& on : panel.pair)
             on = next() != 0;
+        // The 01V's own words; an older show lacks them: no delays, no cascade, the monitor and
+        // FLIP as the engine has them.
+        panel.omniOn.fill (false);
+        panel.omniMs.fill (0.0f);
+        panel.cascade = false;
+        panel.monitor = monitorMaskOfEngine();
+        const auto& channels = ctx.engine.getChannels();
+        panel.flip = 12 < (int) channels.size() && channels[12]->params.inputLeft.load() == kDigitalInput;
+        for (; at < v.size(); ++at)
+        {
+            const auto key = v[at].upToFirstOccurrenceOf ("=", false, false), value = v[at].fromFirstOccurrenceOf ("=", false, false);
+            const auto list = juce::StringArray::fromTokens (value, ",", "");
+            if (key == "omni")
+                for (int i = 0; i < juce::jmin (4, list.size()); ++i)
+                    panel.omniOn[(size_t) i] = list[i] == "1";
+            else if (key == "omnims")
+                for (int i = 0; i < juce::jmin (4, list.size()); ++i)
+                    panel.omniMs[(size_t) i] = juce::jlimit (0.0f, 300.0f, list[i].getFloatValue());
+            else if (key == "monitor")
+                panel.monitor = (uint32_t) value.getIntValue() & 0x3ffu;
+            else if (key == "cascade")
+                panel.cascade = value == "1";
+            else if (key == "flip")
+                panel.flip = value == "1";
+        }
         return true;
+    }
+
+    uint32_t Display::monitorMaskOfEngine() const
+    {
+        const int source = ctx.engine.speakers.source.load();
+        if (source == MixerEngine::monitorSourceIndex (StripKind::Main, 0))
+            return 1u;
+        for (int i = 0; i < 4; ++i)
+        {
+            if (source == MixerEngine::monitorSourceIndex (StripKind::Bus, kAuxBus + i))
+                return 1u << (2 + i);
+            if (source == MixerEngine::monitorSourceIndex (StripKind::Bus, i))
+                return 1u << (6 + i);
+        }
+        return 1u; // nothing the page can show: STEREO OUT
+    }
+
+    namespace
+    {
+        // REMOTE page 1's banks as bytes (the bulk dump `I`, p.286): each control's target as its
+        // kind, strip and number, so a dump survives the lists growing.
+        std::array<int, 3> remoteBytes (bool on, int target)
+        {
+            const auto& list = remoteTargets (on);
+            const auto& t = list[(size_t) juce::jlimit (0, (int) list.size() - 1, target)];
+            return { t.what, t.strip, t.n };
+        }
+
+        int remoteTargetOf (bool on, int what, int strip, int n)
+        {
+            const auto& list = remoteTargets (on);
+            for (int i = 0; i < (int) list.size(); ++i)
+                if (list[(size_t) i].what == what && list[(size_t) i].strip == strip && list[(size_t) i].n == n)
+                    return i;
+            return 0;
+        }
+    } // namespace
+
+    void Display::pushInternalBanks()
+    {
+        auto& y = ctx.engine.getYamaha01V();
+        for (int bank = 0; bank < 4; ++bank)
+        {
+            std::vector<uint8_t> b;
+            for (int i = 0; i < 30; ++i)
+                for (int x : remoteBytes (i >= 15, panel.remote[(size_t) bank][(size_t) i]))
+                    b.push_back ((uint8_t) x);
+            y.setInternalBytes (bank, b);
+        }
+    }
+
+    void Display::pullInternalBanks()
+    {
+        auto& y = ctx.engine.getYamaha01V();
+        bool changed = false;
+        for (int bank = 0; bank < 4; ++bank)
+        {
+            const auto b = y.internalBytes (bank);
+            if (b.size() < 90)
+                continue;
+            for (int i = 0; i < 30; ++i)
+            {
+                const int t = remoteTargetOf (i >= 15, b[(size_t) i * 3], b[(size_t) i * 3 + 1], b[(size_t) i * 3 + 2]);
+                if (panel.remote[(size_t) bank][(size_t) i] != t)
+                {
+                    panel.remote[(size_t) bank][(size_t) i] = t;
+                    changed = true;
+                }
+            }
+        }
+        if (changed)
+        {
+            savePanel();
+            if (onRemoteChanged)
+                onRemoteChanged();
+        }
     }
 
     // A show load or a scene recall changed the engine's text: the groups and pairs follow it.
@@ -3212,8 +3389,9 @@ namespace y01v
         juce::StringArray v;
         v.addTokens (ctx.settings.getValue (kPanelKey), " ", "");
         v.removeEmptyStrings();
-        if (v.size() != 1 + 14 + 14 + 6 + 10 + 3 + 120 || v[0] != "1")
+        if (v.size() != 1 + 14 + 14 + 6 + 10 + 3 + 120 || (v[0] != "1" && v[0] != "2"))
             return;
+        const bool version1 = v[0] == "1"; // before REMOTE's dynamics
         int at = 1;
         const auto next = [&v, &at] { return v[at++].getIntValue(); };
         for (auto& g : panel.faderGroup)
@@ -3229,7 +3407,10 @@ namespace y01v
         panel.bank = juce::jlimit (0, 3, next());
         for (auto& bank : panel.remote)
             for (int i = 0; i < 30; ++i)
-                bank[(size_t) i] = juce::jlimit (0, (int) remoteTargets (i >= 15).size() - 1, next());
+            {
+                const int t = next();
+                bank[(size_t) i] = juce::jlimit (0, (int) remoteTargets (i >= 15).size() - 1, version1 ? remoteTargetOfVersion1 (i >= 15, t) : t);
+            }
     }
 
     int Display::getGroup (int fader, bool mute) const noexcept
@@ -3385,6 +3566,13 @@ namespace y01v
     void Display::tickLinks()
     {
         adoptEngineGroups();
+        // A dump or function call changed the console's memory (the libraries, REMOTE's banks).
+        if (const auto v = ctx.engine.getYamaha01V().getMemoryVersion(); v != seenMemory)
+        {
+            seenMemory = v;
+            pullInternalBanks();
+            refresh();
+        }
         const auto& channels = ctx.engine.getChannels();
         const int n = juce::jmin (14, (int) channels.size());
         const auto snapshot = [this, &channels, n]
@@ -3519,6 +3707,20 @@ namespace y01v
             refresh();
             return true;
         }
+        // MMC CONTROL: [SEL] 1-6 locate, the rest do nothing (p.236).
+        if (isMmcActive())
+        {
+            pressMmc (true, fader);
+            return true;
+        }
+        // USER DEFINE: [SEL] picks the control whose strings the page shows (p.238).
+        if (isUserDefineActive() && juce::isPositiveAndBelow (fader, 15))
+        {
+            userControl = fader;
+            ctx.engine.getYamaha01V().setLearn (userControl, userPart);
+            refresh();
+            return true;
+        }
         return false;
     }
 
@@ -3560,27 +3762,28 @@ namespace y01v
     void Display::buildMonitorSetup()
     {
         auto& e = ctx.engine;
-        // One source at a time here: the engine's monitor has one (the 01V mixes those chosen).
-        const auto source = [this] (const juce::String& name, StripKind kind, int number, juce::Rectangle<int> area)
+        // SOURCE: several at once (p.78), mixed (livedaw_01v::console sets the engine's monitor from
+        // the console text: the phones carry the monitor's signal, p.77).
+        const auto source = [this] (const juce::String& name, int bit, juce::Rectangle<int> area)
         {
-            const int index = MixerEngine::monitorSourceIndex (kind, number);
             KnobBinding b;
             b.label = "SOURCE";
             b.steps = 2.0f;
-            b.get = [this, index] { return ctx.engine.speakers.source.load() == index ? 1.0f : 0.0f; };
-            b.set = [this, index] (float)
+            b.get = [this, bit] { return (panel.monitor >> bit) & 1u ? 1.0f : 0.0f; };
+            b.set = [this, bit] (float v)
             {
-                ctx.engine.speakers.source = index;
-                ctx.engine.phones.source.source = index; // the phones carry the monitor's signal (p.77)
+                panel.monitor = v >= 0.5f ? (panel.monitor | (1u << bit)) : (panel.monitor & ~(1u << bit));
+                savePanel();
             };
             b.text = [name] { return name; };
             add (Cell::Switch, area, std::move (b)).raw = true;
         };
-        source ("STEREO OUT", StripKind::Main, 0, { 66, 23, 66, 10 });
+        source ("STEREO OUT", 0, { 66, 23, 66, 10 });
+        source ("ST CASCADE IN", 1, { 66, 35, 66, 10 });
         for (int i = 0; i < 4; ++i)
-            source (juce::String (i + 1), StripKind::Bus, kAuxBus + i, { 155 + i * 15, 23, 12, 10 });
+            source (juce::String (i + 1), 2 + i, { 155 + i * 15, 23, 12, 10 });
         for (int i = 0; i < 4; ++i)
-            source (juce::String (i + 1), StripKind::Bus, i, { 155 + i * 15, 35, 12, 10 });
+            source (juce::String (i + 1), 6 + i, { 155 + i * 15, 35, 12, 10 });
 
         auto trim = bindLinear ("MONI TRIM", e.speakers.sourceLevelDb, -60.0f, 6.0f, "dB", 0, 0.0f);
         trim.steps = 67.0f;
@@ -3638,16 +3841,8 @@ namespace y01v
         textCentred ({ 217, 12, 40, 10 }, "LISTEN");
         box ({ 261, 12, 29, 10 });
         textCentred ({ 261, 12, 29, 10 }, "MONO");
-        // ST CASCADE IN, the monitor's own LISTEN and SOLO TRIM: drawn as the page has them. The
-        // engine has no stereo cascade input, and its monitor takes its source after the fader.
-        const auto plain = [this] (juce::Rectangle<int> r, const juce::String& s)
-        {
-            box (r);
-            hLine (r.getX() + 1, r.getRight(), r.getBottom());
-            vLine (r.getRight(), r.getY() + 1, r.getBottom());
-            textCentred (r, s, textWidth (s, false) > r.getWidth() - 1);
-        };
-        plain ({ 66, 35, 66, 10 }, "ST CASCADE IN");
+        // The monitor's own LISTEN and SOLO TRIM: drawn as the page has them. The engine's monitor
+        // takes its sources after their faders.
         fill ({ 222, 23, 32, 10 });
         textCentred ({ 222, 23, 32, 10 }, "AFL", false, false);
 
@@ -3861,7 +4056,7 @@ namespace y01v
     }
 
     // PAN/ROUT page 4 (pp.116, 213): the OMNI OUTs' sources; CH 13/14 from its jacks or the coaxial
-    // DIGITAL IN. The STEREO CASCADE switch is drawn open: the engine has no input to the stereo bus.
+    // DIGITAL IN, and STEREO CASCADE: the other of the two onto the stereo bus.
     int Display::outputChoice (int port) const
     {
         const int source = ctx.engine.getOutputSource (port);
@@ -3950,15 +4145,29 @@ namespace y01v
             flip.label = "FLIP";
             flip.steps = 2.0f;
             flip.get = [&p] { return p.inputLeft.load() == kDigitalInput ? 1.0f : 0.0f; };
-            flip.set = [&p] (float v)
+            flip.set = [this, &p] (float v)
             {
                 const int first = v >= 0.5f ? kDigitalInput : 12;
                 p.inputLeft = first;
                 p.inputRight = first + 1;
+                panel.flip = v >= 0.5f; // the cascade takes the other input
+                savePanel();
             };
             flip.text = [&p] { return juce::String (p.inputLeft.load() == kDigitalInput ? "FLIP" : "NORMAL"); };
             add (Cell::Switch, { 164, 48, 31, 29 }, std::move (flip)).custom = true;
         }
+        // STEREO CASCADE: the coaxial input (FLIP: CH 13/14's jacks) onto the stereo bus.
+        KnobBinding cascade;
+        cascade.label = "ST CASCADE";
+        cascade.steps = 2.0f;
+        cascade.get = [this] { return panel.cascade ? 1.0f : 0.0f; };
+        cascade.set = [this] (float v)
+        {
+            panel.cascade = v >= 0.5f;
+            savePanel();
+        };
+        cascade.text = [this] { return juce::String (panel.cascade ? "ON" : "OFF"); };
+        add (Cell::Switch, { 250, 63, 28, 15 }, std::move (cascade)).custom = true;
     }
 
     void Display::drawOmni()
@@ -4023,14 +4232,18 @@ namespace y01v
         box ({ 250, 63, 28, 15 });
         box ({ 254, 71, 3, 3 });
         box ({ 271, 71, 3, 3 });
-        for (int k = 0; k < 12; ++k)
-            dot (257 + k, 71 - k / 2);
+        if (panel.cascade) // closed
+            hLine (257, 270, 72);
+        else
+            for (int k = 0; k < 12; ++k)
+                dot (257 + k, 71 - k / 2);
         hLine (278, 284, 72);
         arrow (285, 72);
     }
 
     // DELAY page 4 (pp.91, 117). The STEREO OUT's delay is one for both sides here; the OMNI OUTs'
-    // aren't in the engine and are drawn off.
+    // are each its own, after the OMNI OUT's selection (livedaw_01v::console: the engine's output
+    // delays, through the console text, so shows and scenes keep them).
     void Display::buildOutputDelay()
     {
         if (ctx.engine.getMains().empty())
@@ -4040,6 +4253,31 @@ namespace y01v
         {
             add (Cell::Switch, { 146 + side * 42, 15, 20, 9 }, bindBool ("DELAY", in.delayOn));
             add (Cell::Text, { 130 + side * 42, 28, 37, 9 }, delayBinding (in, this, 300.0f));
+        }
+        for (int i = 0; i < 4; ++i)
+        {
+            KnobBinding on;
+            on.label = "DELAY";
+            on.steps = 2.0f;
+            on.get = [this, i] { return panel.omniOn[(size_t) i] ? 1.0f : 0.0f; };
+            on.set = [this, i] (float v)
+            {
+                panel.omniOn[(size_t) i] = v >= 0.5f;
+                savePanel();
+            };
+            on.text = [this, i] { return juce::String (panel.omniOn[(size_t) i] ? "ON" : "OFF"); };
+            add (Cell::Switch, { 146 + i * 42, 47, 20, 9 }, std::move (on));
+            KnobBinding ms;
+            ms.label = "DELAY";
+            ms.steps = 3001.0f;
+            ms.get = [this, i] { return juce::jlimit (0.0f, 1.0f, panel.omniMs[(size_t) i] / 300.0f); };
+            ms.set = [this, i] (float v)
+            {
+                panel.omniMs[(size_t) i] = (float) juce::roundToInt (juce::jlimit (0.0f, 1.0f, v) * 3000.0f) / 10.0f;
+                savePanel();
+            };
+            ms.text = [this, i] { return delayText (panel.omniMs[(size_t) i]); };
+            add (Cell::Text, { 130 + i * 42, 60, 37, 9 }, std::move (ms));
         }
     }
 
@@ -4061,16 +4299,7 @@ namespace y01v
         for (int x : { 169, 211, 253 })
             dottedV (x, 47, 69);
         for (int i = 0; i < 4; ++i)
-        {
-            const juce::Rectangle<int> r (146 + i * 42, 47, 20, 9);
-            text (r.getX() - 12, 48, juce::String (i + 1));
-            box (r);
-            hLine (r.getX() + 1, r.getRight(), r.getBottom());
-            vLine (r.getRight(), r.getY() + 1, r.getBottom());
-            textCentred (r, "OFF", true);
-            const auto zero = delayText (0.0f);
-            text (r.getRight() - textWidth (zero, false), 61, zero);
-        }
+            text (146 + i * 42 - 12, 48, juce::String (i + 1));
     }
 
     //==========================================================================
@@ -4245,8 +4474,9 @@ namespace y01v
     //==========================================================================
     // REMOTE page 1 (pp.194-200): what the 14 faders, the master and their [ON] keys work while the
     // page shows, in four banks. Sidecar's reading where the manual gives only the lists: a fader
-    // works the whole of its parameter's range. The dynamics' parameters, the delays' MIX and
-    // FB GAIN, the aux pans and BALANCE aren't offered; MMC (page 2) and USER DEFINE (page 3) aren't built.
+    // works the whole of its parameter's range; a dynamics parameter is the one in that place of
+    // the processor's type. The delays' MIX and FB GAIN, the OMNI OUTs' delays, the aux pans and
+    // BALANCE aren't offered.
     void Display::initRemoteBank (int bank)
     {
         auto& b = panel.remote[(size_t) juce::jlimit (0, 3, bank)];
@@ -4342,6 +4572,42 @@ namespace y01v
             case rDelayOn: return bindBool ("DELAY", p.input.delayOn);
             case rEqOn:    return bindBool ("EQ", p.eq().on);
             case rDynOn:   return bindBool ("DYNAMICS", p.dynamics().on);
+            case rDyn:
+            {
+                // The parameter in that place of whatever type the processor is: a compander's
+                // KNEE is its WIDTH, a gate's HOLD; a gate has no RATIO.
+                auto* dyn = &p.dynamics();
+                const int role = t.n;
+                const auto param = [dyn, role]() -> std::pair<int, const models::Param*>
+                {
+                    static const char* const ids[6][3] = { { "ratio", "", "" }, { "knee", "width", "hld" }, { "thr", "", "" },
+                                                           { "att", "", "" },   { "gain", "range", "" }, { "rel", "dcy", "" } };
+                    const auto& m = models::model (models::Dynamics, dyn->model.load());
+                    for (const char* id : ids[role])
+                        if (*id != 0)
+                            if (const int i = m.find (id); i >= 0)
+                                return { i, &m.params[(size_t) i] };
+                    return { -1, nullptr };
+                };
+                KnobBinding b;
+                b.label = t.b;
+                b.get = [dyn, param]
+                {
+                    const auto [i, spec] = param();
+                    return spec != nullptr ? bindModelParam (dyn->values[i], *spec).get() : 0.0f;
+                };
+                b.set = [dyn, param] (float v)
+                {
+                    if (const auto [i, spec] = param(); spec != nullptr)
+                        bindModelParam (dyn->values[i], *spec).set (v);
+                };
+                b.text = [dyn, param]
+                {
+                    const auto [i, spec] = param();
+                    return spec != nullptr ? bindModelParam (dyn->values[i], *spec).text() : juce::String ("--");
+                };
+                return b;
+            }
             default:       break;
         }
         return {};
@@ -4404,8 +4670,16 @@ namespace y01v
 
     void Display::buildRemote()
     {
-        if (page != 0)
+        if (page == 1)
+        {
+            buildMmc();
             return;
+        }
+        if (page == 2)
+        {
+            buildUserDefine();
+            return;
+        }
         KnobBinding channel;
         channel.label = "CONTROL";
         channel.steps = 15.0f;
@@ -4454,10 +4728,14 @@ namespace y01v
 
     void Display::drawRemote()
     {
-        if (page != 0)
+        if (page == 1)
         {
-            header (page == 1 ? "MMC CONTROL" : "USER DEFINE");
-            textCentred ({ kLeftColumn + 1, 34, kRightColumn - kLeftColumn - 1, 12 }, "This page isn't built yet.");
+            drawMmc();
+            return;
+        }
+        if (page == 2)
+        {
+            drawUserDefine();
             return;
         }
         header ("INTERNAL PARAMETER");
@@ -4481,9 +4759,9 @@ namespace y01v
     }
 
     //==========================================================================
-    // The libraries (pp.67-70, 130-133, 173-176): EQ and DYNAMICS page 2, EFFECT page 2. The effects'
-    // presets are the 01V's types; the EQ's and the dynamics' 40 presets aren't here yet, so those
-    // lists start at the first user program, 41. A user program is the block's model and its values.
+    // The libraries (pp.67-70, 130-133, 163, 173-182): EQ and DYNAMICS page 2, EFFECT page 2. The EQ's
+    // and the dynamics' 40 presets and user programs 41-80 are livedaw-01v's (the console's memory,
+    // Yamaha01V); the effects' presets are the 01V's types, their user programs kept there too.
     int Display::libraryKind() const noexcept
     {
         if (function == Function::EqAtt && page == 1)
@@ -4495,68 +4773,86 @@ namespace y01v
         return -1;
     }
 
-    int Display::libraryPresets (int kind) const { return kind == 2 ? libraryModels().size() : 0; }
+    int Display::libraryPresets (int kind) const { return kind == 2 ? libraryModels().size() : 40; }
     int Display::libraryLast (int kind) const { return kind == 2 ? 99 : 80; }
 
     namespace
     {
-        /** A library's first number: the effects' presets start at 1, the others' user programs at 41. */
-        int libraryFirst (int kind) { return kind == 2 ? 1 : 41; }
+        /** A library's first number: every list starts at its first preset. */
+        int libraryFirst (int) { return 1; }
+
+        /** The 01V's name of a dynamics type, as its library pages print it (p.163). */
+        juce::String dynamicsTypeName (const juce::String& token)
+        {
+            static const std::pair<const char*, const char*> names[] = {
+                { "Y2CMP", "COMP" }, { "Y2EXP", "EXPAND" }, { "Y2CPH", "COMPAND-H" }, { "Y2CPS", "COMPAND-S" }, { "Y2GAT", "GATE" }, { "Y2DUK", "DUCKING" }
+            };
+            for (const auto& [t, name] : names)
+                if (token == t)
+                    return name;
+            return {};
+        }
     } // namespace
 
     int Display::getLibraryNumber() const { return libraryFirst (libraryKind()) + juce::jmax (0, library); }
 
-    const Display::Program* Display::userProgram (int kind, int number) const
+    std::optional<Display::Program> Display::userProgram (int kind, int number) const
     {
-        if (! juce::isPositiveAndBelow (kind, 3))
-            return nullptr;
-        const auto it = programs[(size_t) kind].find (number);
-        return it != programs[(size_t) kind].end() ? &it->second : nullptr;
+        if (! juce::isPositiveAndBelow (kind, 3) || (kind == 2 && number <= libraryPresets (2)))
+            return std::nullopt;
+        return ctx.engine.getYamaha01V().program (kind, number);
     }
 
     juce::String Display::getLibraryTitle (int kind, int number) const
     {
         if (kind == 2 && number >= 1 && number <= libraryPresets (2))
             return models::model (models::Fx, libraryModels()[number - 1]).name;
-        const auto* p = userProgram (kind, number);
-        return p != nullptr ? p->title : juce::String();
+        const auto p = userProgram (kind, number);
+        return p ? p->title : juce::String();
     }
 
-    void Display::saveLibrary()
+    int Display::paramsStrip (const Strip* s) const
     {
-        juce::StringArray lines;
-        for (int kind = 0; kind < 3; ++kind)
-            for (const auto& [number, p] : programs[(size_t) kind])
+        if (s == nullptr)
+            return -1;
+        const auto indexIn = [s] (const MixerEngine::StripList& list)
+        {
+            for (int i = 0; i < (int) list.size(); ++i)
+                if (list[(size_t) i].get() == s)
+                    return i;
+            return -1;
+        };
+        switch (s->getKind())
+        {
+            case StripKind::Channel: return indexIn (ctx.engine.getChannels());
+            case StripKind::Aux:
             {
-                juce::StringArray values;
-                for (float v : p.values)
-                    values.add (juce::String (v, 4));
-                lines.add (juce::String (kind) + "|" + juce::String (number) + "|" + p.token + "|" + values.joinIntoString (";") + "|" + p.title);
+                const int i = indexIn (ctx.engine.getAux());
+                return i < 0 ? -1 : 22 + i;
             }
-        ctx.settings.setValue (kLibraryKey, lines.joinIntoString ("\n"));
+            case StripKind::Bus:
+            {
+                const int i = indexIn (ctx.engine.getBuses());
+                return i < 0 ? -1 : i < kAuxBus ? 24 + i : i < kEffectBus ? 28 + i - kAuxBus : 32 + i - kEffectBus;
+            }
+            case StripKind::Main:   return 34;
+            case StripKind::Matrix: break;
+        }
+        return -1;
     }
+
+    void Display::saveMemory()
+    {
+        Y01VMidi::saveMemory (ctx.engine.getYamaha01V(), ctx.settings);
+        seenMemory = ctx.engine.getYamaha01V().getMemoryVersion();
+    }
+
+    void Display::saveLibrary() { saveMemory(); }
 
     void Display::loadLibrary()
     {
-        for (auto& list : programs)
-            list.clear();
-        for (const auto& line : juce::StringArray::fromLines (ctx.settings.getValue (kLibraryKey)))
-        {
-            juce::StringArray parts;
-            parts.addTokens (line, "|", "");
-            if (parts.size() < 5)
-                continue;
-            const int kind = parts[0].getIntValue(), number = parts[1].getIntValue();
-            if (! juce::isPositiveAndBelow (kind, 3) || number < 1 || number > 99)
-                continue;
-            Program p;
-            p.token = parts[2];
-            for (const auto& v : juce::StringArray::fromTokens (parts[3], ";", ""))
-                p.values.push_back (v.getFloatValue());
-            parts.removeRange (0, 4);
-            p.title = parts.joinIntoString ("|");
-            programs[(size_t) kind][number] = std::move (p);
-        }
+        Y01VMidi::loadMemory (ctx.engine.getYamaha01V(), ctx.settings);
+        seenMemory = ctx.engine.getYamaha01V().getMemoryVersion();
     }
 
     void Display::storeLibrary (int kind)
@@ -4564,7 +4860,9 @@ namespace y01v
         const int number = getLibraryNumber();
         if (kind < 0 || number <= libraryPresets (kind) || number > libraryLast (kind))
             return; // a preset can't be written over
-        Program p;
+        auto& y = ctx.engine.getYamaha01V();
+        juce::String title;
+        std::function<bool (const juce::String&)> write;
         if (kind == 2)
         {
             auto& fx = ctx.engine.getFx();
@@ -4572,70 +4870,67 @@ namespace y01v
             if (model <= ld::kFxExt)
                 return;
             const auto& spec = models::model (models::Fx, model);
+            Program p;
             p.token = spec.token;
-            p.title = spec.name;
+            title = spec.name;
             for (int i = 0; i < (int) spec.params.size(); ++i)
                 p.values.push_back (fx.params (effectSlot()).values[i].load());
+            write = [this, p, number] (const juce::String& t) mutable
+            {
+                p.title = t;
+                return ctx.engine.getYamaha01V().storeProgram (2, number, p);
+            };
         }
         else
         {
             auto* s = selected();
-            if (s == nullptr)
-                return;
-            const auto table = kind == 1 ? models::Dynamics : s->isOutput() ? models::BusEq : models::ChannelEq;
-            const int model = kind == 1 ? s->params.dynamics().model.load() : s->params.eq().model.load();
-            const auto& spec = models::model (table, model);
-            p.token = spec.token;
-            p.title = kind == 1 ? spec.name : stripName (s) + " EQ";
-            for (int i = 0; i < (int) spec.params.size(); ++i)
-                p.values.push_back (kind == 1 ? s->params.dynamics().values[i].load() : s->params.eq().values[i].load());
+            const int strip = paramsStrip (s);
+            if (s == nullptr || ! y.fits (kind, strip))
+                return; // the EQ library isn't for CH 17-24's two bands (p.67)
+            title = kind == 1 ? models::model (models::Dynamics, s->params.dynamics().model.load()).name : stripName (s) + " EQ";
+            write = [this, kind, number, strip] (const juce::String& t) { return ctx.engine.getYamaha01V().store (kind, number, strip, t); };
         }
-        if (const auto* old = userProgram (kind, number))
-            p.title = old->title;
-        auto store = [safe = juce::Component::SafePointer<Display> (this), kind, number, p] (const juce::String& title) mutable
+        if (const auto old = userProgram (kind, number))
+            title = old->title;
+        auto store = [safe = juce::Component::SafePointer<Display> (this), write] (const juce::String& t)
         {
             if (safe == nullptr)
                 return;
-            p.title = title.substring (0, 12);
-            safe->programs[(size_t) kind][number] = p;
-            safe->saveLibrary();
+            if (write (t.substring (0, 12)))
+                safe->saveMemory();
             safe->refresh();
         };
         // With STORE CONFIRMATION, the title dialog is the confirmation (p.203).
         if (preference ("y01vStoreConfirm", true))
-            askForText (*this, "TITLE EDIT", "Program " + juce::String (number).paddedLeft ('0', 2) + ":", p.title, store);
+            askForText (*this, "TITLE EDIT", "Program " + juce::String (number).paddedLeft ('0', 2) + ":", title, store);
         else
-            store (p.title);
+            store (title);
     }
 
     void Display::editLibraryTitle (int kind)
     {
         const int number = getLibraryNumber();
-        const auto* p = userProgram (kind, number);
-        if (p == nullptr)
+        const auto p = userProgram (kind, number);
+        if (! p || number <= libraryPresets (kind))
             return;
         askForText (*this, "TITLE EDIT", "Program " + juce::String (number).paddedLeft ('0', 2) + ":", p->title,
                     [safe = juce::Component::SafePointer<Display> (this), kind, number] (const juce::String& title)
                     {
                         if (safe == nullptr)
                             return;
-                        const auto it = safe->programs[(size_t) kind].find (number);
-                        if (it != safe->programs[(size_t) kind].end())
-                        {
-                            it->second.title = title.substring (0, 12);
-                            safe->saveLibrary();
-                            safe->refresh();
-                        }
+                        if (safe->ctx.engine.getYamaha01V().setTitle (kind, number, title.substring (0, 12)))
+                            safe->saveMemory();
+                        safe->refresh();
                     });
     }
 
     void Display::recallUserProgram (int kind, int number)
     {
-        const auto* p = userProgram (kind, number);
-        if (p == nullptr)
-            return;
         if (kind == 2)
         {
+            const auto p = userProgram (kind, number);
+            if (! p)
+                return;
             auto& fx = ctx.engine.getFx();
             const int model = models::findModel (models::Fx, p->token), slot = effectSlot();
             if (model < 0 || slot < 0)
@@ -4645,27 +4940,10 @@ namespace y01v
                 fx.params (slot).values[i] = p->values[(size_t) i];
             fxScroll = 0;
         }
-        else if (auto* s = selected())
+        else
         {
-            // Only onto a block of its kind: a 4-band program doesn't go onto CH 17-24's two bands.
-            const auto table = kind == 1 ? models::Dynamics : s->isOutput() ? models::BusEq : models::ChannelEq;
-            const int model = models::findModel (table, p->token);
-            if (model < 0)
-                return;
-            if (kind == 1)
-            {
-                if (s->params.dynamics().model.load() != model)
-                    s->setModel (ModelBlock::Dynamics, model);
-                for (int i = 0; i < juce::jmin ((int) p->values.size(), (int) ld::kMaxDynParams); ++i)
-                    s->params.dynamics().values[i] = p->values[(size_t) i];
-            }
-            else
-            {
-                if (s->params.eq().model.load() != model)
-                    return;
-                for (int i = 0; i < juce::jmin ((int) p->values.size(), (int) ld::kMaxEqParams); ++i)
-                    s->params.eq().values[i] = p->values[(size_t) i];
-            }
+            // The EQ's onto a 4-band EQ only; the dynamics' with their type. Its function call goes out over MIDI.
+            ctx.engine.getYamaha01V().recall (kind, number, paramsStrip (selected()));
         }
         rebuild();
     }
@@ -4686,7 +4964,7 @@ namespace y01v
                 return;
             }
             const int number = getLibraryNumber();
-            if (userProgram (kind, number) == nullptr)
+            if (! userProgram (kind, number))
                 return;
             if (! preference ("y01vRecallConfirm", false))
             {
@@ -4739,8 +5017,9 @@ namespace y01v
             if (number < first || number > last)
                 continue;
             const bool preset = number <= presets;
-            const auto* user = preset ? nullptr : userProgram (kind, number);
-            const auto title = preset || user != nullptr ? getLibraryTitle (kind, number) : juce::String ("No Data!");
+            const bool fxPreset = kind == 2 && preset;
+            const auto program = fxPreset ? std::optional<Program>() : userProgram (kind, number);
+            const auto title = fxPreset || program ? getLibraryTitle (kind, number) : juce::String ("No Data!");
             const int y = 47 + row * 12;
             textTall (69, y, juce::String (number).paddedLeft ('0', 2) + "." + title.substring (0, kind == 0 ? 12 : 13), kTitleRows, 7.0f, false);
             if (preset) // read only
@@ -4748,12 +5027,13 @@ namespace y01v
                 fill ({ 174, y, 8, 9 });
                 text (176, y + 1, "R", true, 1, false);
             }
-            if (kind != 0 && (preset || user != nullptr))
+            if (kind == 1 && program)
+                text (194, y + 1, "=" + dynamicsTypeName (program->token));
+            else if (kind == 2 && (fxPreset || program))
             {
-                const auto table = kind == 1 ? models::Dynamics : models::Fx;
-                const int model = preset ? libraryModels()[number - 1] : models::findModel (table, user->token);
+                const int model = fxPreset ? libraryModels()[number - 1] : models::findModel (models::Fx, program->token);
                 if (model >= 0)
-                    text (194, y + 1, "=" + models::model (table, model).name.toUpperCase().replace ("COMPRESSOR", "COMP").substring (0, kind == 1 ? 9 : 12));
+                    text (194, y + 1, "=" + models::model (models::Fx, model).name.toUpperCase().substring (0, 12));
             }
             if (number == getLibraryNumber())
                 for (int d = 0; d < 5; ++d)
@@ -4772,9 +5052,9 @@ namespace y01v
             box (graph);
             const int mid = graph.getCentreY();
             hLine (graph.getX(), graph.getRight() - 1, mid);
-            const auto* user = userProgram (0, getLibraryNumber());
+            const auto user = userProgram (0, getLibraryNumber());
             const auto table = s->isOutput() ? models::BusEq : models::ChannelEq;
-            const int model = user != nullptr ? models::findModel (table, user->token) : -1;
+            const int model = user ? models::findModel (table, user->token) : -1;
             if (model >= 0 && user->values.size() == models::model (table, model).params.size())
             {
                 const int n = graph.getWidth() - 2;
@@ -4797,6 +5077,354 @@ namespace y01v
         }
         else
             channelMeter (*s, {}, {});
+    }
+
+    //==========================================================================
+    // REMOTE page 2, MMC CONTROL (p.236): the DEVICE No. and six locate points; [ON] 1-6 send the
+    // transport commands, [SEL] 1-6 the locates (livedaw-01v's MIDI Machine Control).
+    void Display::pressMmc (bool sel, int i)
+    {
+        if (! juce::isPositiveAndBelow (i, 6))
+            return;
+        auto& y = ctx.engine.getYamaha01V();
+        if (sel)
+            y.mmcLocate (i);
+        else
+            y.mmcTransport (i);
+    }
+
+    void Display::buildMmc()
+    {
+        auto& y = ctx.engine.getYamaha01V();
+        KnobBinding device;
+        device.label = "DEVICE No.";
+        device.steps = 127.0f;
+        device.get = [&y] { return (float) (y.getRemote (Yamaha01V::MmcDevice) - 1) / 126.0f; };
+        device.set = [this, &y] (float v)
+        {
+            y.setRemote (Yamaha01V::MmcDevice, 1 + juce::roundToInt (v * 126.0f));
+            saveMemory();
+        };
+        device.text = [&y]
+        {
+            const int d = y.getRemote (Yamaha01V::MmcDevice);
+            return d >= 127 ? juce::String ("ALL") : juce::String (d);
+        };
+        auto& d = add (Cell::Text, { 77, 25, 22, 9 }, std::move (device));
+        d.dotted = d.raw = d.centred = true;
+
+        // The six locate points: hours, minutes, seconds, frames.
+        static const int limits[4] = { 23, 59, 59, 29 };
+        for (int point = 0; point < 6; ++point)
+            for (int field = 0; field < 4; ++field)
+            {
+                const int which = Yamaha01V::Locate + point * 4 + field, limit = limits[field];
+                KnobBinding b;
+                b.label = "LOCATE " + juce::String (point + 1);
+                b.steps = (float) limit + 1.0f;
+                b.get = [&y, which, limit] { return (float) y.getRemote (which) / (float) limit; };
+                b.set = [this, &y, which, limit] (float v)
+                {
+                    y.setRemote (which, juce::roundToInt (v * (float) limit));
+                    saveMemory();
+                };
+                b.text = [&y, which] { return juce::String (y.getRemote (which)).paddedLeft ('0', 2); };
+                const int x = (point < 3 ? 137 : 222) + field * 18, row = point % 3;
+                auto& c = add (Cell::Text, { x, 3 + row * 11, 13, 9 }, std::move (b));
+                c.dotted = c.raw = c.centred = true;
+            }
+        for (int i = 0; i < 6; ++i)
+        {
+            auto& locate = add (Cell::Button, { 162 + i * 18, 49, 13, 11 }, {}, juce::String (i + 1));
+            locate.press = [this, i] { pressMmc (true, i); };
+            auto& transport = add (Cell::Button, { 162 + i * 18, 64, 13, 11 }, {}, {});
+            transport.press = [this, i] { pressMmc (false, i); };
+            transport.custom = true;
+        }
+    }
+
+    void Display::drawMmc()
+    {
+        header ("MMC CONTROL");
+        box ({ 59, 12, 58, 24 });
+        text (63, 14, "DEVICE No.");
+        for (int point = 0; point < 6; ++point)
+        {
+            // The point's number, then hh:mm:ss.ff, the separators between the fields.
+            const int x = point < 3 ? 137 : 222, y = 3 + (point % 3) * 11;
+            text (x - 7, y + 1, juce::String (point + 1));
+            for (int k = 0; k < 2; ++k)
+            {
+                dot (x + 15 + k * 18, y + 3);
+                dot (x + 15 + k * 18, y + 6);
+            }
+            dot (x + 51, y + 7);
+        }
+        hLine (100, 290, 44);
+        for (int i = 0; i < 6; ++i)
+            text (166 + i * 18, 38, juce::String (i + 1), true);
+        text (92, 51, "LOCATE");
+        text (136, 52, "(SEL)", true);
+        text (82, 66, "TRANSPORT");
+        text (140, 67, "(ON)", true);
+        // The transport keys' signs: REWIND, FAST FORWARD, STOP, PLAY, PAUSE, RECORD.
+        for (int i = 0; i < 6; ++i)
+        {
+            const juce::Rectangle<int> r (162 + i * 18, 64, 13, 11);
+            box (r);
+            hLine (r.getX() + 1, r.getRight(), r.getBottom());
+            vLine (r.getRight(), r.getY() + 1, r.getBottom());
+            const int cx = r.getCentreX(), cy = r.getCentreY();
+            const auto triangle = [this] (int x, int y, bool right)
+            {
+                for (int k = 0; k < 4; ++k)
+                    vLine (right ? x + k : x - k, y - 3 + k, y + 3 - k);
+            };
+            switch (i)
+            {
+                case 0: triangle (cx - 1, cy, false); triangle (cx + 3, cy, false); break;
+                case 1: triangle (cx - 3, cy, true); triangle (cx + 1, cy, true); break;
+                case 2: fill ({ cx - 2, cy - 2, 5, 5 }); break;
+                case 3: triangle (cx - 1, cy, true); break;
+                case 4: fill ({ cx - 2, cy - 3, 2, 7 }); fill ({ cx + 1, cy - 3, 2, 7 }); break;
+                default:
+                    for (int yy = -2; yy <= 2; ++yy)
+                        hLine (cx - (yy == -2 || yy == 2 ? 1 : 2), cx + (yy == -2 || yy == 2 ? 1 : 2), cy + yy);
+                    break;
+            }
+        }
+    }
+
+    //==========================================================================
+    // REMOTE page 3, USER DEFINE (p.238): a MIDI string for each [SOLO], [ON] and fader of 1-16 and
+    // the master, in four banks: its words 00-FF, SW, FAD and END. While the page shows, those
+    // controls send them and a control change received fills in the selected string.
+    void Display::userDefine (int control, int part, float value)
+    {
+        if (! juce::isPositiveAndBelow (control, 15) || ! juce::isPositiveAndBelow (part, 3))
+            return;
+        auto& y = ctx.engine.getYamaha01V();
+        userControl = control;
+        userPart = part;
+        y.setLearn (control, part);
+        if (part == 2)
+        {
+            userFaders[(size_t) control] = juce::jlimit (0.0f, 1.0f, value);
+            y.userSend (control, 2, juce::roundToInt (userFaders[(size_t) control] * 127.0f));
+        }
+        else if (! (control == 14 && part == 0)) // the master has no [SOLO]
+        {
+            if (y.getRemote (Yamaha01V::UserLatch) != 0)
+            {
+                auto& on = userKeys[(size_t) part][(size_t) control];
+                on = ! on;
+                y.userSend (control, part, on ? 1 : 0);
+            }
+            else
+            {
+                // UNLATCH: a press and a release.
+                y.userSend (control, part, 1);
+                y.userSend (control, part, 0);
+            }
+        }
+        refresh();
+    }
+
+    bool Display::isUserKeyOn (int control, int part) const noexcept
+    {
+        return juce::isPositiveAndBelow (control, 15) && juce::isPositiveAndBelow (part, 2) && userKeys[(size_t) part][(size_t) control]
+               && ctx.engine.getYamaha01V().getRemote (Yamaha01V::UserLatch) != 0;
+    }
+
+    float Display::getUserFader (int control) const noexcept
+    {
+        return juce::isPositiveAndBelow (control, 15) ? userFaders[(size_t) control] : 0.0f;
+    }
+
+    void Display::buildUserDefine()
+    {
+        auto& y = ctx.engine.getYamaha01V();
+        KnobBinding control;
+        control.label = "CONTROL";
+        control.steps = 15.0f;
+        control.get = [this] { return (float) userControl / 14.0f; };
+        control.set = [this, &y] (float v)
+        {
+            userControl = juce::jlimit (0, 14, juce::roundToInt (v * 14.0f));
+            y.setLearn (userControl, userPart);
+        };
+        control.text = [this] { return remoteControlName (userControl); };
+        auto& c = add (Cell::Text, { 61, 16, 38, 9 }, std::move (control));
+        c.dotted = c.raw = c.centred = true;
+        static const char* const parts[] = { "SOLO", "ON", "FADER" };
+        for (int k = 0; k < 3; ++k)
+        {
+            KnobBinding b;
+            b.label = parts[k];
+            b.steps = 2.0f;
+            b.get = [this, k] { return userPart == k ? 1.0f : 0.0f; };
+            b.set = [this, &y, k] (float)
+            {
+                userPart = k;
+                y.setLearn (userControl, userPart);
+            };
+            b.text = [k] { return juce::String (parts[k]); };
+            add (Cell::Switch, { 63, 32 + k * 15, 31, 10 }, std::move (b)).raw = true;
+        }
+        auto& init = add (Cell::Button, { 146, 5, 62, 11 }, {}, "INITIALIZE");
+        init.press = [this, &y]
+        {
+            const int bank = y.getRemote (Yamaha01V::UserBank);
+            juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                              .withTitle ("CONFIRMATION")
+                                              .withMessage ("Will Initialize Bank " + juce::String (bank + 1) + ".\nARE YOU SURE?")
+                                              .withButton ("OK")
+                                              .withButton ("CANCEL")
+                                              .withAssociatedComponent (this),
+                                          [safe = juce::Component::SafePointer<Display> (this), bank] (int result)
+                                          {
+                                              if (safe == nullptr || result != 1)
+                                                  return;
+                                              safe->ctx.engine.getYamaha01V().initUserBank (bank);
+                                              safe->saveMemory();
+                                              safe->refresh();
+                                          });
+        };
+        KnobBinding latch;
+        latch.label = "SOLO/ON MODE";
+        latch.steps = 2.0f;
+        latch.get = [&y] { return y.getRemote (Yamaha01V::UserLatch) != 0 ? 1.0f : 0.0f; };
+        latch.set = [this, &y] (float v)
+        {
+            y.setRemote (Yamaha01V::UserLatch, v >= 0.5f ? 1 : 0);
+            userKeys = {};
+            saveMemory();
+        };
+        latch.text = [&y] { return juce::String (y.getRemote (Yamaha01V::UserLatch) != 0 ? "LATCH" : "UNLATCH"); };
+        auto& l = add (Cell::Switch, { 167, 24, 42, 10 }, std::move (latch));
+        l.raw = l.plain = true;
+        for (int bank = 0; bank < 4; ++bank)
+        {
+            KnobBinding b;
+            b.label = "BANK";
+            b.steps = 2.0f;
+            b.get = [&y, bank] { return y.getRemote (Yamaha01V::UserBank) == bank ? 1.0f : 0.0f; };
+            b.set = [this, &y, bank] (float)
+            {
+                y.setRemote (Yamaha01V::UserBank, bank);
+                saveMemory();
+            };
+            b.text = [bank] { return juce::String (bank + 1); };
+            add (Cell::Switch, { 217 + bank * 18, 19, 13, 11 }, std::move (b)).raw = true;
+        }
+        // The string's 16 words: 00-FF, SW, FAD, END.
+        for (int w = 0; w < Yamaha01V::userWords; ++w)
+        {
+            KnobBinding b;
+            b.label = "DATA";
+            b.steps = (float) Yamaha01V::userEnd + 1.0f;
+            const auto at = [this, &y] { return std::array<int, 3> { y.getRemote (Yamaha01V::UserBank), userControl, userPart }; };
+            b.get = [&y, at, w]
+            {
+                const auto [bank, control, part] = at();
+                return (float) juce::jmax (0, y.userWord (bank, control, part, w)) / (float) Yamaha01V::userEnd;
+            };
+            b.set = [this, &y, at, w] (float v)
+            {
+                const auto [bank, control, part] = at();
+                y.setUserWord (bank, control, part, w, juce::roundToInt (v * (float) Yamaha01V::userEnd));
+                saveMemory();
+            };
+            b.text = [&y, at, w]
+            {
+                const auto [bank, control, part] = at();
+                const int word = y.userWord (bank, control, part, w);
+                return word == Yamaha01V::userSw ? juce::String ("SW") : word == Yamaha01V::userFad ? juce::String ("FAD")
+                     : word >= Yamaha01V::userEnd ? juce::String ("END") : juce::String::toHexString (juce::jmax (0, word)).paddedLeft ('0', 2).toUpperCase();
+            };
+            auto& f = add (Cell::Text, { 112 + (w % 8) * 22, 51 + (w / 8) * 14, 18, 9 }, std::move (b));
+            f.dotted = f.raw = f.centred = true;
+        }
+    }
+
+    void Display::drawUserDefine()
+    {
+        header ("USER DEFINE");
+        // The selected control's three strings, bracketed toward the data.
+        for (int y : { 37, 52, 67 })
+            hLine (96, 100, y);
+        vLine (100, 37, 67);
+        text (112, 27, "SOLO/ON MODE", true);
+        box ({ 214, 4, 77, 30 });
+        fill ({ 239, 2, 27, 8 }, false);
+        box ({ 239, 2, 27, 8 });
+        textCentred ({ 239, 2, 27, 8 }, "BANK");
+        hLine (101, 134, 46);
+        for (int k = 0; k < 3; ++k)
+        {
+            dot (134 - k, 46 - k); // its head, pointing at the data
+            dot (134 - k, 46 + k);
+        }
+        box ({ 182, 40, 27, 9 });
+        textCentred ({ 182, 40, 27, 9 }, "DATA");
+    }
+
+    //==========================================================================
+    // VIEW page 3, CH COPY (p.59): one input channel's settings onto another, or two swapped, by
+    // category (livedaw_01v::copy).
+    void Display::buildChCopy()
+    {
+        static const char* const names[] = { "CH1", "CH2", "CH3", "CH4", "CH5", "CH6", "CH7", "CH8", "CH9", "CH10", "CH11", "CH12", "CH13-14", "CH15-16" };
+        const auto channel = [this] (int& which, const char* label, juce::Rectangle<int> area)
+        {
+            KnobBinding b;
+            b.label = label;
+            b.steps = 14.0f;
+            b.get = [&which] { return (float) which / 13.0f; };
+            b.set = [&which] (float v) { which = juce::jlimit (0, 13, juce::roundToInt (v * 13.0f)); };
+            b.text = [&which] { return juce::String (names[juce::jlimit (0, 13, which)]); };
+            auto& c = add (Cell::Text, area, std::move (b));
+            c.dotted = c.raw = c.centred = true;
+        };
+        channel (copySource, "SOURCE", { 79, 34, 34, 9 });
+        static const char* const categories[] = { "ALL", "EQ", "DELAY", "DYNAMICS", "FADER" };
+        for (int k = 0; k < 5; ++k)
+        {
+            KnobBinding b;
+            b.label = "CATEGORY";
+            b.steps = 2.0f;
+            b.get = [this, k] { return copyCategory == k ? 1.0f : 0.0f; };
+            b.set = [this, k] (float) { copyCategory = k; };
+            b.text = [k] { return juce::String (categories[k]); };
+            add (Cell::Switch, { 134, 17 + k * 12, 57, 10 }, std::move (b)).raw = true;
+        }
+        channel (copyDestination, "DESTINATION", { 216, 34, 34, 9 });
+        const auto run = [this] (bool swap)
+        {
+            ctx.engine.getYamaha01V().copyChannel (copySource, copyDestination, copyCategory, swap);
+            refresh();
+        };
+        add (Cell::Button, { 213, 50, 43, 11 }, {}, "COPY").press = [run] { run (false); };
+        add (Cell::Button, { 213, 66, 43, 11 }, {}, "SWAP").press = [run] { run (true); };
+    }
+
+    void Display::drawChCopy()
+    {
+        header ("CH COPY");
+        text (77, 24, "SOURCE");
+        const auto arrow = [this] (int x, int y)
+        {
+            hLine (x, x + 5, y);
+            for (int k = 0; k < 3; ++k)
+                vLine (x + 5 + k, y - 2 + k, y + 2 - k);
+        };
+        arrow (117, 38);
+        box ({ 128, 6, 70, 73 });
+        fill ({ 140, 2, 46, 9 }, false);
+        box ({ 140, 2, 46, 9 });
+        textCentred ({ 140, 2, 46, 9 }, "CATEGORY");
+        text (202, 24, "DESTINATION");
+        arrow (204, 38);
     }
 
     void Display::cursor (int dx, int dy)
@@ -5232,7 +5860,9 @@ namespace y01v
                     drawDelay();
                 break;
             case Function::View:
-                if (s != nullptr)
+                if (page == 2)
+                    drawChCopy();
+                else if (s != nullptr)
                     drawView (*s);
                 break;
             case Function::PanRouting:
@@ -5426,18 +6056,37 @@ Y01VSurface::Y01VSurface (UiContext& c)
             if (auto* s = stripAt (i); s != nullptr && ctx.selectStrip)
                 ctx.selectStrip (s);
         };
-        solo.isOn = [this, i] { auto* s = stripAt (i); return s != nullptr && s->params.solo.load(); };
-        solo.onClick = [this, i] { pressSolo (stripAt (i)); };
+        solo.isOn = [this, i]
+        {
+            if (userDefineWorks())
+                return display.isUserKeyOn (i, 0);
+            auto* s = stripAt (i);
+            return s != nullptr && s->params.solo.load();
+        };
+        solo.onClick = [this, i]
+        {
+            if (userDefineWorks())
+                display.userDefine (i, 0, 0.0f);
+            else
+                pressSolo (stripAt (i));
+        };
         on.isOn = [this, i]
         {
             if (remoteWorks())
                 return remoteOn[(size_t) i].isValid() && remoteOn[(size_t) i].get() > 0.5f;
+            if (userDefineWorks())
+                return display.isUserKeyOn (i, 1);
             auto* s = stripAt (i);
             return s != nullptr && ! s->params.mute.load();
         };
         on.onClick = [this, i]
         {
-            if (remoteWorks())
+            // MMC CONTROL: [ON] 1-6 are the transport (p.236); USER DEFINE: each sends its string.
+            if (mmcWorks())
+                display.pressMmc (false, i);
+            else if (userDefineWorks())
+                display.userDefine (i, 1, 0.0f);
+            else if (remoteWorks())
             {
                 if (const auto& b = remoteOn[(size_t) i]; b.isValid() && b.set)
                     b.set (b.get() > 0.5f ? 0.0f : 1.0f);
@@ -5462,12 +6111,18 @@ Y01VSurface::Y01VSurface (UiContext& c)
         {
             if (remoteWorks())
                 return remoteOn[(size_t) kStrips].isValid() && remoteOn[(size_t) kStrips].get() > 0.5f;
+            if (userDefineWorks())
+                return display.isUserKeyOn (kStrips, 1);
             auto* s = masterStrip();
             return s != nullptr && ! s->params.mute.load();
         };
         on.onClick = [this]
         {
-            if (remoteWorks())
+            if (userDefineWorks())
+                display.userDefine (kStrips, 1, 0.0f);
+            else if (mmcWorks())
+                return;
+            else if (remoteWorks())
             {
                 if (const auto& b = remoteOn[(size_t) kStrips]; b.isValid() && b.set)
                     b.set (b.get() > 0.5f ? 0.0f : 1.0f);
@@ -5654,18 +6309,21 @@ int Y01VSurface::sendBus() const noexcept { return busOf (mode); }
 Strip* Y01VSurface::stripAt (int i) const
 {
     const auto& channels = ctx.engine.getChannels();
-    // REMOTE page 1 gives the faders and [ON] keys other work; on its other pages they do their own (p.194).
-    if (remoteWorks())
+    // REMOTE page 1 gives the faders and [ON] keys other work; on pages 2 and 3 the others are off
+    // (pp.194, 236, 238).
+    if (remoteWorks() || mmcWorks() || userDefineWorks())
         return nullptr;
     const int index = mode == y01v::FaderMode::OptionIO ? (i < 8 ? kOptionChannel + i : -1) : i;
     return juce::isPositiveAndBelow (index, (int) channels.size()) ? channels[(size_t) index].get() : nullptr;
 }
 
 bool Y01VSurface::remoteWorks() const noexcept { return mode == y01v::FaderMode::Remote && display.isRemoteActive(); }
+bool Y01VSurface::mmcWorks() const noexcept { return mode == y01v::FaderMode::Remote && display.isMmcActive(); }
+bool Y01VSurface::userDefineWorks() const noexcept { return mode == y01v::FaderMode::Remote && display.isUserDefineActive(); }
 
 Strip* Y01VSurface::masterStrip() const
 {
-    if (remoteWorks())
+    if (remoteWorks() || mmcWorks() || userDefineWorks())
         return nullptr;
     const int bus = sendBus();
     const auto& buses = ctx.engine.getBuses();
@@ -5698,6 +6356,20 @@ void Y01VSurface::bindStrips()
         {
             (i < kStrips ? *faders[(size_t) i] : *masterFader).bind (display.remoteFader (i));
             remoteOn[(size_t) i] = display.remoteOn (i);
+        }
+    }
+    else if (userDefineWorks())
+    {
+        // USER DEFINE: each fader sends its string's FAD (00-7F).
+        for (int i = 0; i <= kStrips; ++i)
+        {
+            KnobBinding b;
+            b.label = "FADER";
+            b.steps = 128.0f;
+            b.get = [this, i] { return display.getUserFader (i); };
+            b.set = [this, i] (float v) { display.userDefine (i, 2, v); };
+            b.text = [this, i] { return juce::String (juce::roundToInt (display.getUserFader (i) * 127.0f)); };
+            (i < kStrips ? *faders[(size_t) i] : *masterFader).bind (std::move (b));
         }
     }
     else

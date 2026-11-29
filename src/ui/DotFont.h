@@ -55,6 +55,9 @@ namespace livedaw::ui::dots
             c = c - 'a' + 'A';
         if (c >= 'A' && c <= 'Z')
             return letters[c - 'A'];
+        static const uint8_t open[3] = { 0x00, 0x0E, 0x11 }, close[3] = { 0x11, 0x0E, 0x00 };
+        if (c == '(' || c == ')')
+            return c == '(' ? open : close;
         return c == '-' ? minus : c == '+' ? plus : c == '.' ? point : c == '/' ? slash : c == ':' ? colon : blank;
     }
 } // namespace livedaw::ui::dots

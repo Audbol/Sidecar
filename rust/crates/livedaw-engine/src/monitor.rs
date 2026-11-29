@@ -610,7 +610,8 @@ impl MonitorPathDsp {
 
         let samples = if p.delay_on.load(Relaxed) {
             let m = p.delay_m.load();
-            let m = if m.is_finite() { m } else { 0.0 }.max(MONITOR_DELAY_RANGE_M.0);
+            // (No floor: the WING's distances start at 0.1 m on its screen; a PRO2's at 0 ms.)
+            let m = if m.is_finite() { m } else { 0.0 }.max(0.0);
             (delay_ms(m).min(MONITOR_DELAY_MAX_MS) as f64 * 0.001 * self.sr).round() as usize
         } else {
             0

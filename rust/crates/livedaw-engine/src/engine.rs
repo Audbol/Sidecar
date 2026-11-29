@@ -56,6 +56,7 @@ use crate::atomic::AtomicF32;
 use crate::blocks::{Block, BlockKind, BlockParams, Step, MAX_EXTRA_BLOCKS};
 use crate::chain::Node;
 use crate::config::{ConsoleConfig, Counts, MAX_AUX};
+use crate::console_io::ConsoleIo;
 use crate::denormals::ScopedNoDenormals;
 use crate::fx::{FxExtras, FxInputs, FxRack, InsertCallbacks};
 use crate::garbage::Garbage;
@@ -117,6 +118,11 @@ unsafe impl Send for Topology {}
 impl Topology {
     fn inputs(&self) -> impl Iterator<Item = &Arc<Strip>> + Clone {
         self.channels.iter().chain(&self.auxes)
+    }
+
+    /// A PRO2's strips (its monitors, solos and generator are its own, `pro2.rs`).
+    fn is_pro2(&self) -> bool {
+        self.mains.first().is_some_and(|m| m.profile() == Profile::MidasPro2)
     }
 
     /// Inputs that produced signal this block (valid after stage 1).
@@ -226,6 +232,8 @@ struct AudioState {
     monitor_returns_live: [bool; 3],
     /// The send effects' external keys of this block (`ufx.rs`), a block's worth for each slot.
     fx_key: Vec<f32>,
+    /// A PRO2's monitors: their sources' ramps, the headphones and the talk external output.
+    pro2: crate::pro2::Pro2MonitorDsp,
 }
 
 /// A monitor path's ramps from the last block.
@@ -303,6 +311,9 @@ pub struct Engine {
     console_hook: Mutex<Option<ConsoleHook>>,
     /// A console's own oscillator (`oscillator.rs`: the ProMix 01's, the 02R's).
     pub oscillator: ConsoleOscillator,
+    /// A console's own output delays, cascade input and extra monitor sources
+    /// (`console_io.rs`: the 01V's).
+    pub console_io: ConsoleIo,
     garbage: Garbage,
     pool: WorkerPool,
     topology: AtomicPtr<Topology>,
@@ -385,6 +396,7 @@ impl Engine {
             console_data: Mutex::new((String::new(), 0)),
             console_hook: Mutex::new(None),
             oscillator: ConsoleOscillator::default(),
+            console_io: ConsoleIo::default(),
             dlive: Default::default(),
             garbage: Garbage::default(),
             pool: WorkerPool::new(num_workers),
@@ -420,6 +432,7 @@ impl Engine {
                 direct_gain: vec![0.0; NUM_PATCH_OUTPUTS],
                 direct_scratch: Vec::new(),
                 fx_key: vec![0.0; DEFAULT_BLOCK * NUM_SEND_FX],
+                pro2: crate::pro2::Pro2MonitorDsp::new(DEFAULT_BLOCK),
             }),
             controls: EngineControls::default(),
             amm: AmmParams::default(),
@@ -748,6 +761,7 @@ impl Engine {
     /// DCAs, mute groups and FX settings.
     pub fn reset(&self) {
         self.oscillator.clear();
+        self.console_io.clear();
         self.set_console_text("");
         self.set_console_data("");
         let mut st = self.lock();
@@ -777,6 +791,9 @@ impl Engine {
         self.sources.reset();
         self.io_safes.clear();
         self.pro2.reset();
+        if st.profile == Profile::MidasPro2 {
+            self.pro2.factory_monitors(&self.controls);
+        }
         self.output_patch.reset();
         // A console's own factory outputs (an X32's buses and mains), in place
         // of main 1 on outputs 1-2.
@@ -2103,6 +2120,7 @@ impl Engine {
         a.block_size = block_size;
         a.direct_scratch = vec![0.0; block_size];
         a.fx_key = vec![0.0; block_size * NUM_SEND_FX];
+        a.pro2 = crate::pro2::Pro2MonitorDsp::new(block_size);
         a.hw_in_to_active = in_map.to_vec();
         a.hw_out_to_active = out_map.to_vec();
         a.hw_in_ptrs = vec![std::ptr::null(); in_map.len()];
@@ -2113,6 +2131,7 @@ impl Engine {
         }
         a.sources.prepare(in_map.len(), block_size, sample_rate);
         self.oscillator.prepare(sample_rate, block_size);
+        self.console_io.prepare(sample_rate);
         a.returns = ReturnClock::new(block_size);
         a.monitor_returns = ReturnRing::new(6, block_size);
         a.monitor_returns_live = [false; 3];
@@ -2277,7 +2296,14 @@ impl Engine {
         let source_solo = m.host().and_then(|(kind, i)| topo.by_number(kind, i as i32 + 1)).and_then(|host| {
             m.source_solo_patch(&self.sources, host.params.solo.load(Relaxed)).map(|patch| (host.as_ref(), patch))
         });
-        let solo = solo::console_pass(&self.controls, topo.all(), talk.active, source_solo.map(|(s, _)| s));
+        let pro2 = topo.is_pro2();
+        let solo = solo::console_pass(
+            &self.controls,
+            topo.all(),
+            talk.active,
+            source_solo.map(|(s, _)| s),
+            pro2.then_some(&self.pro2.monitor),
+        );
         let talk = &talk;
         // What is read a block late this block, and the bus stage's order (routing.rs).
         self.plan_returns(topo, a, n, source_solo.map(|(_, p)| p));
@@ -2350,9 +2376,14 @@ impl Engine {
         }
         crate::trace::mark("automix+pdc");
 
-        // A console's own oscillator, for the buses and mains it plays on.
+        // A console's own oscillator, for the buses and mains it plays on (a PRO2's is its
+        // signal generator, set from its own switches).
+        if topo.is_pro2() {
+            self.pro2.sync_generator(&self.controls.talk, &self.oscillator);
+        }
         self.oscillator.generate(n);
         let osc = &self.oscillator;
+        let io = &self.console_io;
 
         // 3./4. Buses, in waves: a bus runs after the buses sending to it
         // (a send that closes a loop reads its source's previous block).
@@ -2379,6 +2410,7 @@ impl Engine {
             sum_main(main, i, topo.active().iter().chain(topo.buses()), block, n);
             add_talk(main, talk.main(i), ramps.get(StripKind::Main, i), talk, n);
             osc.add_to(main, StripKind::Main, i, n);
+            io.add_cascade(main, i, hw.get(), n);
             main.process(&ctx_of(hw.get(), None), n);
             main.write_pdc(n);
             main.write_returns(pos, n);
@@ -2414,7 +2446,11 @@ impl Engine {
         crate::trace::mark("user+record");
 
         // 7. Solo / monitor
-        self.build_monitor(topo, a, n, solo, talk, probes);
+        if topo.is_pro2() {
+            self.build_monitor_pro2(topo, a, n, solo, talk);
+        } else {
+            self.build_monitor(topo, a, n, solo, talk, probes);
+        }
         crate::trace::mark("monitor");
 
         // 8. Outputs, then the safety clip
@@ -2818,6 +2854,17 @@ impl Engine {
             }
             add_monitor_source(topo, hw, bus, index, r.source, target, n);
             r.source = target;
+            // A console's extra sources (the 01V's MONITOR SETUP), each as the SOURCE.
+            for (extra, ramp) in self.console_io.monitor_sources.iter().zip(self.console_io.monitor_ramps(path).iter_mut()) {
+                let index = extra.load(Relaxed);
+                if index != ramp.0 {
+                    add_monitor_source(topo, hw, bus, ramp.0, ramp.1, 0.0, n);
+                    *ramp = (index, 0.0);
+                }
+                let t = if index >= 0 { target } else { 0.0 };
+                add_monitor_source(topo, hw, bus, index, ramp.1, t, n);
+                ramp.1 = t;
+            }
         }
 
         // DIRECT IN: any input, aux, bus, main or matrix output at its level,
@@ -2930,6 +2977,242 @@ impl Engine {
             }
         }
     }
+
+    /// Stage 7 on a PRO2 (OM pp.103-119, `pro2.rs`): its two solo buses, monitor outputs,
+    /// headphones and talk external output.
+    ///
+    /// * Solo buses A and B: a strip solos to the bus its B switch chooses (every channel to B
+    ///   in broadcast). An input's own solo on a bus holds off the outputs' solos there and the
+    ///   ones only a VCA gave (the hierarchy, p.105; in normal mode A and B are one bus). PFL
+    ///   takes the mono sum of the pre-fader copy at the pfl level, AFL the output at the afl
+    ///   level; solo A also takes the PFL or AFL direct input (p.104).
+    /// * Each monitor's source, ST, MON or EXT, is cut while a solo reaches the monitor (p.103:
+    ///   "all signals routed to the monitor output -- except the one selected by the solo
+    ///   button -- will be cut"); TALK adds the talkback input at the talk back level. LISTEN (a
+    ///   band or key solo) plays on A.
+    /// * The headphones are monitor A before its fader, at the phones level.
+    /// * Then each monitor's fader (with the MON DCAs), DIM, MON / LFT / RGT, PHS, the mutes and
+    ///   its delay (its path's, 0 to 500 ms).
+    /// * The talk external output: the generator (OSC EXT) and the talk mic (TALK EXT).
+    unsafe fn build_monitor_pro2(&self, topo: &Topology, a: &mut AudioState, n: usize, solo: SoloBlock, talk: &TalkBlock) {
+        use crate::pro2::{generator, knob_gain, output, output_matrix, solo_buses, source, MON_A, MON_B};
+        let c = &self.controls;
+        let m = &self.pro2.monitor;
+        let listen = self.analysis.listen_overrides_solo();
+        let any_solo = solo.any_solo || listen;
+        c.any_solo_active.store(any_solo, Relaxed);
+        let broadcast = m.broadcast();
+        let pfl = [m.is_pfl(MON_A), m.is_pfl(MON_B)];
+        let (pfl_gain, afl_gain) = (knob_gain(m.pfl_db.load()), knob_gain(m.afl_db.load()));
+
+        for path in &mut a.monitor {
+            for side in path.iter_mut() {
+                side[..n].fill(0.0);
+            }
+        }
+
+        // The hierarchy: the buses an input's own solo is on hold off the others.
+        let mut held = 0u32;
+        if any_solo && !listen {
+            for s in topo.inputs().filter(|s| s.params.solo.load(Relaxed) && s.console.is_soloed()) {
+                held |= m.system(solo_buses(&s.params, broadcast));
+            }
+        }
+        let mut solo_paths = 0u32;
+        for s in topo.all() {
+            let soloed = any_solo && !listen && s.console.is_soloed();
+            let buses = solo_buses(&s.params, broadcast);
+            let route = match (soloed, s.kind().is_input() && s.params.solo.load(Relaxed)) {
+                (false, _) => 0,
+                (true, true) => buses,
+                (true, false) => buses & !held,
+            };
+            solo_paths |= route;
+            let d = s.dsp();
+            for (path, bus) in a.monitor.iter_mut().enumerate() {
+                let target = if route & (1 << path) == 0 {
+                    0.0
+                } else if pfl[path] {
+                    pfl_gain
+                } else {
+                    afl_gain
+                };
+                let last = if path == MON_A { *s.last_solo() } else { s.console.solo_ramp_b.load() };
+                if target != 0.0 || last != 0.0 {
+                    let [l, r] = bus;
+                    if pfl[path] {
+                        // The PFL bus is mono (p.114): the pre-fader copy's two sides, halved, on both.
+                        for side in 0..2 {
+                            let x = d.pfl(side, n);
+                            add_with_gain_ramp(&mut l[..n], x, 0.5 * last, 0.5 * target);
+                            add_with_gain_ramp(&mut r[..n], x, 0.5 * last, 0.5 * target);
+                        }
+                    } else {
+                        add_with_gain_ramp(&mut l[..n], d.out(0, n), last, target);
+                        add_with_gain_ramp(&mut r[..n], d.out(1, n), last, target);
+                    }
+                }
+                if path == MON_A {
+                    *s.last_solo() = target;
+                } else {
+                    s.console.solo_ramp_b.store(target);
+                }
+            }
+        }
+
+        // LISTEN plays on A (Sidecar's reading); called every block: it runs its own fades.
+        {
+            let boost_db = c.monitor.paths[MON_A].band_solo_db.load();
+            let boost = db_to_gain(if boost_db.is_finite() { boost_db.clamp(0.0, BAND_SOLO_MAX_DB) } else { 0.0 });
+            let d = &mut a.monitor_dsp[MON_A];
+            let [l, r] = &mut a.monitor[MON_A];
+            self.analysis.add_listen(&mut l[..n], &mut r[..n], n, d.band_gain, boost);
+            d.band_gain = boost;
+        }
+        if listen {
+            solo_paths |= 1 << MON_A;
+        }
+
+        // Solo A's direct inputs (p.104: "active only while solo A is PFL", "... AFL").
+        let hw = a.sources.hw_ptrs();
+        let p = &mut a.pro2;
+        {
+            let [l, r] = &mut a.monitor[MON_A];
+            let (l, r) = (&mut l[..n], &mut r[..n]);
+            let (to_pfl, to_afl) = if pfl[MON_A] { (pfl_gain, 0.0) } else { (0.0, afl_gain) };
+            p.pfl_in.add(hw, &mut [&mut *l, &mut *r], m.pfl_in.load(Relaxed), to_pfl, n);
+            p.afl_in[0].add(hw, &mut [&mut *l], m.afl_in[0].load(Relaxed), to_afl, n);
+            p.afl_in[1].add(hw, &mut [&mut *r], m.afl_in[1].load(Relaxed), to_afl, n);
+        }
+        // Solo A for a matrix DIRECT IN MON.BUS next block (before the sources, as elsewhere).
+        let pos = a.returns.pos;
+        if a.monitor_returns_live[2] {
+            let [l, r] = &a.monitor[MON_A];
+            a.monitor_returns.write(4, pos, &l[..n]);
+            a.monitor_returns.write(5, pos, &r[..n]);
+        }
+
+        // Each monitor's source.
+        for mon in [MON_A, MON_B] {
+            let primary = if solo_paths & (1 << mon) != 0 { 0 } else { m.primary(mon) };
+            let gain = |bit: i32| if primary == bit { 1.0 } else { 0.0 };
+            let bus = &mut a.monitor[mon];
+            // ST: the stereo master's two sides.
+            let st = gain(source::ST);
+            add_monitor_source(topo, hw, bus, 0, p.masters[mon][0], st, n);
+            p.masters[mon][0] = st;
+            // MON: the mono master on both sides.
+            let mono = gain(source::MONO);
+            if mono != 0.0 || p.masters[mon][1] != 0.0 {
+                if let Some(d) = topo.mains.get(1).map(|s| s.dsp()).filter(|d| !d.idle()) {
+                    let x = d.out(0, n);
+                    add_with_gain_ramp(&mut bus[0][..n], x, p.masters[mon][1], mono);
+                    add_with_gain_ramp(&mut bus[1][..n], x, p.masters[mon][1], mono);
+                }
+            }
+            p.masters[mon][1] = mono;
+            // EXT: the external input's left and right patches.
+            let ext = gain(source::EXT);
+            let [l, r] = bus;
+            p.ext[mon][0].add(hw, &mut [&mut l[..n]], m.ext_in[0].load(Relaxed), ext, n);
+            p.ext[mon][1].add(hw, &mut [&mut r[..n]], m.ext_in[1].load(Relaxed), ext, n);
+            // TALK: the talkback input, solo or not.
+            let tb = if m.source[mon].load(Relaxed) & source::TALK != 0 { knob_gain(m.talkback_db.load()) } else { 0.0 };
+            p.talkback[mon].add(hw, &mut [&mut l[..n], &mut r[..n]], m.talkback_in.load(Relaxed), tb, n);
+        }
+
+        // The headphones: monitor A before its fader, at the phones level.
+        {
+            let target = knob_gain(m.phones_db.load());
+            for side in 0..2 {
+                let h = &mut p.phones[side][..n];
+                h.copy_from_slice(&a.monitor[MON_A][side][..n]);
+                apply_gain_ramp(h, p.phones_gain, target);
+                m.phones_peak[side].fetch_max(peak_level(h));
+            }
+            p.phones_gain = target;
+        }
+
+        // Each monitor's fader, DIM, MON / LFT / RGT, PHS, mutes and delay. The Universal Mixer's monitor keys (DIM,
+        // mute, MONO, swap) still act on the selected path, after the PRO2's own.
+        let selected = solo::path_mask(c.solo_bus.load(Relaxed));
+        let (dim, mute) = (c.monitor_dim.load(Relaxed), c.monitor_mute.load(Relaxed));
+        let (mono, swap) = (c.monitor_mono.load(Relaxed), c.monitor_swap.load(Relaxed));
+        for mon in [MON_A, MON_B] {
+            let (level_db, dim_db, peak) = if mon == MON_A {
+                (&c.monitor_level_db, &c.monitor_dim_db, &c.monitor_peak)
+            } else {
+                (&c.phones.level_db, &c.phones.dim_db, &c.phones.peak)
+            };
+            let bits = m.output[mon].load(Relaxed);
+            let (dca_db, dca_muted) = self.monitor_dca(mon);
+            let mut level = if dca_muted { 0.0 } else { db_to_gain(level_db.load() + dca_db) };
+            let on_selected = selected & (1 << mon) != 0;
+            if bits & output::DIM != 0 || (on_selected && dim) {
+                level *= db_to_gain(-dim_db.load().max(0.0));
+            }
+            if on_selected && mute {
+                level = 0.0;
+            }
+            let r = &mut a.monitor_ramps[mon];
+            let [l, rr] = &mut a.monitor[mon];
+            let (l, rr) = (&mut l[..n], &mut rr[..n]);
+            apply_gain_ramp(l, r.level, level);
+            apply_gain_ramp(rr, r.level, level);
+            r.level = level;
+            let keys = match (on_selected && mono, on_selected && swap) {
+                (true, _) => MONITOR_MONO,
+                (false, true) => MONITOR_SWAP,
+                _ => MONITOR_STEREO,
+            };
+            let matrix = matrix_product(keys, output_matrix(bits));
+            apply_monitor_matrix(l, rr, r.matrix, matrix);
+            r.matrix = matrix;
+            let dsp = &mut a.monitor_dsp[mon];
+            dsp.process_image(&c.monitor.paths[mon], l, rr);
+            if !all_finite(l) || !all_finite(rr) {
+                dsp.reset();
+                l.fill(0.0);
+                rr.fill(0.0);
+            }
+            let (pl, pr) = (peak_level(l), peak_level(rr));
+            peak[0].fetch_max(pl);
+            peak[1].fetch_max(pr);
+            self.monitor_remote_peaks[mon][0].fetch_max(pl);
+            self.monitor_remote_peaks[mon][1].fetch_max(pr);
+            // A matrix DIRECT IN's MON.PH (the second path) or MON.SPK (the first) next block.
+            let pair = if mon == MON_B { 0 } else { 1 };
+            if a.monitor_returns_live[pair] {
+                a.monitor_returns.write(2 * pair, pos, l);
+                a.monitor_returns.write(2 * pair + 1, pos, rr);
+            }
+        }
+
+        // The talk external output: the generator (OSC EXT) and the talk mic (TALK EXT, the
+        // second talk path's key) at its level.
+        {
+            let t = &mut p.talk_out[..n];
+            t.fill(0.0);
+            let osc = if m.generator.load(Relaxed) & generator::OSC_EXT != 0 { 1.0 } else { 0.0 };
+            match self.oscillator.signal(n) {
+                Some(x) => {
+                    add_with_gain_ramp(t, x, p.osc_gain, osc);
+                    p.osc_gain = osc;
+                }
+                None => p.osc_gain = 0.0,
+            }
+            let level = c.talk.level_db.load();
+            let tk = if c.talk.paths[1].on.load(Relaxed) && level.is_finite() { db_to_gain(level) } else { 0.0 };
+            match talk.strip() {
+                Some(src) if !src.dsp().idle() => {
+                    add_with_gain_ramp(t, src.dsp().pfl(0, n), p.talk_gain, tk);
+                    p.talk_gain = tk;
+                }
+                _ => p.talk_gain = 0.0,
+            }
+        }
+    }
+
     unsafe fn write_outputs(&self, topo: &Topology, a: &mut AudioState, n: usize) {
         let outs = &a.hw_out_ptrs;
         let add_to = |hw: i32, src: &[f32]| {
@@ -3019,6 +3302,13 @@ impl Engine {
         add_to(c.monitor_output_right.load(Relaxed), &speakers[1][..n]);
         add_to(c.phones.output_left.load(Relaxed), &phones[0][..n]);
         add_to(c.phones.output_right.load(Relaxed), &phones[1][..n]);
+        // A PRO2's headphones and talk external output.
+        if topo.is_pro2() {
+            let m = &self.pro2.monitor;
+            add_to(m.phones_out[0].load(Relaxed), &a.pro2.phones[0][..n]);
+            add_to(m.phones_out[1].load(Relaxed), &a.pro2.phones[1][..n]);
+            add_to(m.talk_out.load(Relaxed), &a.pro2.talk_out[..n]);
+        }
 
         // FX SEND: the outboard inserts that ran this block.
         let block = a.block_counter;
@@ -3032,6 +3322,9 @@ impl Engine {
                 }
             }
         }
+
+        // A console's own output delays (the 01V's OMNI OUTs), on all an output plays.
+        self.console_io.delay_outputs(outs, n);
     }
 
     unsafe fn protect_outputs(&self, a: &AudioState, n: usize) {
@@ -3167,6 +3460,16 @@ unsafe fn add_talk(dst: &Strip, g: TalkGains, ramp: Option<&mut TalkGains>, talk
         _ => {}
     }
     *ramp = g;
+}
+
+/// The monitor matrix `outer` after `inner` (out = outer x inner x in).
+fn matrix_product(outer: [f32; 4], inner: [f32; 4]) -> [f32; 4] {
+    [
+        outer[0] * inner[0] + outer[1] * inner[2],
+        outer[0] * inner[1] + outer[1] * inner[3],
+        outer[2] * inner[0] + outer[3] * inner[2],
+        outer[2] * inner[1] + outer[3] * inner[3],
+    ]
 }
 
 /// Applies a 2x2 matrix to the monitor pair, crossfading from `last` to `target`.

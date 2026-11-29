@@ -20,12 +20,19 @@ they land. The detail behind each console is in `UNIVERSAL_MIXER.md` and `DLIVE_
 - [x] MIDI's pages: SETUP, PROGRAM CHANGE, CONTROL CHANGE, BULK, LOCAL CONTROL (its OFF isn't built).
 - [x] Pages: SETUP's five, OPTION's five, PAN/ROUT's bus masters and OMNI OUT, OUTPUT DELAY, the libraries' STORE and
       TITLE EDIT, the rest of the preferences. Fader and [ON] groups, pairs, REMOTE page 1, 2TR IN, CH 13/14's FLIP.
-- [ ] Still open: the EQ and dynamics libraries' 40 presets, REMOTE's MMC and USER DEFINE, STEREO CASCADE, several monitor
-      sources at once, the OMNI OUTs' delays, the dynamics on REMOTE, CH COPY.
+- [x] The EQ and dynamics libraries' 40 presets each (the manual's tables as values), user programs 41-80
+      kept with the console's memory; CH COPY (VIEW page 3); the OMNI OUTs' delays; several monitor
+      sources at once, ST CASCADE IN among them; STEREO CASCADE; the dynamics on REMOTE page 1; REMOTE's
+      MMC CONTROL (page 2) and USER DEFINE (page 3, with learning a received control change).
 - [x] MIDI: parameter changes, control changes, program changes, bulk (scene memories, setup, the
-      two tables, a channel's current EQ and dynamics, an effect). Sidecar's bytes inside the dumps.
-      Not yet: the EQ and dynamics libraries' MIDI (no such libraries on the 01V yet), MMC, Note On for
-      effects, the fader and LCD remotes, cascade links and LOCAL CONTROL off.
+      two tables, the EQ and dynamics libraries' programs, a channel's current EQ and dynamics, an
+      effect, REMOTE's banks and locate points), the libraries' function calls (recall both ways,
+      store, titles), MMC, USER DEFINE strings. Sidecar's bytes inside the dumps.
+- [ ] Still open: LOCAL CONTROL off, Note On for effects (FREEZE, the dyna effects' MIDI source), the
+      fader and LCD remotes (type 0x03), cascade links (type 0x04), the effects library's MIDI (its
+      recall and store calls, its program dumps), the remote meter; the STEREO OUT delay's two sides
+      apart; the monitor's own LISTEN (PFL); REMOTE page 1's delay MIX and FB GAIN, the OMNI OUTs'
+      delays, the aux pans and BALANCE.
 
 ## 3. Finish the dLive
 
@@ -129,6 +136,14 @@ Console features:
 - [x] ProMix 01's panel and 240 x 64 dot LCD, from the owner's photos. Its LCD shares the 01V's fonts.
 - [x] ProMix 01: METER, PAN, COMP and EQ dot for dot from the owner's LCD photos; panel colours sampled.
 - [ ] ProMix 01: check the other LCD pages against the owner's console.
+- [x] ProMix 01: audited against its User's Guide (`CONSOLE_RESEARCH.md` section 3). From it: CUE's modes (MIX, LAST CUE,
+      ST FIX) and group CUE on the monitor's solo bus; the console's messages (read-only, protected, a cancelled patch, a
+      patch in use, Duplicate Grouping, TX off); BULK DUMP/REQUEST from the panel; RESET of the program and control change
+      tables; SEND1-2's and COMP's EDIT coming back, ENTER twice to leave; PAN's second display and [SEL] on PAN and PHASE;
+      SEND3-4's two displays, RTN / SEND and SEL CH as a stereo pair; the flashing fader icon; the MIDI indicator; OSC off
+      with its page.
+- [ ] ProMix 01, the audit's rest: CUE's pages for SEND3, SEND4 and SEND3-4; MEMORY CONTROL CHANGE OUT of a stored
+      scene; the program's type on the NAME pages; a chosen item flashing; the bulk interval; initialization.
 - [x] 02R's colours, plates and hood, from public photos (no console to photograph).
 - [x] 02R: its LCD as dots, 320 x 240 (counted from photos of its pages, `CONSOLE_RESEARCH.md`), 4:3, in the photos' look.
 - [x] 02R: audited against Yamaha's own Version 2 Owner's Manual (`CONSOLE_RESEARCH.md`); the EQ, dynamics, effects and channel
@@ -269,8 +284,12 @@ Research is in `NEW_CONSOLES_RESEARCH.md`; documents and photos are outside the 
         notes (`livedaw-session` `pro2_scenes.rs`); the Recall Scope and Store Scope screens, saved with the show and
         in each scene, used by the recall and the store (`pro2_scope.rs`); copy and paste of a channel's detail areas,
         Copy All and Paste To All (`pro2_copy.rs`).
-  - [ ] Still to do, most used first (`docs/PRO2_GAPS.md`): Solo B, the Monitors screen and signal generator, events
-        and crossfades (with a scene's lock), the Show Editor, scene 0, the sheets, Preset Manager (and scope presets),
+  - [x] Solo A and B with the hierarchy, normal and broadcast modes; monitors A and B (sources, output switches,
+        DIM, mutes, delay), the headphones, SIP, the solo system's levels and patches, the signal generator and the
+        talk osc/routing groups; the Monitors screen (`livedaw-engine` `pro2.rs`, `build_monitor_pro2`;
+        `livedaw-session` `pro2_monitor.rs`).
+  - [ ] Still to do, most used first (`docs/PRO2_GAPS.md`): events and crossfades (with a scene's lock), the Show
+        Editor, scene 0, the sheets, Preset Manager (and scope presets), the direct outputs' and inputs' solos,
         surround.
 - [x] DM2000: accuracy pass against the owner's photos (`photos-owner` in the reference folder), and its meter bridge (the owner's console has one: on by default, a METER BRIDGE key in the top bar hides it).
 - [x] Remote control, X32: tried on a real X32 by the owner (test.10, November 2026) and works. Still to do: meters from the console, the 01V and others. Done in code (livedaw-x32 client, RemoteSession, CONNECT keys; tested against Sidecar's own server only; meters from /meters and a check against a real console still to do): Later (owner: for sure): Universal Mixer as a remote for real consoles: audio off, the profile loaded, moves sent to the console and its changes shown, full state read on connect, a clear connected state. Start with the 01V (owner has one), then the X32 and WING, the MIDI Yamahas, partial SQ-5 and dLive. Not the PRO2 (no published protocol) or analog mixers.

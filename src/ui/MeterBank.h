@@ -92,6 +92,8 @@ public:
     float getMonitor (int channel) const noexcept { return dsp::dbToGain (monitor[side (channel)].levelDb); }
     /** The PHONES monitor path's output (channel 0/1). */
     float getPhones (int channel) const noexcept { return dsp::dbToGain (phones[side (channel)].levelDb); }
+    /** A PRO2's headphones (channel 0/1; ld::Pro2MonitorParams::phonesPeak, silent on another console). */
+    float getPro2Phones (int channel) const noexcept { return dsp::dbToGain (pro2Phones[side (channel)].levelDb); }
 
     /** A ROUTING > SOURCES source's level (MixerEngine::getSource index), linear. */
     float getSource (int index) const noexcept
@@ -120,10 +122,12 @@ public:
             }
         }
 
+        auto* pro2 = ld::ld_engine_pro2_monitor (engine.getHandle());
         for (size_t ch = 0; ch < 2; ++ch)
         {
             monitor[ch].advance (engine.monitorPeak[ch].exchange (0.0f), seconds);
             phones[ch].advance (engine.phones.peak[ch].exchange (0.0f), seconds);
+            pro2Phones[ch].advance (pro2 != nullptr ? pro2->phonesPeak[ch].exchange (0.0f) : 0.0f, seconds);
         }
 
         sources.resize ((size_t) juce::jmax (0, engine.getNumSources()));
@@ -161,7 +165,7 @@ private:
 
     MixerEngine& engine;
     std::unordered_map<ld::Strip*, std::array<meters::Ballistics, numLevels>> levels;
-    std::array<meters::Ballistics, 2> monitor {}, phones {};
+    std::array<meters::Ballistics, 2> monitor {}, phones {}, pro2Phones {};
     std::vector<meters::Ballistics> sources;
     int version = -1;
     double lastTick = 0.0;

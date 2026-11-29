@@ -68,6 +68,22 @@ public:
     /** LOCAL OFF: a fader (0-15) out as its control change, a [SEL] (0-15) as a program change. */
     void localFader (int fader, int value) { ld::ld_promix_local_fader (handle, fader, value); }
     void localSelect (int ch) { ld::ld_promix_local_select (handle, ch); }
+    /** CUE from the panel: the selected strip (0-21: CH1-16, ST IN, RTN1-2, SEND3-4,
+        ST OUT; -1 no panel drives CUE, the solos are left alone) and the function shown
+        (0 another, 1 CUE, 2 GROUP). The engine's solos follow the CUE mode from then on. */
+    void setCueView (int strip, int view) { ld::ld_promix_set_cue_view (handle, strip, view); }
+    /** BULK DUMP/REQUEST from the panel (p.85): a dump, or a request, of data type `kind`
+        (0 ALL, 1 SCENE, 2 EDIT BUFFER, 3 SETUP MEMORY, 4 CONTROL, 5 PROGRAM), SCENE's
+        memories `from` to `to` (1-50); false, nothing sent, while BULK Tx is off. */
+    bool bulk (bool request, int kind, int from, int to) { return ld::ld_promix_bulk (handle, request, kind, from, to); }
+    /** RESET of PROGRAM CHANGE ASSIGN (`which` 0) or CONTROL CHANGE ASSIGN (1). */
+    void resetTable (int which) { ld::ld_promix_reset_table (handle, which); }
+    /** MIDI received (ProMixMidi), for the LCD's MIDI indicator (p.80). */
+    void noteReceived() noexcept { lastReceived = juce::Time::getMillisecondCounter(); }
+    bool receivedWithin (juce::uint32 ms) const noexcept
+    {
+        return lastReceived != 0 && juce::Time::getMillisecondCounter() - lastReceived < ms;
+    }
     /** BAL ADJ: the fader groups let go while on. */
     bool balAdj() const { return ld::ld_promix_bal_adj (handle); }
     void setBalAdj (bool on) { ld::ld_promix_set_bal_adj (handle, on); }
@@ -157,6 +173,7 @@ public:
 
 private:
     ld::LdProMix* handle;
+    juce::uint32 lastReceived = 0;
 
     JUCE_DECLARE_NON_COPYABLE (ProMix)
 };

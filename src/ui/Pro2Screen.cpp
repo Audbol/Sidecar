@@ -1,7 +1,8 @@
 // The PRO2's GUI screen: the status bar with the GUI menu and copy and paste, the eight fast strips with the channel
 // strip's detail area, and the Console Overview, Automation (with its Store Scene window), Effects, Graphic EQ, Patching,
-// VCA Groups, Mute Groups, Hardware Safe, Recall Scope and Store Scope screens. Sidecar's own drawing of what the Owner's
-// Manual's pictures show (DOC02-DL2: pp.38-42, 84-87, 121-124, 127-146, 163-184, 239-262, 283-286) and of the screen in
+// VCA Groups, Mute Groups, Hardware Safe, Recall Scope, Store Scope and Monitors screens. Sidecar's own drawing of what the
+// Owner's Manual describes and its pictures show (DOC02-DL2: pp.38-42, 84-87, 103-119, 121-124, 127-146, 163-184, 239-262,
+// 283-286) and of the screen in
 // the maker's press render; nothing of the console's software is used. The Effects screen puts the selected unit's controls beside the rack, where
 // the console opens a window over it.
 
@@ -12,9 +13,12 @@
 #include "engine/Models.h"
 #include "engine/Show.h"
 #include "ui/MeterBank.h"
+#include "ui/RoutingGroups.h"
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
+#include <tuple>
 
 namespace livedaw::ui::pro2
 {
@@ -91,7 +95,33 @@ namespace
     }
 
     const char* const kPageNames[] = { "", "Console Overview", "Automation", "Effects", "Graphic EQs", "Patching", "VCA Groups", "Hardware Safe", "Mute Groups",
-                                       "Recall Scope", "Store Scope" };
+                                       "Recall Scope", "Store Scope", "Monitors" };
+    static_assert (std::size (kPageNames) == (size_t) Page::kCount);
+
+    const juce::Colour kPink (0xffe86aa8);
+
+    /** One past the console's last hardware input or output port (its profile's port groups). */
+    int hardwarePorts (bool outputs)
+    {
+        int n = 0;
+        for (const auto& g : routing::portGroups())
+            if ((outputs ? g.output : g.input) != 0 && g.first >= 0 && g.first < 0x10000)
+                n = juce::jmax (n, g.first + juce::jmax (g.size, g.maxSize));
+        return n;
+    }
+
+    /** A monitor's delay (p.111): 0 to 500 ms, its path's distance in metres at the engine's speed of sound. */
+    KnobBinding bindMonitorDelay (ld::MonitorDspParams& p)
+    {
+        const float msPerMetre = ld::ld_monitor_delay_ms (1.0f);
+        KnobBinding b;
+        b.label = "DELAY";
+        b.get = [&p, msPerMetre] { return juce::jlimit (0.0f, 1.0f, p.delayM.load() * msPerMetre / 500.0f); };
+        b.set = [&p, msPerMetre] (float v) { p.delayM = juce::jlimit (0.0f, 1.0f, v) * 500.0f / msPerMetre; };
+        b.text = [&p, msPerMetre] { return juce::String (p.delayM.load() * msPerMetre, 1) + " ms"; };
+        b.reset = [&p] { p.delayM = 0.0f; };
+        return b;
+    }
 
     /** The scope screens' sections (p.179), in the screen's order, with their rows' names. */
     struct ScopePart
@@ -925,6 +955,7 @@ void Screen::render()
         case Page::MuteGroups: pageMuteGroups(); break;
         case Page::RecallScope: pageScope (false); break;
         case Page::StoreScope: pageScope (true); break;
+        case Page::Monitors:   pageMonitors(); break;
         case Page::kCount:     break;
     }
     if (surface.isStorePending())
@@ -936,6 +967,8 @@ void Screen::render()
         statusMenus();
     if (menuOpen)
         guiMenu();
+    if (sipAsk)
+        sipWindow(); // over everything: OK or CANCEL first
     if (menuOpen || statusMenu != 0)
         nameArea = notesArea = {}; // under a menu
     if (g == nullptr)
@@ -1157,7 +1190,8 @@ void Screen::fastStrip (Strip& s, juce::Rectangle<float> r, int index)
             dial ({ a.getX() + 2.0f, a.getY() + 64.0f, 46.0f, 46.0f }, tag + "pan", bindPan ("PAN", p.pan), kRed, false);
         }
         button ({ a.getX() + 4.0f, a.getY() + 122.0f, 42.0f, 20.0f }, tag + "MUTE", "MUTE", p.mute.load(), kRed, [strip] { toggle (strip->params.mute); });
-        button ({ a.getX() + 4.0f, a.getY() + 150.0f, 42.0f, 14.0f }, {}, "B", false, juce::Colour (0xffb8bcc8), {});
+        // B (GUI only, p.104): the solo goes to solo bus B.
+        button ({ a.getX() + 4.0f, a.getY() + 150.0f, 42.0f, 14.0f }, tag + "B", "B", isSoloB (s), kYellow, [strip] { setSoloB (*strip, ! isSoloB (*strip)); });
         button ({ a.getX() + 4.0f, a.getY() + 172.0f, 42.0f, 22.0f }, tag + "SOLO", "SOLO", p.solo.load(), kYellow, [this, strip] { surface.pressSolo (*strip); });
         const juce::Rectangle<float> f (a.getRight() - 30.0f, a.getY() + 70.0f, 24.0f, a.getHeight() - 82.0f);
         meter ({ f.getX() - 12.0f, f.getY(), 8.0f, f.getHeight() }, juce::jmax (ctx.meters.get (&s, MeterPoint::Output, 0), ctx.meters.get (&s, MeterPoint::Output, 1)));
@@ -1586,6 +1620,7 @@ void Screen::detailArea (juce::Rectangle<float> r)
             auto keys = top (24.0f);
             button (keys.removeFromLeft (64.0f).reduced (1.0f), "MUTE", "MUTE", p.mute.load(), kRed, [strip] { toggle (strip->params.mute); });
             button (keys.removeFromLeft (64.0f).reduced (1.0f), "SOLO", "SOLO", p.solo.load(), kYellow, [this, strip] { surface.pressSolo (*strip); });
+            button (keys.removeFromLeft (30.0f).reduced (1.0f), "SOLO B", "B", isSoloB (*s), kYellow, [strip] { setSoloB (*strip, ! isSoloB (*strip)); });
             auto f = top (juce::jmax (120.0f, r.getHeight() - 30.0f));
             auto level = bindFader ("FADER", p.faderDb);
             text (f.withHeight (16.0f), level.text ? level.text() + " dB" : juce::String(), kYellow, 12.0f, juce::Justification::centred, true);
@@ -2708,6 +2743,273 @@ void Screen::safesKey()
     button ({ w.getCentreX() - 30.0f, w.getBottom() - 30.0f, 60.0f, 20.0f }, "CLOSE", "CLOSE", true, kGreen, [this] { setKeyShown (false); });
 }
 
+//==============================================================================
+KnobBinding Screen::bindInPort (std::atomic<int32_t>& port, const juce::String& label)
+{
+    // The console's inputs (DL251, the surface's, AES3), as the Mon. tab's sources (p.55).
+    auto b = bindInt ([&port] { return (int) port.load(); }, [&port] (int v) { port = v; }, -1, hardwarePorts (false) - 1,
+                      [] (int v) { return v < 0 ? juce::String ("Unassigned") : routing::sourceLabel (v); });
+    b.label = label;
+    return b;
+}
+
+KnobBinding Screen::bindOutPort (std::atomic<int32_t>& port, const juce::String& label)
+{
+    // The console's outputs, as the Mon. tab's destinations (p.53): "MON 1", "PH 2", "TLK 1".
+    auto b = bindInt ([&port] { return (int) port.load(); }, [&port] (int v) { port = v; }, -1, hardwarePorts (true) - 1, [] (int v)
+    {
+        if (v < 0)
+            return juce::String ("Unassigned");
+        return juce::String (routing::info (routing::groupOfOutput (v)).prefix) + " " + juce::String (routing::outputNumber (v));
+    });
+    b.label = label;
+    return b;
+}
+
+void Screen::pressSip()
+{
+    // solo in place (p.113): switched on only after "Activate SIP ?"; off at once.
+    auto& m = monitorOf (ctx.engine);
+    if (m.sip.load())
+        m.sip = false;
+    else
+        sipAsk = true;
+    rebuild();
+}
+
+void Screen::answerSip (bool ok)
+{
+    if (sipAsk && ok)
+        monitorOf (ctx.engine).sip = true;
+    sipAsk = false;
+    rebuild();
+}
+
+void Screen::sipWindow()
+{
+    // The message window over any page: OK switches SIP on, CANCEL leaves it off.
+    spot ("sip window back", { 0.0f, 0.0f, (float) kWidth, (float) kHeight }, [] {});
+    const juce::Rectangle<float> w (352.0f, 300.0f, 320.0f, 130.0f);
+    fill (w.expanded (2.0f), kLilac, 3.0f);
+    fill (w, juce::Colour (0xffeef0f6), 2.0f);
+    fill (w.withHeight (22.0f), juce::Colour (0xff3a48c8), 2.0f);
+    text (w.withHeight (22.0f).reduced (8.0f, 0.0f), "solo in place", juce::Colours::white, 12.0f, juce::Justification::centredLeft, true);
+    text ({ w.getX(), w.getY() + 34.0f, w.getWidth(), 40.0f }, "Activate SIP ?", kInk, 18.0f, juce::Justification::centred, true);
+    button ({ w.getCentreX() - 80.0f, w.getBottom() - 38.0f, 72.0f, 26.0f }, "sip OK", "OK", true, kGreen, [this] { answerSip (true); });
+    button ({ w.getCentreX() + 8.0f, w.getBottom() - 38.0f, 72.0f, 26.0f }, "sip CANCEL", "CANCEL", true, kRed, [this] { answerSip (false); });
+}
+
+void Screen::pageMonitors()
+{
+    // The Monitors screen (pp.109-119): monitors A and B (their faders, meters, MUTEs and DIM, p.110), their source,
+    // output and delay sections (pp.111, 113-114), the solo a and b sections, the solo mode, solo in place, the solo
+    // system's levels and patches (p.115), the signal generator (p.116), talk osc/routing (p.117) and the talk mic
+    // (p.118). The headphones' level and patch (Headphone Out, the Mon. tab's, p.53) are Sidecar's own section here.
+    // Sidecar's own layout: the manual has no picture of the whole screen.
+    auto& e = ctx.engine;
+    auto& m = monitorOf (e);
+    const bool broadcast = m.soloMode.load() == ld::kPro2SoloBroadcast;
+    const auto section = [this] (juce::Rectangle<float> r, const juce::String& title)
+    {
+        fill (r, kTile, 4.0f);
+        fill (r.withHeight (20.0f), juce::Colour (0xff2c3aa8), 4.0f);
+        text (r.withHeight (20.0f).reduced (6.0f, 0.0f), title, kText, 11.5f, juce::Justification::centredLeft, true);
+        return r.withTrimmedTop (24.0f).reduced (6.0f, 2.0f);
+    };
+    // A patch field: its caption, the port, a drag chooses (as the Patching screen's fields).
+    const auto field = [this] (juce::Rectangle<float> r, const juce::String& name, KnobBinding b)
+    {
+        text (r.withHeight (12.0f), b.label, kDim, 9.5f, juce::Justification::centredLeft);
+        const auto f = r.withTrimmedTop (13.0f);
+        fill (f, juce::Colour (0xff04050f));
+        text (f.reduced (4.0f, 0.0f), b.text ? b.text() : juce::String(), kText, 10.5f, juce::Justification::centredLeft);
+        spot (name, f, {}, std::move (b));
+    };
+    const char* const ab[] = { "a", "b" };
+
+    for (int k = 0; k < 2; ++k)
+    {
+        const juce::String n (ab[k]);
+        // monitor a / b: the meters, the fader, MUTE left and right, DIM.
+        {
+            const auto r = section ({ 8.0f + (float) k * 114.0f, 52.0f, 110.0f, 278.0f }, "monitor " + n);
+            const float l = k == 0 ? ctx.meters.getMonitor (0) : ctx.meters.getPhones (0);
+            const float rr = k == 0 ? ctx.meters.getMonitor (1) : ctx.meters.getPhones (1);
+            meter ({ r.getX() + 2.0f, r.getY(), 8.0f, 170.0f }, l);
+            meter ({ r.getX() + 12.0f, r.getY(), 8.0f, 170.0f }, rr);
+            auto level = bindFader ("LEVEL", k == 0 ? e.monitorLevelDb : e.phones.levelDb);
+            text ({ r.getX() + 24.0f, r.getY(), r.getRight() - r.getX() - 24.0f, 14.0f }, level.text ? level.text() + " dB" : juce::String(), kYellow, 10.5f, juce::Justification::centred, true);
+            slider ({ r.getX() + 44.0f, r.getY() + 18.0f, 30.0f, 152.0f }, "monitor " + n + " fader", std::move (level), kOrange);
+            const std::pair<int32_t, const char*> keys[] = { { ld::kPro2OutputMuteL, "MUTE L" }, { ld::kPro2OutputMuteR, "MUTE R" }, { ld::kPro2OutputDim, "DIM" } };
+            for (int i = 0; i < 3; ++i)
+            {
+                const int32_t bit = keys[i].first;
+                const juce::Rectangle<float> b (r.getX() + (i == 2 ? 0.0f : (float) i * 50.0f), r.getY() + 178.0f + (i == 2 ? 28.0f : 0.0f), i == 2 ? 98.0f : 48.0f, 24.0f);
+                button (b, "monitor " + n + " " + keys[i].second, keys[i].second, monitorOutput (e, k, bit), i == 2 ? kGreen : kRed, [&e, k, bit] { toggleMonitorOutput (e, k, bit); });
+            }
+        }
+        // source a / b (p.114): TALK, then the primary choice ST, EXT, MON.
+        {
+            const auto r = section ({ 236.0f + (float) k * 124.0f, 52.0f, 120.0f, 278.0f }, "source " + n);
+            const std::pair<int32_t, const char*> sources[] = { { ld::kPro2SourceTalk, "TALK" }, { ld::kPro2SourceSt, "ST" }, { ld::kPro2SourceExt, "EXT" }, { ld::kPro2SourceMono, "MON" } };
+            for (int i = 0; i < 4; ++i)
+            {
+                const int32_t bit = sources[i].first;
+                const bool on = (m.source[k].load() & bit) != 0 || (k == 0 && broadcast && bit == ld::kPro2SourceSt);
+                button ({ r.getX(), r.getY() + 4.0f + (float) i * 38.0f, r.getWidth(), 30.0f }, "source " + n + " " + sources[i].second, sources[i].second, on,
+                        i == 0 ? kGreen : kCream, [&e, k, bit] { ld::ld_engine_pro2_press_source (e.getHandle(), k, bit); });
+            }
+            if (k == 0 && broadcast)
+                text ({ r.getX(), r.getY() + 160.0f, r.getWidth(), 16.0f }, "broadcast: ST", kYellow, 10.0f, juce::Justification::centred);
+        }
+        // output a / b (pp.113-114): MON, PHS, LFT, RGT and the outputs.
+        {
+            const auto r = section ({ 484.0f + (float) k * 124.0f, 52.0f, 120.0f, 278.0f }, "output " + n);
+            const std::pair<int32_t, const char*> keys[] = { { ld::kPro2OutputMon, "MON" }, { ld::kPro2OutputPhs, "PHS" }, { ld::kPro2OutputLft, "LFT" }, { ld::kPro2OutputRgt, "RGT" } };
+            for (int i = 0; i < 4; ++i)
+            {
+                const int32_t bit = keys[i].first;
+                button ({ r.getX() + (float) (i % 2) * 56.0f, r.getY() + 4.0f + (float) (i / 2) * 38.0f, 52.0f, 30.0f }, "output " + n + " " + keys[i].second, keys[i].second,
+                        monitorOutput (e, k, bit), kCream, [&e, k, bit] { toggleMonitorOutput (e, k, bit); });
+            }
+            field ({ r.getX(), r.getY() + 96.0f, r.getWidth(), 32.0f }, "output " + n + " dest L", bindOutPort (k == 0 ? e.monitorOutputLeft : e.phones.outputLeft, "monitor " + n + " output L"));
+            field ({ r.getX(), r.getY() + 136.0f, r.getWidth(), 32.0f }, "output " + n + " dest R", bindOutPort (k == 0 ? e.monitorOutputRight : e.phones.outputRight, "monitor " + n + " output R"));
+        }
+        // delay a / b (p.111): the knob, the spin buttons, ON, the delay in ms and in m.
+        {
+            const auto r = section ({ 732.0f + (float) k * 144.0f, 52.0f, 140.0f, 278.0f }, "delay " + n);
+            auto& path = e.monitor.paths[k];
+            dial ({ r.getX() + 14.0f, r.getY() + 2.0f, 100.0f, 110.0f }, "delay " + n, bindMonitorDelay (path), kBlue);
+            const float msPerMetre = ld::ld_monitor_delay_ms (1.0f);
+            for (int i = 0; i < 2; ++i)
+                button ({ r.getX() + (float) i * 66.0f, r.getY() + 116.0f, 62.0f, 24.0f }, "delay " + n + (i == 0 ? " down" : " up"), i == 0 ? "-" : "+", false, kLilac, [&path, i, msPerMetre]
+                {
+                    // A tenth of a millisecond a press.
+                    const float ms = juce::jlimit (0.0f, 500.0f, path.delayM.load() * msPerMetre + (i == 0 ? -0.1f : 0.1f));
+                    path.delayM = ms / msPerMetre;
+                });
+            button ({ r.getX() + 32.0f, r.getY() + 148.0f, 64.0f, 26.0f }, "delay " + n + " ON", "ON", path.delayOn.load(), kGreen, [&path] { toggle (path.delayOn); });
+            const float metres = path.delayM.load();
+            for (int i = 0; i < 2; ++i)
+            {
+                const juce::Rectangle<float> v (r.getX() + (float) i * 66.0f, r.getY() + 186.0f, 62.0f, 22.0f);
+                fill (v, juce::Colour (0xff04050f));
+                text (v, i == 0 ? juce::String (metres * msPerMetre, 1) + " ms" : juce::String (metres, 2) + " m", path.delayOn.load() ? kText : kDim, 11.0f, juce::Justification::centred, true);
+            }
+        }
+        // solo a / b (p.114): PFL, ADD, CLEAR; B's are A's in normal mode (p.105).
+        {
+            const auto r = section ({ 8.0f + (float) k * 144.0f, 338.0f, 140.0f, 120.0f }, "solo " + n);
+            const std::pair<int32_t, const char*> keys[] = { { ld::kPro2SoloPfl, "PFL" }, { ld::kPro2SoloAdd, "ADD" } };
+            for (int i = 0; i < 2; ++i)
+            {
+                const int32_t bit = keys[i].first;
+                button ({ r.getX() + (float) i * 66.0f, r.getY() + 4.0f, 62.0f, 26.0f }, "solo " + n + " " + keys[i].second, keys[i].second, soloSwitch (e, k, bit), kCream,
+                        [&e, k, bit] { toggleSoloSwitch (e, k, bit); });
+            }
+            button ({ r.getX() + 33.0f, r.getY() + 38.0f, 62.0f, 26.0f }, "solo " + n + " CLEAR", "CLEAR", ld::ld_engine_pro2_bus_soloed (e.getHandle(), k), kYellow,
+                    [&e, k] { ld::ld_engine_pro2_clear_solos (e.getHandle(), k); });
+            if (k == 1 && ! broadcast)
+                text ({ r.getX(), r.getY() + 70.0f, r.getWidth(), 14.0f }, "linked with solo a", kDim, 9.5f);
+        }
+    }
+
+    // solo mode (p.115): the select button and its two lamps.
+    {
+        const auto r = section ({ 296.0f, 338.0f, 140.0f, 120.0f }, "solo mode");
+        const char* const modes[] = { "normal", "broadcast" };
+        for (int i = 0; i < 2; ++i)
+        {
+            const juce::Rectangle<float> lamp (r.getX() + 6.0f, r.getY() + 8.0f + (float) i * 22.0f, 12.0f, 12.0f);
+            const bool on = (i == 1) == broadcast;
+            if (g != nullptr)
+            {
+                g->setColour (on ? kGreen : kGreen.darker (0.8f).withMultipliedSaturation (0.5f));
+                g->fillEllipse (lamp);
+            }
+            text ({ lamp.getRight() + 8.0f, lamp.getY() - 3.0f, 100.0f, 18.0f }, modes[i], on ? kText : kDim, 11.0f, juce::Justification::centredLeft, on);
+        }
+        button ({ r.getX() + 24.0f, r.getY() + 58.0f, 80.0f, 26.0f }, "solo mode select", "select", false, kLilac, [&m]
+        {
+            m.soloMode = m.soloMode.load() == ld::kPro2SoloBroadcast ? ld::kPro2SoloNormal : ld::kPro2SoloBroadcast;
+        });
+    }
+    // solo in place (pp.112-113): asked for first.
+    {
+        const auto r = section ({ 440.0f, 338.0f, 120.0f, 120.0f }, "solo in place");
+        button ({ r.getX() + 14.0f, r.getY() + 8.0f, r.getWidth() - 28.0f, 40.0f }, "solo in place", "SIP", m.sip.load(), kPink, [this] { pressSip(); });
+        const bool muting = e.sipActive.load();
+        text ({ r.getX(), r.getY() + 56.0f, r.getWidth(), 16.0f }, m.sip.load() ? (muting ? "muting" : "on: solo to a") : "off", m.sip.load() ? kPink : kDim, 10.0f);
+    }
+    // solo system (p.115): the pfl level, afl level and talk back knobs and the patches into the solo system.
+    {
+        const auto r = section ({ 564.0f, 338.0f, 452.0f, 210.0f }, "solo system");
+        dialGrid ({ r.getX(), r.getY(), 210.0f, 92.0f }, { bindOffToTen ("PFL LEVEL", m.pflDb), bindOffToTen ("AFL LEVEL", m.aflDb), bindOffToTen ("TALK BACK", m.talkbackDb) }, 3, 92.0f, kYellow);
+        field ({ r.getX() + 220.0f, r.getY() + 2.0f, 210.0f, 32.0f }, "talkback input", bindInPort (m.talkbackIn, "talkback input"));
+        field ({ r.getX() + 220.0f, r.getY() + 40.0f, 210.0f, 32.0f }, "pfl direct input", bindInPort (m.pflIn, "pfl direct input"));
+        field ({ r.getX(), r.getY() + 104.0f, 210.0f, 32.0f }, "afl direct input left", bindInPort (m.aflIn[0], "afl direct input left"));
+        field ({ r.getX() + 220.0f, r.getY() + 104.0f, 210.0f, 32.0f }, "afl direct input right", bindInPort (m.aflIn[1], "afl direct input right"));
+        field ({ r.getX(), r.getY() + 142.0f, 210.0f, 32.0f }, "external input L", bindInPort (m.extIn[0], "external input L"));
+        field ({ r.getX() + 220.0f, r.getY() + 142.0f, 210.0f, 32.0f }, "external input R", bindInPort (m.extIn[1], "external input R"));
+    }
+    // headphones (Sidecar's section): monitor A before its fader, at the phones level (p.113), and where they go.
+    {
+        const auto r = section ({ 8.0f, 466.0f, 552.0f, 82.0f }, "headphones");
+        meter ({ r.getX() + 2.0f, r.getY(), 8.0f, 52.0f }, ctx.meters.getPro2Phones (0));
+        meter ({ r.getX() + 12.0f, r.getY(), 8.0f, 52.0f }, ctx.meters.getPro2Phones (1));
+        auto level = bindOffToTen ("PHONES", m.phonesDb);
+        text ({ r.getX() + 28.0f, r.getY() + 34.0f, 90.0f, 16.0f }, level.text() + " dB", kYellow, 10.5f, juce::Justification::centred, true);
+        bar ({ r.getX() + 28.0f, r.getY() + 4.0f, 90.0f, 26.0f }, "phones level", std::move (level), kRed);
+        field ({ r.getX() + 130.0f, r.getY() + 8.0f, 196.0f, 32.0f }, "phones dest L", bindOutPort (m.phonesOut[0], "headphone out L"));
+        field ({ r.getX() + 336.0f, r.getY() + 8.0f, 196.0f, 32.0f }, "phones dest R", bindOutPort (m.phonesOut[1], "headphone out R"));
+    }
+
+    // signal generator (p.116): freq, 1K, PNK, OSC external and internal, level.
+    {
+        const auto r = section ({ 8.0f, 556.0f, 376.0f, 204.0f }, "signal generator");
+        const bool fixed = generatorSwitch (e, ld::kPro2Gen1k) || generatorSwitch (e, ld::kPro2GenPink);
+        dial ({ r.getX(), r.getY() + 4.0f, 100.0f, 110.0f }, "generator freq", bindLog ("FREQ", m.genFreqHz, 50.0f, 5000.0f, " Hz", 1000.0f), fixed ? kDim : kBlue);
+        dial ({ r.getRight() - 100.0f, r.getY() + 4.0f, 100.0f, 110.0f }, "generator level", bindOffToTen ("LEVEL", m.genLevelDb), kRed);
+        const std::pair<int32_t, const char*> keys[] = { { ld::kPro2Gen1k, "1K" }, { ld::kPro2GenPink, "PNK" }, { ld::kPro2GenOscExt, "OSC ext" }, { ld::kPro2GenOscInt, "OSC int" } };
+        for (int i = 0; i < 4; ++i)
+        {
+            const int32_t bit = keys[i].first;
+            button ({ r.getX() + (float) i * 91.0f, r.getY() + 128.0f, 86.0f, 30.0f }, juce::String ("generator ") + keys[i].second, keys[i].second, generatorSwitch (e, bit),
+                    i < 2 ? kCream : kYellow, [&e, bit] { toggleGeneratorSwitch (e, bit); });
+        }
+        text ({ r.getX() + 104.0f, r.getY() + 30.0f, 160.0f, 40.0f }, generatorSwitch (e, ld::kPro2GenPink) ? "pink noise" : generatorSwitch (e, ld::kPro2Gen1k) ? "1 kHz" : "sine",
+              kText, 12.0f, juce::Justification::centred, true);
+    }
+    // talk osc/routing (p.117): the talk groups, on the outputs' TALK switches while TALK or OSC (internal) is on.
+    {
+        const auto r = section ({ 388.0f, 556.0f, 196.0f, 204.0f }, "talk osc/routing");
+        const std::pair<int32_t, const char*> groups[] = { { ld::kPro2TalkAll, "ALL" }, { ld::kPro2TalkInp, "INP" }, { ld::kPro2TalkAux, "AUX" }, { ld::kPro2TalkMtx, "MTX" } };
+        for (int i = 0; i < 4; ++i)
+        {
+            const int32_t group = groups[i].first;
+            const juce::Rectangle<float> b (r.getX() + (float) (i % 2) * 92.0f, r.getY() + 8.0f + (float) (i / 2) * 44.0f, 88.0f, 36.0f);
+            // INP routes to the input section, which Sidecar's talk and oscillator can't reach: drawn only.
+            if (group == ld::kPro2TalkInp)
+                button (b, {}, groups[i].second, false, juce::Colour (0xff6a6e78), {});
+            else
+                button (b, juce::String ("talk group ") + groups[i].second, groups[i].second, ld::ld_engine_pro2_talk_group_on (e.getHandle(), group), kGreen,
+                        [&e, group] { ld::ld_engine_pro2_talk_group (e.getHandle(), group); });
+        }
+        const bool internal = e.talk.paths[0].on.load() || generatorSwitch (e, ld::kPro2GenOscInt);
+        text ({ r.getX(), r.getY() + 104.0f, r.getWidth(), 16.0f }, internal ? "to the outputs' TALK" : "TALK or OSC int first", internal ? kText : kDim, 10.0f);
+    }
+    // talk mic (p.118): TALK internal and external, the level, the talk external output.
+    {
+        const auto r = section ({ 588.0f, 556.0f, 428.0f, 204.0f }, "talk mic");
+        button ({ r.getX(), r.getY() + 8.0f, 96.0f, 30.0f }, "talk TALK int", "TALK int", e.talk.paths[0].on.load(), kGreen,
+                [&e] { ld::ld_engine_pro2_set_internal (e.getHandle(), false, ! e.talk.paths[0].on.load()); });
+        button ({ r.getX() + 104.0f, r.getY() + 8.0f, 96.0f, 30.0f }, "talk TALK ext", "TALK ext", e.talk.paths[1].on.load(), kGreen, [&e] { toggle (e.talk.paths[1].on); });
+        dial ({ r.getX() + 4.0f, r.getY() + 50.0f, 96.0f, 100.0f }, "talk level", bindFader ("LEVEL", e.talk.levelDb), kGreen);
+        field ({ r.getX() + 216.0f, r.getY() + 8.0f, 196.0f, 32.0f }, "external talk output", bindOutPort (m.talkOut, "external talk output"));
+        text ({ r.getX() + 216.0f, r.getY() + 48.0f, 196.0f, 40.0f }, "OSC ext and TALK ext play here", kDim, 10.0f, juce::Justification::centredLeft);
+    }
+}
+
 void Screen::guiMenu()
 {
     // The GUI menu (pp.42, 283-286), opened by home: an option with an arrow opens its submenu beside it (Sidecar's
@@ -2751,7 +3053,7 @@ void Screen::guiMenu()
     subs[5] = { { "General", {} }, { "Admin", {} }, { "Upgrade", {} }, { "Shutdown System", {} } };
     const std::vector<Option> options { { "Default", go (Page::Default) }, { "Files", {} }, { "Input Channels", {}, 0 }, { "Mix & Outputs", {}, 1 },
                                         { "Control Groups", {}, 2 }, { "Rack Units", {}, 3 }, { "Automation", {}, 4 }, { "Preset Manager", {} },
-                                        { "Console Overview", go (Page::Overview) }, { "Monitors", {} }, { "Assignable Controls", {} },
+                                        { "Console Overview", go (Page::Overview) }, { "Monitors", go (Page::Monitors) }, { "Assignable Controls", {} },
                                         { "Patching", go (Page::Patching) }, { "Preferences", {}, 5 }, { "Lock", {} } };
 
     spot ("menu close", { 0.0f, 0.0f, (float) kWidth, (float) kHeight }, [this] { setMenuOpen (false); });

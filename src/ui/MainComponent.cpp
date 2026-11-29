@@ -83,17 +83,49 @@ private:
         return nullptr;
     }
 
+    /** A PRO2's own solo rules (its solo buses' ADD and the hierarchy, ld_engine_pro2_solo_added)
+        for the solos that came on together, in place of EXCLUSIVE SOLO: solos pressed at about the
+        same time all stay (Owner's Manual p.114). */
+    void pro2Added (const std::set<const void*>& added)
+    {
+        auto& mixer = owner.engine;
+        std::vector<std::atomic<bool>*> stay;
+        for (auto* k : added)
+        {
+            const Strip* s = stripOf (k);
+            int vca = -1;
+            for (int i = 0; i < mixer.getNumDcas() && s == nullptr; ++i)
+                if (&mixer.getDca (i) == k)
+                    vca = i;
+            if (s == nullptr && vca < 0)
+                continue;
+            if (ld::ld_engine_pro2_solo_added (mixer.getHandle(), s != nullptr ? s->getHandle() : nullptr, vca))
+                stay.push_back (s != nullptr ? &stripOf (k)->params.solo : &mixer.getDca (vca).solo);
+        }
+        for (auto* solo : stay)
+            *solo = true;
+    }
+
     void timerCallback() override
     {
         const auto now = current();
         const void* added = nullptr;
+        std::set<const void*> allAdded;
         for (auto* k : now)
             if (known.count (k) == 0)
+            {
                 added = k;
+                allAdded.insert (k);
+            }
         known = now;
         if (added == nullptr)
             return;
-        if (owner.settings.getBoolValue (uiprefs::exclusiveSolo, uiprefs::exclusiveSoloDefault))
+        if (owner.engine.getProfile() == ld::kProfileMidasPro2)
+        {
+            pro2Added (allAdded);
+            known = current();
+        }
+        else if (owner.settings.getBoolValue (uiprefs::exclusiveSolo, uiprefs::exclusiveSoloDefault))
         {
             clearAllBut (added);
             known = { added };

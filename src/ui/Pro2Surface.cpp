@@ -12,6 +12,7 @@
 #include "ui/MeterBank.h"
 
 #include <cmath>
+#include <tuple>
 
 namespace livedaw::ui
 {
@@ -604,6 +605,65 @@ namespace pro2
             if (other != nullptr)
                 *other = 0.0f;
         };
+        return b;
+    }
+
+    ld::Pro2MonitorParams& monitorOf (MixerEngine& engine) { return *ld::ld_engine_pro2_monitor (engine.getHandle()); }
+
+    bool isSoloB (const Strip& s) { return s.params.monitorBus.load() == 1; }
+    void setSoloB (Strip& s, bool b) { s.params.monitorBus = b ? 1 : 0; }
+
+    bool monitorOutput (MixerEngine& engine, int monitor, int32_t bit)
+    {
+        return (monitorOf (engine).output[juce::jlimit (0, 1, monitor)].load() & bit) != 0;
+    }
+
+    void toggleMonitorOutput (MixerEngine& engine, int monitor, int32_t bit) { monitorOf (engine).output[juce::jlimit (0, 1, monitor)].fetch_xor (bit); }
+
+    namespace
+    {
+        /** The solo bus whose switches bus `bus`'s are: its own in broadcast, A's in normal mode. */
+        int soloOwner (MixerEngine& engine, int bus)
+        {
+            return monitorOf (engine).soloMode.load() == ld::kPro2SoloBroadcast ? juce::jlimit (0, 1, bus) : 0;
+        }
+    } // namespace
+
+    bool soloSwitch (MixerEngine& engine, int bus, int32_t bit) { return (monitorOf (engine).solo[soloOwner (engine, bus)].load() & bit) != 0; }
+
+    void toggleSoloSwitch (MixerEngine& engine, int bus, int32_t bit)
+    {
+        auto& m = monitorOf (engine);
+        const int owner = soloOwner (engine, bus);
+        m.solo[owner].fetch_xor (bit);
+        // Linked in normal mode: B keeps A's, so that broadcast starts from them.
+        if (owner == 0 && m.soloMode.load() != ld::kPro2SoloBroadcast)
+            m.solo[1] = m.solo[0].load();
+    }
+
+    bool generatorSwitch (MixerEngine& engine, int32_t bit) { return (monitorOf (engine).generator.load() & bit) != 0; }
+
+    void toggleGeneratorSwitch (MixerEngine& engine, int32_t bit)
+    {
+        if (bit == ld::kPro2GenOscInt)
+            ld::ld_engine_pro2_set_internal (engine.getHandle(), true, ! generatorSwitch (engine, bit));
+        else
+            monitorOf (engine).generator.fetch_xor (bit);
+    }
+
+    KnobBinding bindOffToTen (const juce::String& label, std::atomic<float>& level)
+    {
+        // Off to +10 dB on the fader's taper (the solo system's knobs, p.115; the generator's, p.116).
+        KnobBinding b;
+        b.label = label;
+        b.get = [&level] { return fader::dbToPos (juce::jmin (10.0f, level.load())); };
+        b.set = [&level] (float v)
+        {
+            const float db = fader::posToDb (juce::jlimit (0.0f, 1.0f, v));
+            level = v <= 0.0f || db <= fader::kMinDb ? FaderLaw::silenceDb : juce::jmin (10.0f, db);
+        };
+        b.text = [&level] { return fader::text (level.load()); };
+        b.reset = [&level] { level = 0.0f; };
         return b;
     }
 
@@ -1396,45 +1456,50 @@ void Pro2Surface::buildComms()
     {
         auto& talk = key (p == 0 ? "TALK INT" : "TALK EXT", kGreen, Shape::Cap, { x + 10 + p * 36, 216, 30, 14 }, "TALK");
         talk.isOn = [this, p] { return ctx.engine.isTalkOn (p); };
-        talk.onClick = [this, p] { ctx.engine.talk.paths[p].on = ! ctx.engine.talk.paths[p].on.load(); };
-        key (p == 0 ? "OSC INT" : "OSC EXT", kYellow, Shape::Cap, { x + 10 + p * 36, 236, 30, 14 }, "OSC");
+        talk.onClick = [this, p]
+        {
+            // TALK (internal) through the engine: with OSC (internal) off too, the internal routing goes (p.117).
+            if (p == 0)
+                ld::ld_engine_pro2_set_internal (ctx.engine.getHandle(), false, ! ctx.engine.talk.paths[0].on.load());
+            else
+                ctx.engine.talk.paths[p].on = ! ctx.engine.talk.paths[p].on.load();
+        };
+        // OSC: the signal generator onto the internal talk bus or the talk external output (p.116).
+        const int32_t bit = p == 0 ? ld::kPro2GenOscInt : ld::kPro2GenOscExt;
+        auto& osc = key (p == 0 ? "OSC INT" : "OSC EXT", kYellow, Shape::Cap, { x + 10 + p * 36, 236, 30, 14 }, "OSC");
+        osc.isOn = [this, bit] { return generatorSwitch (ctx.engine, bit); };
+        osc.onClick = [this, bit] { toggleGeneratorSwitch (ctx.engine, bit); };
         silk ((float) x + 6.0f + (float) p * 36.0f, 251.0f, 38.0f, 8.0f, p == 0 ? "internal" : "external", 6.2f, kSilk);
     }
     outline ({ (float) x + 4.0f, 92.0f, 78.0f, 170.0f });
 
-    // solo in place, under its cover: not Sidecar's to switch from here (it mutes the console).
-    key ("SIP", kPink, Shape::Cap, { x + 24, 270, 38, 32 });
+    // solo in place, under its cover: a press asks "Activate SIP ?" on the screen first (p.113).
+    auto& sip = key ("SIP", kPink, Shape::Cap, { x + 24, 270, 38, 32 });
+    sip.isOn = [this] { return monitorOf (ctx.engine).sip.load(); };
+    sip.onClick = [this] { screen.pressSip(); };
     silk ((float) x, 303.0f, 86.0f, 9.0f, "solo in place", 7.0f, kSilk);
 
+    // solo: CLEAR, PFL and ADD of solo bus A, or B with monitor b's C/O (Sidecar's reading; linked in normal mode).
     outline ({ (float) x + 4.0f, 316.0f, 78.0f, 54.0f });
     silk ((float) x + 4.0f, 317.0f, 78.0f, 9.0f, "solo", 7.5f, kSilk, juce::Justification::centred, true);
     auto& clear = key ("SOLO CLEAR", kYellow, Shape::Cap, { x + 26, 329, 34, 14 }, "CLEAR");
-    clear.isOn = [this] { return ctx.engine.anySoloActive.load(); };
-    clear.onClick = [this]
+    clear.isOn = [this] { return ld::ld_engine_pro2_bus_soloed (ctx.engine.getHandle(), monitorB ? 1 : 0); };
+    clear.onClick = [this] { ld::ld_engine_pro2_clear_solos (ctx.engine.getHandle(), monitorB ? 1 : 0); };
+    const std::tuple<const char*, int, int32_t> soloKeys[] = { { "PFL", 10, ld::kPro2SoloPfl }, { "ADD", 46, ld::kPro2SoloAdd } };
+    for (const auto& [name, x0, bit] : soloKeys)
     {
-        for (int k = 0; k < kNumStripKinds; ++k)
-            for (auto& s : ctx.engine.getStrips (static_cast<StripKind> (k)))
-                s->params.solo = false;
-        for (int i = 0; i < ctx.engine.getNumDcas(); ++i)
-            ctx.engine.getDca (i).solo = false;
-    };
-    auto& pfl = key ("PFL", kCream, Shape::Cap, { x + 10, 350, 30, 13 }, "PFL");
-    pfl.isOn = [this] { return ! ctx.engine.soloAfl.load(); };
-    pfl.onClick = [this] { ctx.engine.soloAfl = ! ctx.engine.soloAfl.load(); };
-    auto& add = key ("ADD", kCream, Shape::Cap, { x + 46, 350, 30, 13 }, "ADD");
-    add.isOn = [this] { return ! ctx.settings.getBoolValue (uiprefs::exclusiveSolo, uiprefs::exclusiveSoloDefault); };
-    add.onClick = [this] { ctx.settings.setValue (uiprefs::exclusiveSolo, ! ctx.settings.getBoolValue (uiprefs::exclusiveSolo, uiprefs::exclusiveSoloDefault)); };
+        auto& k = key (name, kCream, Shape::Cap, { x + x0, 350, 30, 13 }, name);
+        k.isOn = [this, b = bit] { return soloSwitch (ctx.engine, monitorB ? 1 : 0, b); };
+        k.onClick = [this, b = bit] { toggleSoloSwitch (ctx.engine, monitorB ? 1 : 0, b); };
+    }
 
+    // phones (solo a): the headphones' level, monitor A before its fader (p.113); C/O puts it on the monitor fader.
     outline ({ (float) x + 4.0f, 376.0f, 78.0f, 112.0f });
     silk ((float) x + 4.0f, 377.0f, 78.0f, 9.0f, "phones", 7.5f, kSilk, juce::Justification::centred, true);
-    knob ("PHONES", kRed, { x + 22, 392, 42, 42 }).setBinding (bindFader ("PHONES", ctx.engine.phones.levelDb));
+    knob ("PHONES", kRed, { x + 22, 392, 42, 42 }).setBinding (bindOffToTen ("PHONES", monitorOf (ctx.engine).phonesDb));
     auto& toFader = key ("PHONES C/O", kCream, Shape::Cap, { x + 28, 446, 30, 14 }, "C/O");
     toFader.isOn = [this] { return phonesOnFader; };
-    toFader.onClick = [this]
-    {
-        phonesOnFader = ! phonesOnFader;
-        bindFaders();
-    };
+    toFader.onClick = [this] { setPhonesOnFader (! phonesOnFader); };
     silk ((float) x + 4.0f, 462.0f, 78.0f, 9.0f, "to fader", 6.5f, kSilk);
 
     outline ({ (float) x + 4.0f, 500.0f, 78.0f, 54.0f });
@@ -1581,6 +1646,7 @@ void Pro2Surface::buildNavigation()
                 case 1:  return p == Page::Effects || p == Page::Geq;
                 case 2:  return p == Page::Patching || p == Page::Overview;
                 case 3:  return p == Page::Default;
+                case 4:  return p == Page::Monitors;
                 case 5:  return p == Page::Groups;
                 default: break;
             }
@@ -1599,8 +1665,9 @@ void Pro2Surface::buildNavigation()
                         setBank (Bay::Channel, banks[1] > kInputBanks ? 0 : kInputBanks + 1);
                     screen.showPage (Page::Default);
                     break;
+                case 4: screen.showPage (Page::Monitors); break; // preferences: Sidecar's own SETUP has them
                 case 5: screen.showPage (Page::Groups); break;
-                default: break; // monitors / preferences: Sidecar's own SETUP has them
+                default: break;
             }
         };
     }
@@ -1689,20 +1756,27 @@ void Pro2Surface::buildMasters()
     cancel.onClick = [this] { cancelPressed(); };
     silk (1748.0f, 610.0f, 36.0f, 8.0f, "cancel", 6.5f, kSilk);
 
-    // monitor: its meters, the mutes, DIM, the fader (pp.109-110). One MUTE flag serves both sides here.
+    // monitor: its meters, the left and right MUTEs, DIM and the fader (pp.109-110), of monitor A or, with monitor b's
+    // C/O, of B. The meters show the headphones while phones C/O has the fader.
     silk (1822.0f, 566.0f, 60.0f, 8.0f, "monitor", 7.0f, kSilk, juce::Justification::centred, true);
     for (int side = 0; side < 2; ++side)
     {
-        meter ({ 1834 + side * 26, 577, 10, 80 }, [this, side] { return phonesOnFader ? ctx.engine.phones.peak[side].load() : ctx.engine.monitorPeak[side].load(); });
+        meter ({ 1834 + side * 26, 577, 10, 80 }, [this, side]
+        {
+            return phonesOnFader ? ctx.meters.getPro2Phones (side) : monitorB ? ctx.meters.getPhones (side) : ctx.meters.getMonitor (side);
+        });
         silk (1826.0f + (float) side * 26.0f, 657.0f, 26.0f, 8.0f, side == 0 ? "left" : "right", 6.2f, kSilk);
+        const int32_t bit = side == 0 ? ld::kPro2OutputMuteL : ld::kPro2OutputMuteR;
         auto& mute = key (side == 0 ? "MON MUTE L" : "MON MUTE R", kRed, Shape::Cap, { 1828 + side * 26, kMuteY, 22, 16 }, "MUTE");
-        mute.isOn = [this] { return ctx.engine.monitorMute.load(); };
-        mute.onClick = [this] { ctx.engine.monitorMute = ! ctx.engine.monitorMute.load(); };
+        mute.isOn = [this, bit] { return monitorOutput (ctx.engine, monitorB ? 1 : 0, bit); };
+        mute.onClick = [this, bit] { toggleMonitorOutput (ctx.engine, monitorB ? 1 : 0, bit); };
     }
     auto& dim = key ("DIM", kGreen, Shape::Cap, { 1828, kSoloY, 22, 15 }, "DIM");
-    dim.isOn = [this] { return ctx.engine.monitorDim.load(); };
-    dim.onClick = [this] { ctx.engine.monitorDim = ! ctx.engine.monitorDim.load(); };
-    key ("MON B", kCream, Shape::Cap, { 1854, kSoloY, 22, 15 }, "C/O");
+    dim.isOn = [this] { return monitorOutput (ctx.engine, monitorB ? 1 : 0, ld::kPro2OutputDim); };
+    dim.onClick = [this] { toggleMonitorOutput (ctx.engine, monitorB ? 1 : 0, ld::kPro2OutputDim); };
+    auto& monB = key ("MON B", kCream, Shape::Cap, { 1854, kSoloY, 22, 15 }, "C/O");
+    monB.isOn = [this] { return monitorB; };
+    monB.onClick = [this] { setMonitorB (! monitorB); };
     silk (1848.0f, (float) kSoloY + 16.0f, 36.0f, 8.0f, "monitor b", 5.8f, kSilk);
 
     monitorFader = std::make_unique<Fader> (ctx.engine.getFaderLaw(), kOrange);
@@ -1880,7 +1954,26 @@ void Pro2Surface::pressSelect (Strip* s)
         ctx.selectStrip (s);
 }
 
-void Pro2Surface::pressSolo (Strip& s) { s.params.solo = ! s.params.solo.load(); }
+void Pro2Surface::pressSolo (Strip& s)
+{
+    // A new solo follows the PRO2's rules at once (its bus's ADD, the hierarchy); the solo watcher does the same for
+    // a solo switched on anywhere else.
+    s.params.solo = ! s.params.solo.load();
+    if (s.params.solo.load())
+        ld::ld_engine_pro2_solo_added (ctx.engine.getHandle(), s.getHandle(), -1);
+}
+
+void Pro2Surface::setMonitorB (bool b)
+{
+    monitorB = b;
+    bindFaders();
+}
+
+void Pro2Surface::setPhonesOnFader (bool on)
+{
+    phonesOnFader = on;
+    bindFaders();
+}
 
 //==============================================================================
 juce::String Pro2Surface::settingsKey (int g, const char* what) const { return "pro2." + juce::String (what) + "." + juce::String (g); }
@@ -2118,7 +2211,8 @@ void Pro2Surface::bindFaders()
             }
             f.bind (value, e.getFaderLaw ((int) (s != nullptr ? s->getKind() : StripKind::Channel)));
         }
-    monitorFader->bind (phonesOnFader ? &e.phones.levelDb : &e.monitorLevelDb, e.getFaderLaw());
+    // Monitor A's fader is the first monitor path's level, B's the second's; phones C/O: the headphones' (p.113).
+    monitorFader->bind (phonesOnFader ? &monitorOf (e).phonesDb : monitorB ? &e.phones.levelDb : &e.monitorLevelDb, e.getFaderLaw());
 }
 
 void Pro2Surface::bindSelected()

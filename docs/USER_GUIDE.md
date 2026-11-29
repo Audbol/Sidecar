@@ -1395,25 +1395,29 @@ Universal Mixer, whose **PROMIX SURFACE** key comes back.
 
 - **Faders.** CH 1-16, ST IN, RTN / SEND and ST OUT, each with **SEL** and **ON**. They
   have the console's 128 steps (+6 dB to -66 dB, then off); double-click a fader for 0 dB.
-  RTN / SEND's SEL steps through RTN1, RTN2, SEND3 and SEND4, and its fader and ON follow.
+  RTN / SEND's SEL steps through RTN1, RTN2, SEND3 and SEND4 (RTN1, RTN2 and SEND3-4 while
+  SEND3-4 is a stereo pair), and its fader and ON follow; SEL CH shows the send.
   While a **SEND** function is on the LCD the channel and ST IN faders are their send
   levels to it, and RTN / SEND is the effect's return (SEND1-2) or the send's master
-  (SEND3-4), as on the console. A paired channel's fader moves its partner; a grouped
-  one moves its group.
+  (SEND3-4), as on the console; a small fader flashes in the LCD's FUNCTION area then. A
+  paired channel's fader moves its partner; a grouped one moves its group.
 - **The LCD** is laid out as the console's: down its left the function, the MEMORY area
   (the title of the scene last recalled, the memory number, and **EDIT** once the console
-  has changed since it was recalled or stored) and the selected channel; the page at the
+  has changed since it was recalled or stored; **MIDI** while MIDI comes in) and the
+  selected channel; the page at the
   right shows the function its key calls: **METER** (the inputs; the cursor keys for
   ST IN, the returns and SEND3-4), **PAN / PHASE** (pressed again: the stereo strips'
-  pans and balances, then PHASE), **COMP** (pressed again: the next of the three
-  processors; its ON/OFF, PATCH, KEYIN and IN, three of its programs, and **STORE**,
+  pans and balances, then PHASE; a channel's SEL puts the cursor on its knob), **COMP**
+  (pressed again: the next of the three processors; its ON/OFF, PATCH, KEYIN and IN, three of its programs, and **STORE**,
   **RECALL** (ENTER recalls the program chosen in the list) and **EDIT** (its EDIT page,
   as is the cursor past the last field: the program's name, its parameters as a list,
   "Threshold= 0dB", beside the gain curve, ON/OFF and PATCH, and **EXIT**); at the right
   its gain reduction and output), **CUE**, **SEND1-4** (SEND1-2: the effect's program list,
   PRE / POST and its return's meter, then its EDIT page: the program's name, its
   parameters as a list, "[1]Rev.Time= 2.8s", and **EXIT**; SEND3-4: PRE / POST and, as a
-  stereo pair, the pans), **EQ
+  stereo pair, the pans on a second page: the key again, or the cursor past PRE / POST). An
+  EDIT page (COMP's, SEND1's, SEND2's) left for another function comes back when its key is
+  pressed again; ENTER twice on a parameter leaves it, as EXIT does. **EQ
   LOW / MID / HIGH** (the selected strip's EQ: its curve, a dotted line at the band under
   the cursor, and the G, F and Q of LOW, MID and HIGH; a band's key again steps through
   them), **LIBRARY** (the
@@ -1422,7 +1426,9 @@ Universal Mixer, whose **PROMIX SURFACE** key comes back.
   lists it: ENTER opens the item chosen, **EXIT** or the key again comes back; UTILITY's
   OSCILLATOR, SEND3,4 CONFIGURATION, OUTPUT COMP PATCH POINT, MEMORY PROTECT and
   BATTERY CHECK; MIDI's MIDI SETUP, PROGRAM CHANGE ASSIGN, CONTROL CHANGE ASSIGN, BULK
-  DUMP/REQUEST, LOCAL ON/OFF and MEMORY CONTROL CHANGE OUT). STORE and RECALL show
+  DUMP/REQUEST, LOCAL ON/OFF and MEMORY CONTROL CHANGE OUT; PROGRAM CHANGE ASSIGN and
+  CONTROL CHANGE ASSIGN have **RESET**, which asks first, NO or YES, and puts the table back
+  as a new console's). STORE and RECALL show
   **SCENE MEMORY**: five memories, the list going round ("01=InitData", an empty one
   "MEMORY02"), under ≡Press "RECALL" to recall.≡, PROTECT over a protected one; a name
   is edited on its line, the characters around the cursor's scrolling above it, ENTER
@@ -1432,7 +1438,21 @@ Universal Mixer, whose **PROMIX SURFACE** key comes back.
   processor's PATCH and KEY IN, a pair's option). The screen also takes touch: tap a
   value to put the cursor on it, drag up or down to turn it.
 - **SEL** selects a channel for EQ, PHASE and LIBRARY. In GROUP it puts the channel in
-  the group shown or takes it out; in CUE it cues it.
+  the group shown or takes it out (a channel is in one group at most); in CUE with the MIX
+  mode it puts the channel in the cue or takes it out.
+- **CUE** is what the monitor outputs play (Sidecar's solo bus), as the CUE function's mode
+  sets it. **LAST CUE**: the selected channel (a pair both), before its fader. **MIX**: while
+  the CUE function shows, the channels SEL puts in the cue (their SEL keys lit, "Select a
+  channel to CUE" on the page); elsewhere LAST CUE. **ST FIX**: ST OUT, after its fader,
+  whatever shows. While GROUP shows (MIX or LAST CUE), the cue is the group's channels,
+  after their faders. The wheel picks a mode and ENTER sets it. CUE follows the ProMix
+  surface's selection while it shows; on the Universal Mixer the SOLO keys are yours. With
+  nothing to cue (an empty MIX or group) the monitor plays its source, ST OUT.
+- **Messages.** The LCD says why something is refused, for two seconds, in a box over the
+  page: STORE on scene 00 or a protected memory, pairing channels whose processor patch is
+  cancelled ("CAUTION! COMP1 patch will be cancelled."), a patch another processor uses
+  ("This COMP is still in use."), a channel already in another group ("Duplicate
+  Grouping!"), MEMORY CONTROL CHANGE OUT or a bulk dump with its Tx off.
 - **SCENE MEMORY.** INC and DEC choose a number, STORE stores the console as that scene
   of the show (a new scene at the end if the show has fewer), RECALL recalls it. 00 is the
   console's initial data: RECALL resets the mix. The LCD shows the scene last recalled.
@@ -1441,22 +1461,27 @@ Universal Mixer, whose **PROMIX SURFACE** key comes back.
   bulk dumps of the Edit Buffer, the scene memories, the tables and the setup (a request
   for scene n answers with the show's scene n as it is stored, and a dump into scene n
   stores it there, neither recalling it; a dump past the show's last scene adds scenes up
-  to it, named "SCENE nn"). The MIDI page sets the Tx and Rx
-  channels, the mode and each kind's TX, RX, OMNI and ECHO; the devices are in the app
+  to it, named "SCENE nn"). **BULK DUMP/REQUEST** sends from the panel: its MODE (BULK
+  DUMP or BULK REQUEST), then ENTER on ALL, SCENE (its first and last memories set with the
+  wheel), EDIT BUFFER, SETUP MEMORY, CONTROL or PROGRAM sends that data, or asks another
+  device for it; a scene goes out as the show has it, without a recall. The MIDI page sets
+  the Tx and Rx channels, the mode and each kind's TX, RX, OMNI and ECHO; the devices are in the app
   settings (`promixmidi.input`, `.output`; the app's virtual port where the system has
   them). A dump's bytes are Sidecar's layout: dumps come back into Sidecar, not into a
   ProMix 01.
 
 The UTILITY page's oscillator plays: ON, its level (the fader's scale, as dBFS), 100 Hz,
 1 kHz, 10 kHz or pink noise, onto SEND3, SEND4 (with SEND3-4 a stereo pair, the left
-and right of its bus) and ST OUT.
+and right of its bus) and ST OUT. It goes off when its page does, as on the console.
 
 **LOCAL ON/OFF** (MIDI's menu): with Local OFF, while that page shows, the faders and
 CH1-16 [SEL] control another device instead (their control changes and program
 changes go out, the mix stays).
 
 Not there yet: the GAIN and PAD controls (the console's are analog; use the strip's
-trim on the Universal Mixer).
+trim on the Universal Mixer); the CUE function's pages for SEND3, SEND4 and SEND3-4;
+MEMORY CONTROL CHANGE OUT of a stored scene (it sends the current mix); the console's
+initialization (clearing the scenes, user programs and tables at once).
 The fader's steps, the effects' algorithms and the compressor's ratio steps are Sidecar's
 reading of the User's Guide, not measured on a console.
 
@@ -1699,6 +1724,33 @@ The 01V's surface and LCD are matched to photographs of a real console. It has t
 dynamics, effects, routing, pan, memory, MIDI, SETUP, OPTION and REMOTE pages, with fader
 groups, pairs and libraries. Groups and pairs are saved in shows and scenes.
 
+- **Libraries.** Press EQ/ATT or DYNAMICS twice for the library. Programs 1-40 are the
+  console's presets (marked R, read only); store your own in 41-80. The EQ library is for the
+  4-band EQs only, not CH 17-24's two bands. A recalled dynamics program brings its type with it.
+  The libraries are kept with Sidecar's settings, not in the show, like the console's own memory.
+- **CH COPY.** VIEW's third page copies one channel's settings onto another, or swaps two:
+  pick SOURCE, DESTINATION and a CATEGORY (ALL, EQ, DELAY, DYNAMICS or FADER), then COPY or
+  SWAP. It works on CH 1-12, 13/14 and 15/16. A pan only goes between two mono or two stereo
+  channels.
+- **OMNI OUT delays.** DELAY page 4 has a delay for each OMNI OUT (up to 300 ms), after what
+  that OMNI OUT plays. They are saved in shows and scenes.
+- **Monitor sources.** On SETUP page 2 you can pick several SOURCE switches at once (STEREO
+  OUT, ST CASCADE IN, AUX 1-4, BUS 1-4); the monitor and phones play them all. A solo still
+  takes over.
+- **STEREO CASCADE.** PAN/ROUT page 4's ON/OFF puts the coaxial DIGITAL IN onto the stereo bus
+  (with FLIP, CH 13/14's jacks instead). Saved in shows and scenes.
+- **REMOTE.** Page 1 can now put a dynamics parameter on a fader (RATIO, KNEE/HOLD,
+  THRESHOLD, ATTACK, G/RANGE or REL/DECAY: whichever the processor's type has in that place).
+  Page 2, MMC CONTROL: set the DEVICE No. and six locate times; [ON] 1-6 send rewind, fast
+  forward, stop, play, pause and record, and [SEL] 1-6 locate. Page 3, USER DEFINE: each [SOLO],
+  [ON] and fader of 1-16 and the master sends its own MIDI string (bytes in hexadecimal, SW for
+  the key, FAD for the fader, END to finish), in four banks; while the page shows, a control
+  change that arrives is written into the string you picked. The other controls do nothing on
+  pages 2 and 3.
+- **MIDI.** BULK (MIDI page 4) also sends and requests the libraries' user programs and
+  REMOTE's banks and locate points. Library recalls go out over MIDI, and another device can
+  recall, store and name library programs.
+
 ### SQ-5
 
 The SQ-5's surface and touchscreen with its pages (processing, routing, meters, FX, scenes,
@@ -1914,8 +1966,8 @@ its screen.
   hear here, as Sidecar has no converter delay for the zones to line up.
 - **The GUI menu.** home, top left of the screen, opens the console's menu: Default, the input
   and output banks, VCA Groups, Mute Groups, Graphic EQs, Effects, Automation, Hardware Safe,
-  Recall Scope, Store Scope, Console Overview and Patching. An option with an arrow opens its
-  submenu; options Sidecar hasn't got are dimmed. Press anywhere else to close it.
+  Recall Scope, Store Scope, Console Overview, Monitors and Patching. An option with an arrow
+  opens its submenu; options Sidecar hasn't got are dimmed. Press anywhere else to close it.
 - **Mute Groups screen.** The six auto-mutes with MUTE and SELECT: SELECT one, then press the
   channels on top to add them to it or take them out.
 - **Scene numbers and point scenes.** The Automation screen's cue list numbers its scenes 1.00,
@@ -1960,10 +2012,51 @@ its screen.
   routing and groups are never copied. The paste key shows what it holds.
 - **On the Universal Mixer.** A send the PRO2 ignores is dimmed: an input's level and FROM to an
   aux send in group or mix minus mode (ON alone counts), and every send to the even mix of a
-  linked pair, which takes the odd one's.
+  linked pair, which takes the odd one's. The monitor view's SOURCE and DIRECT IN do nothing on a
+  PRO2 (its monitors take their sources from the Monitors screen); its DIM, mute, MONO and swap
+  keys still work.
 - **SIS.** The SIS key in the masters section feeds the channel to left, centre (the mono master)
   and right, over ST and MON. Its mono level knob becomes the image: fully down is ordinary
   stereo panning, fully up full LCR, and half way a centred channel is equal in all three.
+- **Solo A and solo B.** There are two solo buses. A channel solos to A; its B key (beside SOLO
+  on the screen's fast strip and in the masters area) sends its solo to B. PFL takes the signal
+  before the fader, summed to mono; with PFL off you hear it after the fader (AFL). Without ADD
+  a new solo cancels the others; with ADD they add up. CLEAR cancels them and is lit while
+  anything is soloed. An input's solo always wins: while one is on, the solos of aux sends,
+  matrices and masters (and of channels soloed only from their VCA) are held off and come back
+  when it ends, and an output can't be soloed at all. In normal mode A and B work as one system,
+  sharing A's PFL and ADD. In broadcast mode every channel solos to B, monitor A keeps playing
+  the stereo masters, and B has its own PFL, ADD and CLEAR. The surface's solo keys work bus A,
+  or bus B while monitor b's C/O is on.
+- **The Monitors screen.** home, Monitors (or the monitors key under the screen). Monitors A and
+  B each have a fader, meters, left and right MUTE and DIM (20 dB down); a source section (ST,
+  the stereo master, MON, the mono master, or EXT, the external input: one at a time; TALK adds
+  the talkback input on top); an output section (MON sums left and right 3 dB down, PHS turns
+  the right side over, LFT puts the left on both sides, RGT the right, both swap them) with the
+  outputs they go to; and a delay of up to 500 ms, shown in ms and m. A monitor's source goes
+  quiet while a solo reaches it. The solo system section has the pfl level, afl level and talk
+  back knobs (off to +10 dB) and the patches of the talkback input, the PFL and AFL direct
+  inputs (an outside solo signal into solo A, heard while A is PFL or AFL to match) and the
+  external input. The headphones carry monitor A before its fader, at the phones level; choose
+  their outputs in the headphones section. A new PRO2 has monitor A on MONITOR OUT 1-2, B on
+  3-4, the headphones on PHONES OUT and the talk output on TALK OUT.
+- **On the surface.** The monitor section works monitor A; its C/O (monitor b) moves the fader,
+  MUTEs, DIM and meters to B. phones is the headphones' level; its C/O puts it on the monitor
+  fader instead.
+- **Solo in place (SIP).** The SIP key (under its cover on the surface, or on the Monitors
+  screen) asks "Activate SIP ?" first; OK switches it on. While an input channel solos to A,
+  every input channel that solos to A and isn't soloed is muted, so the masters carry only the
+  solo. Channels set to B, aux returns and channels with their MUTE safe on are left alone, and a
+  channel you mute yourself stays muted. A press switches SIP off; the solos stay. SIP is not
+  saved with the show.
+- **The signal generator and talk.** The generator plays a sine from 50 Hz to 5 kHz, a fixed
+  1 kHz (1K) or pink noise (PNK), at a level from off to +10 dB over 0 dBu. OSC (internal)
+  puts it on the outputs whose TALK key is on, OSC (external) on the talk output. The talk
+  osc/routing keys switch the TALK keys of all outputs (ALL), all aux sends (AUX) or all
+  matrices (MTX) at once, once TALK or OSC (internal) is on; INP, the input channels, is not
+  built. Switching both TALK and OSC (internal) off clears the outputs' TALK keys. TALK
+  (external) also plays on the talk output. The generator's settings are saved with the show,
+  its OSC keys are not.
 
 ### XENYX Q1202USB
 

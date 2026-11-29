@@ -582,6 +582,48 @@ private:
             expectEquals (show.getNumScenes(), memory);
             expectEquals (show.getScene (memory - 1)->name, "SCENE " + juce::String (memory).paddedLeft ('0', 2));
             expectWithinAbsoluteError (engine.getChannels()[2]->params.faderDb.load(), -40.0f, 1e-3f);
+
+            // The libraries (pp.67, 173, 283): a function call recalls dynamics preset 2 (Gate) onto
+            // CH1; one stores CH1's into 41, which goes to the settings; its dump is requested.
+            juce::PropertiesFile settings (juce::File::createTempFile ("y01v"), juce::PropertiesFile::Options());
+            p->loadSettings (settings);
+            sent.clear();
+            const uint8_t recallGate[] = { 0xf0, 0x43, 0x10, 0x3e, 0x04, 0x02, 0x02, 1, 0, 0xf7 };
+            p->handleMessage (0, juce::MidiMessage (recallGate, (int) sizeof (recallGate)));
+            const auto& dyn = engine.getChannels()[0]->params.dynamics();
+            setShownProfile (ld::kProfileYamaha01V); // the model tables are the shown console's
+            expectEquals (models::model (models::Dynamics, dyn.model.load()).token, juce::String ("Y2GAT"));
+            setShownProfile (ld::kProfileWing);
+            const uint8_t store41[] = { 0xf0, 0x43, 0x10, 0x3e, 0x04, 0x02, 0x12, 40, 0, 0xf7 };
+            p->handleMessage (0, juce::MidiMessage (store41, (int) sizeof (store41)));
+            const auto stored = y.program (Yamaha01V::DynamicsLibrary, 41);
+            expect (stored && stored->token == "Y2GAT");
+            expect (settings.getValue (Y01VMidi::libraryKey).startsWith ("1|41|Y2GAT|"), "kept in the settings");
+            const uint8_t requestY41[] = { 0xf0, 0x43, 0x20, 0x7e, 'L', 'M', ' ', ' ', '8', 'B', '3', '4', 'Y', 40, 0xf7 };
+            p->handleMessage (0, juce::MidiMessage (requestY41, (int) sizeof (requestY41)));
+            expect (sent.size() == 1 && sent[0].isSysEx() && sent[0].getRawDataSize() == 6 + 36 + 2, "p.288's dump");
+            sent.clear();
+            // A library recalled on the console goes out as its function call (parameter change Tx on).
+            y.setSetup (Yamaha01V::ParamTx, 1);
+            expect (y.recall (Yamaha01V::EqLibrary, 13, 0));
+            p->sendFeedback();
+            expect (sent.size() == 1 && sent[0].isSysEx() && sent[0].getSysExData()[6] == 12, "EQ program 13's function call, and not its values");
+            sent.clear();
+            y.setSetup (Yamaha01V::ParamTx, 0);
+
+            // REMOTE's MMC (p.236) and USER DEFINE strings (p.238) go out whole.
+            y.setRemote (Yamaha01V::MmcDevice, 127);
+            y.mmcTransport (3);
+            y.userSend (4, 2, 64);
+            p->sendFeedback();
+            expect (sent.size() == 2, "two messages");
+            if (sent.size() == 2)
+            {
+                const uint8_t play[] = { 0xf0, 0x7f, 0x7f, 0x06, 0x02, 0xf7 };
+                expect (sent[0].getRawDataSize() == 6 && std::memcmp (sent[0].getRawData(), play, 6) == 0, "MMC PLAY to ALL");
+                expect (sent[1].isController() && sent[1].getControllerNumber() == 5 && sent[1].getControllerValue() == 64, "fader 5's FAD");
+            }
+            settings.getFile().deleteFile();
         }
         engine.configure (nullptr);
         expect (engine.getProfile() == ld::kProfileWing);

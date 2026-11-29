@@ -116,6 +116,18 @@ namespace promix
             17-18 RTN1-2, 19 ST OUT. */
         int getEqStrip() const noexcept { return eqStrip; }
         void setEqStrip (int);
+        /** SEND3 (2) or SEND4 (3) as SEL CH, chosen with the RTN / SEND [SEL] (p.14);
+            -1 when SEL CH is an EQ strip. */
+        int getSelSend() const noexcept { return selSend; }
+        void setSelSend (int);
+        /** SEL CH as CUE hears it (0-21: CH1-16, ST IN, RTN1-2, SEND3-4, ST OUT). */
+        int cueStrip() const noexcept;
+        /** A message over the page for a while (the console's, pp.100-103:
+            "Scene memory 00 is read only.", "Duplicate Grouping!"...); lines split by '
+'. */
+        void showMessage (const juce::String&);
+        /** The message shown (empty: none). */
+        juce::String getMessage() const;
 
         void cursor (int delta);
         void turn (int delta);
@@ -207,6 +219,9 @@ namespace promix
             int scroll = -1;
             /** A list that goes round (the scene memories: 50, 00, 01...). */
             bool wrap = false;
+            /** What ENTER does on it, instead of setting or switching its value
+                (BULK DUMP/REQUEST's data types, RESET). */
+            std::function<void()> enterAction;
         };
 
         const std::vector<Field>& getFields() const noexcept { return fields; }
@@ -266,6 +281,26 @@ namespace promix
         /** MEMORY CONTROL CHANGE OUT's data types (bits), and its message. */
         uint32_t ccOutMask = 0xff;
         juce::String ccOutMessage;
+        /** SEL CH's SEND3 / SEND4 (-1 none: an EQ strip's). */
+        int selSend = -1;
+        /** The message over the page and until when (Time::getMillisecondCounter). */
+        juce::String popupText;
+        juce::uint32 popupUntil = 0;
+        /** "Are you sure?" (RESET, pp.82, 84): its question while asked, and YES's action. */
+        juce::String confirmText;
+        std::function<void()> confirmYes;
+        void askConfirm (const juce::String& question, std::function<void()> yes);
+        /** SEND1's, SEND2's and COMP's EDIT left open: they come back to it (pp.32, 72). */
+        std::array<bool, 3> editOpen {};
+        /** ENTER once on an EDIT page's parameter: a second leaves it (pp.35, 76). */
+        bool enterArmed = false;
+        /** BULK DUMP/REQUEST (p.85): its MODE (0 BULK DUMP, 1 BULK REQUEST) and SCENE's memories. */
+        int bulkMode = 0, bulkFrom = 1, bulkTo = 50;
+        void runBulk (int kind);
+        /** The oscillator off once its page goes (p.90). */
+        void leavingPage();
+        /** PAN's and PHASE's cursor on SEL CH's control (pp.20, 26). */
+        void followStrip();
         /** METER's PEAK HOLD (p.19), and the peaks it holds (cleared when the page goes). */
         bool peakHold = false;
         mutable std::array<int, 16> peaks {};
@@ -367,6 +402,8 @@ private:
     std::vector<std::unique_ptr<universal::ToggleKey>> panelKeys; // STORE, RECALL, INC, DEC, cursors, ENTER
     std::unique_ptr<universal::DataWheel> wheel;
     int rtnSend = 0, memory = 1, lastBound = -1;
+    /** CUE as last given to the console: SEL CH (0-21) and the function shown (0 another, 1 CUE, 2 GROUP). */
+    int cueShown = -1, cueViewShown = -1;
     /** The Edit Buffer as the scene last recalled or stored left it (the LCD's EDIT). */
     std::vector<uint8_t> recalledBytes;
     int recalledIndex = -2;

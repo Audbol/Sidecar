@@ -45,6 +45,7 @@ void ProMixMidi::setSetupText (const juce::String& text)
 void ProMixMidi::handleMessage (int port, const juce::MidiMessage& m)
 {
     ports.noteReceived (port);
+    promix.noteReceived();
     ld::ld_promix_midi_in (promix.getHandle(), m.getRawData(), (size_t) m.getRawDataSize());
     flush();
 }

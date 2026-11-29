@@ -45,20 +45,35 @@ Built in the second round (November 2026):
 | pp.177-183, Appendix F | Recall Scope and Store Scope screens | Missing | Every channel's eight sections, the VCAs' three, the six effects; SINGLE, BY CHANNEL TYPE, INDV. CHANNEL, CONSOLE WIDE, ALL, NONE, KEY; saved with the show and in each scene; the recall and the store use them |
 | pp.87, 151, Appendix I | Copy and paste of channels | Drawn only | The detail area or Copy All, onto the selected channel or Paste To All, by channel type |
 
+Built in the third round (November 2026):
+
+| Page | What | Before | Now |
+| --- | --- | --- | --- |
+| pp.103-105, 114-115 | Solo A and solo B | One solo bus | Two: each strip's B (the fast strip's and the masters area's) sends its solo to B; PFL (mono) and AFL at the pfl and afl levels; ADD, CLEAR; the hierarchy (an input's solo holds off the outputs' and the VCA-only ones; an output can't solo while an input does); normal mode (A and B one system, A's switches) and broadcast (every channel to B, A on the stereo masters, B's own switches). The strips' B is saved with the show, not in a scene (Appendix F) |
+| pp.109-115 | Monitors A and B, the Monitors screen | Partial; no screen | Each monitor's fader, meters, MUTE left and right, DIM; source ST, MON, EXT (cut while a solo reaches it) and TALK; output MON, PHS, LFT, RGT and its outputs; delay 0-500 ms in ms and m. Monitor b's C/O on the surface. Saved with the show, not in a scene (p.109) |
+| pp.104, 115, 55-56 | The solo system | Missing | pfl level, afl level and talk back knobs; the talkback input, the PFL and AFL direct inputs into solo A, the external input |
+| p.113 | The headphones | The PHONES knob was the second path's level | Monitor A before its fader at the phones level, with phones C/O to the fader; their own outputs (PHONES OUT) |
+| pp.104-105, 112-113 | SIP | Drawn only | "Activate SIP ?", then the input channels soloing to A and not soloed are muted (not those set to B, aux returns, or MUTE safe ones; a channel's own mute stays); off at a press. Not saved (Sidecar's reading) |
+| p.116 | Signal generator | Drawn only | Sine 50 Hz to 5 kHz, 1K, pink noise (PNK), level off to +10 dB over 0 dBu; OSC (internal) onto the outputs whose TALK is on, OSC (external) onto the talk output (TALK OUT) |
+| p.117 | Talk osc/routing | Missing | ALL, AUX, MTX switch the outputs' TALK while TALK or OSC (internal) is on; both off cancels the routing. INP drawn only |
+| pp.118, 53 | TALK (external) | Its own engine path only | Also on the talk output, with the generator |
+
 Still missing, most used first:
 
-1. **Monitors screen, Solo B, SIP, the signal generator** (pp.103-119): one solo bus; the OSC keys,
-   the strips' B, SIP and monitor B's C/O are drawn only.
-2. **Events and crossfade groups** (pp.185-198), with a scene's lock and its crossfade times, and
+1. **Events and crossfade groups** (pp.185-198), with a scene's lock and its crossfade times, and
    the **Show Editor** (p.86, copying through scenes).
-3. **Scene 0**, the safe scene (p.165), the cue list's zoom and Show window (pp.168, 171), the
+2. **Scene 0**, the safe scene (p.165), the cue list's zoom and Show window (pp.168, 171), the
    scope screens' bus select window (p.182), the Automate Patching and global Overwrite Safe
    parameters preferences (pp.170-171).
-4. **The naming, group and effects sheets** (p.213), **Preset Manager** (pp.199-202), with the
+3. **The naming, group and effects sheets** (p.213), **Preset Manager** (pp.199-202), with the
    scope screens' STORE PRESET and LOAD PRESET.
+4. **The other solos**: an input's direct output solo and solo B, an output's direct input solo B,
+   side chain listen as a solo (Appendix H lists them; the hierarchy, p.105), the latch-or-hold
+   SOLO key (p.103), and the talk osc/routing INP switch.
 5. **Surround panning** (pp.89, 100-101).
 6. The other drawn-only keys: STRIP TALK, SC MENU, TAP, ENTER, FADERS TO STRIP, the talk mic's
-   gain and limiter.
+   gain and limiter; the talk mic's own input (the Mon. tab's Talk Input Source: Sidecar's talk
+   takes a channel).
 
 ## Working with the GUI (pp.37-42)
 
@@ -86,6 +101,7 @@ Still missing, most used first:
 | Item | Status | Notes |
 | --- | --- | --- |
 | Inputs' sources, the outputs' patch, the Dir. Out tab | Partial | An overview with a field per channel; the console's From and To panels with their connectors are not built |
+| The Mon. tab (pp.53, 55-56) | Partial | Its sources and outputs are fields on the Monitors screen (the headphones' too); not a tab here |
 | Devices (DL251, DL431, DL451), stage box IDs | Impossible here | Sidecar's ports stand for them |
 | Patching tooltips | Missing | |
 
@@ -102,9 +118,9 @@ Still missing, most used first:
 | Masters: ST, MON, mono level, SIS, pan | Complete | |
 | Direct output: MUTE, mode, level, dest | Complete | |
 | STRIP TALK | Drawn only | |
-| Solo B (the strips' B) | Drawn only | One solo bus |
+| Solo B (the strips' B) | Complete | Built in the third round: on the fast strips and in the masters area (GUI only, as on the console) |
 | Outputs' GEQ in place of the PEQ | Complete | |
-| An output's direct input, its level, MODE and SOLO B | Partial | The external input or a matrix's direct in; the input zone switch is built, SOLO B is not |
+| An output's direct input, its level, MODE and SOLO B | Partial | The external input or a matrix's direct in; the input zone switch is built, the direct input's own SOLO and SOLO B are not |
 
 ## Stereo linking, panning (pp.95-101)
 
@@ -119,13 +135,16 @@ Still missing, most used first:
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| Solo A, PFL, ADD, SOLO CLEAR | Complete | |
-| Solo B, solo hierarchy, solo modes | Missing | One solo bus |
-| SIP | Drawn only | Under its cover |
+| Solo A, PFL, ADD, SOLO CLEAR | Complete | Per bus. Sidecar's readings: PFL is the mono sum of the pre-fader signal (p.114: "mono pre-fader listen"); the pfl and afl levels act on both buses; the surface's solo keys work the bus of the monitor section's assignment (A, or B with its C/O) |
+| Solo B, solo hierarchy, solo modes | Complete | Built in the third round. Sidecar's readings: a monitor's source is cut only while a solo reaches that monitor (in normal mode too); a VCA's solo counts as bus A's (B in broadcast) for ADD and CLEAR, its members going to their own buses; solos switched on together all stay (p.114). Missing: the latch-or-hold SOLO key (p.103), the direct outputs' and direct inputs' solos |
+| SIP | Complete | Built in the third round. Sidecar's readings: aux returns are not "input channels" so SIP leaves them; it does nothing in broadcast (every channel solos to B) |
 | Mute, auto-mutes | Complete | |
-| Monitors A and B: level, DIM | Partial | Monitor B's C/O is drawn only; no Monitors screen |
-| Signal generator, talk oscillator | Drawn only | The OSC keys |
-| Talk: TALK INT / EXT, level | Complete | MIC GAIN and LIMITER are drawn only |
+| Monitors A and B: level, DIM, mutes, sources, outputs, delay | Complete | Built in the third round. Sidecar's readings: ST, MON and EXT are one choice at a time (p.114: "the possible 'primary' choice"), TALK on its own; a new PRO2's monitors play ST, PFL on, ADD off, the delays at 0 ms; monitor A on MONITOR OUT 1-2, B on 3-4. On the Universal Mixer the monitor view's SOURCE and DIRECT IN give way to these switches; its DIM, mute, MONO and swap keys still work |
+| Headphones | Complete | Built in the third round: monitor A before its fader, at the phones knob, on PHONES OUT (Sidecar's reading: the delay, DIM and mutes are the speakers') |
+| Monitors screen | Complete | Built in the third round; Sidecar's own layout (the manual has no picture of the whole screen). The Patching screen's Mon. tab is not built: its patches are on the Monitors screen |
+| Signal generator, talk oscillator | Complete | Built in the third round. Sidecar's reading: the level knob is in dB over 0 dBu (full scale +21 dBu) |
+| Talk osc/routing groups | Partial | ALL, AUX, MTX; INP (the input section) is drawn only |
+| Talk: TALK INT / EXT, level | Complete | TALK (external) and OSC (external) play on the talk output. MIC GAIN and LIMITER are drawn only; the talk mic's input is Sidecar's talkback channel |
 
 ## Graphic EQ and internal effects (pp.121-142)
 
@@ -209,6 +228,6 @@ Still missing, most used first:
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| screen access keys | Partial | automation, effects / graphics, patching / metering, inputs / outputs, vcas; monitors / preferences does nothing (Sidecar's SETUP) |
+| screen access keys | Complete | automation, effects / graphics, patching / metering, inputs / outputs, monitors / preferences (the Monitors screen; the preferences are Sidecar's SETUP), vcas |
 | TAP (global) | Drawn only | |
 | Lamps, fan, foot switches, GPIO | Impossible here | |

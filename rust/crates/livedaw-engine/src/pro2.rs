@@ -1,16 +1,22 @@
 //! What only a Midas PRO2 has (Owner's Manual DOC02-DL2 Issue A, "OM", pages as
 //! printed): the aux sends' three mix modes, stereo-linked mixes, MCA groups, the input
-//! channels' direct outputs and SIS panning. The summing that uses them is in
-//! `engine.rs` (`pro2_bus_feed`, `pro2_direct_out`, `sum_main`).
+//! channels' direct outputs and SIS panning; its two solo buses and monitor outputs with
+//! their headphones, SIP and the signal generator. The summing that uses them is in
+//! `engine.rs` (`pro2_bus_feed`, `pro2_direct_out`, `sum_main`, `build_monitor_pro2`).
 //!
 //! Clean-room: from the manual's words only. What it doesn't say, and is Sidecar's
 //! reading, is said where it is used.
 
 use crate::atomic::AtomicF32;
 use crate::engine::Engine;
-use crate::params::{StripKind, StripParams, MAX_DCAS};
+use crate::oscillator::{ConsoleOscillator, OSC_BUSES, OSC_MAINS, OSC_MATRICES};
+use crate::params::{EngineControls, StripKind, StripParams, MAX_DCAS};
+use crate::ports::pro2_ports;
 use crate::profile::{pro2, Profile, ProfileSpec};
 use crate::strip::Strip;
+use crate::talk::TalkParams;
+use livedaw_dsp::generator::generator_mode;
+use livedaw_dsp::util::{add_with_gain_ramp, db_to_gain};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering::Relaxed};
 
 /// An aux send's mix mode (OM pp.77, 260): MODE cycles mix, group, mix minus.
@@ -76,18 +82,21 @@ pub const NUM_MCAS: usize = 8;
 /// The direct output's level, -oo to +10 dB (OM p.249).
 pub const DIRECT_MAX_DB: f32 = 10.0;
 
-/// What a PRO2 has once (`Engine::pro2`): the VCAs' safes.
+/// What a PRO2 has once (`Engine::pro2`): the VCAs' safes, the monitors and solo system.
 #[derive(Debug)]
 pub struct Pro2Controls {
     /// The VCAs' MUTE and FADER safes ([`safe::VCA`] bits, OM pp.174-175, Appendix H
     /// p.430): what of a VCA a scene recall leaves as it is. Not part of a scene; saved
     /// with the show.
     pub vca_safes: [AtomicI32; MAX_DCAS],
+    /// The Monitors screen (OM pp.103-119): solo buses, monitor outputs, headphones, SIP,
+    /// the signal generator.
+    pub monitor: Pro2MonitorParams,
 }
 
 impl Default for Pro2Controls {
     fn default() -> Self {
-        Self { vca_safes: std::array::from_fn(|_| AtomicI32::new(0)) }
+        Self { vca_safes: std::array::from_fn(|_| AtomicI32::new(0)), monitor: Pro2MonitorParams::default() }
     }
 }
 
@@ -97,10 +106,486 @@ impl Pro2Controls {
         self.vca_safes.get(vca).map_or(0, |s| s.load(Relaxed) & safe::VCA)
     }
 
-    /// No VCA safe (a new show, another console).
-    pub fn reset(&self) {
+    /// No VCA safe.
+    pub fn reset_vca_safes(&self) {
         for s in &self.vca_safes {
             s.store(0, Relaxed);
+        }
+    }
+
+    /// No VCA safe, the monitors as new (a new show, another console).
+    pub fn reset(&self) {
+        self.reset_vca_safes();
+        self.monitor.reset();
+    }
+
+    /// Audio thread, before the oscillator makes its block: the signal generator (OM p.116) as
+    /// the console oscillator (`oscillator.rs`) plays it. OSC (internal) puts it on the
+    /// internal talk bus: the outputs whose TALK is on, the first talk path's destinations
+    /// (`TalkParams::paths[0]`, as the outputs' TALK keys set them); OSC (external) on the talk
+    /// external output (`build_monitor_pro2`).
+    pub(crate) fn sync_generator(&self, talk: &TalkParams, osc: &ConsoleOscillator) {
+        let m = &self.monitor;
+        let (on, mode, freq, dbfs) = m.generator_settings();
+        osc.burst.store(false, Relaxed);
+        osc.exclusive.store(false, Relaxed);
+        osc.set(on, mode, freq, dbfs);
+        let internal = m.generator.load(Relaxed) & generator::OSC_INT != 0;
+        let to = &talk.paths[0];
+        let (buses, mains, matrices) = (to.buses.load(), to.mains.load(), to.matrices.load());
+        let gain = |set: &crate::groups::GroupSet, i: usize| if internal && set.contains(i) { 1.0 } else { 0.0 };
+        for i in 0..OSC_BUSES {
+            osc.assign(StripKind::Bus, i, [gain(&buses, i); 2]);
+        }
+        for i in 0..OSC_MAINS {
+            osc.assign(StripKind::Main, i, [gain(&mains, i); 2]);
+        }
+        for i in 0..OSC_MATRICES {
+            osc.assign(StripKind::Matrix, i, [gain(&matrices, i); 2]);
+        }
+    }
+
+    /// A new PRO2's monitors (Sidecar's readings: the manual names no defaults): monitor A on
+    /// MONITOR OUT 1-2, B on 3-4, the headphones on PHONES OUT, the talk external output on
+    /// TALK OUT; the delays at 0 ms.
+    pub(crate) fn factory_monitors(&self, c: &EngineControls) {
+        use pro2_ports::{MONITOR_OUT, PHONES_OUT, TALK_OUT};
+        for p in &c.monitor.paths {
+            p.delay_m.store(0.0);
+        }
+        c.monitor_output_left.store(MONITOR_OUT, Relaxed);
+        c.monitor_output_right.store(MONITOR_OUT + 1, Relaxed);
+        c.phones.output_left.store(MONITOR_OUT + 2, Relaxed);
+        c.phones.output_right.store(MONITOR_OUT + 3, Relaxed);
+        let m = &self.monitor;
+        m.phones_out[0].store(PHONES_OUT, Relaxed);
+        m.phones_out[1].store(PHONES_OUT + 1, Relaxed);
+        m.talk_out.store(TALK_OUT, Relaxed);
+    }
+}
+
+// ---- monitors, solo and the signal generator (OM pp.103-119) ---------------------------
+
+/// A PRO2's two monitor outputs and solo buses (OM p.109: "To match the two-bus solo system
+/// there are two monitor outputs, A and B"), as the engine's monitor paths: A the first
+/// (`EngineControls::monitor_level_db`, `monitor_dim_db`, `monitor_output_*`, `monitor_peak`),
+/// B the second (`EngineControls::phones`); each path's delay is its `MonitorDspParams`'.
+/// A strip's B switch is its `StripParams::monitor_bus` ("B", 1). Sidecar's reading: A is
+/// the primary (p.109), so it is the first.
+pub const MON_A: usize = 0;
+pub const MON_B: usize = 1;
+/// Solo buses as bits: A, B.
+pub const BUS_A: u32 = 1 << MON_A;
+pub const BUS_B: u32 = 1 << MON_B;
+
+/// A monitor output's source switches (OM p.114), bits of [`Pro2MonitorParams::source`].
+pub mod source {
+    /// ST: the stereo master, after its fader.
+    pub const ST: i32 = 1 << 0;
+    /// MON: the mono master, after its fader.
+    pub const MONO: i32 = 1 << 1;
+    /// EXT: the external input (a two-track return), its left and right patches.
+    pub const EXT: i32 = 1 << 2;
+    /// TALK: the talkback input on both sides at the solo system's talk back level.
+    pub const TALK: i32 = 1 << 3;
+    /// ST, MONO and EXT are the "primary choice" (p.114): Sidecar's reading, one at a time.
+    pub const PRIMARY: i32 = ST | MONO | EXT;
+    pub const ALL: i32 = PRIMARY | TALK;
+}
+
+/// A monitor output's switches (OM pp.110, 113-114), bits of [`Pro2MonitorParams::output`].
+pub mod output {
+    /// MON: left and right summed, 3 dB down, on both.
+    pub const MON: i32 = 1 << 0;
+    /// PHS: the right side's phase reversed.
+    pub const PHS: i32 = 1 << 1;
+    /// LFT: the left on both sides; RGT: the right on both; both: swapped (Table 5).
+    pub const LFT: i32 = 1 << 2;
+    pub const RGT: i32 = 1 << 3;
+    /// DIM: down by the path's DIM amount (20 dB).
+    pub const DIM: i32 = 1 << 4;
+    /// The left and right MUTEs.
+    pub const MUTE_L: i32 = 1 << 5;
+    pub const MUTE_R: i32 = 1 << 6;
+    pub const ALL: i32 = 0x7f;
+}
+
+/// A solo bus's switches (OM pp.104, 114), bits of [`Pro2MonitorParams::solo`].
+pub mod solo_switch {
+    /// PFL: solos from before the fader onto the mono PFL bus; off, after it (AFL, stereo).
+    pub const PFL: i32 = 1 << 0;
+    /// ADD: solos add up; off, a new solo cancels the others (p.114).
+    pub const ADD: i32 = 1 << 1;
+    pub const ALL: i32 = PFL | ADD;
+}
+
+/// The solo mode (OM pp.105, 115), [`Pro2MonitorParams::solo_mode`].
+pub mod solo_mode {
+    /// A and B one solo system, their ADD, CLEAR and PFL linked (A's).
+    pub const NORMAL: i32 = 0;
+    /// Every channel solos to B, monitor A plays the stereo masters, the controls unlinked.
+    pub const BROADCAST: i32 = 1;
+}
+
+/// The signal generator's switches (OM p.116), bits of [`Pro2MonitorParams::generator`].
+pub mod generator {
+    /// 1K: a fixed 1 kHz tone over the frequency knob.
+    pub const K1: i32 = 1 << 0;
+    /// PNK: pink noise in place of the sine.
+    pub const PINK: i32 = 1 << 1;
+    /// OSC (internal): on the internal talk bus, to the outputs whose TALK is on.
+    pub const OSC_INT: i32 = 1 << 2;
+    /// OSC (external): on the talk external output.
+    pub const OSC_EXT: i32 = 1 << 3;
+    pub const ALL: i32 = K1 | PINK | OSC_INT | OSC_EXT;
+}
+
+/// The talk osc/routing group switches (OM p.117), for [`Engine::pro2_talk_group`].
+pub mod talk_group {
+    /// ALL: every output (aux sends, matrices, masters).
+    pub const ALL: i32 = 0;
+    /// INP: the input section. Sidecar's talk and oscillator play on outputs only.
+    pub const INP: i32 = 1;
+    /// AUX: every aux send.
+    pub const AUX: i32 = 2;
+    /// MTX: every matrix.
+    pub const MTX: i32 = 3;
+}
+
+/// The sweep of the generator's frequency knob, Hz (p.116).
+pub const GEN_FREQ_HZ: (f32, f32) = (50.0, 5000.0);
+/// The top of the knobs that go from off: the solo system's three, the generator's level
+/// (pp.115-116); the headphones' too (Sidecar's reading: the manual gives no range).
+pub const KNOB_MAX_DB: f32 = 10.0;
+/// A knob's off.
+pub const OFF_DB: f32 = -144.0;
+/// The generator's level is in dB over 0 dBu (Sidecar's reading of "off to +10dB"); full
+/// scale is +21 dBu (the outputs' maximum, Appendix C), as on the surface's meters.
+pub const DBU_AT_FULL_SCALE: f32 = 21.0;
+/// A monitor output's delay, 0 to 500 ms (p.111).
+pub const MONITOR_DELAY_MAX_MS: f32 = 500.0;
+
+/// A knob from off to +10 dB as a gain (off and below: 0).
+pub fn knob_gain(db: f32) -> f32 {
+    if !db.is_finite() || db <= OFF_DB {
+        0.0
+    } else {
+        db_to_gain(db.min(KNOB_MAX_DB))
+    }
+}
+
+/// The monitors, the solo system, the headphones and the signal generator (OM pp.103-119),
+/// [`Pro2Controls::monitor`]. Not part of a scene (p.109: "not affected by automation");
+/// show files keep it but SIP and the OSC switches. `#[repr(C)]`, mirrored by
+/// `ld::Pro2MonitorParams`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct Pro2MonitorParams {
+    /// Each monitor output's (A, B) [`source`] bits.
+    pub source: [AtomicI32; 2],
+    /// Each monitor output's [`output`] bits.
+    pub output: [AtomicI32; 2],
+    /// Each solo bus's [`solo_switch`] bits; in normal mode B follows A's ([`Self::solo_bits`]).
+    pub solo: [AtomicI32; 2],
+    /// [`solo_mode`].
+    pub solo_mode: AtomicI32,
+    /// The solo system's pfl level, afl level and talk back knobs, dB (off to +10, p.115).
+    pub pfl_db: AtomicF32,
+    pub afl_db: AtomicF32,
+    pub talkback_db: AtomicF32,
+    /// The headphones: monitor A before its fader, at the phones (solo a) knob (p.113).
+    pub phones_db: AtomicF32,
+    /// The headphones' outputs and the talk external output (-1: none).
+    pub phones_out: [AtomicI32; 2],
+    pub talk_out: AtomicI32,
+    /// The patches (input ports, -1 none; the Mon. tab, pp.55-56): the talkback input, the
+    /// external input's left and right, the PFL direct input, the AFL direct input's left and right.
+    pub talkback_in: AtomicI32,
+    pub ext_in: [AtomicI32; 2],
+    pub pfl_in: AtomicI32,
+    pub afl_in: [AtomicI32; 2],
+    /// The signal generator's [`generator`] bits, its frequency (Hz, 50 to 5000) and level
+    /// (dB over 0 dBu, off to +10).
+    pub generator: AtomicI32,
+    pub gen_freq_hz: AtomicF32,
+    pub gen_level_db: AtomicF32,
+    /// Meter: the headphones' peaks since the last read (L, R; linear).
+    pub phones_peak: [AtomicF32; 2],
+    /// SIP, solo in place (pp.104-105, 112-113): the input channels not soloed to A muted.
+    pub sip: AtomicBool,
+}
+
+/// The values a PRO2 starts with (Sidecar's readings: the manual names no defaults). Both
+/// monitors play the stereo master (p.319: "Make sure the appropriate ST buttons in the source
+/// a/b panels ... are on"); the solos PFL and self-cancelling (p.263: "The solo system is
+/// auto-cancelling"); the knobs at 0 dB; the generator a 1 kHz sine at 0 dBu, both OSC off.
+impl Default for Pro2MonitorParams {
+    fn default() -> Self {
+        let i = AtomicI32::new;
+        Self {
+            source: [i(source::ST), i(source::ST)],
+            output: [i(0), i(0)],
+            solo: [i(solo_switch::PFL), i(solo_switch::PFL)],
+            solo_mode: i(solo_mode::NORMAL),
+            pfl_db: AtomicF32::new(0.0),
+            afl_db: AtomicF32::new(0.0),
+            talkback_db: AtomicF32::new(0.0),
+            phones_db: AtomicF32::new(0.0),
+            phones_out: [i(-1), i(-1)],
+            talk_out: i(-1),
+            talkback_in: i(-1),
+            ext_in: [i(-1), i(-1)],
+            pfl_in: i(-1),
+            afl_in: [i(-1), i(-1)],
+            generator: i(0),
+            gen_freq_hz: AtomicF32::new(1000.0),
+            gen_level_db: AtomicF32::new(0.0),
+            phones_peak: Default::default(),
+            sip: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Pro2MonitorParams {
+    /// Its integer settings, for a reset and a copy.
+    fn ints(&self) -> [&AtomicI32; 17] {
+        [
+            &self.source[0],
+            &self.source[1],
+            &self.output[0],
+            &self.output[1],
+            &self.solo[0],
+            &self.solo[1],
+            &self.solo_mode,
+            &self.phones_out[0],
+            &self.phones_out[1],
+            &self.talk_out,
+            &self.talkback_in,
+            &self.ext_in[0],
+            &self.ext_in[1],
+            &self.pfl_in,
+            &self.afl_in[0],
+            &self.afl_in[1],
+            &self.generator,
+        ]
+    }
+
+    fn floats(&self) -> [&AtomicF32; 6] {
+        [&self.pfl_db, &self.afl_db, &self.talkback_db, &self.phones_db, &self.gen_freq_hz, &self.gen_level_db]
+    }
+
+    /// Back to [`Default`] (not the meter).
+    pub fn reset(&self) {
+        let d = Self::default();
+        for (a, b) in self.ints().into_iter().zip(d.ints()) {
+            a.store(b.load(Relaxed), Relaxed);
+        }
+        for (a, b) in self.floats().into_iter().zip(d.floats()) {
+            a.store(b.load());
+        }
+        self.sip.store(false, Relaxed);
+    }
+
+    /// Broadcast mode.
+    pub fn broadcast(&self) -> bool {
+        self.solo_mode.load(Relaxed) == solo_mode::BROADCAST
+    }
+
+    /// The solo switches bus `bus` follows: its own in broadcast, else A's (linked, p.105).
+    pub fn solo_bits(&self, bus: usize) -> i32 {
+        let bus = if self.broadcast() { bus.min(MON_B) } else { MON_A };
+        self.solo[bus].load(Relaxed) & solo_switch::ALL
+    }
+
+    pub fn is_pfl(&self, bus: usize) -> bool {
+        self.solo_bits(bus) & solo_switch::PFL != 0
+    }
+
+    pub fn is_add(&self, bus: usize) -> bool {
+        self.solo_bits(bus) & solo_switch::ADD != 0
+    }
+
+    /// The buses that act as one with `buses`: in normal mode A and B are "a single 4-channel
+    /// solo bus" (p.105), so any is both.
+    pub fn system(&self, buses: u32) -> u32 {
+        if self.broadcast() || buses == 0 {
+            buses
+        } else {
+            BUS_A | BUS_B
+        }
+    }
+
+    /// What monitor `m` plays without a solo: [`source::ST`], `MONO`, `EXT` or 0. In
+    /// broadcast A plays the stereo masters (p.115).
+    pub fn primary(&self, m: usize) -> i32 {
+        if m == MON_A && self.broadcast() {
+            return source::ST;
+        }
+        let bits = self.source.get(m).map_or(0, |s| s.load(Relaxed)) & source::PRIMARY;
+        bits & bits.wrapping_neg() // the lowest, should more than one be set
+    }
+
+    /// A press of a source switch of monitor `m`: ST, MONO or EXT takes the others' place (or,
+    /// lit, goes off); TALK switches on its own.
+    pub fn press_source(&self, m: usize, bit: i32) {
+        let Some(s) = self.source.get(m) else { return };
+        let now = s.load(Relaxed);
+        let next = if bit & source::PRIMARY != 0 {
+            let bit = bit & bit.wrapping_neg() & source::PRIMARY;
+            (now & !source::PRIMARY) | if now & bit != 0 { 0 } else { bit }
+        } else {
+            now ^ (bit & source::TALK)
+        };
+        s.store(next, Relaxed);
+    }
+
+    /// The generator as the console oscillator plays it: on (an OSC switch on and the level
+    /// above off), `generator_mode`, the frequency and the sine's peak in dBFS.
+    pub fn generator_settings(&self) -> (bool, i32, f32, f32) {
+        let g = self.generator.load(Relaxed);
+        let level = self.gen_level_db.load();
+        let on = g & (generator::OSC_INT | generator::OSC_EXT) != 0 && knob_gain(level) > 0.0;
+        let mode = if g & generator::PINK != 0 { generator_mode::PINK } else { generator_mode::SINE };
+        let f = self.gen_freq_hz.load();
+        let freq = if g & generator::K1 != 0 {
+            1000.0
+        } else if f.is_finite() {
+            f.clamp(GEN_FREQ_HZ.0, GEN_FREQ_HZ.1)
+        } else {
+            1000.0
+        };
+        let level = if level.is_finite() { level.clamp(OFF_DB, KNOB_MAX_DB) } else { OFF_DB };
+        (on, mode, freq, level - DBU_AT_FULL_SCALE)
+    }
+}
+
+/// The solo buses ([`BUS_A`], [`BUS_B`]) strip `p`'s solo goes to: its B switch (p.104:
+/// "With solo B on, solo goes to the B bus and with solo B off, solo goes to the A bus"), or B
+/// for every channel in broadcast (p.105). A WING show's A+B (2) goes to both.
+pub fn solo_buses(p: &StripParams, broadcast: bool) -> u32 {
+    if broadcast {
+        return BUS_B;
+    }
+    match p.monitor_bus.load(Relaxed) {
+        0 => BUS_A,
+        1 => BUS_B,
+        _ => BUS_A | BUS_B,
+    }
+}
+
+/// A VCA's solo bus (Sidecar's reading: the manual gives a VCA no B switch): A, B in broadcast.
+/// Its members' solos go to their own buses.
+pub fn vca_solo_buses(broadcast: bool) -> u32 {
+    if broadcast {
+        BUS_B
+    } else {
+        BUS_A
+    }
+}
+
+/// A monitor output's 2x2 matrix (out_l = m0 L + m1 R, out_r = m2 L + m3 R) for its
+/// [`output`] bits: MON (both sides' sum 3 dB down on each, p.113: one side at 0 dB gives
+/// -3 dB on both, both at 0 dB give +3 dB), else LFT and RGT (Table 5); then PHS on the right
+/// and the mutes. DIM is a level.
+pub fn output_matrix(bits: i32) -> [f32; 4] {
+    let mut m = if bits & output::MON != 0 {
+        [std::f32::consts::FRAC_1_SQRT_2; 4]
+    } else {
+        match (bits & output::LFT != 0, bits & output::RGT != 0) {
+            (false, false) => [1.0, 0.0, 0.0, 1.0],
+            (true, false) => [1.0, 0.0, 1.0, 0.0],
+            (false, true) => [0.0, 1.0, 0.0, 1.0],
+            (true, true) => [0.0, 1.0, 1.0, 0.0],
+        }
+    };
+    if bits & output::PHS != 0 {
+        m[2] = -m[2];
+        m[3] = -m[3];
+    }
+    if bits & output::MUTE_L != 0 {
+        m[0] = 0.0;
+        m[1] = 0.0;
+    }
+    if bits & output::MUTE_R != 0 {
+        m[2] = 0.0;
+        m[3] = 0.0;
+    }
+    m
+}
+
+/// An input port fed somewhere at a ramped gain, crossfaded when it is repatched.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PortRamp {
+    port: i32,
+    gain: f32,
+}
+
+impl Default for PortRamp {
+    fn default() -> Self {
+        Self { port: -1, gain: 0.0 }
+    }
+}
+
+impl PortRamp {
+    /// Adds input `port` (-1: none) of `hw` to each of `outs` at `target`, ramped from the
+    /// last block's; a new port fades the old one out and itself in.
+    ///
+    /// # Safety
+    /// `hw`'s pointers are this block's, `n` samples long.
+    pub(crate) unsafe fn add(&mut self, hw: &[*const f32], outs: &mut [&mut [f32]], port: i32, target: f32, n: usize) {
+        if port != self.port {
+            Self::feed(hw, outs, self.port, self.gain, 0.0, n);
+            self.port = port;
+            self.gain = 0.0;
+        }
+        Self::feed(hw, outs, port, self.gain, target, n);
+        self.gain = target;
+    }
+
+    unsafe fn feed(hw: &[*const f32], outs: &mut [&mut [f32]], port: i32, from: f32, to: f32, n: usize) {
+        if from == 0.0 && to == 0.0 {
+            return;
+        }
+        let Some(&p) = usize::try_from(port).ok().and_then(|i| hw.get(i)).filter(|p| !p.is_null()) else { return };
+        let x = std::slice::from_raw_parts(p, n);
+        for out in outs.iter_mut() {
+            add_with_gain_ramp(&mut out[..n], x, from, to);
+        }
+    }
+}
+
+/// The audio thread's state of a PRO2's monitors (`build_monitor_pro2`).
+pub(crate) struct Pro2MonitorDsp {
+    /// Each monitor's ST and MON gains of the last block.
+    pub masters: [[f32; 2]; 2],
+    /// Each monitor's EXT (left, right) and TALK.
+    pub ext: [[PortRamp; 2]; 2],
+    pub talkback: [PortRamp; 2],
+    /// The direct inputs into solo A: PFL (mono), AFL left and right.
+    pub pfl_in: PortRamp,
+    pub afl_in: [PortRamp; 2],
+    /// The headphones, and their gain of the last block.
+    pub phones: [Vec<f32>; 2],
+    pub phones_gain: f32,
+    /// The talk external output, the generator's and the talk mic's gains on it.
+    pub talk_out: Vec<f32>,
+    pub osc_gain: f32,
+    pub talk_gain: f32,
+}
+
+impl Pro2MonitorDsp {
+    pub fn new(block: usize) -> Self {
+        Self {
+            masters: [[0.0; 2]; 2],
+            ext: Default::default(),
+            talkback: Default::default(),
+            pfl_in: PortRamp::default(),
+            afl_in: Default::default(),
+            phones: [vec![0.0; block], vec![0.0; block]],
+            phones_gain: 0.0,
+            talk_out: vec![0.0; block],
+            osc_gain: 0.0,
+            talk_gain: 0.0,
         }
     }
 }
@@ -335,6 +820,151 @@ impl Engine {
             }
         }
     }
+
+    /// Every strip, for the solo keys (message thread).
+    fn pro2_all_strips(&self) -> Vec<std::sync::Arc<Strip>> {
+        StripKind::ALL.iter().flat_map(|&k| self.strips(k)).collect()
+    }
+
+    /// The solo buses a strip's own solo or a soloed VCA of it reaches (message thread; 0: not soloed).
+    fn pro2_soloed_on(&self, s: &Strip) -> u32 {
+        let broadcast = self.pro2.monitor.broadcast();
+        if s.is_soloed(&self.controls.dcas[..self.num_dcas().min(MAX_DCAS)]) {
+            solo_buses(&s.params, broadcast)
+        } else {
+            0
+        }
+    }
+
+    /// Message thread: the solos on solo bus `bus` (both in normal mode, where A and B are one
+    /// system, p.105) are on: its CLEAR lights (p.114).
+    pub fn pro2_bus_soloed(&self, bus: usize) -> bool {
+        let m = &self.pro2.monitor;
+        let system = m.system(1 << bus.min(MON_B));
+        let vcas = (0..self.num_dcas().min(MAX_DCAS)).any(|i| self.controls.dcas[i].solo.load(Relaxed));
+        (vcas && vca_solo_buses(m.broadcast()) & system != 0)
+            || self.pro2_all_strips().iter().any(|s| self.pro2_soloed_on(s) & system != 0)
+    }
+
+    /// Message thread: CLEAR of solo bus `bus` (p.114): the solos on it go off (in normal mode,
+    /// every solo: the CLEARs are linked).
+    pub fn pro2_clear_solos(&self, bus: usize) {
+        let m = &self.pro2.monitor;
+        let broadcast = m.broadcast();
+        let system = m.system(1 << bus.min(MON_B));
+        for s in self.pro2_all_strips() {
+            if solo_buses(&s.params, broadcast) & system != 0 {
+                s.params.solo.store(false, Relaxed);
+            }
+        }
+        if vca_solo_buses(broadcast) & system != 0 {
+            for d in self.controls.dcas.iter().take(self.num_dcas()) {
+                d.solo.store(false, Relaxed);
+            }
+        }
+    }
+
+    /// Message thread: a solo went on, strip `strip`'s or (`strip` None) VCA `vca`'s (OM
+    /// pp.103-105, 114). The hierarchy first: an output's solo can't go on while an input solos
+    /// to its bus ("With any inputs active, outputs can't be soloed"), so it goes off again.
+    /// Then, with the bus's ADD off, it cancels the solos before it on its bus ("the solo
+    /// activation that occurred last ... cancels all earlier solos to the same bus"); in normal
+    /// mode A and B are one bus. Returns whether it stays on.
+    pub fn pro2_solo_added(&self, strip: Option<&Strip>, vca: usize) -> bool {
+        let m = &self.pro2.monitor;
+        let broadcast = m.broadcast();
+        let strips = self.pro2_all_strips();
+        let buses = m.system(strip.map_or(vca_solo_buses(broadcast), |s| solo_buses(&s.params, broadcast)));
+        let is_added = |s: &Strip| strip.is_some_and(|a| std::ptr::eq(a, s));
+        if let Some(s) = strip.filter(|s| !s.kind().is_input()) {
+            let inputs =
+                strips.iter().filter(|o| o.kind().is_input() && !is_added(o)).any(|o| self.pro2_soloed_on(o) & buses != 0);
+            if inputs {
+                s.params.solo.store(false, Relaxed);
+                return false;
+            }
+        }
+        let cancel = (0..2).filter(|&b| buses & (1 << b) != 0 && !m.is_add(b)).fold(0, |c, b| c | 1 << b);
+        if cancel == 0 {
+            return true;
+        }
+        for s in strips.iter().filter(|s| !is_added(s)) {
+            if solo_buses(&s.params, broadcast) & cancel != 0 {
+                s.params.solo.store(false, Relaxed);
+            }
+        }
+        if vca_solo_buses(broadcast) & cancel != 0 {
+            for (i, d) in self.controls.dcas.iter().take(self.num_dcas()).enumerate() {
+                if strip.is_some() || i != vca {
+                    d.solo.store(false, Relaxed);
+                }
+            }
+        }
+        true
+    }
+
+    /// The outputs a talk osc/routing group switch (OM p.117, [`talk_group`]) holds: aux send
+    /// slots, matrices, masters (0-based). INP holds none: Sidecar's talk and oscillator play on
+    /// outputs only.
+    fn pro2_group_members(&self, group: i32) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+        let buses: Vec<usize> = self.strips(StripKind::Bus).iter().map(|b| b.id().max(0) as usize).collect();
+        let matrices: Vec<usize> = (0..self.num_strips(StripKind::Matrix)).collect();
+        let mains: Vec<usize> = (0..self.num_strips(StripKind::Main)).collect();
+        match group {
+            talk_group::ALL => (buses, matrices, mains),
+            talk_group::AUX => (buses, vec![], vec![]),
+            talk_group::MTX => (vec![], matrices, vec![]),
+            _ => (vec![], vec![], vec![]),
+        }
+    }
+
+    /// A talk osc/routing group switch is lit: every output it holds talks.
+    pub fn pro2_talk_group_on(&self, group: i32) -> bool {
+        let (buses, matrices, mains) = self.pro2_group_members(group);
+        let p = &self.controls.talk.paths[0];
+        let any = !(buses.is_empty() && matrices.is_empty() && mains.is_empty());
+        any && buses.iter().all(|&i| p.buses.contains(i))
+            && matrices.iter().all(|&i| p.matrices.contains(i))
+            && mains.iter().all(|&i| p.mains.contains(i))
+    }
+
+    /// Message thread: a press of a talk osc/routing group switch (OM p.117): its outputs' TALK
+    /// on, or, lit, off. Only while TALK (internal) or OSC (internal) is on ("Before you can
+    /// select a talk group, the TALK/internal and/or OSC/internal buttons must be switched
+    /// on"). False when it did nothing.
+    pub fn pro2_talk_group(&self, group: i32) -> bool {
+        let p = &self.controls.talk.paths[0];
+        let internal = p.on.load(Relaxed) || self.pro2.monitor.generator.load(Relaxed) & generator::OSC_INT != 0;
+        let (buses, matrices, mains) = self.pro2_group_members(group);
+        if !internal || (buses.is_empty() && matrices.is_empty() && mains.is_empty()) {
+            return false;
+        }
+        let on = !self.pro2_talk_group_on(group);
+        buses.iter().for_each(|&i| p.buses.set(i, on));
+        matrices.iter().for_each(|&i| p.matrices.set(i, on));
+        mains.iter().for_each(|&i| p.mains.set(i, on));
+        true
+    }
+
+    /// Message thread: TALK (internal, `osc` false) or OSC (internal) on or off. With both off,
+    /// the internal routing is cancelled (OM p.117: "if any internal talk or osc generator
+    /// routing is active when the TALK/internal and/or OSC/internal buttons are both switched
+    /// off, this routing is cancelled").
+    pub fn pro2_set_internal(&self, osc: bool, on: bool) {
+        let p = &self.controls.talk.paths[0];
+        let m = &self.pro2.monitor;
+        if osc {
+            let g = m.generator.load(Relaxed);
+            m.generator.store(if on { g | generator::OSC_INT } else { g & !generator::OSC_INT }, Relaxed);
+        } else {
+            p.on.store(on, Relaxed);
+        }
+        if !p.on.load(Relaxed) && m.generator.load(Relaxed) & generator::OSC_INT == 0 {
+            p.buses.clear();
+            p.matrices.clear();
+            p.mains.clear();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -409,6 +1039,99 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Pro2StripParams, flags), 7);
         assert_eq!(std::mem::offset_of!(Pro2StripParams, direct_mode), 8);
         assert_eq!(std::mem::offset_of!(Pro2StripParams, safes), 52);
+    }
+
+    #[test]
+    fn the_monitor_layout_is_the_headers() {
+        // `ld::Pro2MonitorParams` asserts the same.
+        assert_eq!(std::mem::size_of::<Pro2MonitorParams>(), 104);
+        assert_eq!(std::mem::offset_of!(Pro2MonitorParams, solo_mode), 24);
+        assert_eq!(std::mem::offset_of!(Pro2MonitorParams, phones_out), 44);
+        assert_eq!(std::mem::offset_of!(Pro2MonitorParams, generator), 80);
+        assert_eq!(std::mem::offset_of!(Pro2MonitorParams, sip), 100);
+    }
+
+    #[test]
+    fn the_output_switches_are_one_matrix() {
+        let k = std::f32::consts::FRAC_1_SQRT_2;
+        assert_eq!(output_matrix(0), [1.0, 0.0, 0.0, 1.0]);
+        // Table 5: LFT the left to both, RGT the right to both, both swapped.
+        assert_eq!(output_matrix(output::LFT), [1.0, 0.0, 1.0, 0.0]);
+        assert_eq!(output_matrix(output::RGT), [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(output_matrix(output::LFT | output::RGT), [0.0, 1.0, 1.0, 0.0]);
+        // MON: 0 dB on the left alone gives -3 dB on both; on both sides, +3 dB (p.113).
+        let m = output_matrix(output::MON);
+        let (l, r) = (m[0] * 1.0 + m[1] * 0.0, m[2] * 1.0 + m[3] * 0.0);
+        assert!((20.0 * l.log10() + 3.01).abs() < 0.01 && (l - r).abs() < 1e-6);
+        assert!((20.0 * (m[0] + m[1]).log10() - 3.01).abs() < 0.01);
+        assert_eq!(output_matrix(output::MON | output::LFT), [k; 4], "MON over the routing");
+        // PHS reverses the right; the mutes take a side out.
+        assert_eq!(output_matrix(output::PHS), [1.0, 0.0, -0.0, -1.0]);
+        assert_eq!(output_matrix(output::MUTE_L | output::RGT), [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(output_matrix(output::MUTE_R | output::MUTE_L), [0.0; 4]);
+        assert_eq!(output_matrix(output::DIM), [1.0, 0.0, 0.0, 1.0], "DIM is a level");
+    }
+
+    #[test]
+    fn a_monitors_primary_source_is_one_at_a_time() {
+        let m = Pro2MonitorParams::default();
+        assert_eq!((m.primary(MON_A), m.primary(MON_B)), (source::ST, source::ST));
+        m.press_source(MON_B, source::EXT);
+        assert_eq!(m.primary(MON_B), source::EXT);
+        m.press_source(MON_B, source::TALK);
+        assert_eq!(m.source[MON_B].load(Relaxed), source::EXT | source::TALK, "TALK on its own");
+        m.press_source(MON_B, source::EXT);
+        assert_eq!(m.primary(MON_B), 0, "lit: off");
+        m.press_source(MON_B, source::MONO);
+        assert_eq!(m.source[MON_B].load(Relaxed), source::MONO | source::TALK);
+        // Broadcast: A plays the stereo masters whatever its switches.
+        m.press_source(MON_A, source::ST);
+        assert_eq!(m.primary(MON_A), 0);
+        m.solo_mode.store(solo_mode::BROADCAST, Relaxed);
+        assert_eq!(m.primary(MON_A), source::ST);
+        m.reset();
+        assert_eq!(m.source[MON_A].load(Relaxed), source::ST);
+        assert!(!m.broadcast());
+    }
+
+    #[test]
+    fn b_follows_as_solo_switches_in_normal_mode() {
+        let m = Pro2MonitorParams::default();
+        assert!(m.is_pfl(MON_A) && m.is_pfl(MON_B) && !m.is_add(MON_A));
+        m.solo[MON_B].store(solo_switch::ADD, Relaxed);
+        assert!(m.is_pfl(MON_B) && !m.is_add(MON_B), "normal: A's");
+        assert_eq!(m.system(BUS_B), BUS_A | BUS_B, "one 4-channel solo bus");
+        m.solo_mode.store(solo_mode::BROADCAST, Relaxed);
+        assert!(!m.is_pfl(MON_B) && m.is_add(MON_B) && m.is_pfl(MON_A));
+        assert_eq!(m.system(BUS_B), BUS_B);
+        assert_eq!(m.system(0), 0);
+        // A strip's B switch, and broadcast's every channel on B.
+        let p = StripParams::new_in_slot(StripKind::Channel, 0);
+        assert_eq!(solo_buses(&p, false), BUS_A);
+        p.monitor_bus.store(1, Relaxed);
+        assert_eq!(solo_buses(&p, false), BUS_B);
+        p.monitor_bus.store(0, Relaxed);
+        assert_eq!(solo_buses(&p, true), BUS_B);
+    }
+
+    #[test]
+    fn the_generator_is_a_sine_or_pink_noise_over_0_dbu() {
+        let m = Pro2MonitorParams::default();
+        let (on, mode, freq, dbfs) = m.generator_settings();
+        assert!(!on && mode == generator_mode::SINE && freq == 1000.0);
+        assert_eq!(dbfs, -DBU_AT_FULL_SCALE, "0 dB is 0 dBu");
+        m.generator.store(generator::OSC_EXT, Relaxed);
+        m.gen_freq_hz.store(20.0);
+        m.gen_level_db.store(30.0);
+        let (on, _, freq, dbfs) = m.generator_settings();
+        assert!(on && freq == GEN_FREQ_HZ.0 && dbfs == KNOB_MAX_DB - DBU_AT_FULL_SCALE, "50 Hz to 5 kHz, up to +10 dB");
+        m.generator.store(generator::OSC_INT | generator::K1 | generator::PINK, Relaxed);
+        let (on, mode, freq, _) = m.generator_settings();
+        assert!(on && mode == generator_mode::PINK && freq == 1000.0);
+        m.gen_level_db.store(OFF_DB);
+        assert!(!m.generator_settings().0, "the level off");
+        assert_eq!(knob_gain(OFF_DB), 0.0);
+        assert!((knob_gain(20.0) - db_to_gain(10.0)).abs() < 1e-6);
     }
 
     #[test]

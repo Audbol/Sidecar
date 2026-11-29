@@ -66,13 +66,7 @@ pub enum Param {
 
 /// The 22 strips of the levels and ON (CH1-16, ST IN, RTN1-2, SEND3-4, ST OUT).
 fn mix_strip(i: u16) -> PmStrip {
-    match i {
-        0..=15 => PmStrip::Ch(i as usize),
-        16 => PmStrip::StIn,
-        17 | 18 => PmStrip::Rtn(i as usize - 17),
-        19 | 20 => PmStrip::Send(i as usize - 17),
-        _ => PmStrip::StOut,
-    }
+    crate::console::mix_strip(i as usize)
 }
 
 /// An input: CH1-16 (0-15), ST IN (16).

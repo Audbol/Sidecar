@@ -122,6 +122,9 @@ use std::sync::Arc;
 // (Nor Pro2StripParams::flags, in the byte after directMute that was padding, nor
 // ld_engine_pro2_vca_safes: nothing moved.)
 // (Nor the DM2000's Automix, ld_dm2000_automix_*: new functions only.)
+// (Nor a PRO2's monitors: Pro2MonitorParams, ld_engine_pro2_monitor and the other
+// ld_engine_pro2_* solo, talk and source calls are new; the PRO2's port groups gain PHONES OUT
+// and TALK OUT at the end of its list; nothing moved.)
 // (Nor the 02R's library UNDO: ld_y02r_clear_program and ld_y02r_program_values are
 // new; ld_y02r_program_name and ld_y02r_recall take program 128, nothing before.)
 // (Nor the 02R's AUTOMIX: ld_y02r_automix_* and its two structs are new; the
@@ -413,14 +416,19 @@ pub extern "C" fn ld_engine_create(num_workers: i32) -> *mut Engine {
 
 /// The console text's hook (`Engine::set_console_hook`): a ProMix 01's, an
 /// 02R's or an X32's own state sets what the engine plays for it (its
-/// oscillator), however the text changed (the panel, MIDI, OSC, a show, a scene).
+/// oscillator; the 01V's its output delays, cascade and monitor sources),
+/// however the text changed (the panel, MIDI, OSC, a show, a scene).
 pub fn console_hook(e: &Engine, text: &str) {
     match e.profile() {
         Profile::X32 => livedaw_x32::oscillator::apply(e, text),
         Profile::ProMix01 => livedaw_promix::console::apply_oscillator(e, &livedaw_promix::State::from_text(text)),
         Profile::Yamaha02R => livedaw_02r::console::apply_oscillator(e, &livedaw_02r::State::from_text(text)),
-        // The 01V's and DM2000's text is a surface's groups and pairs; their oscillator is the surface's.
-        Profile::Yamaha01V | Profile::Dm2000 => {}
+        // The 01V's text is its surface's groups and pairs, then its OMNI OUT delays, STEREO
+        // CASCADE and monitor sources (`livedaw_01v::console`); its oscillator is the surface's.
+        Profile::Yamaha01V => livedaw_01v::console::apply(e, text),
+        // The DM2000's text is a surface's groups and pairs; its oscillator is the surface's.
+        // A PRO2's is its signal generator, which the engine sets each block (`pro2.rs`).
+        Profile::Dm2000 | Profile::MidasPro2 => {}
         _ => e.oscillator.clear(),
     }
 }

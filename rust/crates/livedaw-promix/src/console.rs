@@ -423,13 +423,21 @@ impl<'a> Console<'a> {
             }
         }
         let (Some(o), Some(e)) = (self.strip(PmStrip::Ch(odd)), self.strip(PmStrip::Ch(even))) else { return };
+        let cue = &mut self.state.cue_mix;
         match mode {
-            1 => copy_channel(&o, &e),
-            2 => copy_channel(&e, &o),
+            1 => {
+                copy_channel(&o, &e);
+                cue[even] = cue[odd];
+            }
+            2 => {
+                copy_channel(&e, &o);
+                cue[odd] = cue[even];
+            }
             _ => {
                 for st in [&o, &e] {
                     reset_channel(st);
                 }
+                (cue[odd], cue[even]) = (false, false);
                 o.params.pan.store(-100.0);
                 e.params.pan.store(100.0);
             }
@@ -665,20 +673,121 @@ impl<'a> Console<'a> {
         Some(crate::library::FxProgram { name: name.into(), token: spec.token, values })
     }
 
-    /// CUE (Sidecar's solo) of a strip.
+    /// A strip's CUE ON (`Cue On/Off`, 157-178): whether it is in the CUE
+    /// function's MIX (p.50). What the monitor hears is `cue_targets`'.
     pub fn cue(&self, s: PmStrip) -> bool {
-        self.strip(s).is_some_and(|st| st.params.solo.load(Relaxed))
+        mix_index(s).is_some_and(|i| self.state.cue_mix[i])
     }
 
+    /// Puts a strip in the MIX or takes it out (a pair's partner too: p.50).
     pub fn set_cue(&mut self, s: PmStrip, on: bool) {
-        for st in self.linked(s) {
-            st.params.solo.store(on, Relaxed);
+        let mut strips = vec![s];
+        if let PmStrip::Ch(c) = s {
+            strips.extend(self.state.partner(c).map(PmStrip::Ch));
         }
+        for st in strips {
+            if let Some(i) = mix_index(st) {
+                self.state.cue_mix[i] = on;
+            }
+        }
+    }
+
+    /// What CUE plays (pp.50-51, 56): the strips cued and whether post-fader.
+    /// ST FIX: ST OUT, post-fader (what leaves). GROUP shown (in MIX or LAST
+    /// CUE): the group's channels, post-fader. The CUE function in MIX: the
+    /// MIX's strips. Else LAST CUE: the selected strip and its pair partner
+    /// (SEND3-4 as a stereo pair: SEND3's bus, both sides), pre-fader. GROUP
+    /// CUE as a mode (the CC table's third value) works as LAST CUE.
+    pub fn cue_targets(&self, selected: PmStrip, view: CueView) -> (Vec<PmStrip>, bool) {
+        let s = &self.state;
+        if s.cue_mode == 3 {
+            return (vec![PmStrip::StOut], true);
+        }
+        match view {
+            CueView::Group => {
+                let g = s.group_select + 1;
+                let members = (0..crate::state::GROUPED)
+                    .filter(|&m| s.groups[m] == g)
+                    .map(|m| if m < CHANNELS { PmStrip::Ch(m) } else { PmStrip::StIn })
+                    .collect();
+                (members, true)
+            }
+            CueView::Cue if s.cue_mode == 0 => (
+                (0..CUE_STRIPS).filter(|&i| s.cue_mix[i]).map(mix_strip).filter(|&st| !self.is_send4_of_pair(st)).collect(),
+                false,
+            ),
+            _ => {
+                let mut out = vec![if self.is_send4_of_pair(selected) { PmStrip::Send(2) } else { selected }];
+                if let PmStrip::Ch(c) = selected {
+                    out.extend(s.partner(c).map(PmStrip::Ch));
+                }
+                (out, false)
+            }
+        }
+    }
+
+    /// SEND4 while SEND3-4 is a stereo pair: SEND3's bus plays it.
+    fn is_send4_of_pair(&self, s: PmStrip) -> bool {
+        s == PmStrip::Send(3) && self.state.send34_stereo
+    }
+
+    /// Sets the engine's solos (Sidecar's CUE: the monitor's solo bus) to what
+    /// CUE plays (`cue_targets`): every other strip's off; the channels and
+    /// returns PFL or AFL, SEND3-4 PFL, ST OUT AFL only in ST FIX.
+    pub fn apply_cue(&self, selected: PmStrip, view: CueView) {
+        let (cued, post) = self.cue_targets(selected, view);
+        let all = (0..CUE_STRIPS).map(mix_strip).chain([PmStrip::Send(0), PmStrip::Send(1)]);
+        for st in all {
+            if let Some(strip) = self.strip(st) {
+                strip.params.solo.store(cued.contains(&st), Relaxed);
+            }
+        }
+        let c = &self.engine.controls;
+        c.solo_afl.store(post && self.state.cue_mode != 3, Relaxed);
+        c.bus_solo_afl.store(false, Relaxed);
+        c.main_solo_afl.store(self.state.cue_mode == 3, Relaxed);
     }
 }
 
-/// Copies what a pair links (PHASE, EQ, ON, fader, CUE, SEND1-4: p.58) from
-/// one channel to the other.
+/// Which LCD function shows, as CUE hears it (p.50): the CUE function, GROUP
+/// (group CUE, p.56), or another.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CueView {
+    #[default]
+    Other,
+    Cue,
+    Group,
+}
+
+/// The strips with a CUE ON (157-178) and a level (0-21), in the CC table's
+/// order: CH1-16, ST IN, RTN1-2, SEND3-4, ST OUT.
+pub const CUE_STRIPS: usize = 22;
+
+/// Strip `i` of the CC table's 22 (`CUE_STRIPS`).
+pub fn mix_strip(i: usize) -> PmStrip {
+    match i {
+        0..=15 => PmStrip::Ch(i),
+        16 => PmStrip::StIn,
+        17 | 18 => PmStrip::Rtn(i - 17),
+        19 | 20 => PmStrip::Send(i - 17),
+        _ => PmStrip::StOut,
+    }
+}
+
+/// A strip's place among the 22 (SEND1-2 have none).
+pub fn mix_index(s: PmStrip) -> Option<usize> {
+    Some(match s {
+        PmStrip::Ch(c) if c < CHANNELS => c,
+        PmStrip::StIn => 16,
+        PmStrip::Rtn(r) if r < 2 => 17 + r,
+        PmStrip::Send(b) if (2..4).contains(&b) => 17 + b,
+        PmStrip::StOut => 21,
+        _ => return None,
+    })
+}
+
+/// Copies what a pair links (PHASE, EQ, ON, fader, SEND1-4: p.58; CUE is
+/// the state's) from one channel to the other.
 fn copy_channel(from: &Strip, to: &Strip) {
     let (f, t) = (&from.params, &to.params);
     t.input.invert.store(f.input.invert.load(Relaxed), Relaxed);
@@ -689,7 +798,6 @@ fn copy_channel(from: &Strip, to: &Strip) {
     }
     t.mute.store(f.mute.load(Relaxed), Relaxed);
     t.fader_db.store(f.fader_db.load());
-    t.solo.store(f.solo.load(Relaxed), Relaxed);
     for bus in 0..4 {
         if let (Some(a), Some(b)) = (from.sends.get_or_create(bus), to.sends.get_or_create(bus)) {
             b.level_db.store(a.level_db.load());
@@ -846,6 +954,58 @@ mod tests {
         assert!(c.send_pre(3));
         c.set_send34_stereo(false);
         assert_eq!(e.output_patch().get(3), strip_source_input(StripKind::Bus, 3, 0));
+    }
+
+    #[test]
+    fn cue_follows_its_mode_and_the_function_shown() {
+        let e = promix();
+        let (mut s, lib) = (State::default(), Library::default());
+        let mut c = Console::new(&e, &mut s, &lib);
+        let solos = |c: &Console| {
+            (0..CUE_STRIPS).filter(|&i| c.strip(mix_strip(i)).unwrap().params.solo.load(Relaxed)).collect::<Vec<_>>()
+        };
+        // LAST CUE (a new console's): the selected channel, pre-fader; a pair both.
+        assert_eq!(c.state.cue_mode, 1);
+        c.apply_cue(PmStrip::Ch(4), CueView::Other);
+        assert_eq!(solos(&c), [4]);
+        assert!(!e.controls.solo_afl.load(Relaxed));
+        c.execute_pair(1, 3);
+        c.apply_cue(PmStrip::Ch(3), CueView::Cue);
+        assert_eq!(solos(&c), [2, 3], "LAST CUE in the CUE function too");
+        c.apply_cue(PmStrip::Rtn(1), CueView::Other);
+        assert_eq!(solos(&c), [18]);
+        // MIX: in the CUE function, the channels SEL put in it (a pair together);
+        // elsewhere LAST CUE again.
+        c.state.cue_mode = 0;
+        c.set_cue(PmStrip::Ch(2), true);
+        c.set_cue(PmStrip::StOut, true);
+        assert!(c.cue(PmStrip::Ch(3)), "the partner too");
+        c.apply_cue(PmStrip::Ch(9), CueView::Cue);
+        assert_eq!(solos(&c), [2, 3, 21]);
+        c.apply_cue(PmStrip::Ch(9), CueView::Other);
+        assert_eq!(solos(&c), [9]);
+        // GROUP: the group shown, post-fader; the CUE MIX kept.
+        c.set_group(7, 2);
+        c.set_group(16, 2);
+        c.state.group_select = 1;
+        c.apply_cue(PmStrip::Ch(9), CueView::Group);
+        assert_eq!(solos(&c), [7, 16]);
+        assert!(e.controls.solo_afl.load(Relaxed), "post-fader");
+        assert!(c.cue(PmStrip::StOut));
+        // SEND3-4 as a stereo pair: SEND4 cues SEND3's bus.
+        c.state.cue_mode = 1;
+        c.state.send34_stereo = true;
+        c.apply_cue(PmStrip::Send(3), CueView::Other);
+        assert_eq!(solos(&c), [19]);
+        // ST FIX: ST OUT, post-fader, whatever shows.
+        c.state.cue_mode = 3;
+        for view in [CueView::Other, CueView::Cue, CueView::Group] {
+            c.apply_cue(PmStrip::Ch(0), view);
+            assert_eq!(solos(&c), [21]);
+        }
+        assert!(e.controls.main_solo_afl.load(Relaxed) && !e.controls.solo_afl.load(Relaxed));
+        // The MIX is the console's state, kept as text.
+        assert_eq!(State::from_text(&c.state.to_text()).cue_mix, c.state.cue_mix);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/FaderLaw.h"
+#include "engine/Yamaha01V.h"
 #include "ui/ConsoleTape.h"
 #include "ui/Knobs.h"
 #include "ui/ScreenMaximiser.h"
@@ -236,6 +237,23 @@ namespace y01v
 
         /** REMOTE page 1 (p.194) is showing: the faders and [ON] keys work what it assigns. */
         bool isRemoteActive() const noexcept { return function == Function::Remote && page == 0; }
+        /** REMOTE page 2 (p.236): [ON] 1-6 send MMC's transport, [SEL] 1-6 its locates. */
+        bool isMmcActive() const noexcept { return function == Function::Remote && page == 1; }
+        /** REMOTE page 3 (p.238): the [SOLO] and [ON] keys and faders send their strings. */
+        bool isUserDefineActive() const noexcept { return function == Function::Remote && page == 2; }
+        /** MMC CONTROL: [ON] key (false) or [SEL] key (true) `i` (0-5). */
+        void pressMmc (bool sel, int i);
+        /** USER DEFINE: control `control` (0-14, 14 the master) of `part` (0 [SOLO], 1 [ON]) pressed,
+            or (2) its fader moved to `value` (0-1): it's selected, and its string goes out. */
+        void userDefine (int control, int part, float value);
+        /** USER DEFINE: a key's LED (LATCH: its state; UNLATCH: off), a fader's last position. */
+        bool isUserKeyOn (int control, int part) const noexcept;
+        float getUserFader (int control) const noexcept;
+        /** The strip's number in livedaw_01v::params (0-21 the channels, 22-23 the returns,
+            24-27 BUS 1-4, 28-31 AUX 1-4, 32-33 EFFECT 1-2, 34 STEREO; -1 none). */
+        int paramsStrip (const Strip*) const;
+        /** CH COPY (VIEW page 3, p.59): SOURCE and DESTINATION (0-13), CATEGORY (0 ALL .. 4 FADER). */
+        int copySource = 0, copyDestination = 0, copyCategory = 0;
         /** What control 0-13 or 14 (the master) works in the bank (invalid: NO ASSIGN). */
         KnobBinding remoteFader (int control);
         KnobBinding remoteOn (int control);
@@ -382,19 +400,30 @@ namespace y01v
         void drawSwap();
         void buildRemote();
         void drawRemote();
+        void buildMmc();
+        void drawMmc();
+        void buildUserDefine();
+        void drawUserDefine();
+        void buildChCopy();
+        void drawChCopy();
+        /** The monitor SOURCE switches as the engine's SOURCE has them (a show without them). */
+        uint32_t monitorMaskOfEngine() const;
+        /** The console's memory changed here: into the settings. */
+        void saveMemory();
+        /** REMOTE page 1's banks to the MIDI memory (its bulk dump `I`), and back. */
+        void pushInternalBanks();
+        void pullInternalBanks();
         void buildLibrary (int kind);
         void drawLibrary (int kind);
         /** The library the page shows: 0 EQ, 1 dynamics, 2 effects; -1 none. */
         int libraryKind() const noexcept;
-        struct Program
-        {
-            juce::String title, token;
-            std::vector<float> values;
-        };
-        /** A library's programs: its presets (effects: the 01V's types), then the user's up to its last. */
+        using Program = livedaw::Yamaha01V::Program;
+        /** A library's programs: its presets (effects: the 01V's types, the surface's), then the
+            user's up to its last. The EQ's and the dynamics' are livedaw-01v's (Yamaha01V). */
         int libraryPresets (int kind) const;
         int libraryLast (int kind) const;
-        const Program* userProgram (int kind, int number) const;
+        /** Program `number`: an EQ or dynamics preset or user program, or an effect user program. */
+        std::optional<Program> userProgram (int kind, int number) const;
         void storeLibrary (int kind);
         void recallUserProgram (int kind, int number);
         void editLibraryTitle (int kind);
@@ -460,6 +489,8 @@ namespace y01v
         float dragStart = 0.0f, contrast = 0.75f;
         int memory = 0;
         int midiProgram = 0, midiControl = 1, bulkCategory = 0, bulkFrom = 0, bulkTo = 1;
+        /** MIDI page 4's LIBRARY (TYPE 0 EQ, 1 DYNA) and REMOTE (0 INTP, 1 MMC, 2 UDEF): FROM (0 ALL) and TO. */
+        int bulkLibraryType = 0, bulkLibraryFrom = 0, bulkLibraryTo = 41, bulkRemoteType = 0, bulkRemoteFrom = 0, bulkRemoteTo = 1;
         int page = 0, fxScroll = 0, library = -1, eqBand = 1;
         struct Panel
         {
@@ -470,6 +501,14 @@ namespace y01v
             int bank = 0;
             /** Each bank: the 15 faders' targets, then the 15 [ON] keys'. */
             std::array<std::array<int, 30>, 4> remote {};
+            // In the console text only (shows and scenes), not the settings: livedaw_01v::console.
+            /** OMNI OUT 1-4's delays (DELAY page 4, p.117): on, and in ms. */
+            std::array<bool, 4> omniOn {};
+            std::array<float, 4> omniMs {};
+            /** MONITOR SETUP's SOURCE switches (p.78): bit 0 STEREO OUT, 1 ST CASCADE IN, 2-5 AUX 1-4, 6-9 BUS 1-4. */
+            uint32_t monitor = 1;
+            /** STEREO CASCADE's ON/OFF and CH 13/14's FLIP (PAN/ROUT page 4, p.213). */
+            bool cascade = false, flip = false;
         };
         Panel panel;
         int remoteChannel = 0;
@@ -499,9 +538,14 @@ namespace y01v
             int last;
         };
         std::vector<TwinModel> twinModels;
-        /** The user programs: [kind] by number. */
-        std::array<std::map<int, Program>, 3> programs;
         std::array<int, 12> lastPages {};
+        /** The memory's version last seen (MIDI may change it). */
+        uint64_t seenMemory = 0;
+        /** USER DEFINE: the selected control and string, the keys' latched states, the faders. */
+        int userControl = 0, userPart = 0;
+        std::array<std::array<bool, 15>, 2> userKeys {};
+        std::array<float, 15> userFaders {};
+        int userWord = 0;
         // The oscillator (UTILITY page 1, p.204). Not saved: it starts off.
         bool oscOn = false;
         int oscWave = 1;
@@ -564,6 +608,9 @@ private:
     int sendBus() const noexcept;
     /** REMOTE's fader mode with its page 1 showing: the faders and [ON] keys work its assignments. */
     bool remoteWorks() const noexcept;
+    /** With its page 2 (MMC) or 3 (USER DEFINE) showing: the keys and faders those pages give. */
+    bool mmcWorks() const noexcept;
+    bool userDefineWorks() const noexcept;
 
     UiContext& ctx;
     const universal::Theme& theme;

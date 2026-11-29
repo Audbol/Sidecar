@@ -138,6 +138,22 @@ pub unsafe extern "C" fn ld_engine_console_osc_assign(e: *const Engine, kind: i3
     e.oscillator.assign(kind, number, [left, right]);
 }
 
+/// A console's own I/O as the engine plays it (`Engine::console_io`, set through
+/// the console text's hook): `what` 0 hardware output `index`'s delay in ms, 1 the
+/// cascade's first input port (-1 none) if it's on, else -1, 2 extra monitor source
+/// `index` (-1 none).
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_console_io(e: *const Engine, what: i32, index: i32) -> f32 {
+    let Some(e) = engine(e) else { return -1.0 };
+    let io = &e.console_io;
+    match what {
+        0 => io.output_delay(index),
+        1 if io.cascade_on.load(Relaxed) => io.cascade_port.load(Relaxed) as f32,
+        2 => usize::try_from(index).ok().and_then(|i| io.monitor_sources.get(i)).map_or(-1.0, |s| s.load(Relaxed) as f32),
+        _ => -1.0,
+    }
+}
+
 /// HOME > TAGS talk tags (bits: TALK SOLO, TALK ON, TALK A SOLO, TALK A ON,
 /// TALK B SOLO, TALK B ON).
 #[no_mangle]
@@ -213,6 +229,92 @@ pub unsafe extern "C" fn ld_engine_pro2_set_mix_mode(e: *const Engine, s: *const
 #[no_mangle]
 pub unsafe extern "C" fn ld_engine_pro2_vca_safes(e: *const Engine, vca: i32) -> *const std::sync::atomic::AtomicI32 {
     usize::try_from(vca).ok().and_then(|v| (*e).pro2.vca_safes.get(v)).map_or(std::ptr::null(), |s| s as *const _)
+}
+
+/// A PRO2's monitors, solo system, headphones and signal generator (`pro2::Pro2MonitorParams`).
+///
+/// # Safety
+/// `e` is a valid engine; the result lives as long as it does.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_pro2_monitor(e: *const Engine) -> *const livedaw_engine::pro2::Pro2MonitorParams {
+    &(*e).pro2.monitor
+}
+
+/// A PRO2's solo went on: strip `s`'s, or (`s` null) VCA `vca`'s (`Engine::pro2_solo_added`:
+/// the hierarchy and the self-cancelling solos). False when it went off again.
+///
+/// # Safety
+/// `e` is valid; `s` is null or valid.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_pro2_solo_added(e: *const Engine, s: *const Strip, vca: i32) -> bool {
+    let Some(e) = engine(e) else { return false };
+    guard(false, || e.pro2_solo_added(strip(s), usize::try_from(vca).unwrap_or(usize::MAX)))
+}
+
+/// A PRO2 solo bus's CLEAR (0 A, 1 B; `Engine::pro2_clear_solos`).
+///
+/// # Safety
+/// `e` is valid.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_pro2_clear_solos(e: *const Engine, bus: i32) {
+    if let Some(e) = engine(e) {
+        guard((), || e.pro2_clear_solos(usize::try_from(bus).unwrap_or(0)));
+    }
+}
+
+/// A solo is on on a PRO2 solo bus (its CLEAR lamp, `Engine::pro2_bus_soloed`).
+///
+/// # Safety
+/// `e` is valid.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_pro2_bus_soloed(e: *const Engine, bus: i32) -> bool {
+    let Some(e) = engine(e) else { return false };
+    guard(false, || e.pro2_bus_soloed(usize::try_from(bus).unwrap_or(0)))
+}
+
+/// A press of a PRO2's talk osc/routing group switch (`pro2::talk_group`); false when it did
+/// nothing (both internal switches off, or INP).
+///
+/// # Safety
+/// `e` is valid.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_pro2_talk_group(e: *const Engine, group: i32) -> bool {
+    let Some(e) = engine(e) else { return false };
+    guard(false, || e.pro2_talk_group(group))
+}
+
+/// A PRO2's talk osc/routing group switch is lit.
+///
+/// # Safety
+/// `e` is valid.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_pro2_talk_group_on(e: *const Engine, group: i32) -> bool {
+    let Some(e) = engine(e) else { return false };
+    guard(false, || e.pro2_talk_group_on(group))
+}
+
+/// A PRO2's TALK (internal, `osc` false) or OSC (internal) on or off (`Engine::pro2_set_internal`:
+/// both off cancels the internal routing).
+///
+/// # Safety
+/// `e` is valid.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_pro2_set_internal(e: *const Engine, osc: bool, on: bool) {
+    if let Some(e) = engine(e) {
+        guard((), || e.pro2_set_internal(osc, on));
+    }
+}
+
+/// A press of a PRO2 monitor's source switch (`Pro2MonitorParams::press_source`: ST, MON and
+/// EXT one at a time, TALK on its own).
+///
+/// # Safety
+/// `e` is valid.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_pro2_press_source(e: *const Engine, monitor: i32, bit: i32) {
+    if let (Some(e), Ok(m)) = (engine(e), usize::try_from(monitor)) {
+        e.pro2.monitor.press_source(m, bit);
+    }
 }
 
 /// A dLive's Direct Out settings: source (`dlive::direct_source`), Follow Fader, Follow

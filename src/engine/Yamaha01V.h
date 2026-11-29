@@ -5,6 +5,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <optional>
 #include <vector>
 
 namespace livedaw
@@ -109,6 +110,83 @@ public:
 
     /** Scene bytes of the edit buffer's size (the manual's 1014, Sidecar's layout). */
     static constexpr int sceneBytes = 1014;
+
+    //==========================================================================
+    // The libraries (EQ and dynamics: 1-40 the presets, 41-80 the user's; effects: the
+    // user's programs). `strip` is livedaw_01v::params' number (see paramsStrip).
+    enum Library
+    {
+        EqLibrary = 0,
+        DynamicsLibrary,
+        EffectLibrary
+    };
+    struct Program
+    {
+        juce::String title, token;
+        std::vector<float> values;
+    };
+    /** Program `number` (1-based), if anything is there. */
+    std::optional<Program> program (int kind, int number) const
+    {
+        const int n = ld::ld_y01v_library_values (handle, kind, number, nullptr, 0);
+        if (n < 0)
+            return std::nullopt;
+        Program p;
+        p.title = takeString (ld::ld_y01v_library_title (handle, kind, number));
+        p.token = takeString (ld::ld_y01v_library_token (handle, kind, number));
+        p.values.resize ((size_t) n);
+        ld::ld_y01v_library_values (handle, kind, number, p.values.data(), p.values.size());
+        return p;
+    }
+    bool fits (int kind, int strip) const { return ld::ld_y01v_library_fits (handle, kind, strip); }
+    bool recall (int kind, int number, int strip) { return ld::ld_y01v_library_recall (handle, kind, number, strip); }
+    bool store (int kind, int number, int strip, const juce::String& title)
+    {
+        return ld::ld_y01v_library_store (handle, kind, number, strip, title.toRawUTF8(), title.getNumBytesAsUTF8());
+    }
+    bool storeProgram (int kind, int number, const Program& p)
+    {
+        return ld::ld_y01v_library_store_program (handle, kind, number, p.token.toRawUTF8(), p.token.getNumBytesAsUTF8(),
+                                                  p.values.data(), p.values.size(), p.title.toRawUTF8(), p.title.getNumBytesAsUTF8());
+    }
+    bool setTitle (int kind, int number, const juce::String& title)
+    {
+        return ld::ld_y01v_library_set_title (handle, kind, number, title.toRawUTF8(), title.getNumBytesAsUTF8());
+    }
+    /** The console's memory as the settings keep it: 0 the libraries, 1 REMOTE's banks. */
+    juce::String getMemoryText (int which) const { return takeString (ld::ld_y01v_memory_text (handle, which)); }
+    void setMemoryText (int which, const juce::String& text) { ld::ld_y01v_set_memory_text (handle, which, text.toRawUTF8(), text.getNumBytesAsUTF8()); }
+    uint64_t getMemoryVersion() const { return ld::ld_y01v_memory_version (handle); }
+
+    /** CH COPY (0-13: CH 1-12, 13/14, 15/16; category 0 ALL, 1 EQ, 2 DELAY, 3 DYNAMICS, 4 FADER). */
+    bool copyChannel (int from, int to, int category, bool swap) { return ld::ld_y01v_copy_channel (handle, from, to, category, swap); }
+
+    // REMOTE pages 2 and 3.
+    enum RemoteSetting
+    {
+        MmcDevice = 0, // 1-127, 127 ALL
+        UserBank,
+        UserLatch,
+        Locate // + point * 4 + field (h, m, s, f)
+    };
+    int getRemote (int which) const { return ld::ld_y01v_remote_setting (handle, which); }
+    void setRemote (int which, int value) { ld::ld_y01v_set_remote_setting (handle, which, value); }
+    void mmcTransport (int key) { ld::ld_y01v_mmc_transport (handle, key); }
+    void mmcLocate (int point) { ld::ld_y01v_mmc_locate (handle, point); }
+    /** USER DEFINE's words: 0-255 a byte, then SW, FAD, END. */
+    static constexpr int userSw = 256, userFad = 257, userEnd = 258, userWords = 16;
+    int userWord (int bank, int control, int part, int word) const { return ld::ld_y01v_user_word (handle, bank, control, part, word); }
+    void setUserWord (int bank, int control, int part, int word, int value) { ld::ld_y01v_set_user_word (handle, bank, control, part, word, value); }
+    void initUserBank (int bank) { ld::ld_y01v_user_initialize (handle, bank); }
+    void userSend (int control, int part, int value) { ld::ld_y01v_user_send (handle, control, part, value); }
+    void setLearn (int control, int part) { ld::ld_y01v_set_learn (handle, control, part); }
+    std::vector<uint8_t> internalBytes (int bank) const
+    {
+        std::vector<uint8_t> b (90);
+        b.resize ((size_t) juce::jmax (0, ld::ld_y01v_internal_bytes (handle, bank, b.data(), b.size())));
+        return b;
+    }
+    void setInternalBytes (int bank, const std::vector<uint8_t>& b) { ld::ld_y01v_set_internal_bytes (handle, bank, b.data(), b.size()); }
 
 private:
     ld::LdY01V* handle;

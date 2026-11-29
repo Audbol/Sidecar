@@ -10,7 +10,7 @@
 use super::guard;
 use super::session::{str_arg, LdShow, LdString};
 use livedaw_engine::{ConsoleConfig, Counts, Engine, Profile};
-use livedaw_promix::console::{Console, Origin};
+use livedaw_promix::console::{mix_strip, Console, CueView, Origin, PmStrip, CUE_STRIPS};
 use livedaw_promix::library::Library;
 use livedaw_promix::midi::{Event, Midi, Setup, Switches};
 use livedaw_promix::{params, State};
@@ -25,6 +25,10 @@ pub struct LdProMix {
     version: u64,
     library: Library,
     midi: Midi,
+    /// CUE as the panel has it (`ld_promix_set_cue_view`): the selected strip
+    /// and the function shown; None while no panel drives it (the engine's
+    /// solos are left alone).
+    cue: Option<(PmStrip, CueView)>,
 }
 
 impl LdProMix {
@@ -36,7 +40,8 @@ impl LdProMix {
         if engine.profile() != Profile::ProMix01 {
             return None;
         }
-        if engine.console_text_version() != self.version || self.version == 0 {
+        let reread = engine.console_text_version() != self.version || self.version == 0;
+        if reread {
             let (text, version) = engine.console_text();
             if text.is_empty() {
                 // A fresh console: its state from the start, so scenes keep it.
@@ -51,12 +56,23 @@ impl LdProMix {
             }
         }
         let mut c = Console::new(engine, &mut self.state, &self.library);
+        if let (true, Some((sel, view))) = (reread, self.cue) {
+            c.apply_cue(sel, view); // a scene or a show brought another CUE
+        }
         Some(f(&mut c, &mut self.midi))
     }
 
-    /// As `with`, then the state written back to the engine.
+    /// As `with`, then CUE again (a change may move it) and the state written
+    /// back to the engine.
     fn with_mut<R>(&mut self, f: impl FnOnce(&mut Console, &mut Midi) -> R) -> Option<R> {
-        let r = self.with(f)?;
+        let cue = self.cue;
+        let r = self.with(|c, m| {
+            let r = f(c, m);
+            if let Some((sel, view)) = cue {
+                c.apply_cue(sel, view);
+            }
+            r
+        })?;
         // SAFETY: as `with`.
         if let Some(engine) = unsafe { self.engine.as_ref() } {
             self.version = engine.set_console_text(&self.state.to_text());
@@ -81,6 +97,7 @@ pub unsafe extern "C" fn ld_promix_create(e: *const Engine) -> *mut LdProMix {
             version: 0,
             library: Library::default(),
             midi: Midi::default(),
+            cue: None,
         }))
     })
 }
@@ -189,6 +206,59 @@ pub unsafe extern "C" fn ld_promix_bal_adj(p: *const LdProMix) -> bool {
 pub unsafe extern "C" fn ld_promix_set_bal_adj(p: *mut LdProMix, on: bool) {
     if let Some(p) = p.as_mut() {
         p.state.bal_adj = on;
+    }
+}
+
+/// CUE from the panel (pp.50-51, 56): `strip` the selected strip (0-21 in the
+/// CC table's order: CH1-16, ST IN, RTN1-2, SEND3-4, ST OUT; -1: no panel
+/// drives CUE, the engine's solos are left as they are) and `view` the LCD
+/// function shown (0 another, 1 CUE, 2 GROUP). The engine's solos follow the
+/// CUE mode from then on, as `Console::apply_cue` sets them.
+///
+/// # Safety
+/// `p` is from `ld_promix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_set_cue_view(p: *mut LdProMix, strip: i32, view: i32) {
+    let Some(p) = p.as_mut() else { return };
+    guard((), || {
+        p.cue = usize::try_from(strip).ok().filter(|&s| s < CUE_STRIPS).map(|s| {
+            let view = match view {
+                1 => CueView::Cue,
+                2 => CueView::Group,
+                _ => CueView::Other,
+            };
+            (mix_strip(s), view)
+        });
+        if let Some((sel, view)) = p.cue {
+            p.with(|c, _| c.apply_cue(sel, view));
+        }
+    });
+}
+
+/// BULK DUMP/REQUEST from the panel (p.85): `request` false a dump, true a
+/// request, of data type `kind` (0 ALL, 1 SCENE, 2 EDIT BUFFER, 3 SETUP
+/// MEMORY, 4 CONTROL, 5 PROGRAM), SCENE's memories `from` to `to` (1-50).
+/// Queued to send (a scene's answer through `ld_promix_event`, as a received
+/// request's); false, nothing sent, while BULK Tx is off.
+///
+/// # Safety
+/// `p` is from `ld_promix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_bulk(p: *mut LdProMix, request: bool, kind: i32, from: i32, to: i32) -> bool {
+    let Some(p) = p.as_mut() else { return false };
+    let (Ok(kind), from, to) = (usize::try_from(kind), from.clamp(1, 50) as u8, to.clamp(1, 50) as u8) else { return false };
+    guard(false, || p.with(|c, m| m.panel_bulk(c, request, kind, from, to)).unwrap_or(false))
+}
+
+/// RESET of PROGRAM CHANGE ASSIGN (`which` 0) or CONTROL CHANGE ASSIGN (1)
+/// (pp.82, 84): the table as a new ProMix 01 has it.
+///
+/// # Safety
+/// `p` is from `ld_promix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_reset_table(p: *mut LdProMix, which: i32) {
+    if let (Some(p), Ok(which)) = (p.as_mut(), usize::try_from(which)) {
+        p.midi.reset_table(which);
     }
 }
 
@@ -801,6 +871,46 @@ mod tests {
             ld_promix_set_param(p, 3, 20);
             ld_promix_recall_initial(p);
             assert_eq!((ld_promix_param(p, 3), ld_promix_param(p, 397)), (0, 0));
+            ld_promix_destroy(p);
+        }
+    }
+
+    #[test]
+    fn cue_follows_the_panel_once_it_drives_it() {
+        use livedaw_engine::StripKind;
+        let e = Engine::new(0);
+        e.configure(&ConsoleConfig { profile: Profile::ProMix01, counts: Counts::PROMIX01 });
+        let solo = |i: usize| e.strip_at(StripKind::Channel, i).unwrap().params.solo.load(std::sync::atomic::Ordering::Relaxed);
+        let p = unsafe { ld_promix_create(&e) };
+        unsafe {
+            // No panel: the solos are the engine's (the Universal Mixer's keys).
+            e.strip_at(StripKind::Channel, 7).unwrap().params.solo.store(true, std::sync::atomic::Ordering::Relaxed);
+            ld_promix_set_param(p, 0, 90);
+            assert!(solo(7));
+            // LAST CUE: the selected channel.
+            ld_promix_set_cue_view(p, 2, 0);
+            assert!(solo(2) && !solo(7));
+            // MIX in the CUE function: SEL's channels (CUE ON, 157-178).
+            ld_promix_set_param(p, 483, 0);
+            ld_promix_set_param(p, 157 + 5, 1);
+            ld_promix_set_cue_view(p, 2, 1);
+            assert!(solo(5) && !solo(2));
+            // A scene brings another CUE mode: applied when it is read.
+            let text = e.console_text().0.replace("cue_mode=0", "cue_mode=1");
+            e.set_console_text(&text);
+            assert_eq!(ld_promix_param(p, 483), 1);
+            assert!(solo(2) && !solo(5));
+            // The panel gone: left as they are.
+            ld_promix_set_cue_view(p, -1, 0);
+            ld_promix_set_param(p, 483, 3);
+            assert!(solo(2));
+            // The panel's bulk dump; RESET of a table.
+            assert!(ld_promix_bulk(p, false, 2, 1, 1));
+            let mut big = vec![0u8; 1024];
+            assert!(ld_promix_midi_out(p, big.as_mut_ptr(), big.len()) > 800, "the Edit Buffer");
+            ld_promix_set_pc_scene(p, 0, 9);
+            ld_promix_reset_table(p, 0);
+            assert_eq!(ld_promix_pc_scene(p, 0), 1);
             ld_promix_destroy(p);
         }
     }

@@ -25,11 +25,16 @@ class Yamaha01V;
       store, titles, effect recall; the key remote), parameter requests.
     - Yamaha bulk dumps and requests: scene memories (the show's scenes, read and
       written without a recall; protected ones aren't written), the setup, both
-      tables, a channel's current EQ and dynamics, an effect's current settings.
+      tables, the EQ and dynamics libraries' programs, a channel's current EQ and
+      dynamics, an effect's current settings, REMOTE's banks.
+    - The libraries' function calls (recall, store, titles); REMOTE's MMC and
+      USER DEFINE strings, which the surface sends.
 
     MIDI SETUP is kept in the app settings (`y01vmidi.setup`), the devices in
     `y01vmidi.input` / `.output`, the tables in `y01vmidi.pc` / `.cc`, the
-    settings' MEMORY protection in `y01vProtectedMemories`. Console changes go out
+    settings' MEMORY protection in `y01vProtectedMemories`, the libraries' user programs
+    in `y01v.library` and REMOTE's banks in `y01vmidi.remote` (saved whenever MIDI
+    changes them). Console changes go out
     as control changes or parameter changes (see Setup's Tx switches), received
     values don't echo, nothing is sent at start. Message thread only. */
 class Y01VMidi final : public MidiProtocol,
@@ -71,6 +76,12 @@ public:
     static constexpr const char* setupKey = "y01vmidi.setup";
     /** The scene memories MEMORY page 1 protects (bulk dumps can't write them, p.189). */
     static constexpr const char* protectKey = "y01vProtectedMemories";
+    /** The console's memory: the libraries' user programs, REMOTE's banks and locate points. */
+    static constexpr const char* libraryKey = "y01v.library";
+    static constexpr const char* remoteKey = "y01vmidi.remote";
+    /** Loads the console's memory from the settings, and saves it there. */
+    static void loadMemory (livedaw::Yamaha01V&, juce::PropertiesFile&);
+    static void saveMemory (const livedaw::Yamaha01V&, juce::PropertiesFile&);
 
 private:
     void timerCallback() override { sendFeedback(); }
@@ -88,6 +99,8 @@ private:
     /** Bulk blocks waiting for TRANSMIT INTERVAL (p.233). */
     std::deque<juce::MidiMessage> paced;
     double nextBulkTime = 0.0;
+    /** The memory's version last saved. */
+    uint64_t savedMemory = 0;
 
     JUCE_DECLARE_NON_COPYABLE (Y01VMidi)
 };

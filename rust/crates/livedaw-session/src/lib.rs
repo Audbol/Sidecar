@@ -17,6 +17,7 @@ pub mod library;
 pub mod model;
 pub mod presets;
 pub mod pro2_copy;
+pub mod pro2_monitor;
 pub mod pro2_safes;
 pub mod pro2_scenes;
 pub mod pro2_scope;

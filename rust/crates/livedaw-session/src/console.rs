@@ -2040,6 +2040,7 @@ pub fn save_console(engine: &Engine, bridge: &mut dyn PluginBridge) -> Element {
         console.add_new("IoSafes").set("sources", io.sources.to_ranges()).set("outputs", io.outputs.to_ranges());
     }
     capture_pro2_vca_safes(engine, &mut console);
+    crate::pro2_monitor::capture(engine, &mut console);
     console
 }
 
@@ -2057,7 +2058,7 @@ fn capture_pro2_vca_safes(engine: &Engine, console: &mut Element) {
 }
 
 fn apply_pro2_vca_safes(engine: &Engine, console: &Element) {
-    engine.pro2.reset();
+    engine.pro2.reset_vca_safes();
     let Some(x) = console.child("Pro2VcaSafes") else { return };
     for v in x.children_named("V") {
         if let Some(s) = usize::try_from(v.int_or("i", -1)).ok().and_then(|i| engine.pro2.vca_safes.get(i)) {
@@ -2273,6 +2274,7 @@ pub fn load_console(engine: &Engine, console: &Element, bridge: &mut dyn PluginB
         engine.io_safes().outputs.set_ranges(x.str_or("outputs", ""));
     }
     apply_pro2_vca_safes(engine, console);
+    crate::pro2_monitor::apply(engine, console);
     if !console.child("Solo").is_some_and(|s| s.has_attr("muteOverride")) {
         // Saved before MUTEGROUP/SIP OVERRIDE: off, as then (a new console has it on).
         engine.controls.mute_override.store(false, Relaxed);

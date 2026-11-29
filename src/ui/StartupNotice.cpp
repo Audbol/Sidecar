@@ -17,15 +17,15 @@ namespace
     };
     constexpr Completion kCompletion[] = {
         { "WING", 86 },
-        { "ProMix 01", 70 },
+        { "ProMix 01", 76 },
         { "02R", 85 },
         { "X32", 89 },
-        { "01V", 77 },
+        { "01V", 85 },
         { "SQ-5", 85 },
         { "dLive", 86 },
         { "Universal Mixer", 71 },
         { "DM2000", 86 },
-        { "PRO2", 75 },
+        { "PRO2", 80 },
         { "Q1202USB", 40 },
         { "PLUGIN HOST", 95 },
     };
@@ -80,12 +80,12 @@ juce::String text()
          "- X32: its main LR plays on outputs 15-16, as an X32 does.\n"
          "- ProMix 01 and 02R: fader steps, effects and tables are read from their User's Guides, not measured on a "
          "console, and their bulk dumps go back into " << app << ", not into a real one.\n"
-         "- 01V: the surface and LCD follow photographs of a real console and its manual, and it has its MIDI and scene recall undo.\n"
+         "- 01V: the surface and LCD follow photographs of a real console and its manual, with its libraries' 40 presets, CH COPY, OMNI OUT delays, STEREO CASCADE, REMOTE's MMC and USER DEFINE, its MIDI and scene recall undo.\n"
          "- SQ-5: the add-on effects and DEEP models are the dLive's under the guide's names; side chains, Direct Out, PAFL with its Ext In, the RTAs and their settings, the Pad, the Cue List and the scene filters work; Crossfade Time and several Setup and Utility pages are still dim.\n"
          "- dLive: a C3500 surface by default and a C1500 one, from photographs of real consoles. Many effect ranges and "
          "the automatic mic mixer are " << app << "'s reading of the published material; the Dyn8 and RackUltra screens are Sidecar's own layout, not the console's.\n"
          "- DM2000: its processing, most of its effects, its surface (checked against photographs of a real console, with its optional meter bridge) and the LCD's most-used pages exist; its Automix (faders and ON only, with AUTO-REC, TOUCH SENSE, LATCH, RELATIVE and RETURN), recorder arming and locator exist; remote layers, surround and Bulk are not built.\n"
-         "- PRO2: its processing, most of its effects, its surface and screen exist; MCA groups, mix minus, linked mixes, direct outs, SIS, the channel and VCA safes, Hardware Safe, the 30 Hz filter, point scenes, scene copy and paste, the recall and store scopes and channel copy and paste work; Solo B, the Monitors screen, events and surround are not built.\n"
+         "- PRO2: its processing, most of its effects, its surface and screen exist; MCA groups, mix minus, linked mixes, direct outs, SIS, the channel and VCA safes, Hardware Safe, the 30 Hz filter, point scenes, scene copy and paste, the recall and store scopes, channel copy and paste, solo A and B, the Monitors screen, SIP and the signal generator work; events, crossfades, scene 0 and surround are not built.\n"
          "- Q1202USB: the first analog mixer: its routing, blocks and surface follow the owner's photographs of the panel and the quick-start guide; its sound is " << app << "'s reading, nothing was measured. Console tape and scenes are " << app << "'s own additions.\n"
          "- PLUGIN HOST: " << app << "'s own insert host for a real console (16, 32 or 64 channels: input, plug-ins, output). The engine and its own surface exist, with all seven pages: the RACK page's tiles and docked plug-in windows, the OVERVIEW of every channel's rack, the ROUTING page's patch grids and sidechain keys, the SCENES page with whole-rack scenes, safes and GLIDE, the CONTROL page with MIDI learn and two hot knobs per channel strip, the BROWSER (search, favourites, tags, recent, the scan report) and the SYSTEM page (audio settings, the channel count, latency alignment, the CPU guard, the benchmark); eight channel strips and banks. The Universal Mixer offers a PLUGIN HOST RACK on any console's strip (a plug-in block with tiles, docked editors, sidechain keys and hot knobs, and a card in the CHANNEL panel; MIDI learn stays on the PLUGIN HOST's own surface).\n"
          "- Universal Mixer: " << app << "'s own interface for a console of any size.\n"

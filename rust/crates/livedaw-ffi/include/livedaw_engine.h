@@ -414,6 +414,36 @@ struct Pro2StripParams
 static_assert (sizeof (Pro2StripParams) == 56 && offsetof (Pro2StripParams, flags) == 7 && offsetof (Pro2StripParams, directMode) == 8 && offsetof (Pro2StripParams, safes) == 52);
 constexpr int32_t kPro2SafeEq = 1, kPro2SafeDyn = 2, kPro2SafeMic = 4, kPro2SafeMute = 8, kPro2SafeFader = 16;
 constexpr uint8_t kPro2FlagHp30 = 1, kPro2FlagInputZone = 2;
+/** A PRO2's monitors, solo system, headphones and signal generator (ld_engine_pro2_monitor;
+    livedaw_engine::pro2::Pro2MonitorParams). Index 0 is monitor and solo bus A, the engine's first
+    monitor path (monitorLevelDb, monitorDimDb, monitorOutput*, monitorPeak and MonitorControls::paths[0]
+    for its delay), 1 is B, the second (phones, paths[1]). A strip's B switch is StripParams::monitorBus 1.
+    source: kPro2Source* bits (ST, MONO and EXT one at a time: ld_engine_pro2_press_source); output:
+    kPro2Output* bits; solo: kPro2Solo* bits (in normal mode B follows A's); soloMode: kPro2Solo{Normal,
+    Broadcast}. pflDb, aflDb, talkbackDb, phonesDb, genLevelDb: off (-144) to +10 dB, genLevelDb over
+    0 dBu (-21 dBFS). Ports and patches -1: none. phonesPeak: a meter. Not part of a scene; show files
+    keep it but sip and the OSC bits. */
+struct Pro2MonitorParams
+{
+    std::atomic<int32_t> source[2], output[2], solo[2];
+    std::atomic<int32_t> soloMode;
+    std::atomic<float> pflDb, aflDb, talkbackDb, phonesDb;
+    std::atomic<int32_t> phonesOut[2], talkOut;
+    std::atomic<int32_t> talkbackIn, extIn[2], pflIn, aflIn[2];
+    std::atomic<int32_t> generator;
+    std::atomic<float> genFreqHz, genLevelDb;
+    std::atomic<float> phonesPeak[2];
+    std::atomic<bool> sip;
+};
+static_assert (sizeof (Pro2MonitorParams) == 104 && offsetof (Pro2MonitorParams, soloMode) == 24 && offsetof (Pro2MonitorParams, phonesOut) == 44
+               && offsetof (Pro2MonitorParams, generator) == 80 && offsetof (Pro2MonitorParams, sip) == 100);
+constexpr int32_t kPro2SourceSt = 1, kPro2SourceMono = 2, kPro2SourceExt = 4, kPro2SourceTalk = 8;
+constexpr int32_t kPro2OutputMon = 1, kPro2OutputPhs = 2, kPro2OutputLft = 4, kPro2OutputRgt = 8, kPro2OutputDim = 16, kPro2OutputMuteL = 32,
+                  kPro2OutputMuteR = 64;
+constexpr int32_t kPro2SoloPfl = 1, kPro2SoloAdd = 2, kPro2SoloNormal = 0, kPro2SoloBroadcast = 1;
+constexpr int32_t kPro2Gen1k = 1, kPro2GenPink = 2, kPro2GenOscInt = 4, kPro2GenOscExt = 8;
+/** The talk osc/routing group switches (ld_engine_pro2_talk_group). */
+constexpr int32_t kPro2TalkAll = 0, kPro2TalkInp = 1, kPro2TalkAux = 2, kPro2TalkMtx = 3;
 /** A PRO2's scope sections (livedaw_session::pro2_scope::part): the safes' five, then Routing, Busses and All. */
 constexpr int32_t kPro2PartEq = 1, kPro2PartDyn = 2, kPro2PartMic = 4, kPro2PartMute = 8, kPro2PartFader = 16, kPro2PartRouting = 32,
                   kPro2PartBusses = 64, kPro2PartAll = 128;
@@ -2303,6 +2333,17 @@ extern "C"
     /** ABI 48: BAL ADJ: the fader groups let go while on. */
     bool ld_promix_bal_adj (const LdProMix*);
     void ld_promix_set_bal_adj (LdProMix*, bool on);
+    /** CUE from the panel: `strip` the selected strip (0-21: CH1-16, ST IN, RTN1-2,
+        SEND3-4, ST OUT; -1 no panel drives CUE, the solos are left alone), `view` the
+        function shown (0 another, 1 CUE, 2 GROUP); the engine's solos follow the CUE
+        mode (MIX, LAST CUE, ST FIX; GROUP's group CUE) from then on. */
+    void ld_promix_set_cue_view (LdProMix*, int32_t strip, int32_t view);
+    /** BULK DUMP/REQUEST from the panel: `request` false a dump, true a request, of
+        data type `kind` (0 ALL, 1 SCENE, 2 EDIT BUFFER, 3 SETUP MEMORY, 4 CONTROL,
+        5 PROGRAM), SCENE's memories `from` to `to` (1-50); false while BULK Tx is off. */
+    bool ld_promix_bulk (LdProMix*, bool request, int32_t kind, int32_t from, int32_t to);
+    /** RESET of PROGRAM CHANGE ASSIGN (`which` 0) or CONTROL CHANGE ASSIGN (1). */
+    void ld_promix_reset_table (LdProMix*, int32_t which);
     /** Scene `scene` (0-50, 0 scene 00) was recalled: its program change goes out. */
     void ld_promix_scene_recalled (LdProMix*, int32_t scene);
     /** The next message to send: its length, 0 for none, minus its length if `max` is too small. */
@@ -2577,6 +2618,50 @@ extern "C"
     /** MIDI page 4: TRANSMIT or REQUEST a dump (`kind` 'M', 'S', 'P', 'C'). */
     void ld_y01v_transmit (LdY01V*, int32_t kind, int32_t number);
     void ld_y01v_request (LdY01V*, int32_t kind, int32_t number);
+    // The libraries: `kind` 0 EQ, 1 dynamics (1-40 presets, 41-80 the user's), 2 effects (the
+    // user's programs; the presets are the surface's). A strip is livedaw_01v::params' number:
+    // 0-21 the channels, 22-23 the returns, 24-27 BUS 1-4, 28-31 AUX 1-4, 32-33 EFFECT 1-2, 34 STEREO.
+    /** Program `number`'s title and model token (empty: nothing there). Free with ld_string_free. */
+    LdString* ld_y01v_library_title (const LdY01V*, int32_t kind, int32_t number);
+    LdString* ld_y01v_library_token (const LdY01V*, int32_t kind, int32_t number);
+    /** Its values into `out`: how many it has, -1 for nothing there. */
+    int32_t ld_y01v_library_values (const LdY01V*, int32_t kind, int32_t number, float* out, size_t max);
+    bool ld_y01v_library_fits (LdY01V*, int32_t kind, int32_t strip);
+    /** EQ or dynamics program `number` onto a strip (its function call goes out over MIDI). */
+    bool ld_y01v_library_recall (LdY01V*, int32_t kind, int32_t number, int32_t strip);
+    /** A strip's EQ or dynamics into user program `number` (empty title: a default one). */
+    bool ld_y01v_library_store (LdY01V*, int32_t kind, int32_t number, int32_t strip, const char* title, size_t len);
+    /** A program as it is (an effect's): its model's token and values. */
+    bool ld_y01v_library_store_program (LdY01V*, int32_t kind, int32_t number, const char* token, size_t tokenLen,
+                                        const float* values, size_t count, const char* title, size_t titleLen);
+    bool ld_y01v_library_set_title (LdY01V*, int32_t kind, int32_t number, const char* title, size_t len);
+    /** The console's memory as the settings keep it: `which` 0 the libraries, 1 REMOTE's banks. */
+    LdString* ld_y01v_memory_text (const LdY01V*, int32_t which);
+    void ld_y01v_set_memory_text (LdY01V*, int32_t which, const char* text, size_t len);
+    /** Counts changes to that memory (MIDI's or the calls'). */
+    uint64_t ld_y01v_memory_version (const LdY01V*);
+    /** CH COPY: channel `from` (0-13: CH 1-12, 13/14, 15/16) onto `to`, or swapped; `category`
+        0 ALL, 1 EQ, 2 DELAY, 3 DYNAMICS, 4 FADER. */
+    bool ld_y01v_copy_channel (LdY01V*, int32_t from, int32_t to, int32_t category, bool swap);
+    /** MMC CONTROL: [ON] 1-6's transport (0-5), [SEL] 1-6's LOCATE (0-5). */
+    void ld_y01v_mmc_transport (LdY01V*, int32_t key);
+    void ld_y01v_mmc_locate (LdY01V*, int32_t point);
+    /** REMOTE's settings: 0 MMC's DEVICE No. (1-127, 127 ALL), 1 USER DEFINE's bank (0-3), 2 its
+        SOLO/ON MODE (1 LATCH), 3 + point * 4 + field a locate point's h, m, s, f. -1 for none. */
+    int32_t ld_y01v_remote_setting (const LdY01V*, int32_t which);
+    void ld_y01v_set_remote_setting (LdY01V*, int32_t which, int32_t value);
+    /** USER DEFINE: a string's word (0-255 a byte, 256 SW, 257 FAD, 258 END; -1 none); `control`
+        0-14 (1-12, 13/14, 15/16, the master), `part` 0 [SOLO], 1 [ON], 2 the fader. */
+    int32_t ld_y01v_user_word (const LdY01V*, int32_t bank, int32_t control, int32_t part, int32_t word);
+    void ld_y01v_set_user_word (LdY01V*, int32_t bank, int32_t control, int32_t part, int32_t word, int32_t value);
+    void ld_y01v_user_initialize (LdY01V*, int32_t bank);
+    /** Sends a string of the selected bank with its key's state (0 / 1) or fader's value (0-127). */
+    void ld_y01v_user_send (LdY01V*, int32_t control, int32_t part, int32_t value);
+    /** A control change received fills in this string (-1: none). */
+    void ld_y01v_set_learn (LdY01V*, int32_t control, int32_t part);
+    /** INTERNAL PARAMETER bank `bank`'s 90 bytes as the surface writes them. */
+    int32_t ld_y01v_internal_bytes (const LdY01V*, int32_t bank, uint8_t* out, size_t max);
+    void ld_y01v_set_internal_bytes (LdY01V*, int32_t bank, const uint8_t* data, size_t len);
 
     // WING remote (message thread). Destroy it before the engine.
     LdWing* ld_wing_create (const Engine*);
@@ -2688,6 +2773,10 @@ extern "C"
     void ld_engine_console_osc_set (const Engine*, bool on, int32_t mode, float freqHz, float levelDb, bool burst, bool exclusive);
     /** Bus, main or matrix `number` (0-based) takes it at left and right (0 0: not at all). */
     void ld_engine_console_osc_assign (const Engine*, int32_t kind, int32_t number, float left, float right);
+    /** A console's own I/O as the engine plays it (set by its console text): `what` 0 output
+        `index`'s delay in ms, 1 the cascade's first input port if it's on (else -1), 2 extra
+        monitor source `index` (-1 none). */
+    float ld_engine_console_io (const Engine*, int32_t what, int32_t index);
     /** Any thread: TalkTag bits. */
     uint32_t ld_strip_talk_tags (const Strip*);
     void ld_strip_set_talk_tags (const Strip*, uint32_t tags);
@@ -2709,6 +2798,18 @@ extern "C"
     /** A PRO2 VCA's safes, kPro2SafeMute | kPro2SafeFader bits: what of the VCA a scene recall
         leaves; not part of a scene, saved with the show. nullptr past the last VCA. */
     std::atomic<int32_t>* ld_engine_pro2_vca_safes (const Engine*, int32_t vca);
+    /** A PRO2's monitors (Pro2MonitorParams). The solo keys: a solo that just went on (strip s, or with s
+        null VCA vca; false: it went off again, the hierarchy), CLEAR and its lamp of bus 0 A or 1 B. The
+        talk osc/routing group switches (kPro2Talk*: false, did nothing) and their lamps; TALK (osc false)
+        or OSC (internal) on or off, both off cancelling the internal routing; a source switch's press. */
+    Pro2MonitorParams* ld_engine_pro2_monitor (const Engine*);
+    bool ld_engine_pro2_solo_added (const Engine*, const Strip* s, int32_t vca);
+    void ld_engine_pro2_clear_solos (const Engine*, int32_t bus);
+    bool ld_engine_pro2_bus_soloed (const Engine*, int32_t bus);
+    bool ld_engine_pro2_talk_group (const Engine*, int32_t group);
+    bool ld_engine_pro2_talk_group_on (const Engine*, int32_t group);
+    void ld_engine_pro2_set_internal (const Engine*, bool osc, bool on);
+    void ld_engine_pro2_press_source (const Engine*, int32_t monitor, int32_t bit);
     /** A PRO2's Recall Scope (which 0) and Store Scope (which 1) screens' selections, kPro2Part* bits: a
         strip's, a VCA's (0-based) and the effects rack's units (bit n = unit n + 1). Saved with the show; each
         scene the PRO2 stores takes the Recall Scope's (livedaw_session::pro2_scope). */

@@ -325,9 +325,12 @@ of any size, of which the WING is one configuration.
   over one port). Its effect
   types are `livedaw_dsp::promix::fx` (`FX_MODELS`, `PM...` tokens; the devices
   run the WING's in series and `Taps`, a delay of their own).
-- `livedaw-01v`: the Yamaha 01V's edit buffer and MIDI (`params`, `midi`) over the engine; its MIDI
-  protocol is `Y01VMidi` (`src/engine/Y01VMidi.*`, a `MidiProtocol` over one port), its setup and tables
-  are `Yamaha01V` (held by the MixerEngine).
+- `livedaw-01v`: the Yamaha 01V's edit buffer and MIDI (`params`, `midi`) over the engine, its
+  libraries' presets and user programs (`library`), CH COPY (`copy`), REMOTE's MMC and USER DEFINE
+  (`remote`) and its own state in the console text (`console`: the OMNI OUT delays, monitor sources and
+  STEREO CASCADE it sets on the engine's `console_io`); its MIDI protocol is `Y01VMidi`
+  (`src/engine/Y01VMidi.*`, a `MidiProtocol` over one port), its setup, tables and memory are `Yamaha01V`
+  (held by the MixerEngine).
 - `livedaw-02r` (Phase 6): the Yamaha 02R over the engine, as `livedaw-promix` is the
   ProMix 01's (whose value steps and pans it reuses). `State`:
   - pairs, aux and bus pairs, fader and mute groups, gangs

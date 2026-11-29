@@ -444,6 +444,9 @@ pub struct Midi {
     events: VecDeque<Event>,
 }
 
+/// BULK DUMP/REQUEST's data types (p.85), in the page's order.
+pub const BULK_TYPES: [&str; 6] = ["ALL", "SCENE", "EDIT BUFFER", "SETUP MEMORY", "CONTROL", "PROGRAM"];
+
 /// MEMORY CONTROL CHANGE OUT's data types (p.87), in its order.
 pub const CC_OUT_CATEGORIES: [&str; 8] = ["ON/OFF", "LEVEL", "EQ", "COMP", "PAN", "SEND", "EFFECT", "OTHERS"];
 
@@ -750,6 +753,60 @@ impl Midi {
                 self.answer_request(c, b'M', 127);
             }
             b'Y' if number == 127 => self.send_all(c),
+            _ => {}
+        }
+    }
+
+    /// BULK DUMP/REQUEST from the panel (p.85): data type `kind` (an index of
+    /// `BULK_TYPES`), SCENE's memories `from..=to` (1-50, either way round).
+    /// BULK DUMP sends it as a received request would be answered (a scene
+    /// through the app, `Event::SceneDumpRequest`); BULK REQUEST sends the
+    /// requests for it (ALL as the All request). Nothing while BULK Tx is off
+    /// (false: "BULK Transmit(TX) OFF!").
+    pub fn panel_bulk(&mut self, c: &Console, as_request: bool, kind: usize, from: u8, to: u8) -> bool {
+        if !self.setup.bulk.tx || kind >= BULK_TYPES.len() {
+            return false;
+        }
+        let (lo, hi) = (from.clamp(1, 50).min(to.clamp(1, 50)), from.clamp(1, 50).max(to.clamp(1, 50)));
+        let scenes: Vec<u8> = match kind {
+            0 => (1..=50).collect(),
+            1 => (lo..=hi).collect(),
+            _ => vec![],
+        };
+        // The data's (kind, number) in the order they go: the scenes, the Edit
+        // Buffer, the setup, the tables (p.98's data types).
+        let mut items: Vec<(u8, u8)> = scenes.iter().map(|&n| (b'M', n)).collect();
+        match kind {
+            0 => items.extend([(b'M', 127), (b'S', 0), (b'C', 0), (b'P', 0)]),
+            2 => items.push((b'M', 127)),
+            3 => items.push((b'S', 0)),
+            4 => items.push((b'C', 0)),
+            5 => items.push((b'P', 0)),
+            _ => {}
+        }
+        let tx = self.setup.tx_channel;
+        if as_request {
+            if kind == 0 {
+                self.out.push_back(request(tx, b'A', 0));
+            } else {
+                for (k, n) in items {
+                    self.out.push_back(request(tx, k, n));
+                }
+            }
+            return true;
+        }
+        for (k, n) in items {
+            self.answer_request(c, k, n);
+        }
+        true
+    }
+
+    /// The tables as a new ProMix 01 has them (RESET, pp.82, 84): 0 the
+    /// program change table, 1 the control change table.
+    pub fn reset_table(&mut self, which: usize) {
+        match which {
+            0 => self.pc_table = PcTable::default(),
+            1 => self.cc_map = CcMap::default(),
             _ => {}
         }
     }
@@ -1067,5 +1124,62 @@ mod tests {
         assert!(!c.on(PmStrip::Ch(2)), "CH3 ON pressed: off");
         m.receive(&mut c, &key(62));
         assert_eq!(m.take_event(), Some(Event::Key(62, 0x7f)), "ENTER is the panel's");
+    }
+
+    #[test]
+    fn the_panels_bulk_dump_and_request() {
+        let e = promix();
+        let (mut s, lib) = (State::default(), Library::default());
+        let c = Console::new(&e, &mut s, &lib);
+        let mut m = Midi::default();
+        let kinds = |m: &mut Midi| {
+            let mut out = Vec::new();
+            while let Some(msg) = m.take_out() {
+                out.push(
+                    parse_dump(&msg)
+                        .map(|(_, k, n, _)| (k, n))
+                        .or_else(|| parse_request(&msg).map(|(_, k, n)| (k | 0x80, n)))
+                        .unwrap(),
+                );
+            }
+            out
+        };
+        // BULK DUMP of the Edit Buffer, the setup, the tables.
+        assert!(m.panel_bulk(&c, false, 2, 0, 0));
+        assert!(m.panel_bulk(&c, false, 3, 0, 0));
+        assert!(m.panel_bulk(&c, false, 4, 0, 0));
+        assert!(m.panel_bulk(&c, false, 5, 0, 0));
+        assert_eq!(kinds(&mut m), [(b'M', 127), (b'S', b' '), (b'C', b' '), (b'P', b' ')]);
+        // SCENE 15-05: memories 5 to 15, through the app (the show's scenes).
+        assert!(m.panel_bulk(&c, false, 1, 15, 5));
+        let mut asked = Vec::new();
+        while let Some(Event::SceneDumpRequest(n)) = m.take_event() {
+            asked.push(n);
+        }
+        assert_eq!(asked, (5..=15).collect::<Vec<u8>>());
+        // ALL: the 50 scenes, then the Edit Buffer, the setup and the tables.
+        assert!(m.panel_bulk(&c, false, 0, 0, 0));
+        assert_eq!(std::iter::from_fn(|| m.take_event()).count(), 50);
+        assert_eq!(kinds(&mut m).len(), 4);
+        // BULK REQUEST: the requests; ALL as the All request.
+        assert!(m.panel_bulk(&c, true, 1, 3, 4));
+        assert!(m.panel_bulk(&c, true, 0, 0, 0));
+        assert_eq!(kinds(&mut m), [(b'M' | 0x80, 3), (b'M' | 0x80, 4), (b'A' | 0x80, b' ')]);
+        // BULK Tx off: refused, nothing sent.
+        m.setup.bulk.tx = false;
+        assert!(!m.panel_bulk(&c, false, 2, 0, 0));
+        assert_eq!(m.take_out(), None);
+    }
+
+    #[test]
+    fn the_tables_reset() {
+        let mut m = Midi::default();
+        m.pc_table.scenes[0] = Some(9);
+        m.cc_map.map[0] = None;
+        m.reset_table(0);
+        assert_eq!(m.pc_table.scenes[0], Some(1));
+        assert_eq!(m.cc_map.map[0], None, "only the program change table");
+        m.reset_table(1);
+        assert_eq!(m.cc_map.of(0), Some((0, 0)));
     }
 }

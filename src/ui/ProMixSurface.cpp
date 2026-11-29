@@ -58,6 +58,8 @@ namespace
     const char* const kStampAx10k[] = { "..#.###.#..#", "..#.#.#.#.#.", "..#.#.#.##..", "..#.#.#.#.#.", "..#.###.#..#" };
     const char* const kStampOval[] = { "...#############...", "..#.............#..", "..#.............##.", "...#...........###.", "....#############..", ".....###########..." };
     const char* const kStampGrOut[] = { "..##..###.....##..#..#.###...", ".#..#.#..#...#..#.#..#..#....", ".#....#..#...#..#.#..#..#....", ".#.##.###....#..#.#..#..#....", ".#..#.#.#....#..#.#..#..#....", "..###.#..#....##...##...#...." };
+    // A fader, flashing in the FUNCTION area while the faders are sends (p.25; Sidecar's drawing).
+    const char* const kStampFader[] = { "..#..", "..#..", "#####", "#...#", "#####", "..#..", "..#..", "..#.." };
     const char* const kStampEdit[] = { "#########################", "###.....#....##.#.....###", "###.######.##.#.###.#####", "###....###.##.#.###.#####", "###.######.##.#.###.#####", "###.....#....##.###.#####", "#########################" };
     const char* const kStampPan[] = { ".................................###..", "#####....##...##..##............##....", "##..##..####..##..##........#...##....", "##..##.##..##.###.##.......#..######..", "##..##.##..##.###.##......#..##.##.##.", "#####..######.######.....#...##.##.##.", "##.....##..##.##.###....#....##.##.##.", "##.....##..##.##.###...#......######..", "##.....##..##.##..##..#.........##....", "##.....##..##.##..##............##....", "..............................###....." };
     struct DotGlyph { char c; const char* rows[10]; };
@@ -518,12 +520,20 @@ namespace promix
 
     void Display::setFunction (Function f)
     {
+        leavingPage();
+        enterArmed = false;
+        confirmText.clear();
         if (f == function)
         {
-            // Pressed again: the function's next page (PAN, then PHASE: p.20);
+            // Pressed again: the function's next page (PAN's two, then PHASE: pp.20, 26);
             // GROUP the next group (p.56); an EQ band's key its next value.
-            if (f == Function::Pan)
+            if (f == Function::Pan && page == 0)
+                page = 1;
+            else if (f == Function::Pan)
+            {
                 function = Function::Phase;
+                page = 0;
+            }
             else if (f == Function::Phase)
                 function = Function::Pan;
             else if (f == Function::Group)
@@ -544,11 +554,56 @@ namespace promix
         {
             if (function == Function::Group)
                 pm.setBalAdj (false); // BAL ADJ is GROUP's
+            popupText.clear(); // a message is its page's
+            // SEND1's, SEND2's and COMP's EDIT come back if they weren't left (pp.32, 72).
+            const auto edit = [] (Function x) { return x == Function::Send1 ? 0 : x == Function::Send2 ? 1 : x == Function::Comp ? 2 : -1; };
+            if (edit (function) >= 0)
+                editOpen[(size_t) edit (function)] = page == 1;
             function = f;
-            page = 0;
+            page = edit (f) >= 0 && editOpen[(size_t) edit (f)] ? 1 : 0;
         }
         focus = 0;
         build();
+    }
+
+    void Display::leavingPage()
+    {
+        // OSC goes off when another function is chosen (p.90).
+        if (function == Function::Utility && page == 1 && pm.get (kOsc) == 1)
+            pm.set (kOsc, 0);
+    }
+
+    void Display::showMessage (const juce::String& text)
+    {
+        popupText = text;
+        popupUntil = juce::Time::getMillisecondCounter() + 2000;
+        repaint();
+    }
+
+    juce::String Display::getMessage() const
+    {
+        return juce::Time::getMillisecondCounter() < popupUntil ? popupText : juce::String();
+    }
+
+    void Display::askConfirm (const juce::String& question, std::function<void()> yes)
+    {
+        confirmText = question;
+        confirmYes = std::move (yes);
+        focus = 0;
+        build();
+    }
+
+    void Display::setSelSend (int s)
+    {
+        selSend = s == 2 || s == 3 ? s : -1;
+        repaint();
+    }
+
+    int Display::cueStrip() const noexcept
+    {
+        if (selSend >= 0)
+            return 17 + selSend; // SEND3 19, SEND4 20
+        return eqStrip == 19 ? 21 : eqStrip;
     }
 
     int Display::numPages() const
@@ -559,14 +614,14 @@ namespace promix
             case Function::Utility: return 1 + (int) std::size (kUtilityItems);
             case Function::Midi:    return 1 + (int) std::size (kMidiItems);
             case Function::Meter:
+            case Function::Pan:
             case Function::Send1:
             case Function::Send2:
             case Function::Comp:    return 2;
-            case Function::Pan:
+            case Function::Send3:
+            case Function::Send4:   return pm.get (kSend34Flag) == 1 ? 2 : 1; // SEND3-4: its pans the second (p.47)
             case Function::Phase:
             case Function::Cue:
-            case Function::Send3:
-            case Function::Send4:
             case Function::EqLow:
             case Function::EqMid:
             case Function::EqHigh:
@@ -640,6 +695,8 @@ namespace promix
 
     void Display::setPage (int p)
     {
+        leavingPage();
+        enterArmed = false;
         page = juce::jlimit (0, numPages() - 1, p);
         focus = 0;
         build();
@@ -653,10 +710,38 @@ namespace promix
 
     void Display::setEqStrip (int s)
     {
-        if (s == eqStrip)
-            return;
-        eqStrip = juce::jlimit (0, 19, s);
-        build();
+        selSend = -1;
+        s = juce::jlimit (0, 19, s);
+        if (s != eqStrip)
+        {
+            eqStrip = s;
+            build();
+        }
+        followStrip();
+    }
+
+    void Display::followStrip()
+    {
+        // A [SEL] picks its control on PAN (its display too) and PHASE (pp.20, 26).
+        const int e = eqStrip;
+        if (function == Function::Pan)
+        {
+            const int want = e < 16 ? 0 : 1;
+            if (page != want)
+            {
+                page = want;
+                build();
+            }
+            // A pair's one knob is its odd channel's; ST IN, RTN1, RTN2 their L, ST OUT its balance.
+            const int at = e < 16 ? (pm.get (kPairFlag + e / 2) == 1 ? e & ~1 : e) : e == 19 ? 6 : 2 * (e - 16);
+            focus = juce::jlimit (0, juce::jmax (0, (int) fields.size() - 1), at);
+            repaint();
+        }
+        else if (function == Function::Phase && e <= 16)
+        {
+            focus = juce::jlimit (0, juce::jmax (0, (int) fields.size() - 1), e < 16 && pm.get (kPairFlag + e / 2) == 1 ? e & ~1 : e);
+            repaint();
+        }
     }
 
     namespace
@@ -739,6 +824,35 @@ namespace promix
         fields.clear();
         scrollFirst = 0;
         const int e = eqStrip;
+        if (confirmText.isNotEmpty())
+        {
+            // "Are you sure?": NO (the cursor's at first) and YES; ENTER on either (pp.82, 84).
+            for (int k = 0; k < 2; ++k)
+            {
+                Field f;
+                f.label = k == 0 ? "NO" : "YES";
+                f.style = Field::Style::Button;
+                f.get = [] { return -1; };
+                f.steps = [] { return 1; };
+                f.text = [] { return juce::String(); };
+                f.set = [] (int) {};
+                f.enterAction = [this, k]
+                {
+                    auto yes = std::move (confirmYes);
+                    confirmText.clear();
+                    confirmYes = nullptr;
+                    if (k == 1 && yes)
+                        yes();
+                    focus = 0;
+                    build();
+                };
+                f.box = { k == 0 ? 0.2f : 0.5f, 0.62f, 0.24f, 0.2f };
+                fields.push_back (std::move (f));
+            }
+            focus = juce::jlimit (0, 1, focus);
+            repaint();
+            return;
+        }
         switch (function)
         {
             case Function::Meter:
@@ -775,8 +889,26 @@ namespace promix
                 }
                 else
                 {
-                    row ({ 60, 61, 62, 63, 64, 65 }, 0.10f, 0.34f);
-                    row ({ 67, 66 }, 0.55f, 0.34f, 0.0f, 0.34f);
+                    // ST IN's, RTN1's and RTN2's L and R knobs, ST OUT's balance, SEND3-4's
+                    // as a stereo pair (p.47), their names over them (painted).
+                    for (int k = 0; k < 6; ++k)
+                    {
+                        auto f = paramField (60 + k, { 0.1f * (float) k, 0.17f, 0.1f, 0.48f });
+                        f.style = Field::Style::Knob;
+                        f.label = k % 2 == 0 ? "L" : "R";
+                        fields.push_back (std::move (f));
+                    }
+                    auto st = paramField (67, { 0.66f, 0.17f, 0.12f, 0.48f });
+                    st.style = Field::Style::Knob;
+                    st.label = "BAL";
+                    fields.push_back (std::move (st));
+                    if (pm.get (kSend34Flag) == 1)
+                    {
+                        auto s34 = paramField (66, { 0.81f, 0.17f, 0.12f, 0.48f });
+                        s34.style = Field::Style::Knob;
+                        s34.label = "BAL";
+                        fields.push_back (std::move (s34));
+                    }
                 }
                 break;
             case Function::Phase:
@@ -924,11 +1056,15 @@ namespace promix
                 // POST at the bottom right; as a stereo pair (p.47) the channels' and
                 // ST IN's SEND3-4 pans above, the pair's balance.
                 const int send = function == Function::Send3 ? 2 : 3;
-                auto pre = paramField (kSendPre + send, { 0.56f, 0.8f, 0.42f, 0.2f });
-                pre.label = "SEND";
-                pre.style = Field::Style::Inline;
-                fields.push_back (std::move (pre));
-                if (pm.get (kSend34Flag) == 1)
+                const bool stereo = pm.get (kSend34Flag) == 1;
+                if (! stereo || page == 0)
+                {
+                    auto pre = paramField (kSendPre + (stereo ? 2 : send), { 0.56f, 0.8f, 0.42f, 0.2f });
+                    pre.label = "SEND";
+                    pre.style = Field::Style::Inline;
+                    fields.push_back (std::move (pre));
+                }
+                else
                 {
                     for (int i = 0; i < 17; ++i)
                     {
@@ -937,10 +1073,6 @@ namespace promix
                         f.label = i < 16 ? juce::String (i + 1) : juce::String ("STIN");
                         fields.push_back (std::move (f));
                     }
-                    auto bal = paramField (66, { 0.0f, 0.8f, 0.4f, 0.2f });
-                    bal.label = "BAL";
-                    bal.style = Field::Style::Inline;
-                    fields.push_back (std::move (bal));
                 }
                 break;
             }
@@ -956,7 +1088,19 @@ namespace promix
                         fields.push_back (std::move (f));
                     };
                     line (paramField (kCompOn + k, { 0.22f, 0.0f, 0.34f, 0.125f }), "ON/OFF");
-                    line (paramField (kCompPatch + k, { 0.22f, 0.115f, 0.34f, 0.125f }, true), "PATCH");
+                    {
+                        auto patch = paramField (kCompPatch + k, { 0.22f, 0.115f, 0.34f, 0.125f }, true);
+                        auto set = patch.set;
+                        patch.set = [this, set, k] (int v)
+                        {
+                            set (v);
+                            // A pair's patch is its odd channel's.
+                            const int want = v >= 1 && v <= 16 && pm.get (kPairFlag + (v - 1) / 2) == 1 ? ((v - 1) & ~1) + 1 : v;
+                            if (pm.get (kCompPatch + k) != want)
+                                showMessage ("This COMP is\nstill in use.");
+                        };
+                        line (std::move (patch), "PATCH");
+                    }
                     line (paramField (kCompKey + k, { 0.22f, 0.23f, 0.34f, 0.125f }, true), "KEYIN");
                     line (paramField (kCompIn + k, { 0.56f, 0.115f, 0.16f, 0.125f }), "IN");
                     const int list = (int) fields.size();
@@ -1031,6 +1175,11 @@ namespace promix
                 auto cue = paramField (kCueMode, { 0.36f, 0.0f, 0.36f, 0.16f }, true);
                 cue.style = S::Inline;
                 cue.label = "CUE";
+                // The wheel's three modes: MIX, LAST CUE, ST FIX (GROUP CUE is GROUP's, p.50).
+                cue.get = [this] { const int m = pm.get (kCueMode); return m == 3 ? 2 : m == 2 ? 1 : juce::jmax (0, m); };
+                cue.steps = [] { return 3; };
+                cue.set = [this] (int v) { pm.set (kCueMode, v == 2 ? 3 : v); };
+                cue.textOf = [this] (int v) { return pm.text (kCueMode, v == 2 ? 3 : v); };
                 fields.push_back (std::move (cue));
                 const bool input = e <= 16, stOut = e == 19;
                 const int level = stOut ? 21 : e; // CH1-16, ST IN, RTN1-2 are their own levels' numbers
@@ -1108,6 +1257,18 @@ namespace promix
                     fields.push_back (paramField (kPairExecute + p, { 0.03f + 0.24f * (float) (p % 4), p < 4 ? 0.04f : 0.34f, 0.22f, 0.26f }, true));
                     fields.back().style = Field::Style::PairBox;
                     fields.back().index = p;
+                    auto set = fields.back().set;
+                    fields.back().set = [this, set, p] (int v)
+                    {
+                        // A processor on either channel loses its patch: the console says so.
+                        int patched = -1;
+                        for (int k = 0; k < 3; ++k)
+                            if (const int at = pm.get (kCompPatch + k); at == 2 * p + 1 || at == 2 * p + 2)
+                                patched = k;
+                        set (v);
+                        if (v != 0 && patched >= 0)
+                            showMessage ("CAUTION! COMP" + juce::String (patched + 1) + " patch\nwill be cancelled.");
+                    };
                 }
                 break;
             case Function::Utility:
@@ -1240,6 +1401,14 @@ namespace promix
                             ccOutMessage = "MIDI IS OFF";
                             return;
                         }
+                        juce::StringArray setup;
+                        setup.addTokens (pm.getSetupText(), " ", "");
+                        if (setup[6] == "0") // CONTROL Tx
+                        {
+                            ccOutMessage.clear();
+                            showMessage ("Control Change\nTransmit(TX) OFF!");
+                            return;
+                        }
                         pm.memoryCcOut (ccOutMask);
                         ccOutMessage = "....DONE";
                     };
@@ -1337,6 +1506,24 @@ namespace promix
                     cc.style = Field::Style::Bare;
                     cc.box = { 0.68f, 0.3f, 0.14f, 0.15f };
                     fields.push_back (std::move (cc));
+                    Field reset;
+                    reset.label = "RESET";
+                    reset.style = Field::Style::Button;
+                    reset.get = [] { return -1; };
+                    reset.steps = [] { return 1; };
+                    reset.text = [] { return juce::String(); };
+                    reset.set = [] (int) {};
+                    reset.enterAction = [this, &p, save]
+                    {
+                        askConfirm ("Are you sure?", [this, &p, save]
+                        {
+                            p.resetTable (1);
+                            save();
+                            build();
+                        });
+                    };
+                    reset.box = { 0.84f, 0.3f, 0.16f, 0.2f };
+                    fields.push_back (std::move (reset));
                     for (int k = 0; k < 3; ++k)
                     {
                         const int n = (ccParam + 1 + k) % 531;
@@ -1379,6 +1566,23 @@ namespace promix
                     mem.style = Field::Style::Inline;
                     mem.box = { 0.34f, 0.2f, 0.26f, 0.15f };
                     fields.push_back (std::move (mem));
+                    Field reset;
+                    reset.label = "RESET";
+                    reset.style = Field::Style::Button;
+                    reset.get = [] { return -1; };
+                    reset.steps = [] { return 1; };
+                    reset.text = [] { return juce::String(); };
+                    reset.set = [] (int) {};
+                    reset.enterAction = [this, &p]
+                    {
+                        askConfirm ("Are you sure?", [this, &p]
+                        {
+                            p.resetTable (0);
+                            ctx.settings.setValue (ProMixMidi::pcKey, p.getPcText());
+                        });
+                    };
+                    reset.box = { 0.64f, 0.17f, 0.18f, 0.2f };
+                    fields.push_back (std::move (reset));
                     for (int k = 0; k < 9; ++k)
                     {
                         const int pc = (pcProgram + 1 + k) % 128;
@@ -1421,8 +1625,48 @@ namespace promix
                 auto onOff = [] (int x) { return juce::String (x != 0 ? "ON" : "OFF"); };
                 if (mp == 1)
                 {
-                    // BULK (p.85): the interval between two dumps' messages.
-                    field ("INTERVAL TIME", 15, 11, 0, { 0.04f, 0.76f, 0.7f, 0.16f }, [] (int x) { return juce::String (x * 100) + "ms"; });
+                    // BULK DUMP/REQUEST (p.85): MODE; the data types, ENTER on one
+                    // sends it (SCENE its memories, the wheel setting them); the
+                    // interval between two dumps' messages.
+                    Field mode;
+                    mode.label = "MODE";
+                    mode.get = [this] { return bulkMode; };
+                    mode.steps = [] { return 2; };
+                    mode.set = [this] (int v) { bulkMode = v; };
+                    mode.text = [this] { return juce::String (bulkMode == 0 ? "BULK DUMP" : "BULK REQUEST"); };
+                    mode.style = Field::Style::Inline;
+                    mode.box = { 0.0f, 0.17f, 0.8f, 0.15f };
+                    fields.push_back (std::move (mode));
+                    const char* const types[] = { "ALL", "SCENE", "EDIT BUFFER", "SETUP MEMORY", "CONTROL", "PROGRAM" };
+                    const juce::Rectangle<float> boxes[] = { { 0.0f, 0.33f, 0.2f, 0.15f },  { 0.3f, 0.33f, 0.24f, 0.15f }, { 0.0f, 0.49f, 0.42f, 0.15f },
+                                                             { 0.44f, 0.49f, 0.5f, 0.15f }, { 0.0f, 0.65f, 0.42f, 0.15f },  { 0.44f, 0.65f, 0.4f, 0.15f } };
+                    for (int k = 0; k < 6; ++k)
+                    {
+                        Field f;
+                        f.get = [] { return 0; };
+                        f.steps = [] { return 2; }; // inverted under the cursor
+                        f.set = [] (int) {};
+                        f.text = [k, types] { return juce::String (types[k]); };
+                        f.style = Field::Style::Text;
+                        f.box = boxes[k];
+                        f.enterAction = [this, k] { runBulk (k); };
+                        fields.push_back (std::move (f));
+                        if (k == 1)
+                            for (int end = 0; end < 2; ++end)
+                            {
+                                // SCENE's first and last memories, "01-50".
+                                Field n;
+                                n.get = [this, end] { return (end == 0 ? bulkFrom : bulkTo) - 1; };
+                                n.steps = [] { return 50; };
+                                n.set = [this, end] (int v) { (end == 0 ? bulkFrom : bulkTo) = v + 1; };
+                                n.text = [this, end] { return juce::String (end == 0 ? bulkFrom : bulkTo).paddedLeft ('0', 2); };
+                                n.style = Field::Style::Bare;
+                                n.box = { end == 0 ? 0.52f : 0.655f, 0.33f, end == 0 ? 0.11f : 0.09f, 0.15f };
+                                n.enterAction = [this] { runBulk (1); };
+                                fields.push_back (std::move (n));
+                            }
+                    }
+                    field ("INTERVAL", 15, 11, 0, { 0.0f, 0.81f, 0.6f, 0.16f }, [] (int x) { return juce::String (x * 100) + "ms"; });
                     fields.back().style = Field::Style::Inline;
                     break;
                 }
@@ -1515,6 +1759,27 @@ namespace promix
         repaint();
     }
 
+    void Display::runBulk (int kind)
+    {
+        // BULK DUMP/REQUEST's ENTER (p.85): the data out, or its request; the
+        // console's messages (p.103) when it can't.
+        const char* const names[] = { "ALL", "SCENE", "EDIT BUFFER", "SETUP MEMORY", "CONTROL", "PROGRAM" };
+        if (ctx.consoleMidi == nullptr)
+        {
+            showMessage ("MIDI IS OFF");
+            return;
+        }
+        if (! pm.bulk (bulkMode == 1, kind, bulkFrom, bulkTo))
+        {
+            showMessage ("BULK Transmit(TX) OFF!");
+            return;
+        }
+        juce::String what = names[juce::jlimit (0, 5, kind)];
+        if (kind == 1)
+            what << " " << juce::String (juce::jmin (bulkFrom, bulkTo)).paddedLeft ('0', 2) << "-" << juce::String (juce::jmax (bulkFrom, bulkTo)).paddedLeft ('0', 2);
+        showMessage (juce::String (bulkMode == 0 ? "BULK DUMP" : "BULK REQUEST") + "\n" + what + " ....DONE");
+    }
+
     void Display::menu (const char* const* items, int count)
     {
         // The UTILITY or MIDI menu (p.96's map; Sidecar's drawing): its items
@@ -1544,8 +1809,10 @@ namespace promix
     {
         // Past a page's first or last value: the function's other page (METER's,
         // PAN's, a SEND's or COMP's EDIT), else round again.
-        const bool paged = function == Function::Meter || function == Function::Pan || function == Function::Comp
-                           || function == Function::Send1 || function == Function::Send2;
+        const bool paged = (function == Function::Meter || function == Function::Pan || function == Function::Comp
+                            || function == Function::Send1 || function == Function::Send2 || numPages() == 2) // SEND3-4's (p.47)
+                           && confirmText.isEmpty();
+        enterArmed = false;
         const int n = (int) fields.size(), next = focus + delta;
         if (paged && (n == 0 || next < 0 || next >= n))
         {
@@ -1560,6 +1827,7 @@ namespace promix
 
     void Display::turn (int delta)
     {
+        enterArmed = false;
         if (fields.empty())
             return;
         auto& f = fields[(size_t) focus];
@@ -1626,6 +1894,25 @@ namespace promix
             return;
         }
         auto& f = fields[(size_t) focus];
+        if (f.enterAction)
+        {
+            const auto action = f.enterAction; // it may rebuild the page
+            action();
+            repaint();
+            return;
+        }
+        if (f.style == Field::Style::Row && page == 1)
+        {
+            // An EDIT page's parameter: ENTER twice leaves the page (pp.35, 76).
+            if (enterArmed)
+            {
+                enterArmed = false;
+                setPage (0);
+                return;
+            }
+            enterArmed = true;
+            return;
+        }
         if (f.onEnter)
         {
             // What ENTER does may rebuild the page (TITLE EDIT): the field isn't touched after it.
@@ -1663,6 +1950,8 @@ namespace promix
     {
         juce::String now = title() + "|" + subtitle() + "|" + (memoryName ? memoryName() : juce::String()) + "|"
                            + juce::String (chosenMemory ? chosenMemory() : 0) + (memoryEdited && memoryEdited() ? "E" : "");
+        // The message, the MIDI indicator, SEL CH's SEND, the question.
+        now << "|" << getMessage() << (pm.receivedWithin (300) ? "M" : "") << selSend << confirmText << (rtnSendShown ? rtnSendShown() : 0);
         for (auto& f : fields)
             now << "|" << f.text() << f.pending;
         if (function == Function::Meter || function == Function::Send1 || function == Function::Send2 || function == Function::Send3
@@ -1706,7 +1995,7 @@ namespace promix
             case Function::Send2: return {}; // EFFECT EDIT too (p.35)
             case Function::Library: return "EQ";
             case Function::Pan:
-            case Function::Meter: return page == 0 ? "" : "ST IN / RTN";
+            case Function::Meter: return page == 0 ? "" : "STIN/RTN"; // in the column's width
             case Function::Utility:
             case Function::Midi:
                 return {}; // the page's name is its banner
@@ -2326,8 +2615,19 @@ namespace promix
         if (memoryEdited && memoryEdited())
             dotBitmap (g, kStampEdit, 27, 40);
 
+        // MIDI received: its indicator in the MEMORY area (p.80).
+        if (pm.receivedWithin (300))
+            dotSmall (g, "MIDI", 30, 33);
+        // A SEND function: the faders are sends, a fader flashing beside its name (p.25).
+        if ((function == Function::Send1 || function == Function::Send2 || function == Function::Send3 || function == Function::Send4)
+            && (juce::Time::getMillisecondCounter() / 500) % 2 == 0)
+            dotBitmap (g, kStampFader, name.containsChar (' ') ? 44 : 24, 11);
+
         const char* stripNames[] = { "ST IN", "RTN 1", "RTN 2", "ST OUT" };
-        dotLabel (g, eqStrip < 16 ? "CH " + juce::String (eqStrip + 1) : juce::String (stripNames[juce::jlimit (0, 3, eqStrip - 16)]), 8, 56);
+        juce::String selCh = eqStrip < 16 ? "CH " + juce::String (eqStrip + 1) : juce::String (stripNames[juce::jlimit (0, 3, eqStrip - 16)]);
+        if (selSend >= 0) // the RTN / SEND [SEL]'s SEND3, SEND4, SEND3-4 (p.12)
+            selCh = pm.get (kSend34Flag) == 1 ? "SEND3-4" : selSend == 2 ? "SEND3" : "SEND4";
+        dotLabel (g, selCh, selCh.length() > 6 ? 4 : 8, 56);
     }
 
     void Display::paintEditHeader (juce::Graphics& g, juce::Rectangle<float> area, const juce::String& name, float width) const
@@ -2855,6 +3155,30 @@ namespace promix
                         g.fillRect (x - 2.0f, bar.getY() - 4.0f, 4.0f, bar.getHeight() + 8.0f);
                     }
                 }
+                else
+                {
+                    // The knobs' names over them; the rule; under it the selected strip's pans.
+                    g.setColour (kPixel);
+                    g.setFont (lcdFont (type::kValue + 1.0f, true));
+                    const std::pair<float, const char*> heads[] = { { 0.0f, "ST IN" }, { 0.2f, "RTN1" }, { 0.4f, "RTN2" }, { 0.6f, "STOUT" }, { 0.81f, "S3-4" } };
+                    for (auto [x, text] : heads)
+                        if (x < 0.75f || pm.get (kSend34Flag) == 1)
+                            dotText (g, text, juce::Rectangle<float> (area.getX() + area.getWidth() * x, area.getY(), area.getWidth() * (x < 0.75f ? 0.21f : 0.16f), area.getHeight() * 0.16f),
+                                     juce::Justification::centred);
+                    g.fillRect (area.getX(), area.getY() + area.getHeight() * 0.7f, area.getWidth(), 1.5f);
+                    if (eqStrip >= 16 && selSend < 0)
+                    {
+                        const char* names[] = { "ST IN", "RTN1", "RTN2", "ST OUT" };
+                        juce::String line = names[juce::jlimit (0, 3, eqStrip - 16)];
+                        if (eqStrip < 19)
+                            line << "  L:" << pm.text (60 + 2 * (eqStrip - 16)) << "  R:" << pm.text (61 + 2 * (eqStrip - 16));
+                        else
+                            line << "  BAL:" << pm.text (67);
+                        g.setFont (lcdFont (type::kValue + 2.0f, true));
+                        dotText (g, line, juce::Rectangle<float> (area.getX(), area.getY() + area.getHeight() * 0.74f, area.getWidth(), area.getHeight() * 0.24f),
+                                 juce::Justification::centredLeft);
+                    }
+                }
                 break;
             case Function::Send1:
             case Function::Send2:
@@ -3068,7 +3392,14 @@ namespace promix
                     }
                     g.drawRect (juce::Rectangle<float> (area.getX() + area.getWidth() * 0.22f, area.getY() + area.getHeight() * 0.42f, area.getWidth() * 0.6f, area.getHeight() * 0.42f), 1.5f);
                 }
-                if (midiPage() == 2)
+                if (midiPage() == 1)
+                {
+                    // SCENE's first and last memories: "01-50".
+                    g.setFont (lcdFont (type::kValue + 2.0f, false));
+                    dotText (g, "-", juce::Rectangle<float> (area.getX() + area.getWidth() * 0.625f, area.getY() + area.getHeight() * 0.33f, area.getWidth() * 0.035f,
+                                                             area.getHeight() * 0.15f), juce::Justification::centred);
+                }
+                if (midiPage() == 2 && confirmText.isEmpty())
                 {
                     // PGM | MEM heads over the table's frame.
                     g.setFont (lcdFont (type::kValue + 1.0f, true));
@@ -3077,7 +3408,7 @@ namespace promix
                                                                          area.getWidth() * 0.24f, area.getHeight() * 0.11f), juce::Justification::centredLeft);
                     g.drawRect (juce::Rectangle<float> (area.getX() + area.getWidth() * 0.02f, area.getY() + area.getHeight() * 0.49f, area.getWidth() * 0.79f, area.getHeight() * 0.5f), 1.5f);
                 }
-                if (midiPage() == 3)
+                if (midiPage() == 3 && confirmText.isEmpty())
                 {
                     // NO. NAME BANK NO. over the table's frame.
                     g.setFont (lcdFont (type::kValue + 1.0f, true));
@@ -3160,8 +3491,20 @@ namespace promix
                 g.fillRect (area.getX(), area.getY() + area.getHeight() * 0.29f, area.getWidth() * 0.82f, 1.5f);
                 g.fillRect (area.getX() + area.getWidth() * 0.345f, area.getY() + area.getHeight() * 0.3f, 1.5f, area.getHeight() * 0.7f);
                 g.fillRect (area.getX() + area.getWidth() * 0.82f, area.getY(), 1.5f, area.getHeight());
-                if (e < 20)
-                    paintEqCurve (g, juce::Rectangle<float> (area.getX() + area.getWidth() * 0.36f, area.getY() + area.getHeight() * 0.32f, area.getWidth() * 0.44f, area.getHeight() * 0.5f));
+                const auto curve = juce::Rectangle<float> (area.getX() + area.getWidth() * 0.36f, area.getY() + area.getHeight() * 0.32f, area.getWidth() * 0.44f, area.getHeight() * 0.5f);
+                if (pm.get (kCueMode) == 0)
+                {
+                    // MIX: [SEL] puts channels in the CUE (p.50).
+                    g.setColour (kPixel);
+                    g.drawRect (curve.reduced (2.0f, 6.0f), 1.5f);
+                    g.setFont (lcdFont (type::kValue + 2.0f, false));
+                    auto lines = curve.reduced (6.0f, 10.0f);
+                    const float lineH = lines.getHeight() / 3.0f;
+                    for (auto* text : { "Select a", "channel", "to CUE" })
+                        dotText (g, text, lines.removeFromTop (lineH), juce::Justification::centred);
+                }
+                else if (e < 20)
+                    paintEqCurve (g, curve);
                 // The meters at the right: the strip's (ST IN's and ST OUT's two), a
                 // patched processor's GR beside them; the strip's name under them.
                 auto& eng = ctx.engine;
@@ -3266,11 +3609,12 @@ namespace promix
         if (rtnSendShown)
         {
             const int shownRow = juce::jlimit (0, 3, rtnSendShown());
+            const bool pairShown = shownRow == 2 && pm.get (kSend34Flag) == 1; // SEND3-4: SEND3 and SEND4 together
             g.setColour (kPixel);
             for (int k = 0; k < 4; ++k)
             {
                 const int cy = 7 + 16 * k;
-                if (k == shownRow)
+                if (k == shownRow || (pairShown && k == 3))
                 {
                     dotRect (g, 235, cy - 7, 5, 15);
                     g.setColour (kLcd);
@@ -3285,11 +3629,42 @@ namespace promix
                 }
             }
         }
+        // A box over the page, framed twice, its lines centred: "Are you sure?" over
+        // its NO and YES; a message (the console's, pp.100-103) for a while.
+        const auto box = [&g, &area] (const juce::String& text, float y, float h)
+        {
+            juce::StringArray lines;
+            lines.addLines (text);
+            g.setFont (lcdFont (type::kValue + 2.0f, false));
+            float w = 0.0f;
+            for (auto& l : lines)
+                w = juce::jmax (w, dotWidth (g.getCurrentFont(), l));
+            auto r = juce::Rectangle<float> (area.getX(), area.getY() + area.getHeight() * y, area.getWidth(), area.getHeight() * h)
+                         .withSizeKeepingCentre (juce::jmin (area.getWidth(), w + 24.0f), area.getHeight() * h);
+            g.setColour (kLcd);
+            g.fillRect (r.expanded (2.0f));
+            g.setColour (kPixel);
+            g.drawRect (r, 2.0f);
+            g.drawRect (r.reduced (4.0f), 1.0f);
+            const float lineH = (r.getHeight() - 10.0f) / (float) juce::jmax (1, lines.size());
+            auto text2 = r.reduced (6.0f, 5.0f);
+            for (auto& l : lines)
+                dotText (g, l, text2.removeFromTop (lineH), juce::Justification::centred);
+        };
+        if (confirmText.isNotEmpty())
+        {
+            box (confirmText, 0.22f, 0.3f);
+            for (const auto& f : fields)
+                paintField (g, f, &f == &fields[(size_t) juce::jlimit (0, (int) fields.size() - 1, focus)]);
+        }
+        if (const auto m = getMessage(); m.isNotEmpty())
+            box (m, 0.2f, 0.18f + 0.16f * (float) juce::StringArray::fromLines (m).size());
     }
 
     void Display::mouseDown (const juce::MouseEvent& e)
     {
         dragY = (float) e.y;
+        enterArmed = false;
         const juce::Point<float> at (e.position.x * kLayoutW / (float) juce::jmax (1, getWidth()), e.position.y * kLayoutH / (float) juce::jmax (1, getHeight()));
         for (size_t i = 0; i < fields.size(); ++i)
             if (boxOf (fields[i]).contains (at))
@@ -3348,8 +3723,10 @@ ProMixSurface::ProMixSurface (UiContext& c)
                 const bool in = pm.get (kGroup + i) == pm.get (kGroupSelect) + 1;
                 return in && (! pm.balAdj() || (juce::Time::getMillisecondCounter() / 300) % 2 == 0);
             }
-            if (display.getFunction() == Function::Cue)
-                return pm.get (cueParam (i)) == 1;
+            if (display.getFunction() == Function::Cue && pm.get (kCueMode) == 0)
+                return pm.get (cueParam (i)) == 1; // MIX: the channels in the CUE (p.50)
+            if (display.getSelSend() >= 0)
+                return i == 17 && rtnSend == display.getSelSend();
             if (i < 16)
                 return display.getEqStrip() == i;
             return i == 16 ? display.getEqStrip() == 16 : i == 18 ? display.getEqStrip() == 19 : rtnSend < 2 && display.getEqStrip() == 17 + rtnSend;
@@ -3469,8 +3846,17 @@ ProMixSurface::ProMixSurface (UiContext& c)
     display.chooseMemory = [this] (int m) { setMemory (m); };
     display.storeChosen = [this]
     {
-        if (memory < 1 || isProtected (memory <= 25 ? 0 : 1))
-            return; // 00 is read-only; a protected memory refuses STORE (p.65)
+        // 00 is read-only; a protected memory refuses STORE (pp.62, 65); the console says so (p.102).
+        if (memory < 1)
+        {
+            display.showMessage ("Scene memory 00\nis read only.");
+            return;
+        }
+        if (isProtected (memory <= 25 ? 0 : 1))
+        {
+            display.showMessage (memory <= 25 ? "Scene memories 01-25\nare protected." : "Scene memories 26-50\nare protected.");
+            return;
+        }
         const int index = juce::jmin (memory - 1, ctx.show.getNumScenes());
         store();
         auto scene = ctx.show.getScene (index);
@@ -3520,6 +3906,7 @@ ProMixSurface::ProMixSurface (UiContext& c)
 ProMixSurface::~ProMixSurface()
 {
     stopTimer();
+    pm.setCueView (-1, 0); // CUE no longer the panel's: the solos are left as they are
 }
 
 Strip* ProMixSurface::stripOf (int i) const
@@ -3582,7 +3969,7 @@ void ProMixSurface::pressFunction (promix::Function f)
     }
     // SEND1-2 put RTN1-2 on the RTN / SEND fader, SEND3-4 their masters (p.33, p.45).
     if (f == Function::Send1 || f == Function::Send2 || f == Function::Send3 || f == Function::Send4)
-        rtnSend = f == Function::Send1 ? 0 : f == Function::Send2 ? 1 : f == Function::Send3 ? 2 : 3;
+        rtnSend = f == Function::Send1 ? 0 : f == Function::Send2 ? 1 : f == Function::Send3 || pm.get (kSend34Flag) == 1 ? 2 : 3;
     bindFaders();
 }
 
@@ -3600,22 +3987,28 @@ void ProMixSurface::pressSel (int i)
     if (f == Function::Group && i < 17)
     {
         // A channel in or out of the group shown (p.56).
-        const int g = pm.get (kGroupSelect) + 1;
-        pm.set (kGroup + i, pm.get (kGroup + i) == g ? 0 : g);
+        const int g = pm.get (kGroupSelect) + 1, now = pm.get (kGroup + i);
+        if (now != 0 && now != g)
+            display.showMessage ("Duplicate Grouping!"); // in another group already (p.102)
+        else
+            pm.set (kGroup + i, now == g ? 0 : g);
         return;
     }
-    if (f == Function::Cue)
+    if (f == Function::Cue && pm.get (kCueMode) == 0)
     {
+        // MIX: [SEL] puts a strip in the CUE or takes it out (p.50).
         pm.set (cueParam (i), pm.get (cueParam (i)) == 1 ? 0 : 1);
         return;
     }
     if (i == 17)
     {
-        // RTN / SEND SEL: RTN1, RTN2, SEND3, SEND4 in turn (p.25).
-        rtnSend = (rtnSend + 1) % 4;
+        // RTN / SEND SEL: RTN1, RTN2, SEND3, SEND4 in turn; SEND3-4 as one (p.14).
+        rtnSend = (rtnSend + 1) % (pm.get (kSend34Flag) == 1 ? 3 : 4);
         bindFaders();
         if (rtnSend < 2)
             display.setEqStrip (17 + rtnSend);
+        else
+            display.setSelSend (rtnSend);
     }
     else
     {
@@ -3709,6 +4102,23 @@ void ProMixSurface::timerCallback()
     }
     for (auto& [f, key] : functionKeys)
         key->refresh();
+    // SEND3-4 stereo: RTN / SEND's SEND4 is SEND3-4's (p.14).
+    if (rtnSend == 3 && pm.get (kSend34Flag) == 1)
+    {
+        rtnSend = 2;
+        bindFaders();
+    }
+    // CUE follows SEL CH and the function shown (pp.50, 56).
+    {
+        const auto fn = display.getFunction();
+        const int view = fn == promix::Function::Cue ? 1 : fn == promix::Function::Group ? 2 : 0, strip = display.cueStrip();
+        if (strip != cueShown || view != cueViewShown)
+        {
+            cueShown = strip;
+            cueViewShown = view;
+            pm.setCueView (strip, view);
+        }
+    }
     display.refresh();
     repaintDesign (meterArea());
     repaintDesign (memoryArea());

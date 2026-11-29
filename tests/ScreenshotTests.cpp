@@ -15,6 +15,7 @@
 #include "engine/DirectOut.h"
 #include "ui/LookAndFeel.h"
 #include "ui/Pro2Surface.h"
+#include "engine/Y01VMidi.h"
 #include "ui/Y01VSurface.h"
 #include "ui/DLiveSurface.h"
 #include "ui/DLiveC3500Surface.h"
@@ -996,7 +997,7 @@ public:
         // PAN/ROUT page 4 (pp.116, 213): the OMNI OUTs' sources (AUX 1-4 at first), CH 13/14's FLIP.
         skin.findKey ("PAN/ROUTING")->onClick();
         expectEquals (display.getPage(), 3);
-        expectEquals (display.getNumFields(), 5);
+        expectEquals (display.getNumFields(), 6);
         expectEquals (display.getFocusText(), juce::String ("AUX1"));
         display.turn (4);
         expectEquals (display.getFocusText(), juce::String ("BUS1"));
@@ -1010,19 +1011,43 @@ public:
         display.enter();
         expectEquals (channels[12]->params.inputLeft.load(), 26);
         expectEquals (channels[12]->params.inputRight.load(), 27);
+        // STEREO CASCADE (p.213): onto the stereo bus, the input CH 13/14 doesn't take.
+        const auto consoleIo = [&engine] (int what, int index) { return ld::ld_engine_console_io (engine.getHandle(), what, index); };
+        expectEquals (consoleIo (1, 0), -1.0f, "off at first");
+        display.focusField (display.findField ("ST CASCADE"));
+        display.enter();
+        expectEquals (consoleIo (1, 0), 12.0f, "flipped: CH 13/14's jacks");
+        expect (engine.getConsoleText().contains ("cascade=1"), "kept in the console text (shows, scenes)");
         shot ("y01v-omni-out.png");
+        display.focusField (display.findField ("FLIP"));
         display.enter();
         expectEquals (channels[12]->params.inputLeft.load(), 12);
+        expectEquals (consoleIo (1, 0), 26.0f, "the coaxial input");
+        display.focusField (display.findField ("ST CASCADE"));
+        display.enter();
+        expectEquals (consoleIo (1, 0), -1.0f);
         skin.findKey ("PAN/ROUTING")->onClick();
         expectEquals (display.getPage(), 0);
         // DELAY page 4 (pp.91, 117): the STEREO OUT's delay.
         for (int i = 0; i < 4; ++i)
             skin.findKey ("PHASE/DELAY")->onClick();
         expectEquals (display.getPage(), 3);
-        expectEquals (display.getNumFields(), 4);
+        expectEquals (display.getNumFields(), 4 + 8);
         display.enter();
         expect (lr.params.input.delayOn.load());
+        // OMNI OUT 2 (p.117): 12.5 ms on its output (port 3), after what OMNI OUT 2 plays.
+        display.focusField (6);
+        display.enter();
+        display.focusField (7);
+        display.turn (125);
+        expectEquals (display.getFocusText(), juce::String ("12.5"));
+        expectWithinAbsoluteError (consoleIo (0, 3), 12.5f, 0.001f);
+        expectEquals (consoleIo (0, 2), 0.0f, "OMNI OUT 1 isn't delayed");
         shot ("y01v-output-delay.png");
+        display.focusField (6);
+        display.enter();
+        expectEquals (consoleIo (0, 3), 0.0f, "off");
+        display.focusField (0);
         display.enter();
         expect (! lr.params.input.delayOn.load());
         skin.findKey ("PHASE/DELAY")->onClick();
@@ -1048,6 +1073,37 @@ public:
             engine.setOutputSource (2, was);
             display.rebuild();
         }
+        // VIEW page 3, CH COPY (p.59): CH 1's EQ onto CH 4, then CH 1 and 2's faders swapped.
+        skin.findKey ("VIEW")->onClick();
+        skin.findKey ("VIEW")->onClick();
+        expectEquals (display.getPage(), 2);
+        expectEquals (display.getNumFields(), 1 + 5 + 1 + 2);
+        {
+            setEq (channels[0]->params.eq(), models::ChannelEq, "hmg", 7.5f);
+            display.copySource = 0;
+            display.copyDestination = 3;
+            display.copyCategory = 1; // EQ
+            display.focusField (display.findField ("DESTINATION"));
+            expectEquals (display.getFocusText(), juce::String ("CH4"));
+            const auto& m = models::model (models::ChannelEq, channels[3]->params.eq().model.load());
+            const float fader4 = channels[3]->params.faderDb.load();
+            display.focusField (display.getNumFields() - 2); // COPY
+            display.enter();
+            expectWithinAbsoluteError (channels[3]->params.eq().values[m.find ("hmg")].load(), 7.5f, 0.3f);
+            expectEquals (channels[3]->params.faderDb.load(), fader4, "EQ only");
+            display.copyDestination = 1;
+            display.copyCategory = 4; // FADER
+            const float f1 = channels[0]->params.faderDb.load(), f2 = channels[1]->params.faderDb.load();
+            display.focusField (display.getNumFields() - 1); // SWAP
+            display.enter();
+            expectWithinAbsoluteError (channels[0]->params.faderDb.load(), f2, 1.0f);
+            expectWithinAbsoluteError (channels[1]->params.faderDb.load(), f1, 1.0f);
+            display.copyDestination = 3;
+            display.copyCategory = 1;
+            shot ("y01v-ch-copy.png");
+        }
+        skin.findKey ("VIEW")->onClick();
+        expectEquals (display.getPage(), 0);
         // MEMORY (p.186): store a scene, name comes from the show; 00 is read-only.
         skin.findKey ("MEMORY")->onClick();
         expect (display.getFunction() == Function::Memory);
@@ -1113,7 +1169,9 @@ public:
         expectEquals (display.getNumFields(), 5);       // INITIALIZE, its controller, its three columns
         shot ("y01v-midi-control.png");
         skin.findKey ("MIDI")->onClick();
-        expectEquals (display.getNumFields(), 2 + 1 + 5 + 2);
+        expectEquals (display.getNumFields(), 2 + 1 + 7 + 2 + 6); // and LIBRARY's and REMOTE's TYPE, FROM, TO
+        display.focusField (display.findField ("LIBRARY"));
+        display.enter();
         shot ("y01v-midi-bulk.png");
         skin.findKey ("MIDI")->onClick();
         expectEquals (display.getNumFields(), 0);
@@ -1130,15 +1188,32 @@ public:
         expectEquals (display.getNumFields(), 0);
         shot ("y01v-setup-wordclock.png");
         skin.findKey ("SETUP")->onClick();
-        expectEquals (display.getNumFields(), 9 + 2 + 4); // the sources, MONI TRIM and MONO, SOLO SETUP's four
-        display.cursor (1, 0);              // from STEREO OUT to AUX 1
-        display.enter();
-        expectEquals (engine.speakers.source.load(), MixerEngine::monitorSourceIndex (StripKind::Bus, 4));
-        display.cursor (-1, 0);
+        expectEquals (display.getNumFields(), 10 + 2 + 4); // the sources, MONI TRIM and MONO, SOLO SETUP's four
+        display.cursor (1, 0);              // from STEREO OUT to AUX 1: both play (p.78)
         display.enter();
         expectEquals (engine.speakers.source.load(), MixerEngine::monitorSourceIndex (StripKind::Main, 0));
+        expectEquals ((int) consoleIo (2, 0), MixerEngine::monitorSourceIndex (StripKind::Bus, 4), "AUX 1 besides");
+        expectEquals (engine.phones.source.source.load(), MixerEngine::monitorSourceIndex (StripKind::Main, 0), "the phones too");
+        display.cursor (-1, 0);
+        display.enter();                    // STEREO OUT off: AUX 1 alone
+        expectEquals (engine.speakers.source.load(), MixerEngine::monitorSourceIndex (StripKind::Bus, 4));
+        expectEquals ((int) consoleIo (2, 0), -1);
+        display.enter();
+        display.cursor (1, 0);
+        display.enter();                    // back to STEREO OUT alone
+        expectEquals (engine.speakers.source.load(), MixerEngine::monitorSourceIndex (StripKind::Main, 0));
+        display.focusField (display.findField ("SOURCE") + 1); // ST CASCADE IN, with BUS 2
+        display.enter();
+        display.focusField (display.findField ("SOURCE") + 7);
+        display.enter();
         shot ("y01v-setup-monitor.png");
-        display.cursor (0, 1);              // SOLO: DISABLE clears the solos, and the keys do nothing
+        expectEquals ((int) consoleIo (2, 0), 0x20000 + 26, "the coaxial input's pair");
+        expectEquals ((int) consoleIo (2, 1), MixerEngine::monitorSourceIndex (StripKind::Bus, 1));
+        display.focusField (display.findField ("SOURCE") + 1);
+        display.enter();
+        display.focusField (display.findField ("SOURCE") + 7);
+        display.enter();
+        display.focusField (display.findField ("SOLO")); // SOLO: DISABLE clears the solos, and the keys do nothing
         expect (display.isSoloEnabled());
         display.enter();
         expect (! display.isSoloEnabled());
@@ -1274,8 +1349,89 @@ public:
         channels[0]->params.input.delay = 0.0f;
         display.setRemoteBank (0);
         skin.findKey ("SEL 4")->onClick();  // the control the page shows
-        shot ("y01v-remote.png");
-        skin.findKey ("REMOTE")->onClick(); // another page: the faders are the channels' again (p.194)
+        // The dynamics' parameters (p.195): fader 6 on CH1's THRESHOLD, whatever its type.
+        display.focusField (display.findField ("CONTROL"));
+        display.turn (5 - 4);               // control 6
+        {
+            const int column = display.findField ("PARAMETER") + 3; // the fader's row, under the [ON] key's
+            display.focusField (column);
+            for (int k = 0; k < 8 && display.getFocusText() != "DYNAMICS"; ++k)
+                display.turn (1);
+            expectEquals (display.getFocusText(), juce::String ("DYNAMICS"));
+            display.focusField (column + 1);
+            for (int k = 0; k < 8 && display.getFocusText() != "THRESHOLD"; ++k)
+                display.turn (1);
+            expectEquals (display.remoteLabel (false, 5, 1), juce::String ("THRESHOLD"));
+            expectEquals (display.remoteLabel (false, 5, 2), juce::String ("CH1"));
+            auto& dyn = channels[0]->params.dynamics();
+            skin.getFader (5).setPositionFromUser (1.0);
+            const auto& dm = models::model (models::Dynamics, dyn.model.load());
+            expectWithinAbsoluteError (dyn.values[dm.find ("thr")].load(), 0.0f, 0.01f, "THRESHOLD at the top");
+            skin.getFader (5).setPositionFromUser (0.0);
+            expectWithinAbsoluteError (dyn.values[dm.find ("thr")].load(), -54.0f, 0.01f);
+            shot ("y01v-remote.png");
+            display.focusField (column);
+            display.turn (-50);             // back to NO ASSIGN
+            expectEquals (display.remoteLabel (false, 5, 0), juce::String ("NO ASSIGN"));
+        }
+        auto* y01v = engine.getYamaha01V().getHandle();
+        const auto drain = [y01v]
+        {
+            std::vector<std::vector<uint8_t>> out;
+            std::vector<uint8_t> buf (4096);
+            for (int n; (n = ld::ld_y01v_midi_out (y01v, buf.data(), buf.size())) > 0;)
+                out.emplace_back (buf.begin(), buf.begin() + n);
+            return out;
+        };
+        drain();
+        // REMOTE page 2, MMC CONTROL (p.236): [ON] 1-6 the transport, [SEL] 1-6 the locates; the rest off.
+        skin.findKey ("REMOTE")->onClick();
+        expectEquals (display.getPage(), 1);
+        expectEquals (display.getNumFields(), 1 + 24 + 12);
+        expect (skin.stripAt (0) == nullptr, "the faders do nothing");
+        channels[3]->params.mute = false;
+        skin.findKey ("ON 3")->onClick();   // PLAY
+        expect (! channels[3]->params.mute.load());
+        engine.getYamaha01V().setRemote (Yamaha01V::Locate + 4 * 2 + 1, 30); // point 3: 00:30:00.00
+        skin.findKey ("SEL 2")->onClick();
+        {
+            const auto out = drain();
+            const std::vector<uint8_t> play { 0xf0, 0x7f, 0x7f, 0x06, 0x02, 0xf7 };
+            const std::vector<uint8_t> locate { 0xf0, 0x7f, 0x7f, 0x06, 0x44, 0x06, 0x01, 0, 30, 0, 0, 0, 0xf7 };
+            expect (out.size() == 2 && out[0] == play && out[1] == locate, "PLAY, then LOCATE to point 3");
+        }
+        expect (rig.selected == channels[4].get(), "[SEL] didn't select");
+        shot ("y01v-remote-mmc.png");
+        // REMOTE page 3, USER DEFINE (p.238): the keys and faders send their strings.
+        skin.findKey ("REMOTE")->onClick();
+        expectEquals (display.getPage(), 2);
+        expectEquals (display.getNumFields(), 1 + 3 + 1 + 1 + 4 + 16);
+        skin.getFader (2).setPositionFromUser (1.0);
+        skin.findKey ("SOLO 0")->onClick();
+        {
+            const auto out = drain();
+            const std::vector<uint8_t> fad { 0xb0, 3, 0x7f }, pc { 0xc0, 0 };
+            expect (out.size() == 3 && out[0] == fad && out[1] == pc && out[2] == pc,
+                    "fader 3's control change, SOLO 1's program change pressed and released (UNLATCH)");
+        }
+        skin.findKey ("SEL 6")->onClick();  // its strings on the page
+        display.focusField (display.findField ("FADER"));
+        display.enter();
+        display.focusField (display.findField ("DATA"));
+        expectEquals (display.getFocusText(), juce::String ("B0"));
+        display.focusField (display.findField ("DATA") + 2);
+        expectEquals (display.getFocusText(), juce::String ("FAD"));
+        // A control change received while the page shows fills the selected string in.
+        const uint8_t cc[] = { 0xb3, 20, 64 };
+        ld::ld_y01v_midi_in (y01v, cc, 3);
+        display.tickLinks();
+        display.focusField (display.findField ("DATA"));
+        expectEquals (display.getFocusText(), juce::String ("B3"));
+        shot ("y01v-remote-user.png");
+        engine.getYamaha01V().initUserBank (0);
+        skin.findKey ("REMOTE")->onClick(); // page 1 again: the banks' assignments
+        expectEquals (display.getPage(), 0);
+        skin.findKey ("EQ/ATT")->onClick(); // another function: the faders are the channels' again (p.194)
         expect (skin.stripAt (0) == channels[0].get());
         skin.findKey ("HOME")->onClick();
 
@@ -1284,22 +1440,49 @@ public:
         skin.findKey ("EQ/ATT")->onClick();
         expectEquals (display.getPage(), 1);
         expectEquals (display.getNumFields(), 4);
-        expectEquals (display.getLibraryNumber(), 41);
+        expectEquals (display.getLibraryNumber(), 1);
+        expectEquals (display.getLibraryTitle (0, 1), juce::String ("Bass Drum 1"), "the 40 presets first (p.67)");
+        expectEquals (display.getLibraryTitle (0, 40), juce::String ("Narrator"));
+        const auto toProgram = [&display] (int number)
+        {
+            display.cursor (0, 1);          // the list
+            display.turn (number - display.getLibraryNumber());
+            display.cursor (0, -1);         // RECALL
+        };
+        toProgram (2);                      // Bass Drum 2: HIGH an LPF at 12.6 kHz (p.71)
+        display.enter();
+        expectWithinAbsoluteError (channels[4]->params.eq().values[eqModel.find ("lg")].load(), 8.0f, 0.01f);
+        expectWithinAbsoluteError (channels[4]->params.eq().values[eqModel.find ("lmg")].load(), -7.0f, 0.01f);
+        expectEquals (channels[4]->params.eq().values[eqModel.find ("hq")].load(), 42.0f, "LPF");
+        setEq (channels[4]->params.eq(), models::ChannelEq, "lmg", 10.5f);
+        display.cursor (-1, 0);             // STORE refuses a preset
+        display.enter();
+        expectEquals (display.getLibraryTitle (0, 2), juce::String ("Bass Drum 2"));
+        display.cursor (1, 0);
+        toProgram (41);
         expect (display.getLibraryTitle (0, 41).isEmpty());
         display.cursor (-1, 0);             // STORE
         display.enter();
-        expect (display.getLibraryTitle (0, 41).isNotEmpty());
+        expectEquals (display.getLibraryTitle (0, 41), juce::String ("CH5 EQ"));
+        expect (rig.settings.getValue (Y01VMidi::libraryKey).startsWith ("0|41|"), "kept in the settings");
         setEq (channels[4]->params.eq(), models::ChannelEq, "lmg", -6.0f);
         display.cursor (1, 0);              // RECALL
         display.enter();
         expectWithinAbsoluteError (channels[4]->params.eq().values[eqModel.find ("lmg")].load(), 10.5f, 0.01f);
+        toProgram (2);
         shot ("y01v-eq-library.png");
         display.showFirstPage (Function::Dynamics);
         skin.findKey ("DYNAMICS")->onClick();
         expectEquals (display.getPage(), 1);
+        expectEquals (display.getLibraryTitle (1, 2), juce::String ("Gate"));
+        toProgram (37);                     // Limiter1: COMPAND-S
+        display.enter();
+        expectEquals (models::model (models::Dynamics, channels[4]->params.dynamics().model.load()).token, juce::String ("Y2CPS"));
+        toProgram (41);
         display.cursor (-1, 0);
         display.enter();
         expect (display.getLibraryTitle (1, 41).isNotEmpty());
+        toProgram (36);
         shot ("y01v-dynamics-library.png");
         for (int i = 0; i < 4 && ! (display.getFunction() == Function::Send && display.getPage() == 1); ++i)
             skin.findKey ("EFFECT 1")->onClick();
@@ -2707,6 +2890,86 @@ public:
         screen.press ("member MX2");
         expect (! channels[4]->params.muteGroupMask.contains (2) && ! engine.muteGroups.contains (2));
         skin.setBank (Bay::Channel, 1);
+
+        // The Monitors screen (pp.103-119): the menu's Monitors and the monitors access key open it; its switches are
+        // the engine's (ld::Pro2MonitorParams), the B switches the strips' solo buses.
+        {
+            auto& m = ui::pro2::monitorOf (engine);
+            screen.press ("home");
+            expect (screen.press ("menu Monitors") && screen.getPage() == Page::Monitors);
+            screen.showPage (Page::Default);
+            skin.findKey ("SCREEN 5")->onClick();
+            expect (screen.getPage() == Page::Monitors, "monitors / preferences");
+            expect (screen.findSpot ("monitor a fader") >= 0 && screen.findSpot ("delay b ON") >= 0 && screen.findSpot ("talk group INP") < 0, "INP drawn only");
+            // source b: EXT takes ST's place; TALK on its own.
+            expect (screen.press ("source b EXT") && screen.press ("source b TALK"));
+            expectEquals ((int) m.source[1].load(), (int) (ld::kPro2SourceExt | ld::kPro2SourceTalk));
+            expect (screen.press ("output a LFT") && screen.press ("monitor a DIM") && ui::pro2::monitorOutput (engine, 0, ld::kPro2OutputDim));
+            expect (screen.press ("delay b ON") && engine.monitor.paths[1].delayOn.load());
+            expect (screen.press ("delay b up") && screen.press ("delay b up"));
+            expectWithinAbsoluteError (engine.monitor.paths[1].delayM.load() * ld::ld_monitor_delay_ms (1.0f), 0.2f, 0.01f, "two tenths of a millisecond");
+            const int field = screen.findSpot ("external input L");
+            expect (field >= 0 && screen.getSpot (field).binding.text() == "Unassigned");
+            screen.getSpot (field).binding.set (screen.getSpot (field).binding.get() + 2.0f / 60.0f); // a step or two up the inputs
+            expect (m.extIn[0].load() >= 0, "patched");
+            const int dest = screen.findSpot ("phones dest L");
+            expect (dest >= 0 && screen.getSpot (dest).binding.text() == "PH 1", "a new PRO2's headphones on PHONES OUT 1");
+            // solo a's PFL and ADD; B follows them in normal mode.
+            expect (screen.press ("solo a ADD") && ui::pro2::soloSwitch (engine, 1, ld::kPro2SoloAdd));
+            // The generator and the talk groups.
+            expect (screen.press ("generator PNK") && screen.press ("generator OSC ext") && ui::pro2::generatorSwitch (engine, ld::kPro2GenOscExt));
+            expect (! screen.press ("talk group AUX") || ! ld::ld_engine_pro2_talk_group_on (engine.getHandle(), ld::kPro2TalkAux), "OSC (internal) off: nothing");
+            expect (screen.press ("generator OSC int") && screen.press ("talk group AUX") && ld::ld_engine_pro2_talk_group_on (engine.getHandle(), ld::kPro2TalkAux));
+            // SIP: asked first; CANCEL leaves it off, OK switches it on; a press switches it off.
+            expect (screen.press ("solo in place") && screen.isAskingSip() && ! m.sip.load());
+            save (screen, "pro2-screen-monitors-sip.png");
+            expect (screen.press ("sip CANCEL") && ! screen.isAskingSip() && ! m.sip.load());
+            skin.findKey ("SIP")->onClick();
+            expect (screen.isAskingSip(), "the surface's key asks too");
+            expect (screen.press ("sip OK") && m.sip.load());
+            save (screen, "pro2-screen-monitors.png");
+            expect (screen.press ("solo in place") && ! m.sip.load() && ! screen.isAskingSip());
+            // solo mode: broadcast unlinks B.
+            expect (screen.press ("solo mode select") && m.soloMode.load() == ld::kPro2SoloBroadcast);
+            expect (screen.press ("solo b ADD") && ! ui::pro2::soloSwitch (engine, 1, ld::kPro2SoloAdd) && ui::pro2::soloSwitch (engine, 0, ld::kPro2SoloAdd));
+            save (screen, "pro2-screen-monitors-broadcast.png");
+
+            // The strips' B: the fast strip's and the masters detail area's.
+            screen.showPage (Page::Default);
+            skin.setBank (Bay::Channel, 0);
+            expect (screen.press ("1 B") && ui::pro2::isSoloB (*channels[0]));
+            expect (screen.press ("1 B") && ! ui::pro2::isSoloB (*channels[0]));
+            // The surface's monitor section: monitor b's C/O moves the fader, MUTEs and DIM to B; phones C/O the fader.
+            skin.findKey ("MON B")->onClick();
+            expect (skin.isMonitorB());
+            skin.findKey ("MON MUTE R")->onClick();
+            expect (ui::pro2::monitorOutput (engine, 1, ld::kPro2OutputMuteR) && ! ui::pro2::monitorOutput (engine, 0, ld::kPro2OutputMuteR));
+            skin.getMonitorFader().setPositionFromUser (0.5);
+            expect (engine.phones.levelDb.load() < -1.0f && engine.monitorLevelDb.load() == 0.0f, "B's fader");
+            skin.setPhonesOnFader (true);
+            skin.getMonitorFader().setPositionFromUser (0.3);
+            expect (m.phonesDb.load() < -5.0f, "the headphones on the fader");
+            // The OSC keys.
+            skin.findKey ("OSC INT")->onClick();
+            expect (! ui::pro2::generatorSwitch (engine, ld::kPro2GenOscInt) && ! engine.talk.paths[0].buses.any(), "both internal off: the routing goes");
+
+            // Back as before.
+            skin.setPhonesOnFader (false);
+            skin.setMonitorB (false);
+            m.source[1] = ld::kPro2SourceSt;
+            m.output[0] = 0;
+            m.output[1] = 0;
+            m.solo[0] = ld::kPro2SoloPfl;
+            m.solo[1] = ld::kPro2SoloPfl;
+            m.soloMode = ld::kPro2SoloNormal;
+            m.generator = 0;
+            m.extIn[0] = -1;
+            m.phonesDb = 0.0f;
+            engine.phones.levelDb = 0.0f;
+            engine.monitor.paths[1].delayOn = false;
+            engine.monitor.paths[1].delayM = 0.0f;
+            skin.refreshAll();
+        }
 
         setShownProfile (ld::kProfileWing);
         ui::routing::setProfile (ld::kProfileWing);
@@ -5842,6 +6105,142 @@ private:
         // METER's PEAK HOLD.
         skin.pressFunction (F::Meter);
         expectEquals (display.getFields()[0].label, juce::String ("PEAK HOLD"));
+
+        // From the User's Guide audit (CONSOLE_RESEARCH.md section 3).
+        // CUE (pp.50-51, 56): LAST CUE the selected strip; MIX in the CUE function, [SEL]
+        // putting strips in; GROUP its group; ST FIX ST OUT.
+        const auto soloed = [&] (int ch) { return channels[(size_t) ch]->params.solo.load(); };
+        pm.set (483, 1); // LAST CUE
+        skin.pressSel (6);
+        skin.refreshAll();
+        expect (soloed (6) && ! soloed (4), "LAST CUE: the selected channel");
+        skin.pressFunction (F::Cue);
+        pm.set (483, 0); // MIX
+        skin.pressSel (2);
+        skin.refreshAll();
+        expect (soloed (2) && ! soloed (6), "MIX: [SEL]'s channels");
+        expectEquals (display.getEqStrip(), 6, "in MIX [SEL] cues, it doesn't select");
+        skin.pressFunction (F::Group);
+        skin.pressSel (11);
+        skin.refreshAll();
+        expect (soloed (11) && ! soloed (2), "GROUP: its group");
+        // A channel in one group only (p.102).
+        skin.pressFunction (F::Group); // group B
+        skin.pressSel (11);
+        expectEquals (pm.get (484 + 11), 1, "still in A");
+        expect (display.getMessage().startsWith ("Duplicate Grouping!"));
+        pm.set (502, 0);
+        pm.set (484 + 11, 0);
+        pm.set (483, 3); // ST FIX
+        skin.pressFunction (F::Meter);
+        skin.refreshAll();
+        expect (engine.getMains()[0]->params.solo.load() && ! soloed (6), "ST FIX: ST OUT");
+        pm.set (483, 1);
+        skin.refreshAll();
+        expect (soloed (6), "LAST CUE again");
+        // STORE refused on 00 and a protected memory, the console's messages (p.102).
+        skin.setMemory (0);
+        display.setFunction (F::MemoryStore);
+        display.enter();
+        expectEquals (display.getMessage(), juce::String ("Scene memory 00\nis read only."));
+        rig.settings.setValue (ui::ProMixSurface::protectKey, "0 1");
+        skin.setMemory (30);
+        display.setFunction (F::MemoryStore);
+        display.enter();
+        expect (display.getMessage().startsWith ("Scene memories 26-50"));
+        skin.pressFunction (F::Meter);
+        expect (display.getMessage().isEmpty(), "a message is its page's");
+        rig.settings.setValue (ui::ProMixSurface::protectKey, "0 0");
+        skin.setMemory (1);
+        // COMP's EDIT comes back if it wasn't left; ENTER twice on a parameter leaves it (pp.72, 76).
+        skin.pressFunction (F::Comp);
+        display.setPage (1);
+        skin.pressFunction (F::Meter);
+        skin.pressFunction (F::Comp);
+        expectEquals (display.getPage(), 1, "COMP EDIT again");
+        display.enter();
+        expectEquals (display.getPage(), 1);
+        display.enter();
+        expectEquals (display.getPage(), 0, "ENTER twice: out");
+        skin.pressFunction (F::Meter);
+        skin.pressFunction (F::Comp);
+        expectEquals (display.getPage(), 0);
+        // PAIR: pairing CH5/6 cancels COMP1's patch on CH5, and says so (pp.58, 102).
+        skin.pressFunction (F::Pair);
+        display.getFields()[2].set (3);
+        expect (display.getMessage().startsWith ("CAUTION!"));
+        expectEquals (pm.get (449), 0);
+        display.getFields()[2].set (0);
+        pm.set (449, 5);
+        const std::pair<int, int> before[] = { { 4, 95 }, { 5, 100 }, { 44 + 4, 16 }, { 44 + 5, 16 } };
+        for (auto [n, v] : before)
+            pm.set (n, v); // CH5 and CH6 as they were
+        // The oscillator goes off with its page (p.90).
+        skin.pressFunction (F::Utility);
+        display.setPage (1);
+        pm.set (477, 1);
+        skin.pressFunction (F::Meter);
+        expectEquals (pm.get (477), 0, "OSC off");
+        // PAN: [SEL] picks its control and display (p.26); the key again its second display, then PHASE.
+        skin.pressFunction (F::Pan);
+        skin.pressSel (9);
+        expectEquals (display.getPage(), 0);
+        expectEquals (display.getCursor(), 9);
+        skin.pressSel (18);
+        expectEquals (display.getPage(), 1, "ST OUT's balance: the second display");
+        expectEquals (display.getCursor(), 6);
+        skin.pressFunction (F::Pan);
+        expect (display.getFunction() == F::Phase);
+        skin.pressFunction (F::Pan);
+        skin.pressFunction (F::Pan);
+        expectEquals (display.getPage(), 1);
+        skin.pressSel (4);
+        // SEND3-4 as a stereo pair: RTN / SEND's [SEL] RTN1, RTN2, SEND3-4 (p.14); its
+        // function's second display the pans (p.47).
+        pm.set (514, 1);
+        skin.pressFunction (F::Send1);
+        skin.pressSel (17);
+        skin.pressSel (17);
+        expectEquals (display.getSelSend(), 2, "SEL CH: SEND3-4");
+        skin.refreshAll();
+        expect (engine.getBuses()[2]->params.solo.load(), "LAST CUE: SEND3-4");
+        skin.pressSel (17);
+        expectEquals (skin.getRtnSend(), 0, "three choices");
+        skin.pressFunction (F::Send4);
+        expectEquals (skin.getRtnSend(), 2);
+        expectEquals (display.numPages(), 2);
+        skin.pressFunction (F::Send4);
+        expectEquals (display.getPage(), 1);
+        expectEquals ((int) display.getFields().size(), 17, "the pans");
+        pm.set (514, 0);
+        skin.pressSel (4);
+        // PROGRAM CHANGE ASSIGN's RESET, asked first (p.82).
+        skin.pressFunction (F::Midi);
+        display.setPage (2);
+        pm.setPcScene (0, 9);
+        display.cursor (2);
+        expectEquals (display.getFields()[(size_t) display.getCursor()].label, juce::String ("RESET"));
+        display.enter();
+        expectEquals (display.getFields()[0].label, juce::String ("NO"));
+        display.enter();
+        expectEquals (pm.pcScene (0), 9, "NO: nothing");
+        display.cursor (2);
+        display.enter();
+        display.cursor (1);
+        display.enter();
+        expectEquals (pm.pcScene (0), 1, "YES: the table as new");
+        // BULK DUMP/REQUEST (p.85): its data types; MIDI off here, so it says so.
+        display.setPage (4);
+        expectEquals (display.getFields()[0].label, juce::String ("MODE"));
+        display.cursor (2);
+        expectEquals (display.getFields()[(size_t) display.getCursor()].text(), juce::String ("SCENE"));
+        display.cursor (1);
+        display.turn (4);
+        expectEquals (display.getFields()[3].text(), juce::String ("05"));
+        display.enter();
+        expectEquals (display.getMessage(), juce::String ("MIDI IS OFF"));
+        skin.pressFunction (F::Meter);
+
         // Each page's look, for review (not the docs).
         if (const auto shots = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_SCREENSHOTS", {}); shots.isNotEmpty())
         {
@@ -5883,6 +6282,46 @@ private:
             skin.pressFunction (F::Midi);
             display.setPage (4);
             save ("bulk");
+            // From the audit: CUE's MIX, the messages, RESET's question, SEND3-4's pans, the MIDI indicator.
+            display.showMessage ({});
+            pm.set (483, 0);
+            skin.pressFunction (F::Cue);
+            save ("cue-mix");
+            pm.set (483, 1);
+            skin.pressFunction (F::Midi);
+            display.setPage (2);
+            display.cursor (2);
+            display.enter();
+            save ("pc-reset");
+            display.enter();
+            display.setPage (3);
+            save ("cc-assign");
+            skin.setMemory (0);
+            display.setFunction (F::MemoryStore);
+            display.enter();
+            save ("message-read-only");
+            skin.setMemory (1);
+            skin.pressFunction (F::Pair);
+            display.showMessage ("CAUTION! COMP1 patch\nwill be cancelled.");
+            save ("message-caution");
+            pm.set (514, 1);
+            skin.pressFunction (F::Send3);
+            save ("send34");
+            skin.pressFunction (F::Send3);
+            save ("send34-pans");
+            skin.pressSel (17);
+            skin.pressSel (17);
+            skin.pressSel (17); // RTN1, RTN2, SEND3-4
+            pm.noteReceived();
+            skin.pressFunction (F::Meter);
+            save ("selch-send34-midi");
+            skin.pressFunction (F::Pan);
+            skin.pressFunction (F::Pan);
+            save ("pan-2-send34");
+            pm.set (514, 0);
+            skin.pressFunction (F::Send1);
+            skin.pressFunction (F::Meter);
+            skin.pressSel (4);
             // Every function's every page, to set beside the manual's pictures.
             const std::pair<F, const char*> all[] = { { F::Meter, "meter" }, { F::Pan, "pan" }, { F::Phase, "phase" }, { F::Comp, "comp" },
                                                       { F::Cue, "cue" }, { F::Send1, "send1" }, { F::Send3, "send3" }, { F::EqMid, "eq" },

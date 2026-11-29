@@ -969,6 +969,15 @@ inert; surface lists never offer foreign models. Under remote control of a real 
    as "0dB" and "-6dB", 10 kHz as "10kHz", and scene 00's title as "InitData". The
    fader scale printed on the panel matches the one measured on the guide's drawing.
 
+   Audited against the User's Guide chapter by chapter (November 2026, `CONSOLE_RESEARCH.md`
+   section 3). From it: CUE works (`Console::apply_cue`: LAST CUE, MIX in the CUE function,
+   ST FIX and group CUE in GROUP, on the engine's solos, while the surface drives it through
+   `ld_promix_set_cue_view`; the MIX is the state's `cue_mix`), the panel's BULK DUMP/REQUEST
+   (`Midi::panel_bulk`, `ld_promix_bulk`), RESET of the tables (`ld_promix_reset_table`), the
+   console's refusal messages, PAN's second display, SEND3-4's two displays and its place on
+   RTN / SEND, the EDIT pages remembered, the fader icon, the MIDI indicator and OSC off with
+   its page.
+
 6. **Fourth emulation: the Yamaha 02R** (1995), the ProMix 01's big brother, also
    controlled over MIDI. From the owner's reference notes (kept outside the
    repository: Yamaha's *02R User's Guide* (MAN) and its Version 2 guide (V2),
@@ -1397,15 +1406,25 @@ Its MIDI (November 2026, `livedaw-01v`, `Y01VMidi`, chapter 17 and appendix C): 
 the scene table (#1-99 scenes 1-99, #100 scene 00, p.273), control changes both ways through the 114
 controller table with its three arrangements (DEFAULT, P.MIX 01, 03D, pp.274-279; the value equation of
 p.280), the SysEx parameter changes of model `3E 04` (byte, 7-bit and bit operations on the edit buffer,
-the setup, function calls for scene recall, store and titles, effect recall, the ON and SOLO key remote), bulk dumps
-and requests under `LM  8B34` (scene memories, 127 the edit buffer; the setup; both tables; a channel's
-current EQ and dynamics, an effect's current settings). The manual gives the sizes of a scene's 1014 bytes
+the setup, function calls for scene recall, store and titles, effect recall, the EQ and dynamics libraries'
+recall (both ways), store and titles, the ON and SOLO key remote), bulk dumps and requests under `LM  8B34`
+(scene memories, 127 the edit buffer; the setup; both tables; the EQ and dynamics libraries' programs 1-80,
+41-80 written, and a channel's current EQ and dynamics; an effect's current settings; REMOTE's INTERNAL
+PARAMETER banks, MMC locate points and USER DEFINE banks), MMC (REMOTE page 2) and the USER DEFINE strings
+(page 3, `livedaw_01v::remote`). The manual gives the sizes of a scene's 1014 bytes
 and the address range 0-1023, not the map, so the addresses and the bytes inside the dumps are Sidecar's own
 (`livedaw_01v::params`): a dump comes back into Sidecar, not into a 01V, and Tx CH / Rx CH and
 Program Change Tx etc. are the only setup the protocol has (p.224's picture is the initial state). PORT is
-drawn as it is pictured: Sidecar has one port. Not built: the EQ and dynamics libraries' function calls
-and dumps (the 01V has no such libraries here yet), MMC, Note On for the effects, the fader and LCD remotes,
-the link messages (type 4) and remote meters (5), LOCAL CONTROL off (its page is drawn).
+drawn as it is pictured: Sidecar has one port. Not built: the effects library's MIDI, Note On for the
+effects, the fader and LCD remotes (type 3), the link messages (type 4) and remote meters (5), LOCAL CONTROL
+off (its page is drawn).
+
+The libraries (`livedaw_01v::library`: the 40 EQ and 40 dynamics presets as the manual's tables, the user
+programs) and REMOTE's banks are the console's memory, held by `Yamaha01V` and kept in the app's settings by
+`Y01VMidi` and the surface. The 01V's console text (shows and scenes) carries, after the surface's groups and
+pairs, the OMNI OUTs' delays, the monitor's SOURCE switches and STEREO CASCADE; the console text's hook
+(`livedaw_01v::console::apply`) sets the engine's `console_io` from it: delays on hardware outputs, a stereo
+input pair into the stereo bus, and monitor sources besides the paths' SOURCE.
 
 RECALL UNDO (p.189) is the show's (`Show::undoRecall`, the dLive's Undo Go wants it too): before a scene recall the
 console is captured, and the undo restores what that recall changed, with its recall filter and the safes of that

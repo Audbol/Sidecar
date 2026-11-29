@@ -175,6 +175,16 @@ impl ConsoleOscillator {
         }
     }
 
+    /// This block's signal while it plays (or ramps out), for an output of its own (a PRO2's
+    /// talk external output).
+    ///
+    /// # Safety
+    /// The audio thread, after `generate`.
+    pub(crate) unsafe fn signal(&self, n: usize) -> Option<&[f32]> {
+        let a = &*self.audio.get();
+        (a.live && a.buffer.len() >= n).then(|| &a.buffer[..n])
+    }
+
     /// Adds it to `dst` (bus, main or matrix `i`) at its gains.
     ///
     /// # Safety

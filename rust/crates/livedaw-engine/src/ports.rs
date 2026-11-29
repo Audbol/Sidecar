@@ -275,7 +275,8 @@ pub static DM2000_PORT_GROUPS: &[PortGroup] = &[
 /// 305). DL251's 48 mic/line inputs first; the surface's 8 inputs after them (p.305
 /// lists them as outputs, a misprint: the other tables have "Surface I/O"); the
 /// surface's two AES3 inputs. Outputs: the surface's master XLRs, DL251's 16, the
-/// surface's 8 line outputs with its 4 monitor outputs.
+/// surface's 8 line outputs with its 4 monitor outputs (A left and right, B left and right),
+/// its headphones and its talk output (Appendix C).
 pub mod pro2_ports {
     pub const DL251_IN: i32 = 0;
     pub const SURFACE_IN: i32 = 48;
@@ -284,6 +285,8 @@ pub mod pro2_ports {
     pub const DL251_OUT: i32 = 2;
     pub const SURFACE_OUT: i32 = 18;
     pub const MONITOR_OUT: i32 = 26;
+    pub const PHONES_OUT: i32 = 30;
+    pub const TALK_OUT: i32 = 32;
 }
 
 /// The XENYX Q1202USB's inputs and outputs, in the engine's numbering (the panel's jacks
@@ -335,7 +338,8 @@ pub static PLUGINHOST64_PORT_GROUPS: &[PortGroup] = plugin_host_groups!(64);
 
 /// The Midas PRO2's port groups, in the WING's order: its stage box, surface inputs
 /// and AES3 in; the talk oscillator's sources; the 16 aux sends, the masters and
-/// matrices as sources; the master, DL251 and surface outputs.
+/// matrices as sources; the master, DL251, surface and monitor outputs; last the
+/// headphones and the talk output.
 pub static PRO2_PORT_GROUPS: &[PortGroup] = &[
     PortGroup::new("DL251 IN", "DL", IN, Some(pro2_ports::DL251_IN), 48),
     PortGroup::new("SURFACE IN", "SRF", IN, Some(pro2_ports::SURFACE_IN), 8),
@@ -363,6 +367,9 @@ pub static PRO2_PORT_GROUPS: &[PortGroup] = &[
     PortGroup::new("RECORDER", "REC", OUT, None, USB_CHANNELS as i32),
     PortGroup::new("CH DIRECT", "CH", IN, None, 0),
     PortGroup::new("BUS DIRECT", "BUS", IN, None, 0),
+    // The headphones and the talk output, after the others (the app's menus go by place).
+    PortGroup::new("PHONES OUT", "PH", OUT, Some(pro2_ports::PHONES_OUT), 2),
+    PortGroup::new("TALK OUT", "TLK", OUT, Some(pro2_ports::TALK_OUT), 1),
 ];
 
 /// The Allen & Heath SQ-5's port groups, in the WING's order: its 16 mic inputs

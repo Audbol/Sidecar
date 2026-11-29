@@ -346,6 +346,20 @@ Chapter by chapter:
   - Monitoring is pre-fader, so moving the main fader changes the recording but not what you hear.
   - Swapping digital and analogue channels swaps the entire signal path.
   - Analogue controls (pads, phantom, gain) aren't stored in scenes.
+- **Library presets [Maker: Owner's Manual pp.67, 71-74, 163, 177-181]:** 40 EQ and 40 dynamics
+  presets, with every value printed (Sidecar has them as data). SOS's "34 dynamics presets" doesn't
+  match the manual's 40. The EQ presets are the 02R's set under 12-character titles, but the 01V's
+  pages print three of them differently from the 02R's guide as Sidecar has it: Brass Sec. and
+  Chorus&Harmo with L-MID -1.0 dB, Male Vocal 2 with H-MID -2.5 dB, Fine-EQ Cass with L-MID
+  -18.0 dB. The dynamics list starts with six templates (Comp, Gate, Expand, Ducking, Compander(H),
+  Compander(S)); Limiter1 here is its own (-9 dB, 3:1, 20 ms, -3.0 dB, width 90, 3.90 s), not a
+  copy of the soft compander.
+- **REMOTE [Maker: Owner's Manual pp.195, 236-238, 286-287]:** page 1 offers the dynamics' six
+  parameters by place (RATIO, KNEE/HOLD, THRESHOLD, ATTACK, G/RANGE, REL/DECAY); page 2 sends
+  standard MMC (rewind 05, fast forward 04, stop 01, play 02, pause 09, record 06) to a DEVICE No.
+  1-127 or ALL; page 3's strings are 16 words (00-FF, SW, FAD, END). The bulk dumps give only sizes:
+  INTERNAL PARAMETER 90 bytes a bank, MMC 24, USER DEFINE 1440 a bank. The manual shows SOLO 1's
+  string as C0 00 but not the other initial strings.
 - The same 60 mm motor fader is shared with the 03D, ProMix 01, AW4416 and AW2816, going by a repair
   thread's title. Part number VZ523400 was suggested as a replacement, unverified. **[Forum-x: FF]**
 - User reports: T-DIF cards wouldn't take word clock sync, while ADAT timing was solid; the reviewer
@@ -366,6 +380,8 @@ Chapter by chapter:
 
 - **SOS**: Sound On Sound review, January 1995. https://www.soundonsound.com/reviews/yamaha-promix-01
 - **MEF**: repair thread (January 2013). https://music-electronics-forum.com/forum/music-electronics/32729-yamaha-01-mixer-repair-help
+- **UG**: Yamaha, *ProMix 01 User's Guide* (English), from Yamaha's manual library; kept with the reference
+  notes outside the repository. The audit below.
 
 ### Found
 
@@ -404,6 +420,100 @@ Chapter by chapter:
 - A free, verifiable copy of the service manual. MEF's links are a dead koston.us PDF and an
   elektrotanya listing that wasn't findable; a paid copy is listed (see Documents to consider).
 - Fader law measurements, block diagram information beyond the user guide, effects internals.
+
+### What Sidecar has and hasn't, against the User's Guide **[Maker]**
+
+An audit of the ProMix 01 (`src/ui/ProMixSurface.*`, `livedaw-promix`) against Yamaha's *ProMix 01
+User's Guide* (English, pages as printed, `Add-n` for its Additions), chapter by chapter, November
+2026, in the style of the 02R's above. Status words as there: **Complete**, **Partial**, **Drawn**,
+**Missing**, **Impossible here**.
+
+Fixed by this audit:
+
+| Page | What | Before | Now |
+| --- | --- | --- | --- |
+| pp.50-51, 56 | CUE modes and group CUE | The mode was kept, and [SEL] in the CUE function cued a strip whatever the mode | The monitor's solo bus follows the mode: LAST CUE the selected strip (a pair both; SEND3-4 as a stereo pair its bus), pre-fader; MIX, in the CUE function only, the strips [SEL] puts in it (their SEL LEDs lit, "Select a channel to CUE" over the curve), LAST CUE elsewhere; GROUP shown, the group's channels post-fader; ST FIX, ST OUT post-fader whatever shows. The wheel offers MIX, LAST CUE and ST FIX; the MIX is kept with the show. `Console::apply_cue`, `ld_promix_set_cue_view` |
+| pp.100-103 | The console's messages | STORE on 00 or a protected memory, a pairing that cancels a patch, a patch in use, a second group: silent | A framed box over the page for two seconds: "Scene memory 00 is read only.", "Scene memories 01-25 (26-50) are protected.", "CAUTION! COMPn patch will be cancelled.", "This COMP is still in use.", "Duplicate Grouping!" (a channel stays in its one group), "Control Change Transmit(TX) OFF!", "BULK Transmit(TX) OFF!" |
+| p.85 | BULK DUMP/REQUEST | INTERVAL TIME only | MODE (BULK DUMP, BULK REQUEST); ALL, SCENE with its first and last memory, EDIT BUFFER, SETUP MEMORY, CONTROL, PROGRAM, ENTER on one sending it (a scene from the show, without a recall) or its request (ALL as the All request); the status in the message box. `Midi::panel_bulk`, `ld_promix_bulk` |
+| pp.82, 84 | RESET of PROGRAM CHANGE ASSIGN and CONTROL CHANGE ASSIGN | Missing | RESET on both pages, asking first (NO, YES); the table as a new console's, kept in the app settings. `ld_promix_reset_table` |
+| pp.32, 35, 72, 76 | SEND1's, SEND2's and COMP's EDIT | Always the program list; EXIT only | A function left on its EDIT page comes back to it; ENTER twice on a parameter leaves it, as EXIT does |
+| pp.26-27 | PAN's second display | Unreachable (the page count said one) | PAN, again for ST IN, RTN1-2, ST OUT's and SEND3-4's balances, again PHASE; [SEL] puts the cursor on its strip's knob, on its display (PHASE too) |
+| pp.14, 46-47 | SEND3-4 as a stereo pair | RTN / SEND's [SEL] stepped through four; SEL CH never a send; the pans on the one page | [SEL] steps RTN1, RTN2, SEND3-4 (both arrows lit); SEL CH shows SEND3, SEND4 or SEND3-4; SEND3-4's second display has the pans ([SEND3] or [SEND4] again, or the cursor past the last value), the first PRE / POST and the meter |
+| p.25 | The faders as sends | Nothing on the LCD | A fader flashing in the FUNCTION area while a SEND function shows |
+| p.80 | The MIDI indicator | Missing | "MIDI" in the MEMORY area while MIDI comes in |
+| p.90 | OSC | Stayed on | OFF once the OSCILLATOR page goes |
+
+Choices where the guide doesn't settle it (Sidecar's): CUE is the engine's solo bus on the monitor
+outputs, so with MIX and nothing in it, or GROUP with an empty group, the monitor plays its source
+(ST OUT) rather than silence; group CUE is post-fader after the pan (the guide says before it); ST
+FIX is ST OUT after its fader; the solos follow the panel only while the ProMix surface shows, and
+are left as they were when it goes (the Universal Mixer's SOLO keys work there); GROUP CUE, the CC
+table's third CUE mode, works as LAST CUE when it comes over MIDI; the messages show for two seconds,
+in a box (the guide has no picture of one); a bulk dump goes out at once, so there's nothing to
+cancel and the status is "....DONE"; a panel dump of ALL is the 50 scenes, the Edit Buffer, the
+setup and the two tables (p.98's data types), the user libraries not among them.
+
+Still missing or partial, most used first:
+
+1. **The CUE function's pages for SEND3, SEND4 and SEND3-4** (p.53): Partial. An input, ST IN, a
+   return and ST OUT have theirs; with a send as SEL CH the page shows the last EQ strip's.
+2. **MEMORY CONTROL CHANGE OUT of a stored scene** (p.87): Partial. The Edit Buffer only; "Parameter
+   not assigned." isn't shown.
+3. **A chosen program, memory, mode or pair option flashing** (pp.22, 34, 51, 58, 63): Partial. It's
+   framed or marked "?" instead.
+4. **The program's type on a NAME page** (pp.36, 77): Missing (the effect's or processor's type in
+   brackets under the name).
+5. **The bulk INTERVAL TIME** (p.85): kept, not used (the messages go at once).
+6. **Initialization** (p.92): Missing: clearing the scenes, user programs and tables at once.
+7. **The Setup Memory's LOCAL ON/OFF, fader levels and MEMORY CONTROL CHANGE OUT settings** (p.99):
+   the panel's, not kept.
+
+Chapter by chapter:
+
+| Chapter, pages | Item | Status | Notes |
+| --- | --- | --- | --- |
+| 1, pp.2-7 | PAD, GAIN, PHANTOM, MONITOR and PHONES levels, CUE/2TR IN, LCD contrast, the rear panel | Impossible here | Analog; the panel's analog row is drawn; the audio interface stands in, the strips' trim on the Universal Mixer |
+| 1, pp.8-9 | The block diagram | Complete | The chains as drawn (the dynamics post-EQ, pre-fader on the inputs; before or after the fader on the outputs) |
+| 2, pp.12-13 | FUNCTION, MEMORY and SEL CH; the display's left and right icons; cursor keys, wheel, ENTER | Complete | |
+| 2, p.14 | [SEL], RTN / SEND's [SEL], the SEND keys choosing RTN / SEND | Complete | Fixed: SEND3-4 |
+| 2, p.15 | The LCD functions | Complete | |
+| 3, p.18 | Phantom, pad, gain | Impossible here | |
+| 3, p.19 | METER's two displays, PEAK HOLD, the meter points, the LED meter | Complete | |
+| 3, p.20 | PHASE | Complete | |
+| 3, pp.21-24 | EQ: three bands, the Q table, SHELF, the band keys, ON | Complete | |
+| 3, pp.22-24 | LIBRARY: 30 presets, 20 user programs, STORE from 31, names | Partial | The chosen program doesn't flash (3 above) |
+| 3, p.25 | Faders: 128 steps, the sends in a SEND function, the fader icon | Complete | Fixed: the icon |
+| 3, p.25 | ON | Complete | |
+| 3, pp.26-27 | PAN's two displays, ST OUT's balance, a pair's dual knob, GANG / INDIVIDUAL, width | Complete | Fixed: the second display, [SEL] |
+| 4, pp.30-33 | SEND1-2, PRE / POST, the returns' meters, EQ, CUE, ON, pan | Complete | |
+| 4, pp.34-36 | Effects programs: RECALL, EFFECT EDIT, STORE (31-40), names | Partial | Fixed: EDIT comes back, ENTER twice; the type on PROGRAM NAME missing (4 above) |
+| 4, pp.37-44 | The 30 presets and their parameters | Complete | The algorithms Sidecar's |
+| 4, p.45 | SEND3, SEND4: the master, the meter, PRE / POST | Complete | |
+| 4, pp.46-48 | SEND3-4 as a stereo pair | Complete | Fixed: its two displays, RTN / SEND |
+| 5, pp.50-51 | CUE modes, group CUE, the sources | Complete | Fixed; Sidecar's choices above |
+| 5, p.51 | CUE/2TR IN | Impossible here | A switch on the panel; Sidecar's monitor plays the solo bus |
+| 5, pp.52-54 | The CUE function's information | Partial | Not for the sends (1 above) |
+| 6, pp.56-57 | Groups A-D, BAL ADJ, group CUE | Complete | Fixed: one group a channel, group CUE |
+| 6, pp.58-59 | Pairs | Complete | Fixed: the warning |
+| 7, pp.62-65 | 50 scenes and 00, the Edit Buffer, EDIT, STORE with a name, RECALL, MEMORY PROTECT | Complete | Fixed: the refusals' messages; the chosen memory framed, not flashing |
+| 8, pp.68-78 | Three processors, their types, PATCH, KEY IN, IN, GR, the patch points, 20 programs | Partial | Fixed: COMP EDIT comes back, ENTER twice, "still in use"; the type on COMP NAME missing (4 above) |
+| 9, p.80 | MIDI, ECHO, the indicator | Complete | Fixed: the indicator |
+| 9, p.81 | MIDI SETUP | Complete | |
+| 9, p.82 | PROGRAM CHANGE ASSIGN | Complete | Fixed: RESET |
+| 9, pp.83-84 | CONTROL CHANGE ASSIGN, Channel and Register modes | Complete | Fixed: RESET; MODE sits on MIDI SETUP |
+| 9, p.85 | BULK DUMP/REQUEST | Partial | Fixed: the page; INTERVAL TIME unused (5 above) |
+| 9, p.86 | LOCAL ON/OFF | Complete | |
+| 9, p.87 | MEMORY CONTROL CHANGE OUT | Partial | The Edit Buffer only (2 above) |
+| 10, p.90 | The oscillator | Complete | Fixed: OFF when its page goes |
+| 10, p.91 | BATTERY CHECK | Complete | Always OK: Sidecar keeps its memory on disk |
+| 10, p.92 | Initialization | Missing | 6 above |
+| 10, p.92 | Fader calibration | Impossible here | Motors |
+| App., p.96 | The LCD function map | Complete | UTILITY's and MIDI's menus |
+| App., p.97 | The button protector | Impossible here | A sticker |
+| App., pp.98-99 | Data types | Partial | The scenes, Edit Buffer, tables and MIDI setup kept; 7 above |
+| App., pp.100-103 | Error messages | Partial | Fixed: the ones Sidecar can meet; the CPU, MIDI framing and battery errors are the hardware's |
+| App., pp.105-107 | Specifications, digital out | Impossible here | |
+| Add-16 to Add-29 | MIDI data format | Complete | The dumps' bytes Sidecar's layout |
 
 ---
 

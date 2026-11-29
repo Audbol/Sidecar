@@ -535,3 +535,91 @@ fn routing_and_mic_amp_out_of_scene_keep_the_patch_and_the_source_of_a_scene_tha
     assert_ne!(gain.load(), changed);
     assert_eq!(ch2.params.input_left.load(Relaxed), patched);
 }
+
+// ---- the Monitors screen ------------------------------------------------------------------------
+
+#[test]
+fn a_show_keeps_the_monitors_but_not_sip_or_the_oscillator_switches() {
+    use livedaw_engine::pro2::{generator, output, solo_mode, solo_switch, source, MON_A, MON_B};
+    let engine = pro2();
+    let m = &engine.pro2.monitor;
+    m.press_source(MON_B, source::EXT);
+    m.press_source(MON_B, source::TALK);
+    m.output[MON_A].store(output::DIM | output::PHS, Relaxed);
+    m.solo[MON_A].store(solo_switch::ADD, Relaxed);
+    m.solo[MON_B].store(solo_switch::PFL | solo_switch::ADD, Relaxed);
+    m.solo_mode.store(solo_mode::BROADCAST, Relaxed);
+    m.pfl_db.store(4.0);
+    m.afl_db.store(-6.0);
+    m.talkback_db.store(-144.0);
+    m.phones_db.store(-12.5);
+    m.phones_out[1].store(7, Relaxed);
+    m.talk_out.store(-1, Relaxed);
+    m.talkback_in.store(50, Relaxed);
+    m.ext_in[0].store(51, Relaxed);
+    m.ext_in[1].store(52, Relaxed);
+    m.pfl_in.store(53, Relaxed);
+    m.afl_in[1].store(55, Relaxed);
+    m.generator.store(generator::PINK | generator::OSC_INT | generator::OSC_EXT, Relaxed);
+    m.gen_freq_hz.store(440.0);
+    m.gen_level_db.store(6.0);
+    m.sip.store(true, Relaxed);
+    let ch = engine.strip_at(StripKind::Channel, 6).unwrap();
+    ch.params.monitor_bus.store(1, Relaxed); // its B switch
+    engine.controls.phones.level_db.store(-3.0); // monitor B's fader
+    engine.controls.monitor.paths[MON_A].delay_on.store(true, Relaxed);
+    engine.controls.monitor.paths[MON_A].delay_m.store(17.15); // 50 ms
+
+    let console = save_console(&engine, &mut NoPlugins);
+    let other = pro2();
+    assert!(load_console(&other, &console, &mut NoPlugins, true).is_empty());
+    let o = &other.pro2.monitor;
+    assert_eq!(o.source[MON_B].load(Relaxed), source::EXT | source::TALK);
+    assert_eq!(o.source[MON_A].load(Relaxed), source::ST);
+    assert_eq!(o.output[MON_A].load(Relaxed), output::DIM | output::PHS);
+    assert_eq!(
+        (o.solo[MON_A].load(Relaxed), o.solo[MON_B].load(Relaxed)),
+        (solo_switch::ADD, solo_switch::PFL | solo_switch::ADD)
+    );
+    assert!(o.broadcast());
+    assert_eq!((o.pfl_db.load(), o.afl_db.load(), o.talkback_db.load(), o.phones_db.load()), (4.0, -6.0, -144.0, -12.5));
+    assert_eq!((o.phones_out[0].load(Relaxed), o.phones_out[1].load(Relaxed), o.talk_out.load(Relaxed)), (30, 7, -1));
+    assert_eq!((o.talkback_in.load(Relaxed), o.ext_in[0].load(Relaxed), o.ext_in[1].load(Relaxed)), (50, 51, 52));
+    assert_eq!((o.pfl_in.load(Relaxed), o.afl_in[0].load(Relaxed), o.afl_in[1].load(Relaxed)), (53, -1, 55));
+    assert_eq!(o.generator.load(Relaxed), generator::PINK, "not the OSC switches");
+    assert_eq!((o.gen_freq_hz.load(), o.gen_level_db.load()), (440.0, 6.0));
+    assert!(!o.sip.load(Relaxed), "nor SIP");
+    assert_eq!(other.strip_at(StripKind::Channel, 6).unwrap().params.monitor_bus.load(Relaxed), 1);
+    assert_eq!(other.controls.phones.level_db.load(), -3.0);
+    assert!(other.controls.monitor.paths[MON_A].delay_on.load(Relaxed));
+    assert_eq!(other.controls.monitor.paths[MON_A].delay_m.load(), 17.15);
+
+    // A show without them (older, or another console's) leaves a new PRO2's.
+    let wing = Engine::new(0);
+    let console = save_console(&wing, &mut NoPlugins);
+    assert!(console.child("Pro2Monitor").is_none());
+    let console = save_console(&pro2(), &mut NoPlugins);
+    let mut bare = console.clone();
+    bare.remove_children("Pro2Monitor");
+    load_console(&other, &bare, &mut NoPlugins, true);
+    assert_eq!(other.pro2.monitor.source[MON_B].load(Relaxed), source::ST);
+    assert_eq!(other.pro2.monitor.phones_out[1].load(Relaxed), 31, "the factory patch");
+}
+
+#[test]
+fn a_scene_leaves_the_monitors_and_the_solo_b_switches() {
+    use livedaw_engine::pro2::{output, MON_A};
+    let engine = pro2();
+    let mut show = Show::new();
+    let ch = engine.strip_at(StripKind::Channel, 2).unwrap();
+    let a = store_at(&mut show, &engine, 100, store::TO_EMPTY, "Act 1");
+    ch.params.monitor_bus.store(1, Relaxed);
+    ch.params.solo.store(true, Relaxed);
+    engine.pro2.monitor.output[MON_A].store(output::MUTE_L, Relaxed);
+    engine.controls.monitor_level_db.store(-8.0);
+    show.recall_scene(&engine, &mut NoPlugins, a);
+    assert_eq!(ch.params.monitor_bus.load(Relaxed), 1, "Solo B assignment: not in a scene (Appendix F)");
+    assert!(ch.params.solo.load(Relaxed));
+    assert_eq!(engine.pro2.monitor.output[MON_A].load(Relaxed), output::MUTE_L);
+    assert_eq!(engine.controls.monitor_level_db.load(), -8.0, "the monitor controls aren't automated (p.109)");
+}

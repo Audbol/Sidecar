@@ -67,6 +67,7 @@ namespace pro2
         MuteGroups,  // the auto-mutes and their members
         RecallScope, // what a scene recall leaves (pp.177-183)
         StoreScope,  // what a store leaves out of the scene (p.183)
+        Monitors,    // the solo system, monitors A and B, the signal generator, talk (pp.103-119)
         kCount
     };
 
@@ -282,6 +283,11 @@ namespace pro2
         /** The Hardware Safe screen's Key window. */
         void setKeyShown (bool);
         bool isKeyShown() const noexcept { return keyShown; }
+        /** solo in place (pp.104, 113): a press while SIP is off asks "Activate SIP ?" over any page;
+            OK switches it on. A press while it is on switches it off. */
+        void pressSip();
+        bool isAskingSip() const noexcept { return sipAsk; }
+        void answerSip (bool ok);
         void setPatchScroll (int);
         /** The Patching screen's From tab: Busses or Dir. Out (p.51). */
         enum class PatchFrom { Busses, DirOut };
@@ -345,6 +351,14 @@ namespace pro2
         void pageMuteGroups();
         /** Recall Scope and Store Scope (pp.177-183): every channel's sections, the VCAs' and the effects. */
         void pageScope (bool store);
+        /** Monitors (pp.103-119): monitors A and B, their sources, outputs and delays, the solo buses and
+            mode, SIP, the solo system's levels and patches, the signal generator, talk and the headphones. */
+        void pageMonitors();
+        /** The "Activate SIP ?" window. */
+        void sipWindow();
+        /** An input port field (the Mon. tab's sources, p.55) and an output port field (its outputs, p.53). */
+        KnobBinding bindInPort (std::atomic<int32_t>&, const juce::String& label);
+        KnobBinding bindOutPort (std::atomic<int32_t>&, const juce::String& label);
         void scopePress (Strip*, int vca, int part, bool store);
         void scopeKey();
         /** The Store Scene window, over any page while STORE is pending. */
@@ -390,7 +404,7 @@ namespace pro2
         juce::Graphics* g = nullptr;
         int fxUnit = 0, cueRow = 0, patchScroll = 0, submenu = -1, muteGroup = 0;
         int sceneWindow = 0; // the Automation screen's window: 0 none, 1 Edit Scene Properties, 2 delete, 3 reorder
-        bool menuOpen = false, keyShown = false;
+        bool menuOpen = false, keyShown = false, sipAsk = false;
         // The Store Scene and Edit Scene Properties windows' name and notes (`editing`: 0 none, 1 store, 2 edit).
         juce::TextEditor nameEditor, notesEditor;
         juce::Rectangle<float> nameArea, notesArea;
@@ -475,6 +489,24 @@ namespace pro2
     void toggleFlag (Strip&, uint8_t flag);
     /** The MCA level of VCA `vca` on mix `mix` (on both of a linked pair). */
     KnobBinding bindMca (Strip& mix, int vca, MixerEngine&);
+    /** The monitors, solo system, headphones and signal generator (pp.103-119): ld::Pro2MonitorParams,
+        index 0 monitor and solo bus A, 1 B. */
+    ld::Pro2MonitorParams& monitorOf (MixerEngine&);
+    /** A strip's B switch (p.104, GUI only): its solo goes to solo bus B, else A. */
+    bool isSoloB (const Strip&);
+    void setSoloB (Strip&, bool);
+    /** A monitor output's switch (ld::kPro2Output*) and a solo bus's (ld::kPro2Solo*): in normal mode B's PFL
+        and ADD are A's (linked, p.105). */
+    bool monitorOutput (MixerEngine&, int monitor, int32_t bit);
+    void toggleMonitorOutput (MixerEngine&, int monitor, int32_t bit);
+    bool soloSwitch (MixerEngine&, int bus, int32_t bit);
+    void toggleSoloSwitch (MixerEngine&, int bus, int32_t bit);
+    /** The generator's switches (ld::kPro2Gen*): OSC (internal) through the engine, so that both internal
+        switches off cancels the internal routing (p.117). */
+    bool generatorSwitch (MixerEngine&, int32_t bit);
+    void toggleGeneratorSwitch (MixerEngine&, int32_t bit);
+    /** A level from off to +10 dB on the fader's taper (the solo system's knobs, the generator's level). */
+    KnobBinding bindOffToTen (const juce::String& label, std::atomic<float>&);
 
     // The PRO2's ranges, as its profile has them (Owner's Manual pp.243-262, 281).
     /** The high pass, 10 Hz to 400 Hz (p.246). */
@@ -598,6 +630,13 @@ public:
     pro2::Screen& getScreen() noexcept { return screen; }
     pro2::Fader& getFader (pro2::Bay, int i);
     pro2::Fader& getMonitorFader() noexcept { return *monitorFader; }
+    /** The monitor section's C/O (p.110): its fader, mutes, DIM and meters work monitor B; the surface's solo
+        keys work solo bus B (Sidecar's reading). */
+    void setMonitorB (bool);
+    bool isMonitorB() const noexcept { return monitorB; }
+    /** phones C/O (to fader, p.113): the monitor fader works the headphones. */
+    void setPhonesOnFader (bool);
+    bool isPhonesOnFader() const noexcept { return phonesOnFader; }
     pro2::Key* findKey (const juce::String& name) const;
     pro2::Knob* findKnob (const juce::String& name) const;
     /** One tick of the timer that moves the faders, keys and the screen (the screenshots). */
@@ -660,7 +699,8 @@ private:
     pro2::MixMode mixMode = pro2::MixMode::Vca, mixModeBeforeExtend = pro2::MixMode::Vca;
     pro2::Area area = pro2::Area::Overview;
     int outputBank = 0, group = -1, assigning = -1, eqBand = 0, mixBank = 0, geqFirst = 10, screenTick = 0;
-    bool flip = false, showGate = false, gainSwap = false, storePending = false, altButtons = false, fxFollows = false, phonesOnFader = false;
+    bool flip = false, showGate = false, gainSwap = false, storePending = false, altButtons = false, fxFollows = false, phonesOnFader = false,
+         monitorB = false;
     juce::String mixRef;
     Strip* boundStrip = nullptr;
     int boundVersion = -1;

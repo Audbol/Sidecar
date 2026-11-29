@@ -10,6 +10,7 @@ pub mod atomic;
 pub mod blocks;
 pub mod chain;
 pub mod config;
+pub mod console_io;
 pub mod denormals;
 pub mod dlive;
 pub mod engine;

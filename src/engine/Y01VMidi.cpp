@@ -31,6 +31,8 @@ void Y01VMidi::loadSettings (juce::PropertiesFile& p)
     console.setSetupText (p.getValue (setupKey));
     console.setPcText (p.getValue (pcKey));
     console.setCcText (p.getValue (ccKey));
+    loadMemory (console, p);
+    savedMemory = console.getMemoryVersion();
     ports.open ({ { true, p.getValue (inputKey, MidiPorts::virtualDevice), p.getValue (outputKey, MidiPorts::virtualDevice) } });
 }
 
@@ -49,6 +51,18 @@ void Y01VMidi::handleMessage (int port, const juce::MidiMessage& m)
     ports.noteReceived (port);
     ld::ld_y01v_midi_in (console.getHandle(), m.getRawData(), (size_t) m.getRawDataSize());
     flush();
+}
+
+void Y01VMidi::loadMemory (livedaw::Yamaha01V& y, juce::PropertiesFile& p)
+{
+    y.setMemoryText (0, p.getValue (libraryKey));
+    y.setMemoryText (1, p.getValue (remoteKey));
+}
+
+void Y01VMidi::saveMemory (const livedaw::Yamaha01V& y, juce::PropertiesFile& p)
+{
+    p.setValue (libraryKey, y.getMemoryText (0));
+    p.setValue (remoteKey, y.getMemoryText (1));
 }
 
 bool Y01VMidi::isProtected (int memory) const
@@ -131,6 +145,13 @@ void Y01VMidi::flush()
             send (m);
     }
     sendPaced();
+
+    // A dump or function call changed the libraries or REMOTE's banks: kept in the settings.
+    if (const auto v = console.getMemoryVersion(); v != savedMemory && settings != nullptr)
+    {
+        saveMemory (console, *settings);
+        savedMemory = v;
+    }
 }
 
 void Y01VMidi::send (const juce::MidiMessage& m)

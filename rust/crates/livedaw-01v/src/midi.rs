@@ -15,10 +15,18 @@
 //!   * function calls (type 2): scene recall and store, the effects library's
 //!     recall, titles;
 //!   * key remote (type 0x43): the ON and SOLO keys here, the others to the app.
+//!   * function calls of the libraries (p.283): EQ and dynamics programs
+//!     recalled onto a channel (both ways), stored from one, their titles
+//!     (the effects library's titles too);
 //!   * Yamaha bulk dumps and requests (`F0 43 0n 7E`, `F0 43 2n 7E`, the
-//!     header `LM  8B34` and a type letter, p.286): scene memories (127 the
-//!     edit buffer), the setup, both tables, a channel's current EQ and
-//!     dynamics, an effect's current settings.
+//!     header `LM  8B34` and a type letter, pp.286-288): scene memories (127
+//!     the edit buffer), the setup, both tables, the EQ and dynamics libraries'
+//!     programs (1-80; 41-80 written) and a channel's current EQ and dynamics,
+//!     an effect's current settings, REMOTE's banks (INTERNAL PARAMETER, MMC's
+//!     locate points, USER DEFINE).
+//! * REMOTE's MIDI Machine Control and USER DEFINE strings (`remote`), sent for
+//!   the surface's keys and faders; a control change received while USER
+//!   DEFINE learns goes into the selected string.
 //! * MIDI SETUP (p.224): Tx and Rx channels; Tx, Rx, OMNI and ECHO of program
 //!   and control changes; parameter change Tx, Rx, ECHO; BULK.
 //!
@@ -27,7 +35,9 @@
 //! arrived isn't sent back; console changes go out once the first poll has
 //! taken the console's values.
 
+use crate::library::{self, Kind, Library};
 use crate::params::{self, is_stereo_input, BUSES, EFFECTS, OPTION_CH, RETURNS, SIZE, STEREO};
+use crate::remote::{self, Remote};
 use livedaw_engine::Engine;
 use livedaw_promix::midi::{frame_dump, parse_frame};
 use std::collections::VecDeque;
@@ -456,8 +466,8 @@ pub enum Event {
 }
 
 /// The formats a dump can have: its 7-bit bytes first, then its nibble-pair
-/// bytes (pp.286-289). Library programs (Q, Y, E 0-98) aren't answered: Sidecar's
-/// 01V has no user library yet; their current-settings forms are.
+/// bytes (pp.286-289). The effects library's programs (E 0-98) aren't answered:
+/// the effects' presets are the surface's; their current-settings forms are.
 fn dump_shape(kind: u8) -> Option<(usize, usize)> {
     Some(match kind {
         b'M' => (SCENE_TITLE, SIZE),
@@ -467,12 +477,34 @@ fn dump_shape(kind: u8) -> Option<(usize, usize)> {
         b'Q' => (PROGRAM_TITLE, 12),
         b'Y' => (PROGRAM_TITLE, 7),
         b'E' => (PROGRAM_TITLE, 41),
+        b'I' => (remote::INTERNAL_BYTES, 0),
+        b'L' => (remote::MMC_BYTES, 0),
+        b'U' => (remote::USER_BYTES, 0),
         _ => return None,
     })
 }
 
 fn numbered(kind: u8) -> bool {
-    matches!(kind, b'M' | b'Q' | b'Y' | b'E')
+    matches!(kind, b'M' | b'Q' | b'Y' | b'E' | b'I' | b'U')
+}
+
+/// A library function call's channel (p.283) as a strip: 0-11 CH 1-12, 12-13
+/// 13/14 and 15/16, 14-15 the returns, 16-19 AUX 1-4, 22 STEREO, 23-30 CH 17-24.
+pub fn function_strip(channel: u8) -> Option<usize> {
+    Some(match channel as usize {
+        k @ 0..=11 => k,
+        k @ 12..=13 => params::STEREO_CH + k - 12,
+        k @ 14..=15 => RETURNS + k - 14,
+        k @ 16..=19 => params::AUXES + k - 16,
+        22 => STEREO,
+        k @ 23..=30 => OPTION_CH + k - 23,
+        _ => return None,
+    })
+}
+
+/// The reverse: a strip's function call channel.
+pub fn strip_function_channel(s: usize) -> Option<u8> {
+    (0..=30u8).find(|&c| function_strip(c) == Some(s))
 }
 
 /// A bulk dump of `kind` on `channel`: its number where it has one, the
@@ -609,6 +641,15 @@ pub struct Midi {
     pub setup: Setup,
     pub cc_map: CcMap,
     pub pc_table: PcTable,
+    /// The libraries' user programs.
+    pub library: Library,
+    /// REMOTE's banks and locate points.
+    pub remote: Remote,
+    /// USER DEFINE's selected string while its page shows (control 0-14, [SOLO] /
+    /// [ON] / fader): a control change received fills it in.
+    pub learn: Option<(usize, usize)>,
+    /// Counts changes to `library` and `remote` (the app saves them when it moves).
+    pub memory_version: u64,
     last: Vec<u8>,
     last_solo: [bool; params::BUSES],
     primed: bool,
@@ -622,6 +663,10 @@ impl Default for Midi {
             setup: Setup::default(),
             cc_map: CcMap::default(),
             pc_table: PcTable::default(),
+            library: Library::default(),
+            remote: Remote::default(),
+            learn: None,
+            memory_version: 0,
             last: vec![0; SIZE],
             last_solo: [false; params::BUSES],
             primed: false,
@@ -659,6 +704,17 @@ impl Midi {
                     if let Some(scene) = self.pc_table.scenes[(msg[1] & 0x7f) as usize] {
                         self.recall(scene);
                     }
+                }
+            }
+            0xb0 if msg.len() >= 3 && self.learn.is_some() => {
+                // USER DEFINE (p.238): the control change goes into the selected string.
+                let Some((control, part)) = self.learn else { return };
+                let bank = self.remote.user_bank as usize;
+                if let Some(words) = self.remote.user.get_mut(bank).and_then(|b| b.get_mut(control)).and_then(|c| c.get_mut(part))
+                {
+                    let value = if part == remote::FADER { remote::word::FAD } else { remote::word::SW };
+                    remote::set_string(words, &[status as u16, (msg[1] & 0x7f) as u16, value]);
+                    self.memory_version += 1;
                 }
             }
             0xb0 if msg.len() >= 3 => {
@@ -795,27 +851,94 @@ impl Midi {
                     }
                 }
             }
-            0x02 if data.len() >= 2 => self.function_call(data),
+            0x02 if data.len() >= 2 => self.function_call(c, data),
             0x43 if data.len() >= 3 && data[0] == 0 => self.key_remote(c, data),
             _ => {}
         }
     }
 
     /// Type 2 (p.283): recall, store, titles.
-    fn function_call(&mut self, d: &[u8]) {
+    fn function_call(&mut self, c: &Engine, d: &[u8]) {
         let (function, number) = (d[0], d[1]);
         let channel = d.get(2).copied().unwrap_or(NO_CHANNEL);
+        let title = || -> String { d[2..].iter().map(|&b| b as char).collect::<String>().trim_end().to_string() };
         match function {
             0x00 if number <= MAX_SCENE => self.recall(number),
             0x10 if (1..=MAX_SCENE).contains(&number) => self.events.push_back(Event::StoreScene(number)),
-            0x03 if channel < 2 && number < 99 => self.events.push_back(Event::RecallEffect(number, channel)),
-            0x30 if (1..=MAX_SCENE).contains(&number) => {
-                let title: String = d[2..].iter().map(|&b| b as char).collect();
-                self.events.push_back(Event::SetTitle(number, title.trim_end().to_string()));
+            // The EQ and dynamics libraries: programs 1-80 recalled onto a channel.
+            0x01 | 0x02 => {
+                let kind = if function == 0x01 { Kind::Eq } else { Kind::Dynamics };
+                if let (Some(s), Some(p)) = (function_strip(channel), self.library.program(kind, number.wrapping_add(1))) {
+                    if library::recall(c, kind, s, &p) {
+                        self.remember(c);
+                    }
+                }
             }
-            // The EQ and dynamics libraries (0x01, 0x02, 0x11-0x13) aren't built
-            // on Sidecar's 01V yet.
+            0x03 if channel < 2 && number < 99 => self.events.push_back(Event::RecallEffect(number, channel)),
+            // Stored from a channel into 41-80, keeping a program's title.
+            0x11 | 0x12 => {
+                let kind = if function == 0x11 { Kind::Eq } else { Kind::Dynamics };
+                let n = number.wrapping_add(1);
+                if let Some(s) = function_strip(channel).filter(|_| Library::writable(kind, n)) {
+                    let old = self.library.program(kind, n).map(|p| p.title).unwrap_or_default();
+                    if let Some(p) = library::capture(c, kind, s, &old) {
+                        self.library.store(kind, n, p);
+                        self.memory_version += 1;
+                    }
+                }
+            }
+            0x30 if (1..=MAX_SCENE).contains(&number) => {
+                self.events.push_back(Event::SetTitle(number, title()));
+            }
+            0x31..=0x33 => {
+                let kind = Kind::of((function - 0x31) as i32).unwrap_or(Kind::Eq);
+                // The effects' user programs start at 43 (p.283).
+                let first = if kind == Kind::Effect { 43 } else { library::PRESETS + 1 };
+                let n = number.wrapping_add(1);
+                if n >= first && self.library.set_title(kind, n, &title()) {
+                    self.memory_version += 1;
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// A library program (1-80) was recalled onto strip `s` on the console: its
+    /// function call goes out (p.283, with parameter change Tx), and the values it set
+    /// aren't sent again as changes.
+    pub fn library_recalled(&mut self, c: &Engine, kind: Kind, number: u8, s: usize) {
+        let function = match kind {
+            Kind::Eq => 0x01,
+            Kind::Dynamics => 0x02,
+            Kind::Effect => 0x03,
+        };
+        if let (true, Some(channel)) = (self.setup.param_tx, strip_function_channel(s)) {
+            self.out.push_back(param_message(self.setup.tx_channel, 0x02, &[function, number.saturating_sub(1), channel]));
+        }
+        self.remember(c);
+    }
+
+    /// MMC CONTROL's [ON] key `key` (0-5): its transport command (p.236).
+    pub fn mmc_transport(&mut self, key: usize) {
+        if let Some(&command) = remote::TRANSPORT.get(key) {
+            self.out.push_back(remote::mmc(self.remote.device, command));
+        }
+    }
+
+    /// MMC CONTROL's [SEL] key `point` (0-5): LOCATE to its point.
+    pub fn mmc_locate(&mut self, point: usize) {
+        if let Some(&time) = self.remote.locate.get(point) {
+            self.out.push_back(remote::mmc_locate(self.remote.device, time));
+        }
+    }
+
+    /// USER DEFINE: control `control`'s (0-14) [SOLO], [ON] or fader string, with its
+    /// key's state or fader's value, in the selected bank.
+    pub fn user_define(&mut self, control: usize, part: usize, value: u8) {
+        let bank = self.remote.user_bank as usize;
+        let Some(words) = self.remote.user.get(bank).and_then(|b| b.get(control)).and_then(|c| c.get(part)) else { return };
+        for m in remote::user_messages(words, value) {
+            self.out.push_back(m);
         }
     }
 
@@ -862,6 +985,15 @@ impl Midi {
                 }
             }
             0x02 if data.len() >= 2 && data[0] == 0x30 => self.events.push_back(Event::TitleRequest(data[1])),
+            // A library program's title: on Rx CH, none for an empty one (p.283).
+            0x02 if data.len() >= 2 && (0x31..=0x33).contains(&data[0]) => {
+                let kind = Kind::of((data[0] - 0x31) as i32).unwrap_or(Kind::Eq);
+                if let Some(p) = self.library.program(kind, data[1].wrapping_add(1)) {
+                    let mut d = vec![data[0], data[1]];
+                    d.extend(p.title.bytes().map(seven_bit).take(library::TITLE));
+                    self.out.push_back(param_message(self.setup.rx_channel, 0x02, &d));
+                }
+            }
             _ => {}
         }
     }
@@ -882,6 +1014,15 @@ impl Midi {
             b'S' => dump(channel, b'S', 0, &[], &setup_bytes(&self.setup)),
             b'P' => dump(channel, b'P', 0, &self.pc_table.bytes(), &[]),
             b'C' => dump(channel, b'C', 0, &self.cc_map.bytes(), &[]),
+            b'Q' | b'Y' if number < library::LAST => {
+                let kind = if kind == b'Q' { Kind::Eq } else { Kind::Dynamics };
+                let Some(p) = self.library.program(kind, number + 1) else { return };
+                let Some(data) = library::program_bytes(kind, &p) else { return };
+                dump(channel, kind_letter(kind), number, &program_title(&p.title), &data)
+            }
+            b'I' if number < 4 => dump(channel, b'I', number, &self.remote.internal[number as usize], &[]),
+            b'L' => dump(channel, b'L', 0, &self.remote.mmc_bytes(), &[]),
+            b'U' if number < 4 => dump(channel, b'U', number, &self.remote.user_bytes(number as usize), &[]),
             b'Q' => {
                 let Some(s) = eq_channel(number) else { return };
                 let Some(a) = params::eq_address(s) else { return };
@@ -927,6 +1068,27 @@ impl Midi {
             b'S' => self.setup = setup_of_bytes(&data),
             b'P' => self.pc_table.take_bytes(&seven),
             b'C' => self.cc_map.take_bytes(&seven),
+            b'Q' | b'Y' if number < library::LAST => {
+                let kind = if kind == b'Q' { Kind::Eq } else { Kind::Dynamics };
+                let title: String = seven.iter().map(|&b| b as char).collect();
+                if let Some(p) = library::program_of_bytes(kind, title.trim_end(), &data) {
+                    if self.library.store(kind, number + 1, p) {
+                        self.memory_version += 1;
+                    }
+                }
+            }
+            b'I' if number < 4 => {
+                self.remote.internal[number as usize].copy_from_slice(&seven);
+                self.memory_version += 1;
+            }
+            b'L' => {
+                self.remote.take_mmc_bytes(&seven);
+                self.memory_version += 1;
+            }
+            b'U' if number < 4 => {
+                self.remote.take_user_bytes(number as usize, &seven);
+                self.memory_version += 1;
+            }
             b'Q' => {
                 if let Some(s) = eq_channel(number) {
                     if let Some(a) = params::eq_address(s) {
@@ -1049,6 +1211,14 @@ fn scene_title(title: &str) -> Vec<u8> {
     t.extend(title.bytes().map(seven_bit).take(8));
     t.resize(SCENE_TITLE, b' ');
     t
+}
+
+fn kind_letter(kind: Kind) -> u8 {
+    match kind {
+        Kind::Eq => b'Q',
+        Kind::Dynamics => b'Y',
+        Kind::Effect => b'E',
+    }
 }
 
 fn program_title(title: &str) -> Vec<u8> {
@@ -1380,5 +1550,104 @@ mod tests {
         assert_eq!(parse_dump(&d).map(|p| (p.0, p.1)), Some((2, b'S')));
         m.send_request(b'M', 3);
         assert_eq!(parse_request(&m.take_out().unwrap()), Some((2, b'M', 3)));
+    }
+
+    fn func(f: u8, n: u8, ch: u8) -> Vec<u8> {
+        vec![0xf0, 0x43, 0x10, 0x3e, 0x04, 0x02, f, n, ch, 0xf7]
+    }
+
+    #[test]
+    fn the_libraries_function_calls() {
+        let e = y01v();
+        let mut m = all_on();
+        m.poll(&e);
+        // EQ program 13 (Piano 1) onto CH3, dynamics 2 (Gate) onto AUX 2.
+        m.receive(&e, &func(0x01, 12, 2));
+        let piano = library::preset(Kind::Eq, 13).unwrap();
+        assert_eq!(library::capture(&e, Kind::Eq, 2, "").unwrap().values, piano.values);
+        m.receive(&e, &func(0x02, 1, 17));
+        assert_eq!(params::get(&e, params::dyn_address(params::AUXES + 1).unwrap()), 4, "GATE");
+        m.poll(&e);
+        assert!(drain(&mut m).is_empty(), "a received recall isn't sent back");
+        // Stored from CH3 into 41, then retitled; presets aren't written.
+        m.receive(&e, &func(0x11, 40, 2));
+        assert_eq!(m.library.program(Kind::Eq, 41).unwrap().values, piano.values);
+        assert_eq!(m.library.program(Kind::Eq, 41).unwrap().title, "CH3 EQ");
+        let v = m.memory_version;
+        m.receive(&e, &func(0x11, 5, 2));
+        assert_eq!(m.memory_version, v, "a preset is read only");
+        m.receive(&e, &[0xf0, 0x43, 0x10, 0x3e, 0x04, 0x02, 0x31, 40, b'K', b'I', b'C', b'K', 0xf7]);
+        assert_eq!(m.library.program(Kind::Eq, 41).unwrap().title, "KICK");
+        // Its title requested, and a preset's.
+        m.receive(&e, &[0xf0, 0x43, 0x30, 0x3e, 0x04, 0x02, 0x31, 40, 0xf7]);
+        m.receive(&e, &[0xf0, 0x43, 0x30, 0x3e, 0x04, 0x02, 0x32, 0, 0xf7]);
+        m.receive(&e, &[0xf0, 0x43, 0x30, 0x3e, 0x04, 0x02, 0x32, 60, 0xf7]);
+        assert_eq!(
+            drain(&mut m),
+            vec![
+                vec![0xf0, 0x43, 0x10, 0x3e, 0x04, 0x02, 0x31, 40, b'K', b'I', b'C', b'K', 0xf7],
+                vec![0xf0, 0x43, 0x10, 0x3e, 0x04, 0x02, 0x32, 0, b'C', b'o', b'm', b'p', 0xf7],
+            ],
+            "nothing for an empty program"
+        );
+        // A recall on the console goes out as its function call.
+        m.library_recalled(&e, Kind::Dynamics, 7, params::STEREO);
+        assert_eq!(drain(&mut m), vec![func(0x02, 6, 22)]);
+        assert_eq!(strip_function_channel(params::OPTION_CH + 7), Some(30));
+    }
+
+    #[test]
+    fn library_programs_and_remote_banks_dump() {
+        let e = y01v();
+        let mut m = Midi::default();
+        library::recall(&e, Kind::Dynamics, 0, library::preset(Kind::Dynamics, 30).unwrap());
+        m.receive(&e, &func(0x12, 44, 0)); // into 45
+        m.remote.locate[1] = [0, 10, 20, 5];
+        m.remote.internal[2][0] = 9;
+        m.remote.user[1][3][remote::ON][1] = 99;
+        for (kind, n) in [(b'Q', 1), (b'Y', 44), (b'Y', 60), (b'I', 2), (b'L', 0), (b'U', 1)] {
+            m.receive(&e, &request(0, kind, n));
+        }
+        let dumps = drain(&mut m);
+        assert_eq!(dumps.len(), 5, "none for an empty program");
+        assert_eq!(((dumps[0][4] as usize) << 7) | dumps[0][5] as usize, 46, "p.287's count");
+        assert_eq!(((dumps[1][4] as usize) << 7) | dumps[1][5] as usize, 36, "p.288's count");
+        assert_eq!(((dumps[2][4] as usize) << 7) | dumps[2][5] as usize, 100, "p.286's count");
+        assert_eq!(((dumps[3][4] as usize) << 7) | dumps[3][5] as usize, 34, "p.287's count");
+        assert_eq!(((dumps[4][4] as usize) << 7) | dumps[4][5] as usize, 1450, "p.287's count");
+        let mut m2 = Midi::default();
+        for d in &dumps {
+            m2.receive(&e, d);
+        }
+        assert_eq!(m2.library.program(Kind::Dynamics, 45).unwrap().title, "CH1 COMP");
+        assert_eq!(m2.library.program(Kind::Dynamics, 45).unwrap().values, library::preset(Kind::Dynamics, 30).unwrap().values);
+        assert!(
+            m2.library.program(Kind::Eq, 2).is_some() && m2.library.program(Kind::Eq, 41).is_none(),
+            "a preset isn't written"
+        );
+        assert_eq!((m2.remote.locate[1], m2.remote.internal[2][0], m2.remote.user[1][3][remote::ON][1]), ([0, 10, 20, 5], 9, 99));
+        assert!(m2.memory_version > 0);
+    }
+
+    #[test]
+    fn mmc_and_user_define() {
+        let e = y01v();
+        let mut m = Midi::default();
+        m.remote.device = 3;
+        m.mmc_transport(3);
+        m.remote.locate[5] = [1, 2, 3, 4];
+        m.mmc_locate(5);
+        assert_eq!(drain(&mut m), vec![remote::mmc(3, 0x02), remote::mmc_locate(3, [1, 2, 3, 4])]);
+        m.user_define(4, remote::FADER, 64);
+        assert_eq!(drain(&mut m), vec![vec![0xb0, 5, 64]]);
+        // USER DEFINE learns a control change; nothing else moves.
+        m.setup.cc_rx = true;
+        m.learn = Some((4, remote::FADER));
+        let fader = params::get(&e, params::common(0, 0));
+        m.receive(&e, &[0xb2, 1, 90]);
+        assert_eq!(params::get(&e, params::common(0, 0)), fader);
+        m.learn = None;
+        m.user_define(4, remote::FADER, 10);
+        assert_eq!(drain(&mut m), vec![vec![0xb2, 1, 10]]);
     }
 }

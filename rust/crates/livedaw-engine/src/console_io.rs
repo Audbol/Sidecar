@@ -1,0 +1,248 @@
+//! A console's own I/O beyond its strips and the output patch (the 01V's,
+//! Owner's Manual pp.78, 117, 213):
+//!
+//! * delays on hardware outputs (its OMNI OUTs' own, after their selection),
+//!   up to [`OUTPUT_DELAYS`] outputs at a time, each up to
+//!   [`OUTPUT_DELAY_MAX_MS`];
+//! * a stereo input pair summed straight into a main (its STEREO CASCADE IN:
+//!   the coaxial input onto the stereo bus), ramped over a block when it
+//!   switches;
+//! * more sources for the monitor paths than their one SOURCE (its MONITOR
+//!   SETUP plays several at once), each at the path's SOURCE level and gated
+//!   by a solo as the SOURCE is.
+//!
+//! The console's crate sets it from its own state (through the console
+//! text's hook); a reset clears it. None of it is in a `#[repr(C)]` struct:
+//! the host reaches it through the console's own calls.
+
+use crate::atomic::AtomicF32;
+use crate::strip::Strip;
+use livedaw_dsp::delay::DelayLine;
+use livedaw_dsp::util::add_with_gain_ramp;
+use std::cell::UnsafeCell;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
+
+/// How many hardware outputs can be delayed at once.
+pub const OUTPUT_DELAYS: usize = 8;
+/// The longest output delay (the 01V's 300 ms, p.117).
+pub const OUTPUT_DELAY_MAX_MS: f32 = 300.0;
+/// How many sources the monitor paths take besides their SOURCE.
+pub const MONITOR_EXTRAS: usize = 12;
+/// The mains a cascade can feed.
+pub const CASCADE_MAINS: usize = 4;
+
+struct DelaySlot {
+    /// The output it delays (-1: free).
+    port: AtomicI32,
+    ms: AtomicF32,
+}
+
+/// The audio thread's part of an output delay.
+#[derive(Default)]
+struct DelayAudio {
+    line: DelayLine,
+    /// The output the line last delayed: a slot moved to another starts silent.
+    port: i32,
+}
+
+pub struct ConsoleIo {
+    delays: [DelaySlot; OUTPUT_DELAYS],
+    delay_audio: UnsafeCell<([DelayAudio; OUTPUT_DELAYS], f64)>,
+    /// The cascade's first input port (-1: none; it takes this one and the next).
+    pub cascade_port: AtomicI32,
+    /// The main it feeds (0-based).
+    pub cascade_main: AtomicI32,
+    pub cascade_on: AtomicBool,
+    /// Each main's last cascade gain (owned by its task).
+    cascade_last: [UnsafeCell<f32>; CASCADE_MAINS],
+    /// Monitor SOURCE indexes (`params::monitor_source_index`, or a port pair's), -1 none.
+    pub monitor_sources: [AtomicI32; MONITOR_EXTRAS],
+    /// Per monitor path, each extra's last (index, gain) (the audio thread's).
+    monitor_last: UnsafeCell<[[(i32, f32); MONITOR_EXTRAS]; 2]>,
+}
+
+// SAFETY: `delay_audio` and `monitor_last` are the audio thread's single-threaded
+// part's (prepare runs while it doesn't); each `cascade_last` cell is its main's task's;
+// the rest is atomics.
+unsafe impl Sync for ConsoleIo {}
+
+impl Default for ConsoleIo {
+    fn default() -> Self {
+        ConsoleIo {
+            delays: std::array::from_fn(|_| DelaySlot { port: AtomicI32::new(-1), ms: AtomicF32::new(0.0) }),
+            delay_audio: UnsafeCell::new((std::array::from_fn(|_| DelayAudio { line: DelayLine::default(), port: -1 }), 48000.0)),
+            cascade_port: AtomicI32::new(-1),
+            cascade_main: AtomicI32::new(0),
+            cascade_on: AtomicBool::new(false),
+            cascade_last: std::array::from_fn(|_| UnsafeCell::new(0.0)),
+            monitor_sources: std::array::from_fn(|_| AtomicI32::new(-1)),
+            monitor_last: UnsafeCell::new([[(-1, 0.0); MONITOR_EXTRAS]; 2]),
+        }
+    }
+}
+
+impl ConsoleIo {
+    /// No output delays, no cascade, no extra monitor sources (a reset).
+    pub fn clear(&self) {
+        for d in &self.delays {
+            d.port.store(-1, Relaxed);
+            d.ms.store(0.0);
+        }
+        self.cascade_on.store(false, Relaxed);
+        self.cascade_port.store(-1, Relaxed);
+        self.cascade_main.store(0, Relaxed);
+        self.set_monitor_sources(&[]);
+    }
+
+    /// Delays hardware output `port` by `ms` (clamped to [`OUTPUT_DELAY_MAX_MS`]);
+    /// 0 or less takes its delay off. False if every slot is taken.
+    pub fn set_output_delay(&self, port: i32, ms: f32) -> bool {
+        if port < 0 {
+            return false;
+        }
+        let ms = if ms.is_finite() { ms.min(OUTPUT_DELAY_MAX_MS) } else { 0.0 };
+        if let Some(d) = self.delays.iter().find(|d| d.port.load(Relaxed) == port) {
+            if ms > 0.0 {
+                d.ms.store(ms);
+            } else {
+                d.port.store(-1, Relaxed);
+                d.ms.store(0.0);
+            }
+            return true;
+        }
+        if ms <= 0.0 {
+            return true;
+        }
+        let Some(d) = self.delays.iter().find(|d| d.port.load(Relaxed) < 0) else { return false };
+        d.ms.store(ms);
+        d.port.store(port, Relaxed);
+        true
+    }
+
+    /// Output `port`'s delay in ms (0: none).
+    pub fn output_delay(&self, port: i32) -> f32 {
+        self.delays.iter().find(|d| port >= 0 && d.port.load(Relaxed) == port).map_or(0.0, |d| d.ms.load())
+    }
+
+    /// The cascade: input ports `port` and `port + 1` (-1: none) into main `main`, on or off.
+    pub fn set_cascade(&self, port: i32, main: usize, on: bool) {
+        self.cascade_port.store(port.max(-1), Relaxed);
+        self.cascade_main.store(main.min(CASCADE_MAINS - 1) as i32, Relaxed);
+        self.cascade_on.store(on, Relaxed);
+    }
+
+    /// The extra monitor sources (the first [`MONITOR_EXTRAS`]; the rest none).
+    pub fn set_monitor_sources(&self, sources: &[i32]) {
+        for (i, s) in self.monitor_sources.iter().enumerate() {
+            s.store(sources.get(i).copied().unwrap_or(-1).max(-1), Relaxed);
+        }
+    }
+
+    /// # Safety
+    /// Not while the audio thread runs.
+    pub(crate) unsafe fn prepare(&self, sample_rate: f64) {
+        let (lines, rate) = &mut *self.delay_audio.get();
+        for d in lines.iter_mut() {
+            d.line.prepare_samples(sample_rate, (OUTPUT_DELAY_MAX_MS as f64 * 0.001 * sample_rate).ceil() as usize);
+            d.port = -1;
+        }
+        *rate = sample_rate;
+        *self.monitor_last.get() = [[(-1, 0.0); MONITOR_EXTRAS]; 2];
+        for c in &self.cascade_last {
+            *c.get() = 0.0;
+        }
+    }
+
+    /// Delays the hardware outputs that have a delay, in place.
+    ///
+    /// # Safety
+    /// The audio thread's single-threaded part, after every output is written;
+    /// `outs` are this block's output buffers (`n` samples each, or null).
+    pub(crate) unsafe fn delay_outputs(&self, outs: &[*mut f32], n: usize) {
+        let (lines, rate) = &mut *self.delay_audio.get();
+        for (slot, audio) in self.delays.iter().zip(lines.iter_mut()) {
+            let port = slot.port.load(Relaxed);
+            if port != audio.port {
+                audio.line.reset();
+                audio.port = port;
+            }
+            let Some(&out) = usize::try_from(port).ok().and_then(|p| outs.get(p)) else { continue };
+            if out.is_null() {
+                continue;
+            }
+            let samples = (slot.ms.load() as f64 * 0.001 * *rate).round().max(0.0) as usize;
+            let out = std::slice::from_raw_parts_mut(out, n);
+            audio.line.process(&mut [out], samples);
+        }
+    }
+
+    /// Adds the cascade to main `i`'s sum (`dst`), from the hardware inputs `hw`.
+    ///
+    /// # Safety
+    /// `dst`'s task, after its sum and before it processes.
+    pub(crate) unsafe fn add_cascade(&self, dst: &Strip, i: usize, hw: &[*const f32], n: usize) {
+        let Some(last) = self.cascade_last.get(i) else { return };
+        let last = &mut *last.get();
+        let port = self.cascade_port.load(Relaxed);
+        let on = self.cascade_on.load(Relaxed) && port >= 0 && self.cascade_main.load(Relaxed) == i as i32;
+        let target = if on { 1.0 } else { 0.0 };
+        if target == 0.0 && *last == 0.0 {
+            return;
+        }
+        let d = dst.dsp_mut();
+        for side in 0..2 {
+            let p = usize::try_from(port).ok().and_then(|p| hw.get(p + side)).copied().unwrap_or(std::ptr::null());
+            if !p.is_null() {
+                add_with_gain_ramp(d.work_mut(side, n), std::slice::from_raw_parts(p, n), *last, target);
+            }
+        }
+        *last = target;
+    }
+
+    /// Monitor path `path`'s extras' last (index, gain), to ramp from.
+    ///
+    /// # Safety
+    /// The audio thread's single-threaded part (the monitor's).
+    #[allow(clippy::mut_from_ref)]
+    pub(crate) unsafe fn monitor_ramps(&self, path: usize) -> &mut [(i32, f32); MONITOR_EXTRAS] {
+        &mut (*self.monitor_last.get())[path.min(1)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_delays_take_free_slots_and_let_them_go() {
+        let io = ConsoleIo::default();
+        assert!(io.set_output_delay(2, 12.5));
+        assert!(io.set_output_delay(3, 400.0));
+        assert_eq!((io.output_delay(2), io.output_delay(3)), (12.5, OUTPUT_DELAY_MAX_MS));
+        assert!(io.set_output_delay(2, 0.0));
+        assert_eq!(io.output_delay(2), 0.0);
+        for port in 10..10 + OUTPUT_DELAYS as i32 - 1 {
+            assert!(io.set_output_delay(port, 1.0));
+        }
+        assert!(!io.set_output_delay(40, 1.0), "every slot taken");
+        assert!(io.set_output_delay(40, 0.0), "nothing to take off");
+        io.clear();
+        assert_eq!(io.output_delay(3), 0.0);
+        assert!(io.set_output_delay(40, 1.0));
+    }
+
+    #[test]
+    fn a_delay_holds_an_output_back() {
+        let io = ConsoleIo::default();
+        unsafe { io.prepare(1000.0) }; // 1 ms a sample
+        io.set_output_delay(1, 3.0);
+        let mut a = vec![0.0f32; 8];
+        let mut b = vec![0.0f32; 8];
+        a[0] = 1.0;
+        b[0] = 1.0;
+        let outs = [a.as_mut_ptr(), b.as_mut_ptr()];
+        unsafe { io.delay_outputs(&outs, 8) };
+        assert_eq!(a[0], 1.0, "output 0 isn't delayed");
+        assert_eq!(b.iter().position(|&x| x == 1.0), Some(3));
+    }
+}
