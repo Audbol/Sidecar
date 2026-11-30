@@ -46,7 +46,8 @@ use std::time::{Duration, Instant};
 
 /// Timeouts and gap limits are this many times longer in debug builds, and
 /// longer still under ThreadSanitizer (5-10 times slower; detected by the
-/// TSAN_OPTIONS its runs set). SOAK_SLACK=<n> sets it. The faults this test
+/// TSAN_OPTIONS its runs set), and twice as long on CI's shared runners, which
+/// can stall for 300 ms. SOAK_SLACK=<n> sets it. The faults this test
 /// is for show as gaps of a second or more either way.
 fn slack() -> u64 {
     static SLACK: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -55,7 +56,7 @@ fn slack() -> u64 {
             n.max(1)
         } else if std::env::var_os("TSAN_OPTIONS").is_some() {
             8
-        } else if cfg!(debug_assertions) {
+        } else if cfg!(debug_assertions) || std::env::var_os("GITHUB_ACTIONS").is_some() {
             2
         } else {
             1

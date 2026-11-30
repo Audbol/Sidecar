@@ -1067,7 +1067,14 @@ pub unsafe extern "C" fn ld_cue_list_cues(s: *mut LdShow, list: i32, cues: *mut 
 /// Sets cue list `list` (out of range: a new one) to `name` and `cues` (`n` of them); cues of
 /// scenes the show lacks drop out. Returns its index, or -1 (the show holds no more lists).
 #[no_mangle]
-pub unsafe extern "C" fn ld_show_set_cue_list(s: *mut LdShow, list: i32, name: *const u8, name_len: usize, cues: *const LdCue, n: i32) -> i32 {
+pub unsafe extern "C" fn ld_show_set_cue_list(
+    s: *mut LdShow,
+    list: i32,
+    name: *const u8,
+    name_len: usize,
+    cues: *const LdCue,
+    n: i32,
+) -> i32 {
     let Some(s) = show(s) else { return -1 };
     let n = usize::try_from(n).unwrap_or(0);
     let cues: Vec<Cue> = if n == 0 || cues.is_null() {
@@ -1848,7 +1855,9 @@ pub unsafe extern "C" fn ld_show_save_snippet_file(
     let path = PathBuf::from(str_arg(path, path_len).into_owned());
     let name = str_arg(name, name_len).into_owned();
     let scope = scope_arg(scope);
-    match guard(Err("internal error".into()), || s.show.save_snippet_file(e, &mut s.bridge, &path, &name, scope.as_ref(), recorded)) {
+    match guard(Err("internal error".into()), || {
+        s.show.save_snippet_file(e, &mut s.bridge, &path, &name, scope.as_ref(), recorded)
+    }) {
         Ok(saved) => i32::from(saved),
         Err(msg) => {
             write_string(message, msg);

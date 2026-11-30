@@ -29,7 +29,13 @@ pub struct EqDesign {
 
 impl Default for EqDesign {
     fn default() -> Self {
-        Self { sections: [BiquadCoeffs::identity(); MAX_SECTIONS], len: 0, out_gain_db: 0.0, tags: [0; MAX_SECTIONS], next_tag: 0 }
+        Self {
+            sections: [BiquadCoeffs::identity(); MAX_SECTIONS],
+            len: 0,
+            out_gain_db: 0.0,
+            tags: [0; MAX_SECTIONS],
+            next_tag: 0,
+        }
     }
 }
 

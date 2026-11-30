@@ -40,8 +40,8 @@ use crate::console::{self, section, ApplyResult, FadeParam, FadeTarget, PluginBr
 use crate::cues::{self, CueList};
 use crate::custom::CustomControls;
 use crate::layers::LayerSet;
-use crate::library;
 use crate::legacy::{self, Converter};
+use crate::library;
 use crate::presets;
 use crate::pro2_scenes::Pro2Automation;
 use crate::pro2_scope::{self, Pro2Scope};

@@ -470,7 +470,9 @@ mod tests {
         engine.set_num_channels(40);
         let handle: Arc<dyn EngineHandle> = Arc::new(engine.clone());
         let sh = Shared::new(handle, Arc::new(WingState::default()));
-        let mute = || engine.strip_at(livedaw_engine::StripKind::Channel, 0).unwrap().params.mute.load(std::sync::atomic::Ordering::Relaxed);
+        let mute = || {
+            engine.strip_at(livedaw_engine::StripKind::Channel, 0).unwrap().params.mute.load(std::sync::atomic::Ordering::Relaxed)
+        };
         assert!(!mute());
         assert_eq!(node_set(&sh, Node::Root, "/ch.1.xyz.mute=1", Origin::None), Err("NODE NOT FOUND"));
         assert!(!mute(), "the misspelt path changed channel 1");
