@@ -4,7 +4,10 @@
 #include "engine/Models.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <mutex>
+#include <thread>
 
 namespace livedaw::bench
 {
@@ -460,13 +463,37 @@ std::optional<Result> loadLatest (const juce::File& folder)
     return std::nullopt;
 }
 
-juce::StringPairArray machineDetails (const juce::String& deviceInfo)
+namespace
+{
+    // The clock in MHz: 0 not measured yet, -1 not reported.
+    std::atomic<int> clockMhz { 0 };
+    int measureClock()
+    {
+        const int mhz = juce::SystemStats::getCpuSpeedInMegahertz();
+        clockMhz = mhz > 0 ? mhz : -1;
+        return clockMhz;
+    }
+}
+
+bool isClockKnown()
+{
+    return clockMhz.load() != 0;
+}
+
+juce::StringPairArray machineDetails (const juce::String& deviceInfo, bool waitForClock)
 {
     juce::StringPairArray m;
     m.set ("CPU", juce::SystemStats::getCpuModel());
     m.set ("Cores", juce::String (juce::SystemStats::getNumPhysicalCpus()) + " cores, " + juce::String (juce::SystemStats::getNumCpus()) + " threads");
-    const auto mhz = juce::SystemStats::getCpuSpeedInMegahertz();
-    m.set ("Clock", mhz > 0 ? fixed (mhz / 1000.0, 2) + " GHz" : juce::String ("not reported"));
+    int mhz = clockMhz.load();
+    if (mhz == 0 && waitForClock)
+        mhz = measureClock();
+    else if (mhz == 0)
+    {
+        static std::once_flag started;
+        std::call_once (started, [] { std::thread ([] { measureClock(); }).detach(); });
+    }
+    m.set ("Clock", mhz > 0 ? fixed (mhz / 1000.0, 2) + " GHz" : mhz == 0 ? juce::String ("measuring") : juce::String ("not reported"));
     m.set ("Memory", fixed (juce::SystemStats::getMemorySizeInMegabytes() / 1024.0, 1) + " GB");
     m.set ("System", juce::SystemStats::getOperatingSystemName());
     m.set ("Audio device", deviceInfo.isNotEmpty() ? deviceInfo : juce::String ("none open"));
@@ -492,7 +519,6 @@ void Runner::start (const Settings& s)
     result = Result();
     result.when = juce::Time::getCurrentTime();
     result.settings = settings;
-    result.machine = machineDetails (settings.deviceInfo);
     done = false;
     progress = 0;
     sub = 0;
@@ -903,6 +929,8 @@ void Runner::recordingTests()
 
 void Runner::run()
 {
+    // Here, not in start(): the first measures the clock, which takes up to half a second.
+    result.machine = machineDetails (settings.deviceInfo);
     const auto started = nowSeconds();
     std::vector<std::function<void()>> tasks;
     const auto cur = settings.currentProfile;

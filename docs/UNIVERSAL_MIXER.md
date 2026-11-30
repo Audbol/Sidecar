@@ -115,7 +115,9 @@ tables (and fall back to them for an index past the own table); `ld_model_consol
 names a model's console; no struct layout changed, so `LD_ABI_VERSION` stays. The
 Universal Mixer's block editor, chain list and FX rack list offer `models::offered()`
 (the shown console's models first, each console together, named "WING EQ", "X32 Gate"),
-and a block's tag follows its model (`devices::of`: foreign, else the shown console).
+and a block's tag follows its model (`devices::of`: foreign, else the shown console). Only a
+tag other than the shown console's is drawn (`drawDeviceTag`, `deviceTagWidth`): every part of the
+shown console would carry the same word.
 Swapping loads the new model's defaults (a block's on/off stays; EQ and dynamics values
 are the model's own, since parameter ids differ between consoles). Dynamics rules
 (`may_hold`) apply to a console's own models only; a foreign model goes in any slot but a

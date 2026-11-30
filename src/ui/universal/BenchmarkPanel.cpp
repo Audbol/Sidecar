@@ -340,6 +340,11 @@ void BenchmarkPanel::tick()
         runInterfaceStep();
         repaint();
     }
+    else if (! clockShown && bench::isClockKnown())
+    {
+        clockShown = true; // the clock was "measuring"
+        repaint();
+    }
 }
 
 void BenchmarkPanel::runInterfaceStep()
@@ -503,7 +508,8 @@ void BenchmarkPanel::paint (juce::Graphics& g)
     g.drawText ("TESTS (NO SOUND IS MADE)", left.getX(), testKeys[0]->getY() - 18, kLeft, 16, juce::Justification::centredLeft, true);
 
     // The machine, from the result if there is one.
-    const auto machine = result.machine.size() > 0 ? result.machine : bench::machineDetails (buildSettings().deviceInfo);
+    // Never waits for the clock: measuring it holds the thread for up to half a second, and this draws often.
+    const auto machine = result.machine.size() > 0 ? result.machine : bench::machineDetails (buildSettings().deviceInfo, false);
     g.setFont (type::font (type::kCaption));
     auto head = area.removeFromTop (kRowH * 4);
     for (int i = 0; i < machine.size() && i < 6; ++i)

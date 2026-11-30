@@ -27,8 +27,6 @@ public:
     ChannelPanel (UiContext&, const Theme&);
     ~ChannelPanel() override;
 
-    /** The header SOF key (sends on fader): the view menu. */
-    std::function<void()> onSendsOnFader;
     /** The card shown large (a Section: input, filter, gate, EQ or dynamics; -1: none). Tapping a
         card title opens it in place, tapping it again closes it; `animate` false jumps. */
     void setExpanded (int section, bool animate = true);
@@ -72,8 +70,7 @@ public:
     PluginBlockCard* getExtraPluginCard (int i) const noexcept { return extras[(size_t) i]->plugin.get(); }
     ResponseView* getExtraEqView (int i) { return extras[(size_t) i]->eqView.get(); }
     TransferView* getExtraDynamicsView (int i) { return extras[(size_t) i]->dynView.get(); }
-    ToggleKey& getMuteKey() noexcept { return muteKey; }
-    ToggleKey& getSoloKey() noexcept { return soloKey; }
+    ToggleKey& getInvertKey() noexcept { return invert; }
     ToggleKey& getCopyKey() noexcept { return copyKey; }
     ToggleKey& getPasteKey() noexcept { return pasteKey; }
 
@@ -92,6 +89,9 @@ public:
     TransferView& getDynamicsView() noexcept { return dynView; }
     /** A tap on a section's title or a CHAIN row: that chain step (its kind, an extra block's id or -1). */
     std::function<void (int stepKind, int uid)> onOpenStep;
+    /** onOpenStep's kind for a tap on the strip's name: the inspector's STRIP page (name, colour, DCAs, mute groups). */
+    static constexpr int kStripPage = -100;
+    juce::Rectangle<int> getNameArea() const noexcept { return nameArea; }
 
     /** The RTA key on the EQ card (on by default, kept in the app settings under kRtaSetting). */
     static constexpr const char* kRtaSetting = "ui.universalEqRta";
@@ -129,7 +129,8 @@ private:
     juce::Colour cardColour (int section) const;
     int expanded = -1, shownExpanded = -1;
     float expandAmount = 0.0f;
-    ToggleKey muteKey, soloKey, sofKey, copyKey, pasteKey, editKey, routeKey;
+    ToggleKey copyKey, pasteKey, editKey, routeKey;
+    juce::Rectangle<int> nameArea; // the header's strip name: a tap opens the STRIP page
     std::optional<state::StripRef> copied;
     static const char* sectionName (int);
     double sampleRate() const;

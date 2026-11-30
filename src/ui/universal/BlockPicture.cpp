@@ -372,8 +372,9 @@ void BlockPicture::paint (juce::Graphics& g, juce::Rectangle<float> r, const Blo
             g.setColour (theme.text);
             g.setFont (type::font (type::kMicro, true));
             g.drawText ("TRIM " + juce::String (trim, 1) + " dB", bar.reduced (3.0f, 0.0f), trim >= 0.0f ? juce::Justification::centredLeft : juce::Justification::centredRight, false);
+            // The polarity is the key above; the balance under it (dim at the centre).
             if (r.getHeight() >= 8.0f)
-                line (g, r, juce::String (invert ? "POLARITY INVERTED" : "POLARITY NORMAL") + "   BAL " + juce::String (balance, 1) + " dB", theme, invert || std::abs (balance) > 0.05f);
+                line (g, r, "BAL " + juce::String (balance, 1) + " dB", theme, std::abs (balance) > 0.05f);
             return;
         }
         case BlockTarget::Kind::Delay:
@@ -388,7 +389,8 @@ void BlockPicture::paint (juce::Graphics& g, juce::Rectangle<float> r, const Blo
             const float pos = juce::jlimit (0.0f, 1.0f, std::log (juce::jmax (0.3f, ms) / 0.3f) / std::log (500.0f / 0.3f));
             g.setColour (active ? colour.withAlpha (0.8f) : theme.hw.tick);
             g.fillRect (top.withWidth (juce::jmax (2.0f, top.getWidth() * pos)));
-            line (g, r.reduced (0.0f, 0.0f), delayText (value, delayMode) + (delayMode == 2 ? juce::String() : "  =  " + juce::String (ms, 1) + " ms") + (active ? "" : "  OFF"), theme, active);
+            // OFF first, so a narrow column still shows it.
+            line (g, r, juce::String (active ? "" : "OFF  ") + delayText (value, delayMode) + (delayMode == 2 ? juce::String() : "  " + juce::String (ms, 1) + " ms"), theme, active);
             return;
         }
         case BlockTarget::Kind::Insert:
@@ -418,7 +420,7 @@ void BlockPicture::paint (juce::Graphics& g, juce::Rectangle<float> r, const Blo
             auto inside = box.reduced (3.0f, 0.0f);
             if (glyph != Glyph::None)
                 drawGlyph (g, inside.removeFromLeft (inside.getHeight()), glyph, colour);
-            line (g, inside, slot >= 0 ? name : juce::String ("NO DEVICE"), theme, slot >= 0 && active);
+            line (g, inside, slot >= 0 ? name : juce::String ("NONE"), theme, slot >= 0 && active);
             if (r.getHeight() >= 7.0f)
             {
                 if (! curve.empty() && r.getHeight() >= 16.0f)

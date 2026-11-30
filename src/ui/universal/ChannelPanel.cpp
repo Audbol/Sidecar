@@ -20,7 +20,7 @@ namespace
 
 ChannelPanel::ChannelPanel (UiContext& c, const Theme& t)
     : ctx (c), theme (t), trim (t), balance (t), delay (t), invert ("INVERT", t.accent, t), delayOn ("DELAY", t.accent, t),
-      lowCut ("LOW CUT", t.accent, t), highCut ("HIGH CUT", t.accent, t), muteKey ("MUTE", t.mute, t), soloKey ("SOLO", t.solo, t), sofKey ("SOF", t.accent, t), copyKey ("COPY", t.accent, t),
+      lowCut ("LOW CUT", t.accent, t), highCut ("HIGH CUT", t.accent, t), copyKey ("COPY", t.accent, t),
       pasteKey ("PASTE", t.accent, t), maxKey ("MAXIMISE", t.accent, t), editKey ("EDIT", t.accent, t), rtaKey ("RTA", t.accent, t), routeKey ("SOURCE / ROUTING", t.accent, t),
       gateOn ("ON", t.accent, t), eqOn ("ON", t.accent, t),
       dynOn ("ON", t.accent, t), filterView (t), eqView (t), gateView (t), dynView (t), sends (c, t)
@@ -29,8 +29,7 @@ ChannelPanel::ChannelPanel (UiContext& c, const Theme& t)
                                    (juce::Component*) &delayOn, (juce::Component*) &lowCut, (juce::Component*) &highCut,
                                    (juce::Component*) &gateOn, (juce::Component*) &eqOn, (juce::Component*) &dynOn,
                                    (juce::Component*) &filterView, (juce::Component*) &eqView, (juce::Component*) &gateView,
-                                   (juce::Component*) &dynView, (juce::Component*) &sends, (juce::Component*) &muteKey,
-                                   (juce::Component*) &soloKey, (juce::Component*) &sofKey, (juce::Component*) &copyKey,
+                                   (juce::Component*) &dynView, (juce::Component*) &sends, (juce::Component*) &copyKey,
                                    (juce::Component*) &pasteKey, (juce::Component*) &maxKey, (juce::Component*) &editKey, (juce::Component*) &routeKey, (juce::Component*) &rtaKey })
         addChildComponent (comp);
     eqView.rangeDb = 15.0f;
@@ -108,25 +107,6 @@ ChannelPanel::ChannelPanel (UiContext& c, const Theme& t)
             return std::vector<ResponseView::Handle>();
         auto& eq = strip->params.eq();
         return ResponseView::eqHandles (models::model (static_cast<models::Table> (strip->getEqTable()), eq.model.load()), eq.values);
-    };
-    muteKey.onClick = [this]
-    {
-        if (strip != nullptr)
-            ctx.engine.pressMute (*strip);
-    };
-    muteKey.isOn = [this] { return strip != nullptr && strip->params.mute.load(); };
-    muteKey.isHalfOn = [this] { return strip != nullptr && strip->getMuteState() == ld::kMuteGroup; };
-    soloKey.onClick = [this]
-    {
-        if (strip != nullptr)
-            strip->params.solo = ! strip->params.solo.load();
-    };
-    soloKey.isOn = [this] { return strip != nullptr && strip->params.solo.load(); };
-    sofKey.isOn = [this] { return ctx.sendsOnFader; };
-    sofKey.onClick = [this]
-    {
-        if (onSendsOnFader)
-            onSendsOnFader();
     };
     copyKey.onClick = [this]
     {
@@ -385,7 +365,7 @@ void ChannelPanel::refresh()
         return;
     for (auto* bar : { &trim, &balance, &delay })
         bar->refresh();
-    for (auto* key : { &invert, &delayOn, &lowCut, &highCut, &gateOn, &eqOn, &dynOn, &muteKey, &soloKey, &sofKey })
+    for (auto* key : { &invert, &delayOn, &lowCut, &highCut, &gateOn, &eqOn, &dynOn })
         key->repaint();
     auto* source = copied.has_value() ? state::findStrip (ctx.engine, *copied) : nullptr;
     pasteKey.setEnabled (source != nullptr && source != strip);
@@ -419,8 +399,9 @@ void ChannelPanel::resized()
         auto head = all.removeFromTop (kHeader);
         all.removeFromTop (sizes::kGapSmall);
         const int w = juce::jmax (60, juce::jmin (96, head.getWidth() / 12));
-        for (auto* key : { &maxKey, &pasteKey, &copyKey, &sofKey, &invert, &soloKey, &muteKey })
+        for (auto* key : { &maxKey, &pasteKey, &copyKey, &invert })
             key->setBounds (head.removeFromRight (key == &pasteKey ? w + 40 : w).reduced (2, 0));
+        nameArea = head;
     }
     auto area = all;
     const bool slim = area.getWidth() < kSlimBelow;
@@ -624,6 +605,11 @@ void ChannelPanel::mouseUp (const juce::MouseEvent& e)
     draggingBar = false;
     if (wasBar || strip == nullptr || e.mouseWasDraggedSinceMouseDown())
         return;
+    if (nameArea.contains (e.getPosition()) && onOpenStep)
+    {
+        onOpenStep (kStripPage, -1);
+        return;
+    }
     if (chainList.contains (e.getPosition()) && onOpenStep)
     {
         const auto steps = shownSteps();

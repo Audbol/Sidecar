@@ -86,7 +86,7 @@ private:
     juce::String test;
     double progress = 0, budgetMs = 0;
     std::vector<float> graph;
-    bool showLog = false;
+    bool showLog = false, clockShown = false;
     juce::String note;
     std::vector<std::unique_ptr<juce::AudioPluginInstance>> pluginInstances;
     int uiPhase = 0, uiFrame = 0;

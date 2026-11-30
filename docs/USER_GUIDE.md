@@ -809,12 +809,21 @@ and FX slots the console has, and the show's name (UNTITLED SHOW until it is sav
 Its **SHOW** key opens the show menu: **New show**, **Open...**, **Save** and **Save
 as...**, as on the WING's LIBRARY. Under it, the view keys show one view at a time:
 **MIXER**, **ROUTING**, **FX RACK**, **MONITORING**, **SCENES**, **LIBRARY**,
-**RECORDER**, **CONTROLS** and **SETUP**. The inspector of the selected strip opens beside any of them.
+**RECORDER**, **CONTROLS** and **SETUP**. A window too narrow for them (a tablet held
+upright) has one **VIEW** key instead, named after the view shown, with the views in
+its list. The inspector of the selected strip opens beside any of them.
 
-To the right of the view keys is what a show needs at any moment, as far as the
-window has room: the current scene with **PREV** and **GO NEXT**, **CLR SOLO** (lit
-while anything is soloed), and on a wide window **DIM**, **TALK A** and **TALK B**.
-The top bar also shows the DSP load and the time.
+The second row has three groups, with a line between each. At the left, the MIXER's
+strip keys (in another view, the show's name and the console's counts). In the middle,
+the current scene with **PREV** and **GO NEXT**. At the right, **CLR SOLO** (lit while
+anything is soloed) and, on a wide window, **DIM**, **TALK A** and **TALK B**. **LESS**
+puts the second row away for taller strips; **MORE** brings it back. The top bar also
+shows the DSP load and the time.
+
+**MENU** holds what has no key: undo and redo, the theme, the strip width, the windows,
+resetting the strips' sections and the keyboard shortcuts. An action whose key isn't on
+screen (on a narrow window, with the second row put away, or JUMP outside the MIXER)
+is in MENU until its key is back, so each one is in one place at a time.
 
 ### Windows on other screens
 
@@ -892,6 +901,13 @@ window CHAIN and SENDS give their room to the curves, since the inspector has bo
 **CHANNEL** hides or shows the panel; hidden, the columns take its room. Both keys are
 remembered.
 
+The selected strip shows in one place at a time. While the panel is on (and the window
+tall enough for it), the MIXER shows the strip there and the inspector stays closed
+until you ask for it: a card's **EDIT**, a CHAIN row, a strip's overview, or a tap on
+the panel's strip name (its **STRIP** page: name, colour, DCAs and mute groups). With
+CHANNEL off, on a short window, or in any other view, the inspector is where the
+selected strip shows.
+
 The curves have handles, here and in the inspector: an EQ's bands (drag one for its
 frequency and gain, turn the wheel over it for its Q, double tap it for its default), a
 filter's cuts while they are on (drag sideways), and on a gate's or compressor's curve
@@ -902,7 +918,8 @@ less, down for more). The gain reduction shows at the curve's right.
 
 ### The inspector
 
-Selecting a strip opens the inspector beside the view; **CLOSE** hides it.
+Selecting a strip opens the inspector beside the view, except in the MIXER while its
+CHANNEL panel shows the strip; **CLOSE** hides it until you select a strip again.
 
 **CHAIN** lists the strip's processing in order: its own blocks (INPUT, FILTER, the
 GATE, EQ, DYNAMICS and INSERT 1 of its process order, each marked with its place in
@@ -1121,8 +1138,9 @@ furthest. Pick the one that suits your room and your screen.
 ### The CHANNEL panel
 
 Select a strip and press CHANNEL in the header to see it whole. The panel has a header
-(number, name and colour, MUTE, SOLO, polarity, SOF, COPY and PASTE) over one card per
-block, in signal order. Tap a card's title to open it large in place; EDIT opens the inspector.
+(number, name and colour, polarity, COPY and PASTE; MUTE and SOLO are on the strip's
+column) over one card per block, in signal order. Tap a card's title to open it large in
+place; EDIT opens the inspector. Tap the strip's name for the inspector's STRIP page.
 
 - **EQ handles:** on every console's EQ, drag a band's handle for frequency and gain.
   Turn the wheel (or pinch) for Q. A cut filter's handle moves sideways only.
@@ -1138,7 +1156,8 @@ block, in signal order. Tap a card's title to open it large in place; EDIT opens
 
 Any console's blocks can go on any console's strips. In the inspector, a block's model list
 shows the strip's own console first, then the others. Pick a WING EQ for a ProMix 01 strip,
-or a DM2000 compressor for an X32 strip. The block's tag names its console. Shows and scenes
+or a DM2000 compressor for an X32 strip. The block's tag names its console; blocks of the
+console you are running carry no tag, so a tag always means a borrowed block. Shows and scenes
 keep the swap. A console's own surface shows a foreign block by its console (for example
 "WING EQ") and never offers one itself. While a real console is under remote control no
 foreign block is offered, so the real console never gets one.

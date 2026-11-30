@@ -1,6 +1,8 @@
 #include "ui/UniversalSkin.h"
 #include "ui/RemoteBar.h"
 
+#include <utility>
+
 namespace livedaw::ui
 {
 
@@ -200,7 +202,7 @@ UniversalSkin::UniversalSkin (UiContext& c)
     : prevSceneKey ("PREV", themeOf (c).accent, themeOf (c)), nextSceneKey ("GO NEXT", themeOf (c).accent, themeOf (c)), clearSoloKey ("CLR SOLO", themeOf (c).solo, themeOf (c)),
       dimKey ("DIM", themeOf (c).solo, themeOf (c)), talkAKey ("TALK A", themeOf (c).solo, themeOf (c)), talkBKey ("TALK B", themeOf (c).solo, themeOf (c)),
       ctx (c), theme (themeOf (c)),
-      wingKey (backTo (c.engine.getProfile()).key, themeOf (c).accent, themeOf (c)), showKey ("SHOW", theme.accent, theme), menuKey ("MENU", theme.accent, theme), headerKey ("LESS", theme.accent, theme), connectKey ("CONNECT", theme.accent, theme), mixer (c, theme), routingView (c, theme), fxRack (c, theme),
+      wingKey (backTo (c.engine.getProfile()).key, themeOf (c).accent, themeOf (c)), showKey ("SHOW", theme.accent, theme), menuKey ("MENU", theme.accent, theme), headerKey ("LESS", theme.accent, theme), connectKey ("CONNECT", theme.accent, theme), viewKey ("MIXER", theme.accent, theme), mixer (c, theme), routingView (c, theme), fxRack (c, theme),
       monitoring (c, theme), scenes (c, theme), library (c, theme), recorder (c, theme), setup (c, theme), controls (c, theme), inspector (c, theme), bridge (c, theme), history (c.engine)
 {
     setLookAndFeel (&universal::lookAndFeelFor (theme));
@@ -261,6 +263,10 @@ UniversalSkin::UniversalSkin (UiContext& c)
         addAndMakeVisible (*key);
         viewKeys.push_back (std::move (key));
     }
+    // A window too narrow for the tabs: one key, named after the view shown, with the views in its menu.
+    viewKey.onClick = [this] { showViewMenu(); };
+    viewKey.setTooltip ("The views (F1 to F9)");
+    addChildComponent (viewKey);
     // Switching rebuilds the window's skin: let the click return first. A real console that the
     // Universal Mixer controls (a later mode) names itself the same way, with its own `go`.
     const auto back = backTo (ctx.engine.getProfile());
@@ -289,7 +295,7 @@ UniversalSkin::UniversalSkin (UiContext& c)
         });
     };
     showKey.setTooltip ("The show: new, open, save");
-    // MENU: the theme, the views, and what a narrow window has no key for.
+    // MENU: what has no key, and what has a key that isn't on screen now.
     menuKey.onClick = [this]
     {
         juce::Component::SafePointer<UniversalSkin> safe (this);
@@ -299,7 +305,7 @@ UniversalSkin::UniversalSkin (UiContext& c)
                 safe->runMenuCommand (item);
         });
     };
-    menuKey.setTooltip ("Theme, views, show and scene commands");
+    menuKey.setTooltip ("Undo, theme, strip width, windows, and what has no key on screen");
     addAndMakeVisible (menuKey);
     // The header's second row (the strips' controls and the show's keys) can be put away for strip height.
     row2Shown = ctx.settings.getBoolValue (uiprefs::universalHeader, true);
@@ -351,17 +357,23 @@ UniversalSkin::UniversalSkin (UiContext& c)
     mixer.onOpenStep = [this] (Strip& strip, int stepKind, int uid)
     {
         inspector.setStrip (&strip);
-        inspector.openStep (stepKind, uid);
+        if (stepKind == universal::ChannelPanel::kStripPage)
+            inspector.showPage (universal::Inspector::Page::Strip);
+        else
+            inspector.openStep (stepKind, uid);
         inspectorOpen = true;
         resized();
     };
-    // Opened by a strip's selection (a tap on its name), closed by its CLOSE key.
+    // Opened by a strip's selection (a tap on its name) unless the CHANNEL panel shows the strip,
+    // closed by its CLOSE key.
     addChildComponent (inspector);
     inspector.onClose = [this]
     {
         inspectorOpen = false;
+        inspectorDismissed = true;
         resized();
     };
+    mixer.onChannelShownChanged = [this] { resized(); }; // the strip moves (resized sees it)
     addAndMakeVisible (popupLayer);
     popupLayer.serve (*this);
     refreshAll();
@@ -427,9 +439,43 @@ void UniversalSkin::setLook (Theme::Look look)
     });
 }
 
+namespace
+{
+    // The views in the tabs' order, with their names.
+    const std::pair<const char*, UniversalSkin::View> kViewNames[] = {
+        { "MIXER", UniversalSkin::View::Mixer },         { "ROUTING", UniversalSkin::View::Routing }, { "FX RACK", UniversalSkin::View::Fx },
+        { "MONITORING", UniversalSkin::View::Monitoring }, { "SCENES", UniversalSkin::View::Scenes },  { "LIBRARY", UniversalSkin::View::Library },
+        { "RECORDER", UniversalSkin::View::Recorder },   { "CONTROLS", UniversalSkin::View::Controls }, { "SETUP", UniversalSkin::View::Setup }
+    };
+}
+
+bool UniversalSkin::keyOnScreen (const juce::Component& key) const
+{
+    for (auto* c = &key; c != nullptr && c != this; c = c->getParentComponent())
+        if (! c->isVisible())
+            return false;
+    return ! key.getBounds().isEmpty();
+}
+
+void UniversalSkin::showViewMenu()
+{
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&universal::lookAndFeelFor (theme));
+    int f = 1;
+    for (const auto& [name, v] : kViewNames)
+        menu.addItem (kMenuView + (int) v, juce::String (name) + "   F" + juce::String (f++), true, view == v);
+    juce::Component::SafePointer<UniversalSkin> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&viewKey).withStandardItemHeight (sizes::kTouch - 8).withMinimumWidth (200),
+                        [safe] (int item)
+                        {
+                            if (safe != nullptr && item != 0)
+                                safe->runMenuCommand (item);
+                        });
+}
+
 juce::PopupMenu UniversalSkin::buildMenu()
 {
-    juce::PopupMenu menu, themes, views, showMenu;
+    juce::PopupMenu menu, themes, showMenu;
     menu.setLookAndFeel (&universal::lookAndFeelFor (theme));
     menu.addItem (kMenuUndo, "Undo mix change   Ctrl+Z", history.canUndo());
     menu.addItem (kMenuRedo, "Redo mix change   Ctrl+Y", history.canRedo());
@@ -444,14 +490,6 @@ juce::PopupMenu UniversalSkin::buildMenu()
         themes.addItem (kMenuConsoleTheme + i, Theme::titleOf (look), true, theme.look == look);
     }
     menu.addSubMenu ("Theme", themes);
-    const std::pair<const char*, View> names[] = { { "Mixer", View::Mixer },           { "Routing", View::Routing }, { "FX rack", View::Fx },
-                                                   { "Monitoring", View::Monitoring }, { "Scenes", View::Scenes },   { "Library", View::Library },
-                                                   { "Recorder", View::Recorder },     { "Controls", View::Controls }, { "Setup", View::Setup } };
-    for (const auto& [name, v] : names)
-        views.addItem (kMenuView + (int) v, name, true, view == v);
-    menu.addSubMenu ("View", views);
-    menu.addItem (kMenuJump, "Jump to a strip...   Ctrl+J");
-    menu.addItem (kMenuShortcuts, "Keyboard shortcuts...");
     juce::PopupMenu width;
     width.addItem (kMenuStripWidth, "Narrow", true, mixer.getStripLayout().widthMode == 0);
     width.addItem (kMenuStripWidth + 1, "Normal", true, mixer.getStripLayout().widthMode == 1);
@@ -468,25 +506,37 @@ juce::PopupMenu UniversalSkin::buildMenu()
     windows.addItem (kMenuDockAll, "Every window back into this one", anyDetached);
     menu.addSubMenu ("Windows (other screens)", windows);
     menu.addItem (kMenuResetStrips, "Reset the strips' sections");
-    menu.addItem (kMenuHeader, "Second header row", true, row2Shown);
-    menu.addSeparator();
-    showMenu.addItem (1, "New show");
-    showMenu.addItem (2, "Open...");
-    showMenu.addItem (3, "Save");
-    showMenu.addItem (4, "Save as...");
-    menu.addSubMenu ("Show: " + getShowTitle(), showMenu);
-    menu.addSeparator();
-    // What the view row has keys for only on a wide window.
-    const bool anyScene = ctx.show.getNumScenes() > 0;
-    menu.addItem (kMenuPreviousScene, "Previous scene", anyScene);
-    menu.addItem (kMenuNextScene, "Next scene", anyScene);
-    menu.addItem (kMenuClearSolo, "Clear solo", ctx.engine.anySoloActive.load());
-    menu.addItem (kMenuDim, "Dim the monitors", true, ctx.engine.monitorDim.load());
-    if (wingKey.isVisible())
+    menu.addItem (kMenuShortcuts, "Keyboard shortcuts...");
+
+    // What has a key that isn't on screen now (a narrow window, the second row put away, another view).
+    bool separated = false;
+    const auto offScreen = [&] (const juce::Component& key)
     {
-        menu.addSeparator();
-        menu.addItem (kMenuSurface, wingKey.getTooltip());
+        if (keyOnScreen (key))
+            return false;
+        if (! std::exchange (separated, true))
+            menu.addSeparator();
+        return true;
+    };
+    if (offScreen (showKey))
+    {
+        showMenu.addItem (1, "New show");
+        showMenu.addItem (2, "Open...");
+        showMenu.addItem (3, "Save");
+        showMenu.addItem (4, "Save as...");
+        menu.addSubMenu ("Show: " + getShowTitle(), showMenu);
     }
+    if (offScreen (mixer.getJumpKey()))
+        menu.addItem (kMenuJump, "Jump to a strip...   Ctrl+J");
+    const bool anyScene = ctx.show.getNumScenes() > 0;
+    if (offScreen (prevSceneKey))
+        menu.addItem (kMenuPreviousScene, "Previous scene", anyScene);
+    if (offScreen (nextSceneKey))
+        menu.addItem (kMenuNextScene, "Next scene", anyScene);
+    if (offScreen (clearSoloKey))
+        menu.addItem (kMenuClearSolo, "Clear solo", ctx.engine.anySoloActive.load());
+    if (offScreen (dimKey))
+        menu.addItem (kMenuDim, "Dim the monitors", true, ctx.engine.monitorDim.load());
     return menu;
 }
 
@@ -527,8 +577,6 @@ void UniversalSkin::runMenuCommand (int item)
         mixer.getStripLayout().reset();
         mixer.applyStripLayout();
     }
-    else if (item == kMenuHeader)
-        setSecondRowShown (! row2Shown);
     else if (item == kMenuShortcuts)
         showShortcuts();
     else if (item >= kMenuWindow && item < kMenuWindow + kNumSections)
@@ -536,8 +584,6 @@ void UniversalSkin::runMenuCommand (int item)
     else if (item == kMenuDockAll)
         for (int s = 0; s < kNumSections; ++s)
             setDetached ((Section) s, false);
-    else if (item == kMenuSurface && wingKey.isVisible())
-        wingKey.triggerClick();
 }
 
 bool UniversalSkin::skinKeyPressed (const juce::KeyPress& key)
@@ -745,7 +791,8 @@ void UniversalSkin::selectionChanged()
     auto* selected = ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr;
     if (selected != inspector.getStrip())
         inspector.setStrip (selected);
-    inspectorOpen = selected != nullptr;
+    inspectorDismissed = false;
+    applyStripHome();
     if (auto& w = sectionWindows[(size_t) Section::Inspector])
         w->refreshContent();
     resized();
@@ -767,6 +814,28 @@ void UniversalSkin::layoutSecondRow()
 {
     // The strips' controls, the left of the second row in the MIXER view.
     mixer.layoutHeader (mixerKeysArea, view == View::Mixer && row2Shown && ! mixerKeysArea.isEmpty());
+    if (row2Shown)
+        repaint (0, sizes::kTopBar, getWidth(), headerHeight() - sizes::kTopBar); // its lines
+}
+
+bool UniversalSkin::isChannelPanelHome() const
+{
+    return view == View::Mixer && mixer.isChannelShown() && getHeight() - headerHeight() >= universal::MixerView::kChannelPanelMinHeight;
+}
+
+void UniversalSkin::applyStripHome()
+{
+    inspectorOpen = inspector.getStrip() != nullptr && ! inspectorDismissed && ! isChannelPanelHome();
+}
+
+std::vector<int> UniversalSkin::getRowDividers() const
+{
+    if (! row2Shown)
+        return {};
+    auto lines = sceneDividers;
+    if (view == View::Mixer && mixer.getHeaderDivider() >= 0)
+        lines.push_back (mixer.getHeaderDivider());
+    return lines;
 }
 
 void UniversalSkin::paint (juce::Graphics& g)
@@ -778,7 +847,11 @@ void UniversalSkin::paint (juce::Graphics& g)
     g.setColour (theme.outline);
     g.fillRect (head.removeFromBottom (1));
     if (row2Shown)
+    {
         g.fillRect (0, sizes::kTopBar - 1, getWidth(), 1);
+        for (const int x : getRowDividers())
+            g.fillRect (x, sizes::kTopBar + 12, 1, headerHeight() - sizes::kTopBar - 24);
+    }
 
     // The title, and under it the connection: LOCAL (this app's own mixer), later a real console
     // the Universal Mixer controls (its name, CONNECTED or OFFLINE; its CONNECT key goes beside it).
@@ -826,6 +899,13 @@ void UniversalSkin::paint (juce::Graphics& g)
 
 void UniversalSkin::resized()
 {
+    // Into or out of the MIXER with its CHANNEL panel (the view, the key, the window's height):
+    // the selected strip moves between the panel and the inspector.
+    if (const bool home = isChannelPanelHome(); home != homeWasPanel)
+    {
+        homeWasPanel = home;
+        applyStripHome();
+    }
     const int w = getWidth();
     auto area = getLocalBounds();
     auto head = area.removeFromTop (headerHeight());
@@ -868,16 +948,30 @@ void UniversalSkin::resized()
     if (bridgeShown)
         bridge.setBounds (bar.removeFromRight (220).withSizeKeepingCentre (220, 28));
     const int keyWidth = juce::jmin (124, (bar.getWidth() - (n - 1) * sizes::kGapSmall) / juce::jmax (1, n));
+    // Too narrow for the tabs to be read (under 60 px each): one VIEW key in their place.
+    const bool folded = keyWidth < 60;
+    viewKey.setVisible (folded);
     for (auto& key : viewKeys)
     {
+        key->setVisible (! folded);
+        if (folded)
+            continue;
         key->setBounds (bar.removeFromLeft (keyWidth));
         bar.removeFromLeft (sizes::kGapSmall);
+    }
+    if (folded)
+    {
+        for (const auto& [name, v] : kViewNames)
+            if (v == view)
+                viewKey.setButtonText ("VIEW: " + juce::String (name));
+        viewKey.setBounds (bar.removeFromLeft (juce::jmin (bar.getWidth(), 190)));
     }
 
     // Row 2: the strips' controls (MIXER) or the show's details, and at the right what a show needs.
     sceneArea = {};
     infoArea = {};
     mixerKeysArea = {};
+    sceneDividers.clear();
     if (row2Shown)
     {
         auto keys = head.reduced (sizes::kGap, sizes::kGapSmall);
@@ -895,12 +989,19 @@ void UniversalSkin::resized()
         if (dim)
             fromRight (keys, dimKey, 64);
         fromRight (keys, clearSoloKey, 104);
-        keys.removeFromRight (sizes::kGap);
+        // Three groups, a line between each: the strips' keys (or the show), the scenes, the monitors.
+        const int groupGap = w >= 1000 ? sizes::kGapLarge : sizes::kGap; // a narrow window keeps its room for keys
+        const auto divide = [this, &keys, groupGap]
+        {
+            sceneDividers.push_back (keys.getRight() - groupGap / 2 + sizes::kGapSmall / 2);
+            keys.removeFromRight (groupGap);
+        };
+        divide();
         fromRight (keys, nextSceneKey, 96);
         fromRight (keys, prevSceneKey, 64);
         if (readout)
             sceneArea = keys.removeFromRight (w >= 1500 ? 210 : 170).withTrimmedRight (sizes::kGap);
-        keys.removeFromRight (sizes::kGapLarge);
+        divide();
         (view == View::Mixer ? mixerKeysArea : infoArea) = keys;
     }
     layoutSecondRow();

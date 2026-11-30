@@ -12,9 +12,19 @@ namespace livedaw::ui::universal
 {
 
 //==============================================================================
+namespace
+{
+    // Only a tag that tells something is drawn: another console's part. The shown console's own
+    // parts (every block of a WING on the WING) would all say the same word.
+    bool tagShown (const juce::String& device)
+    {
+        return device.isNotEmpty() && device != devices::shown();
+    }
+}
+
 float deviceTagWidth (const juce::String& device)
 {
-    return device.isEmpty() ? 0.0f : juce::GlyphArrangement::getStringWidth (type::font (type::kMicro, true), device) + 10.0f;
+    return ! tagShown (device) ? 0.0f : juce::GlyphArrangement::getStringWidth (type::font (type::kMicro, true), device) + 10.0f;
 }
 
 juce::String devices::shown()
@@ -48,7 +58,7 @@ juce::String devices::of (const juce::String& token, bool foreign, const juce::S
 
 float drawDeviceTag (juce::Graphics& g, juce::Rectangle<float> area, const juce::String& device, const Theme& theme, bool atLeft)
 {
-    if (device.isEmpty())
+    if (! tagShown (device))
         return 0.0f;
     // The console's name, set small: a word, not one more box.
     const auto font = type::font (type::kMicro, true);

@@ -98,7 +98,12 @@ struct Result
     juce::String title() const;
 };
 
-juce::StringPairArray machineDetails (const juce::String& deviceInfo);
+/** The processor, cores, clock, memory, system and `deviceInfo`. The clock is measured once and
+    remembered: on Windows the measurement spins for 80 to 500 ms. With `waitForClock` false a call
+    never waits for it: the first starts it in the background, and the clock reads "measuring"
+    until it's known (the page draws with this, and redraws once isClockKnown()). */
+juce::StringPairArray machineDetails (const juce::String& deviceInfo, bool waitForClock = true);
+bool isClockKnown();
 const char* profileName (ld::ProfileId);
 /** The folder runs are kept in (<app data>/Benchmarks), newest name last. */
 juce::File runsFolder();

@@ -25,7 +25,9 @@ namespace livedaw::ui::universal
     that one of them defines (its blocks and process orders, its model tables
     and front panels, its port groups, its lists) shows that console's name as
     a tag. The Universal core's own parts (extra blocks, user taps, the patch
-    matrix) have none. */
+    matrix) have none. Only another console's tag is drawn (a WING EQ on a
+    ProMix: "WING"): the shown console's own parts carry its name but don't
+    show it, since every one of them would say the same. */
 namespace devices
 {
     /** The console the screens show (the shown profile), named as a tag: WING, X32, DM2000 and so on;
@@ -40,7 +42,7 @@ namespace devices
 } // namespace devices
 
 /** Draws `device` as a small tag at the right of `area` (at its left with
-    `atLeft`; nothing for none); returns the width it took, gap included. */
+    `atLeft`; nothing for none or the shown console); returns the width it took, gap included. */
 float drawDeviceTag (juce::Graphics&, juce::Rectangle<float> area, const juce::String& device, const Theme&, bool atLeft = false);
 /** The room drawDeviceTag takes for `device` (0 for none). */
 float deviceTagWidth (const juce::String& device);

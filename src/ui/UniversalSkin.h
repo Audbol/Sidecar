@@ -58,6 +58,7 @@ public:
         console that the Universal Mixer controls later). */
     void setBackTarget (const juce::String& keyText, const juce::String& consoleName, std::function<void()> go);
     universal::ToggleKey& getBackKey() noexcept { return wingKey; }
+    universal::ToggleKey& getConnectKey() noexcept { return connectKey; }
     /** The console shown in the header's connection place: LOCAL, or a real console's name, CONNECTED or OFFLINE. */
     struct Connection
     {
@@ -130,6 +131,10 @@ public:
     }
     universal::Inspector& getInspector() noexcept { return inspector; }
     bool isInspectorOpen() const noexcept { return inspectorOpen; }
+    /** The selected strip shows in one place: the MIXER's CHANNEL panel while it is on (and the view
+        tall enough for it), else the inspector. The inspector still opens when asked for a block
+        (a card's EDIT, a strip's overview), and its own window always shows the strip. */
+    bool isChannelPanelHome() const;
     /** The show's name in the top bar (its file's, or UNTITLED SHOW). */
     juce::String getShowTitle() const;
     /** The SHOW menu's items, as its key offers them: 1 NEW, 2 OPEN, 3 SAVE, 4 SAVE AS. */
@@ -145,7 +150,9 @@ public:
     void setLightTheme (bool light);
     /** Keeps `look` in the app settings and, if it is another one, has the window make the skin again. */
     void setLook (universal::Theme::Look look);
-    /** MENU's items. 1-4 are the SHOW menu's. */
+    /** MENU's items. 1-4 are the SHOW menu's. MENU holds what has no key, and an action whose key
+        isn't on screen now (a narrow window, the second row put away, another view): each in one
+        place at a time. The views are the tabs, or VIEW when the window is too narrow for them. */
     enum MenuItem
     {
         kMenuTheme = 10, // + the look (Theme::Look): 10 to 15
@@ -163,14 +170,17 @@ public:
         kMenuShortcuts = 53,
         kMenuStripWidth = 54, // + 0 narrow, 1 normal, 2 wide
         kMenuResetStrips = 57,
-        kMenuHeader = 58,
-        kMenuSurface = 60,
         kMenuWindow = 70, // + the section (Section): 70 to 78
         kMenuDockAll = 80
     };
     juce::PopupMenu buildMenu();
     void runMenuCommand (int item);
     universal::ToggleKey& getMenuKey() noexcept { return menuKey; }
+    /** The views in one key (named after the one shown), in place of the tabs in a narrow window. */
+    universal::ToggleKey& getViewKey() noexcept { return viewKey; }
+    bool areViewTabsFolded() const noexcept { return viewKey.isVisible(); }
+    /** The lines between the second row's groups (x; empty when the row is put away). */
+    std::vector<int> getRowDividers() const;
     bool skinKeyPressed (const juce::KeyPress&) override;
     /** The mix's undo and redo. */
     universal::MixerHistory& getHistory() noexcept { return history; }
@@ -195,7 +205,11 @@ private:
     bool talkHeld[2] { false, false };
     UiContext& ctx;
     const universal::Theme& theme;
-    universal::ToggleKey wingKey, showKey, menuKey, headerKey, connectKey;
+    universal::ToggleKey wingKey, showKey, menuKey, headerKey, connectKey, viewKey;
+    void showViewMenu();
+    /** True if `key` is shown on this window now (it and every parent up to the skin visible). */
+    bool keyOnScreen (const juce::Component& key) const;
+    std::vector<int> sceneDividers; // the second row's lines right of the strips' keys
     RemoteSession::State shownRemote = RemoteSession::State::Offline;
     void layoutSecondRow();
     juce::String backName;
@@ -219,6 +233,10 @@ private:
     universal::OutputBridge bridge;
     universal::MixerHistory history;
     bool inspectorOpen = false;
+    bool inspectorDismissed = false; // its CLOSE: shut until the next selection
+    bool homeWasPanel = false;       // isChannelPanelHome() when last laid out
+    /** Opens or closes the inspector after where the selected strip shows (isChannelPanelHome). */
+    void applyStripHome();
     /** The strips' scroll to go back to once the skin has its size (-1: none). */
     int restoreScrollX = -1;
     juce::String summary, summaryShort;

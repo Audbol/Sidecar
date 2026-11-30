@@ -206,6 +206,8 @@ public:
     /** Places the header's controls in `area` (the owner's coordinates), the filter as keys where they fit,
         else as one menu key; `visible` false hides them (another view is shown). */
     void layoutHeader (juce::Rectangle<int> area, bool visible);
+    /** Where the header's line between its two groups goes (x in the owner's coordinates; -1: hidden). */
+    int getHeaderDivider() const noexcept { return headerDivider; }
     void setScrollX (int x) { viewport.setViewPosition (x, 0); }
     /** The window places the header again (the filter or the banks changed). */
     std::function<void()> onHeaderChanged;
@@ -275,6 +277,10 @@ public:
     /** The CHANNEL key: the selected strip's panel (ChannelPanel) across the top. */
     void setChannelShown (bool);
     bool isChannelShown() const noexcept { return channelShown; }
+    /** The CHANNEL key changed it (the window decides where the selected strip shows). */
+    std::function<void()> onChannelShownChanged;
+    /** The panel needs this much of the view's height; a shorter view leaves it to the strips. */
+    static constexpr int kChannelPanelMinHeight = 760;
     ChannelPanel& getChannelPanel() noexcept { return channel; }
     void visibilityChanged() override { channel.updateRta(); }
     int getFilter() const noexcept { return filter; }
@@ -335,6 +341,7 @@ public:
     /** The view's keys (see above); true if used. */
     bool handleKey (const juce::KeyPress&);
     ToggleKey& getJumpKey() noexcept { return jumpKey; }
+    ToggleKey& getChannelKey() noexcept { return channelKey; }
     void paintOverChildren (juce::Graphics&) override;
 
     void paint (juce::Graphics&) override;
@@ -362,6 +369,7 @@ private:
     int structureVersion = -1;
     std::vector<std::unique_ptr<ToggleKey>> filterKeys;
     ToggleKey fadersKey, channelKey, sofKey, jumpKey, filterMenuKey, bankKey;
+    int headerDivider = -1;
     void showFilterMenu();
     void showBankMenu();
     void showLayerMenu();

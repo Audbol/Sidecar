@@ -203,12 +203,15 @@ void StripBody::paint (juce::Graphics& g)
             drawEngraved (g, b.name, line, juce::Justification::centredLeft, theme);
             if (h > StripLayout::kCollapsed)
             {
-                // Under its name: its model, and the console it comes from at the right.
-                if (r.getHeight() >= 12.0f)
+                // Under its name: its model, and another console's tag at the right; no line when
+                // they would say nothing new (a GATE named GATE, the shown console's own block).
+                const auto tag = b.target.tag();
+                const bool model = b.model.isNotEmpty() && b.model != b.name;
+                if (r.getHeight() >= 12.0f && (model || deviceTagWidth (tag) > 0.0f))
                 {
                     auto second = r.removeFromTop (12.0f);
-                    second.removeFromRight (drawDeviceTag (g, second, b.target.tag(), theme));
-                    if (b.model.isNotEmpty())
+                    second.removeFromRight (drawDeviceTag (g, second, tag, theme));
+                    if (model)
                         drawEngraved (g, b.model, second, juce::Justification::centredLeft, theme, false);
                 }
                 if (r.getHeight() >= 12.0f)
@@ -985,6 +988,8 @@ MixerView::MixerView (UiContext& c, const Theme& t)
     {
         setChannelShown (! channelShown);
         ctx.settings.setValue (uiprefs::universalChannel, channelShown);
+        if (onChannelShownChanged)
+            onChannelShownChanged();
     };
     addAndMakeVisible (channelKey);
     addChildComponent (channel);
@@ -1009,7 +1014,6 @@ MixerView::MixerView (UiContext& c, const Theme& t)
     sofKey.onClick = [this] { showSofMenu(); };
     sofKey.setTooltip ("Sends on fader: put a bus, main or matrix on the faders");
     addAndMakeVisible (sofKey);
-    channel.onSendsOnFader = [this] { showSofMenu(); };
     channel.onSizeChanged = [this] { resized(); };
     channel.onOpenStep = [this] (int kind, int uid)
     {
@@ -1950,7 +1954,7 @@ void MixerView::resized()
     auto area = getLocalBounds();
     // On a short window the strips need the height: the panel leaves them to it (the CHANNEL
     // key stays lit and the panel comes back when the window is tall enough).
-    channel.setVisible (channelShown && getHeight() >= 760 && ctx.getSelectedStrip && ctx.getSelectedStrip() != nullptr);
+    channel.setVisible (channelShown && getHeight() >= kChannelPanelMinHeight && ctx.getSelectedStrip && ctx.getSelectedStrip() != nullptr);
     if (channel.isVisible())
     {
         channel.setViewHeight (getHeight());
@@ -2011,9 +2015,13 @@ void MixerView::layoutHeader (juce::Rectangle<int> area, bool visible)
         key.setBounds (r);
         area.removeFromRight (sizes::kGapSmall);
     };
+    // Two groups: what the strips show (SOF, CHANNEL, FADERS), then which strips (BANK, the layers, JUMP, the filter).
     fromRight (fadersKey, 96);
     fromRight (channelKey, 108);
     fromRight (sofKey, 72);
+    const int groupGap = area.getWidth() >= 600 ? sizes::kGapLarge : sizes::kGapSmall; // a narrow window keeps its room for keys
+    area.removeFromRight (groupGap);
+    headerDivider = visible ? sofKey.getX() - (sizes::kGapSmall + groupGap) / 2 : -1;
     if (banks)
         fromRight (bankKey, 112);
     // The layers' keys next to BANK: a key each while there are few and there is room for them

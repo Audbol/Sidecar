@@ -64,6 +64,28 @@ public:
         panel.tests[4] = false;
         panel.onlyProfiles = { ld::kProfileWing, ld::kProfileX32 };
 
+        beginTest ("The page draws without waiting for the processor's clock, which is measured once in the background");
+        {
+            // On Windows measuring the clock spins for 80 to 500 ms: drawn with each paint, the
+            // window hardly answered on this page (its SETUP tabs included), and not at all during a run.
+            // The first paint also loads the fonts: the ones after it are timed.
+            double worst = 0;
+            for (int i = 0; i < 4; ++i)
+            {
+                juce::Image image (juce::Image::ARGB, panel.getWidth(), panel.getHeight(), true);
+                juce::Graphics g (image);
+                const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                panel.paintEntireComponent (g, false);
+                if (i > 0)
+                    worst = juce::jmax (worst, juce::Time::getMillisecondCounterHiRes() - t0);
+            }
+           #if JUCE_WINDOWS
+            expect (worst < 60.0, "a paint took " + juce::String (worst, 1) + " ms");
+           #endif
+            expect (wait (panel, 5.0, [] { return bench::isClockKnown(); }), "the clock is measured");
+            expect (bench::machineDetails ({}, false)["Clock"] != "measuring");
+        }
+
         beginTest ("A short run finishes with a summary, numbers and a saved result");
         {
             const auto began = juce::Time::getMillisecondCounterHiRes();

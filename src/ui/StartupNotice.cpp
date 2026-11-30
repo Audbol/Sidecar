@@ -23,7 +23,7 @@ namespace
         { "01V", 85 },
         { "SQ-5", 85 },
         { "dLive", 89 },
-        { "Universal Mixer", 71 },
+        { "Universal Mixer", 72 },
         { "DM2000", 90 },
         { "PRO2", 80 },
         { "Q1202USB", 40 },

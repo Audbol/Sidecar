@@ -831,7 +831,29 @@ public:
             rig.selected = &ch; // as the window selects it (a tap on its name)
             skin.selectionChanged();
             auto& inspector = skin.getInspector();
+            // The strip shows in one place: the CHANNEL panel while it is on (its default) and has the room.
+            expect (skin.isChannelPanelHome() && skin.getMixer().getChannelPanel().isVisible());
+            expect (! skin.isInspectorOpen() && ! inspector.isVisible(), "not the inspector too");
+            // Asked for: a tap on the panel's strip name opens the inspector's STRIP page; CLOSE shuts it.
+            auto& panel = skin.getMixer().getChannelPanel();
+            expect (! panel.getNameArea().isEmpty());
+            panel.onOpenStep (ChannelPanel::kStripPage, -1);
+            expect (skin.isInspectorOpen() && inspector.isVisible() && inspector.getPage() == Inspector::Page::Strip);
+            inspector.onClose();
+            expect (! skin.isInspectorOpen());
+            // Another view has no CHANNEL panel: the inspector is the strip's home there (closed by CLOSE until
+            // the next selection); back in the MIXER, the panel again.
+            skin.showView (ui::UniversalSkin::View::Routing);
+            expect (! skin.isInspectorOpen(), "CLOSE keeps it shut");
+            skin.selectionChanged();
+            expect (skin.isInspectorOpen() && inspector.isVisible());
+            skin.showView (ui::UniversalSkin::View::Mixer);
+            expect (! skin.isInspectorOpen() && ! inspector.isVisible());
+            // CHANNEL off: the inspector is its home.
+            skin.getMixer().getChannelKey().onClick();
+            expect (! skin.isChannelPanelHome() && ! skin.getMixer().getChannelPanel().isVisible());
             expect (skin.isInspectorOpen() && inspector.isVisible() && inspector.getStrip() == &ch);
+            inspector.showPage (Inspector::Page::Chain);
             expectEquals (inspector.getWidth(), 460);
             expectEquals (skin.getMixer().getWidth(), 1600 - 460);
 
@@ -885,6 +907,10 @@ public:
             const auto extra = BlockTarget::of (rig.ctx, ch, stepOf (ch, [uid] (const ChainStep& s) { return s.uid == uid; }));
             expectEquals (own.device, devices::shown());
             expect (extra.device.isEmpty());
+            // Drawn, a tag says something: another console's part is tagged, the shown console's own aren't
+            // (every one of them would say the same word).
+            expectEquals (deviceTagWidth (devices::shown()), 0.0f, "the shown console's own parts show no tag");
+            expect (deviceTagWidth (devices::shown() == "X32" ? "WING" : "X32") > 0.0f, "another console's part is tagged");
             // An extra block's models are the WING's model tables all the same.
             BlockEditor editor (rig.ctx, Theme::charcoal());
             editor.setSize (420, 700);
@@ -1609,7 +1635,7 @@ public:
             const int before = panel->cardWidth (ChannelPanel::GateSection);
             panel->setExpanded (ChannelPanel::GateSection, false);
             expect (panel->getExpanded() == ChannelPanel::GateSection);
-            expect (panel->cardWidth (ChannelPanel::GateSection) > before * 2 && panel->getMuteKey().getHeight() >= 44, "wider; 44 px keys");
+            expect (panel->cardWidth (ChannelPanel::GateSection) > before * 2 && panel->getInvertKey().getHeight() >= 44, "wider; 44 px keys");
             expect (keepPicture (panel->createComponentSnapshot (panel->getLocalBounds(), true, 1.0f), "universal-channel-gate-open.png"));
             panel->setExpanded (-1, false);
             expect (panel->cardWidth (ChannelPanel::GateSection) == before, "closed again");
@@ -3949,7 +3975,49 @@ public:
                 expect (skin.headerHeight() == sizes::kTopBar, "the second row can be put away");
                 skin.setSecondRowShown (true);
             }
-            expect (skin.buildMenu().getNumItems() >= 8);
+            // MENU holds what has no key, and an action only while its key isn't on screen: each in one place.
+            const auto menuHas = [&skin] (int id)
+            {
+                auto menu = skin.buildMenu();
+                for (juce::PopupMenu::MenuItemIterator it (menu, true); it.next();)
+                    if (it.getItem().itemID == id)
+                        return true;
+                return false;
+            };
+            using M = ui::UniversalSkin;
+            for (const int id : { (int) M::kMenuUndo, (int) M::kMenuThemeDark, (int) M::kMenuStripWidth, (int) M::kMenuWindow, (int) M::kMenuResetStrips, (int) M::kMenuShortcuts })
+                expect (menuHas (id), "always in MENU: " + juce::String (id));
+            for (int v = 0; v <= (int) V::Controls; ++v)
+                expect (! menuHas (M::kMenuView + v), "the views are the tabs, not MENU's");
+            skin.setSize (1920, 1080);
+            for (const int id : { 3, (int) M::kMenuJump, (int) M::kMenuPreviousScene, (int) M::kMenuNextScene, (int) M::kMenuClearSolo, (int) M::kMenuDim })
+                expect (! menuHas (id), "its key is on screen: not in MENU too (" + juce::String (id) + ")");
+            expectEquals ((int) skin.getRowDividers().size(), 3, "a line between each of the second row's groups");
+            for (const int x : skin.getRowDividers())
+                for (auto* child : skin.getChildren())
+                    if (child->isVisible() && child->getBottom() <= skin.headerHeight() && child->getY() >= sizes::kTopBar)
+                        expect (x < child->getX() || x >= child->getRight(), "a line between keys, not over one");
+            skin.setSize (1280, 720);
+            expect (menuHas (3) && menuHas (M::kMenuDim), "no SHOW or DIM key at 1280: MENU has them");
+            expect (! menuHas (M::kMenuNextScene) && ! menuHas (M::kMenuClearSolo));
+            skin.setSecondRowShown (false);
+            for (const int id : { (int) M::kMenuJump, (int) M::kMenuPreviousScene, (int) M::kMenuNextScene, (int) M::kMenuClearSolo, (int) M::kMenuDim })
+                expect (menuHas (id), "the second row put away: MENU has its actions (" + juce::String (id) + ")");
+            expect (skin.getRowDividers().empty());
+            skin.setSecondRowShown (true);
+            skin.showView (V::Routing);
+            expect (menuHas (M::kMenuJump), "no JUMP key outside the MIXER view: MENU has it");
+            skin.showView (V::Mixer);
+            // Too narrow for the tabs to be read: one VIEW key, named after the view shown.
+            expect (! skin.areViewTabsFolded());
+            skin.setSize (800, 1280);
+            expect (skin.areViewTabsFolded() && skin.getViewKey().getButtonText() == "VIEW: MIXER", skin.getViewKey().getButtonText());
+            expect (skin.getViewKey().getWidth() >= 120 && skin.getViewKey().getRight() <= skin.getConnectKey().getX());
+            skin.showView (V::Scenes);
+            expectEquals (skin.getViewKey().getButtonText(), juce::String ("VIEW: SCENES"));
+            skin.showView (V::Mixer);
+            skin.setSize (1280, 720);
+            expect (! skin.areViewTabsFolded());
 
             skin.runMenuCommand (ui::UniversalSkin::kMenuView + (int) V::Scenes);
             expect (skin.getView() == V::Scenes && skin.getScenes().isVisible());
@@ -4598,8 +4666,11 @@ public:
         beginTest ("The inspector in a window of its own leaves the strips the whole width");
         rig.selected = engine.getChannels()[2].get();
         skin->selectionChanged();
+        if (! skin->isInspectorOpen()) // the CHANNEL panel shows the strip: the inspector as when asked for a block
+            skin->getMixer().onOpenStep (*rig.selected, ld::kStepEq, -1);
         test::pumpMessages (20);
         const int narrow = skin->getMixer().getWidth();
+        expect (skin->isInspectorOpen() && narrow < skin->getWidth(), "docked, beside the strips");
         skin->setDetached (Skin::Section::Inspector, true);
         test::pumpMessages (50);
         expect (skin->getInspector().getTopLevelComponent() == skin->getSectionWindow (Skin::Section::Inspector));
