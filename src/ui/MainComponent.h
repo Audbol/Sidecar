@@ -51,7 +51,9 @@ public:
 
     /** The start-up notice (about the project and how it differs from a
         WING), unless it was turned off for this version. */
-    void showStartupNotice();
+    /** The start-up notice (unless turned off for this version); `then` runs once it
+        is closed, or straight away if it isn't shown. */
+    void showStartupNotice (std::function<void()> then = {});
 
     /** The window Sidecar opens with (ui/MixerChooser.h). `canContinue`: the
         autosave restored a console. `beforeFresh` runs before a chosen mixer

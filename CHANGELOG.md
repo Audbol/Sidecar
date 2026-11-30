@@ -5,6 +5,8 @@ All notable changes to Sidecar are listed here. Versions follow
 
 ## [Unreleased]
 
+- At start-up the notice (what Sidecar is, how complete each console is) comes first and START SIDECAR after it is closed, rather than after a console was chosen; turned off for this version, START SIDECAR shows straight away. Enter closes the notice without reaching START SIDECAR, which also picks with Enter. In safe mode, and when STARTUP files choose the show, the order is as before.
+
 ## [0.3.2] - 2026-11-30
 
 - Android tablets (experimental): Sidecar builds as an Android app (`packaging/android/build-android.ps1`, `docs/ANDROID.md`), with every console, Android's own audio (Oboe) with the microphone, the whole screen in landscape, drawing through OpenGL ES, and touch as a mouse. No plugins on Android.

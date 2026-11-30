@@ -540,7 +540,7 @@ public:
     /** START SIDECAR: Enter picks the selected tile, as a click does (it crashed the app). */
     void chooserEnter()
     {
-        beginTest ("START SIDECAR: Enter starts the selected console, as a click does");
+        beginTest ("START SIDECAR: Enter starts the selected console, as a click does; the start-up notice comes before it");
         // A home of its own, without the user's kept consoles (they would ask "pick it up?" first).
         const auto home = juce::File::createTempFile ("sidecar-home");
         home.createDirectory();
@@ -555,6 +555,7 @@ public:
         const auto before = juce::SystemStats::getEnvironmentVariable ("SIDECAR_HOME", {});
         setHome (home.getFullPathName());
         chooserEnterIn();
+        noticeBeforeChooserIn();
         setHome (before);
         home.deleteRecursively();
     }
@@ -585,12 +586,55 @@ public:
         if (safe != nullptr)
             chooser->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
         test::pumpMessages (300);
-        expect (noticeAsked && notices == 1, "then the start-up notice, once (" + juce::String (notices) + ")");
+        expect (noticeAsked && notices == 1, "its done runs once (" + juce::String (notices) + ")");
         expect (safe == nullptr, "the chooser closed");
         bool wing = false;
         for (auto* c : main.getChildren())
             wing = wing || (dynamic_cast<ui::WingSurface*> (c) != nullptr && c->isVisible());
         expect (wing, "the WING (the first tile) started");
+    }
+
+    /** At start-up the notice comes first and START SIDECAR after it is closed (straight
+        away when it's turned off for this version). Enter closes the notice; Windows sends
+        it twice, and the second mustn't reach the chooser, which picks with Enter. */
+    void noticeBeforeChooserIn()
+    {
+        MixerEngine engine (0);
+        engine.setNumChannels (40);
+        WingRig rig (engine);
+        ui::MainComponent main (rig.devices, engine, rig.host, rig.show, rig.log, rig.settings);
+        main.setSize (1680, 1000);
+        main.setVisible (true);
+        rig.settings.setValue (ui::uiprefs::noticeDismissed, juce::String());
+        const auto covering = [&main]
+        {
+            juce::Component* top = nullptr;
+            for (auto* c : main.getChildren())
+                if (c->isVisible() && c->getWantsKeyboardFocus() && c->getBounds() == main.getLocalBounds())
+                    top = c;
+            return top;
+        };
+        int chosen = 0;
+        main.showStartupNotice ([&] { ++chosen; main.showMixerChooser (false, [] {}, {}); });
+        test::pumpMessages (100);
+        auto* notice = covering();
+        expect (notice != nullptr && chosen == 0, "the notice shows first, the chooser not yet");
+        if (notice == nullptr)
+            return;
+        juce::Component::SafePointer<juce::Component> safe (notice);
+        notice->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+        expect (chosen == 0, "the chooser waits until the key that closed the notice is done with");
+        if (safe != nullptr)
+            notice->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+        test::pumpMessages (300);
+        auto* chooser = covering();
+        expect (chosen == 1 && chooser != nullptr && chooser != safe.getComponent(), "then the chooser shows, once");
+        expect (rig.settings.getValue (ui::uiprefs::noticeDismissed).isEmpty(), "the notice wasn't turned off");
+
+        rig.settings.setValue (ui::uiprefs::noticeDismissed, JUCE_APPLICATION_VERSION_STRING);
+        int next = 0;
+        main.showStartupNotice ([&next] { ++next; });
+        expect (next == 1, "turned off for this version: what follows it runs straight away");
     }
 
     /** A tester on a 27-inch 2K screen found the COMPACT's keys too small to

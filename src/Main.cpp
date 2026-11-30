@@ -369,22 +369,32 @@ public:
 
         // The start-up notice (unless turned off for this version); in safe
         // mode after the recovery question, which comes first. Otherwise the
-        // choice of mixer comes first, unless STARTUP files chose the show:
-        // those start a console unattended.
+        // notice comes first and the choice of mixer after it, unless STARTUP
+        // files chose the show: those start a console unattended.
         if (safeMode)
             offerSafeModeRecovery (crashedPlugin);
         else if (startupShow != juce::File())
             showStartupNotice();
         else
-            main->showMixerChooser (restored,
-                                    [this]
-                                    {
-                                        // A fresh console's autosave replaces this one: keep it.
-                                        if (getAutosaveFile().existsAsFile()
-                                            && ! getAutosaveFile().copyFileTo (getDataDirectory().getChildFile ("autosave-previous.lshow")))
-                                            log.warning ("Could not keep the previous autosave");
-                                    },
-                                    [this] { showStartupNotice(); });
+            juce::MessageManager::callAsync ([this, restored, safe = juce::Component::SafePointer<ui::MainComponent> (main)]
+            {
+                if (safe == nullptr)
+                    return;
+                safe->showStartupNotice ([this, restored, safe]
+                {
+                    if (safe == nullptr)
+                        return;
+                    safe->showMixerChooser (restored,
+                                            [this]
+                                            {
+                                                // A fresh console's autosave replaces this one: keep it.
+                                                if (getAutosaveFile().existsAsFile()
+                                                    && ! getAutosaveFile().copyFileTo (getDataDirectory().getChildFile ("autosave-previous.lshow")))
+                                                    log.warning ("Could not keep the previous autosave");
+                                            },
+                                            {});
+                });
+            });
 
         startAutosave();
         signalQuitter = std::make_unique<SignalQuitter>();

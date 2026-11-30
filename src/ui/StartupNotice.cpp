@@ -105,11 +105,15 @@ juce::String text()
     return t;
 }
 
-void show (juce::PropertiesFile& settings, juce::Component& host, bool atStartup)
+void show (juce::PropertiesFile& settings, juce::Component& host, bool atStartup, std::function<void()> then)
 {
     const juce::String version (JUCE_APPLICATION_VERSION_STRING);
     if (atStartup && settings.getValue (uiprefs::noticeDismissed) == version)
+    {
+        if (then)
+            then();
         return;
+    }
 
     popups::NoticeOptions options;
     options.checkText = "DON'T SHOW AGAIN UNTIL THE NEXT VERSION";
@@ -122,10 +126,14 @@ void show (juce::PropertiesFile& settings, juce::Component& host, bool atStartup
     while (cover->getParentComponent() != nullptr && dynamic_cast<juce::ResizableWindow*> (cover->getParentComponent()) == nullptr)
         cover = cover->getParentComponent();
     options.coverHost = true;
-    options.onClose = [&settings, version] (bool dontShow)
+    options.onClose = [&settings, version, then] (bool dontShow)
     {
         settings.setValue (uiprefs::noticeDismissed, dontShow ? version : juce::String());
         settings.saveIfNeeded();
+        // After the key that closed it is done with: Windows sends Enter's character after
+        // the key, and it mustn't reach what comes next (the console chooser picks with Enter).
+        if (then)
+            juce::MessageManager::callAsync (then);
     };
     popups::notice (*cover, "ABOUT " + juce::String (kAppName).toUpperCase() + " " + version, text(), std::move (options));
 }

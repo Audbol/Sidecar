@@ -1111,9 +1111,9 @@ void MainComponent::setFullScreen (bool shouldBe)
     });
 }
 
-void MainComponent::showStartupNotice()
+void MainComponent::showStartupNotice (std::function<void()> then)
 {
-    startupNotice::show (settings, *this, true);
+    startupNotice::show (settings, *this, true, std::move (then));
 }
 
 void MainComponent::showMixerChooser (bool canContinue, std::function<void()> beforeFresh, std::function<void()> done)

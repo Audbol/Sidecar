@@ -14,6 +14,9 @@ minimise, maximise and close at its right end (drag it to move or snap the windo
 without losing either; Universal Mixer views can have windows of their own for other
 screens (#25). GAIN BYPASS, for inputs that already went through a real preamp (#28).
 
+**Android tablets (experimental):** a first Android build for arm64 tablets, with every
+console. Not yet tried on a real tablet; see below.
+
 **Universal Mixer:** keys and menus overhauled: a key that opens a list looks like one,
 slimmer header, less clutter on strips and blocks.
 
@@ -36,6 +39,13 @@ See the CHANGELOG for the detail.
 | macOS 11+ (Apple silicon and Intel) | `Sidecar-0.3.2-macOS.dmg` |
 | Linux x86_64 (glibc 2.38+) | `Sidecar-0.3.2-Linux-x86_64.AppImage` or `.tar.gz` |
 | Linux arm64 (Raspberry Pi 4 or 5, 64-bit OS; experimental) | `Sidecar-0.3.2-Linux-aarch64.tar.gz` |
+| Android tablets, arm64 (**experimental**) | `Sidecar-0.3.2-Android.apk` |
+
+**Android is experimental.** It has only been tried in an emulator so far, not on a real
+tablet, so expect it to behave differently or not to start at all. To install it, open the
+APK on the tablet and allow installing from that source, or run
+`adb install -r -g Sidecar-0.3.2-Android.apk`. If it stops, `adb logcat` output in an issue
+helps a lot.
 
 Sidecar is a hobby project, made for fun and practice. Use it at your own risk, and test it
 well before a show. It is not affiliated with any console maker. Questions and feedback:
