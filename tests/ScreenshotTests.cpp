@@ -2396,6 +2396,9 @@ public:
             skin.findKey ("LOCATE AUDITION")->onClick();
             lcd.setRollTime (0, 5);
             lcd.setRollTime (1, 5);
+            // The LOCATOR page's keys hold the session: leave the page before it goes (a later
+            // redraw read the freed session and crashed now and then).
+            lcd.showPage (Group::Automix, 0);
             rig.ctx.recording = nullptr;
         }
 
@@ -8219,3 +8222,121 @@ private:
 };
 
 static ScreenshotTests screenshotTests;
+
+/** The window's own title bar on Windows (ui::windowchrome), on every surface. */
+class WindowChromeTests final : public juce::UnitTest
+{
+public:
+    WindowChromeTests() : juce::UnitTest ("Window title bar", "LiveDAW") {}
+
+    void runTest() override { windowChrome(); }
+
+private:
+    /** On Windows the window has no title bar of its own: each surface's top bar is it
+        (ui::windowchrome). On every surface, at 1920 x 1080: the window keys at the bar's right
+        end, nothing of the surface's under them, the bar's empty parts move the window, its
+        UNIVERSAL MIXER key stays a key; in full screen the keys go. */
+    void windowChrome()
+    {
+        beginTest ("Each surface's top bar is the window's title bar: the window keys at its right end, its empty parts move the window");
+        using Kind = juce::Component::WindowControlKind;
+        ui::windowchrome::drawnByApp() = true;
+        const auto check = [this] (ui::Skin& skin, const juce::String& name)
+        {
+            skin.setSize (1920, 1080);
+            skin.setVisible (true);
+            skin.resized();
+            auto& keys = skin.getWindowControls();
+            expect (keys.isVisible(), name + ": no window keys");
+            const auto area = skin.getLocalArea (&keys, keys.getLocalBounds().toFloat());
+            // (At the right end of the surface's bar: a surface drawn to a taller design, the DM2000 with its
+            // meter bridge, has a band of window beside it.)
+            expect (skin.getLocalBounds().toFloat().contains (area) && area.getRight() >= 1700.0f && area.getY() <= 1.0f && area.getHeight() >= 28.0f,
+                    name + ": the window keys are at " + area.toString());
+            const float y = area.getCentreY();
+            expect (skin.windowControlAt ({ area.getX() + area.getWidth() / 6.0f, y }) == Kind::minimise, name + ": minimise");
+            expect (skin.windowControlAt ({ area.getCentreX(), y }) == Kind::maximise, name + ": maximise");
+            expect (skin.windowControlAt ({ area.getRight() - area.getWidth() / 6.0f, y }) == Kind::close, name + ": close");
+            expect (skin.windowControlAt ({ area.getCentreX(), area.getBottom() + 200.0f }) == Kind::client, name + ": under the bar");
+            int caption = 0;
+            for (float x = 2.0f; x < area.getX(); x += 8.0f)
+                caption += skin.windowControlAt ({ x, y }) == Kind::caption ? 8 : 0;
+            if (caption < 200)
+            {
+                auto* under = skin.getComponentAt (juce::Point<int> (300, (int) y));
+                expect (false, name + ": only " + juce::String (caption) + " px of the bar move the window; at x 300: "
+                                   + (under == nullptr ? juce::String ("nothing") : juce::String (typeid (*under).name()) + " " + under->getBounds().toString()));
+            }
+            for (auto at : { area.reduced (2.0f).getTopLeft(), area.getCentre(), area.reduced (2.0f).getBottomRight() })
+            {
+                auto* under = skin.getComponentAt (at.toInt());
+                expect (under == &keys, name + ": " + (under == nullptr ? juce::String ("nothing") : juce::String (typeid (*under).name())) + " takes the window keys' clicks");
+            }
+            bool universal = false;
+            std::function<void (juce::Component&)> walk = [&] (juce::Component& parent)
+            {
+                for (auto* c : parent.getChildren())
+                {
+                    if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->isVisible() && b->getButtonText() == "UNIVERSAL MIXER")
+                    {
+                        universal = true;
+                        expect (skin.windowControlAt (skin.getLocalArea (b, b->getLocalBounds().toFloat()).getCentre()) == Kind::client, name + ": UNIVERSAL MIXER");
+                    }
+                    walk (*c);
+                }
+            };
+            walk (skin);
+            expect (universal || name == "Universal Mixer", name + ": no UNIVERSAL MIXER key");
+            // LIVEDAW_UI_SNAPSHOTS=<folder> keeps the bar's strip of the window, to look at.
+            if (const auto folder = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_UI_SNAPSHOTS", {}); folder.isNotEmpty())
+            {
+                test::pumpMessages (50);
+                const auto strip = skin.createComponentSnapshot ({ 0, 0, skin.getWidth(), juce::roundToInt (area.getBottom()) + 40 }, true, 1.0f);
+                juce::FileOutputStream out (juce::File (folder).getChildFile ("titlebar-" + name.retainCharacters ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") + ".png"));
+                out.setPosition (0);
+                out.truncate();
+                juce::PNGImageFormat().writeImageToStream (strip, out);
+            }
+            // Full screen: no title bar, nothing moves the window.
+            ui::windowchrome::kiosk() = true;
+            skin.resized();
+            expect (! keys.isVisible() && skin.windowControlAt ({ 100.0f, y }) == Kind::client, name + ": full screen");
+            ui::windowchrome::kiosk() = false;
+        };
+        const auto onProfile = [&] (ld::ProfileId profile, auto make, const juce::String& name)
+        {
+            MixerEngine engine (0);
+            if (profile == ld::kProfileWing || profile == ld::kProfileUniversal)
+                engine.setNumChannels (40);
+            else if (profile != ld::kProfileUniversal)
+                engine.configureProfile (profile);
+            ShotRig rig (engine);
+            setShownProfile (profile);
+            ui::fader::setLaw (engine.getFaderLaw());
+            daw::Session recording (engine.getRecorder(), &rig.settings);
+            rig.ctx.recording = &recording;
+            ui::cc::Assignments assignments (rig.show);
+            rig.ctx.customControls = &assignments;
+            rig.selected = engine.getChannels()[0].get();
+            auto skin = make (rig.ctx);
+            check (*skin, name);
+        };
+        onProfile (ld::kProfileWing, [] (ui::UiContext& c) { c.interfaceKind = ui::InterfaceKind::Wing; return std::make_unique<ui::WingSurface> (c); }, "WING");
+        onProfile (ld::kProfileUniversal, [] (ui::UiContext& c) { return std::make_unique<ui::UniversalSkin> (c); }, "Universal Mixer");
+        onProfile (ld::kProfileX32, [] (ui::UiContext& c) { return std::make_unique<ui::X32Surface> (c); }, "X32");
+        onProfile (ld::kProfileDm2000, [] (ui::UiContext& c) { return std::make_unique<ui::Dm2000Surface> (c); }, "DM2000");
+        onProfile (ld::kProfileMidasPro2, [] (ui::UiContext& c) { return std::make_unique<ui::Pro2Surface> (c); }, "PRO2");
+        onProfile (ld::kProfileProMix01, [] (ui::UiContext& c) { return std::make_unique<ui::ProMixSurface> (c); }, "ProMix 01");
+        onProfile (ld::kProfileYamaha02R, [] (ui::UiContext& c) { return std::make_unique<ui::Y02RSurface> (c); }, "02R");
+        onProfile (ld::kProfileYamaha01V, [] (ui::UiContext& c) { return std::make_unique<ui::Y01VSurface> (c); }, "01V");
+        onProfile (ld::kProfileSq5, [] (ui::UiContext& c) { return std::make_unique<ui::Sq5Surface> (c); }, "SQ-5");
+        onProfile (ld::kProfileDLive, [] (ui::UiContext& c) { return std::make_unique<ui::DLiveSurface> (c); }, "dLive C1500");
+        onProfile (ld::kProfileDLive, [] (ui::UiContext& c) { return std::make_unique<ui::DLiveC3500Surface> (c); }, "dLive C3500");
+        onProfile (ld::kProfileXenyx1202, [] (ui::UiContext& c) { return std::make_unique<ui::Xenyx1202Surface> (c); }, "Q1202USB");
+        onProfile (ld::kProfilePluginHost, [] (ui::UiContext& c) { return std::make_unique<ui::PluginHostSurface> (c); }, "PLUGIN HOST");
+        ui::windowchrome::drawnByApp() = false;
+        setShownProfile (ld::kProfileWing);
+    }
+};
+
+static WindowChromeTests windowChromeTests;

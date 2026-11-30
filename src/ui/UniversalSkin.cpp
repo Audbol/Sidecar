@@ -946,7 +946,10 @@ void UniversalSkin::resized()
     const int w = getWidth();
     auto area = getLocalBounds();
     auto head = area.removeFromTop (headerHeight());
-    auto bar = head.removeFromTop (sizes::kTopBar).reduced (sizes::kGapLarge, (sizes::kTopBar - sizes::kTouch) / 2);
+    // On Windows the first row is the window's title bar: the window keys at its right end.
+    auto topRow = head.removeFromTop (sizes::kTopBar);
+    placeWindowControls (topRow, theme.text);
+    auto bar = topRow.reduced (sizes::kGapLarge, (sizes::kTopBar - sizes::kTouch) / 2);
     const auto fromRight = [] (juce::Rectangle<int>& r, juce::Component& key, int kw)
     {
         key.setBounds (r.removeFromRight (kw));

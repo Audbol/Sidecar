@@ -2132,7 +2132,7 @@ void Dm2000Surface::paintArtwork (juce::Graphics& g)
     g.drawText ("DM2000", top.reduced ((float) sizes::kGapLarge, 0.0f), juce::Justification::centredLeft);
     g.setColour (theme.textDim);
     g.setFont (type::font (type::kCaption));
-    g.drawText ("Not affiliated with or endorsed by any console maker; product names are their owners' trademarks.", top.reduced ((float) sizes::kGapLarge, 0.0f).withTrimmedLeft (120.0f).withTrimmedRight (440.0f), juce::Justification::centredLeft);
+    g.drawText ("Not affiliated with or endorsed by any console maker; product names are their owners' trademarks.", top.reduced ((float) sizes::kGapLarge, 0.0f).withTrimmedLeft (120.0f).withTrimmedRight (440.0f + (float) windowControls.getWidth()), juce::Justification::centredLeft);
     g.restoreState();
     g.addTransform (panelDesign);
 
@@ -2367,10 +2367,12 @@ void Dm2000Surface::resized()
     design = s > 0.0f ? juce::AffineTransform::scale (s).translated (ox, oy) : juce::AffineTransform();
     panelDesign = design.translated (0.0f, (float) bridgeHeight * s);
     for (auto* c : getChildren())
-        c->setTransform (c == &universalKey || c == &bridgeKey || c == &bridge ? design : panelDesign);
+        c->setTransform (c == &universalKey || c == &bridgeKey || c == &bridge || c == &windowControls ? design : panelDesign);
     bridge.setBounds (0, kTopBar, dm2k::MeterBridge::kWidth, dm2k::MeterBridge::kHeight);
-    universalKey.setBounds (juce::Rectangle<int> (kDesignWidth - 190, 0, 190, kTopBar).reduced (sizes::kGap, 5));
-    bridgeKey.setBounds (juce::Rectangle<int> (kDesignWidth - 190 - 170, 0, 170, kTopBar).reduced (sizes::kGap, 5));
+    auto bar = juce::Rectangle<int> (0, 0, kDesignWidth, kTopBar);
+    placeWindowControls (bar, theme.text);
+    universalKey.setBounds (bar.removeFromRight (190).reduced (sizes::kGap, 5));
+    bridgeKey.setBounds (bar.removeFromRight (170).reduced (sizes::kGap, 5));
     display.setBounds (0, 0, Display::kWidth, Display::kHeight);
     display.setTransform (juce::AffineTransform::scale ((float) kLcdW / (float) Display::kWidth).translated ((float) kLcdX, (float) kLcdY).followedBy (panelDesign));
     maximiser.layout();

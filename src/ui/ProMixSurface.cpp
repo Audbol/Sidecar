@@ -4606,7 +4606,7 @@ void ProMixSurface::paint (juce::Graphics& g)
     g.setColour (theme.textDim);
     g.setFont (type::font (type::kCaption));
     g.drawText ("Not affiliated with or endorsed by any console maker; product names are their owners' trademarks.",
-                top.reduced (sizes::kGapLarge, 0).withTrimmedLeft (150).withTrimmedRight (200), juce::Justification::centredLeft);
+                top.reduced (sizes::kGapLarge, 0).withTrimmedLeft (150).withTrimmedRight (200 + windowControls.getWidth()), juce::Justification::centredLeft);
 
     // SCENE MEMORY over its keys; the PARAMETER wheel's and ENTER's names.
     if (panelKeys.size() > 3)
@@ -4833,6 +4833,7 @@ void ProMixSurface::resized()
     }
     auto area = designBounds();
     auto top = area.removeFromTop (kTopBar);
+    placeWindowControls (top, theme.text);
     universalKey.setBounds (top.removeFromRight (190).reduced (sizes::kGap, 7));
 
     // The panel as the console has it (User's Guide pp.2-4): the analog row

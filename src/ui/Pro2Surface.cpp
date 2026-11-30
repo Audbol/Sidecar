@@ -2391,7 +2391,7 @@ void Pro2Surface::paint (juce::Graphics& g)
     g.setColour (theme.textDim);
     g.setFont (type::font (type::kCaption));
     g.drawText ("Not affiliated with or endorsed by any console maker; product names are their owners' trademarks.",
-                top.reduced ((float) sizes::kGapLarge, 0.0f).withTrimmedLeft (100.0f).withTrimmedRight (260.0f), juce::Justification::centredLeft);
+                top.reduced ((float) sizes::kGapLarge, 0.0f).withTrimmedLeft (100.0f).withTrimmedRight (260.0f + (float) windowControls.getWidth()), juce::Justification::centredLeft);
 
     // The panel: blue-grey, the fader tray a shade lower.
     const juce::Rectangle<float> body (0.0f, (float) kTopBar, (float) kDesignWidth, (float) (kDesignHeight - kTopBar));
@@ -2554,7 +2554,9 @@ void Pro2Surface::resized()
                       : juce::AffineTransform();
     for (auto* c : getChildren())
         c->setTransform (design);
-    universalKey.setBounds (juce::Rectangle<int> (kDesignWidth - 190, 0, 190, kTopBar).reduced (sizes::kGap, 5));
+    auto bar = juce::Rectangle<int> (0, 0, kDesignWidth, kTopBar);
+    placeWindowControls (bar, theme.text);
+    universalKey.setBounds (bar.removeFromRight (190).reduced (sizes::kGap, 5));
     screen.setBounds (0, 0, pro2::Screen::kWidth, pro2::Screen::kHeight);
     screen.setTransform (juce::AffineTransform::scale ((float) kScreenW / (float) pro2::Screen::kWidth).translated ((float) kScreenX, (float) kScreenY).followedBy (design));
     trackBall.setBounds (juce::Rectangle<int> (104, 104).withCentre ({ 1086, 996 }));

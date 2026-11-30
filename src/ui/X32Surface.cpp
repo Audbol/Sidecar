@@ -501,7 +501,7 @@ void X32Surface::paintArtwork (juce::Graphics& g)
         // Remote control of a real X32: the console and its status, left of the CONNECT key.
         const auto remote = remotebar::infoOf (ctx);
         const bool live = remote.state != RemoteSession::State::Offline;
-        auto status = bar.withTrimmedRight (170 + 2 * sizes::kGap + 120).removeFromRight (360);
+        auto status = bar.withTrimmedRight (170 + 2 * sizes::kGap + 120 + windowControls.getWidth()).removeFromRight (360);
         g.setColour (remote.state == RemoteSession::State::Connected ? theme.accent : remote.state == RemoteSession::State::Lost ? theme.solo : theme.textDim);
         g.setFont (type::font (type::kLabel, true));
         g.drawText (live ? remotebar::caption (remote, "X32") : juce::String ("LOCAL  ") + remotebar::word (remote.state), status, juce::Justification::centredRight);
@@ -620,7 +620,9 @@ void X32Surface::resized()
             c->setTransform (design);
     }
     auto area = designBounds();
-    auto bar = area.removeFromTop (kTopBar).reduced (sizes::kGapLarge, 8);
+    auto barRow = area.removeFromTop (kTopBar);
+    placeWindowControls (barRow, theme.text);
+    auto bar = barRow.reduced (sizes::kGapLarge, 8);
     universalKey.setBounds (bar.removeFromRight (170));
     bar.removeFromRight (sizes::kGap);
     connectKey.setBounds (bar.removeFromRight (120));

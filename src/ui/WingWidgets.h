@@ -426,11 +426,17 @@ public:
     /** Whether the LED shows lit right now (Blink alternates). */
     bool isShownLit() const noexcept { return shownLit; }
 
+    /** The label's print height as the key draws it at its size now (0 without a label). */
+    float labelHeight() const
+    {
+        if (label.isEmpty())
+            return 0.0f;
+        return labelSizeFor (contentArea (capAreaFor (keyArea())), juce::StringArray::fromLines (label).size());
+    }
+
     void paint (juce::Graphics& g) override
     {
-        auto r = getLocalBounds().toFloat().reduced (0.5f);
-        if (shape != Shape::Rect)
-            r = r.withSizeKeepingCentre (juce::jmin (r.getWidth(), r.getHeight()), juce::jmin (r.getWidth(), r.getHeight()));
+        const auto r = keyArea();
         const bool lit = shownLit && isEnabled();
         const bool down = isMouseButtonDown() && isEnabled();
 
@@ -439,8 +445,7 @@ public:
         // the middle, and the outline glows. Backlit keys: a dark face in a
         // rim, thicker at the bottom, that takes the light instead of the cap.
         const float side = juce::jmin (r.getWidth(), r.getHeight());
-        const float bezel = juce::jlimit (1.0f, 2.0f, side * 0.06f);
-        const float rim = backlit ? juce::jlimit (1.5f, 4.0f, side * 0.1f) : 0.0f;
+        const float bezel = bezelFor (side);
         auto shapeOf = [this] (juce::Rectangle<float> area)
         {
             juce::Path p;
@@ -451,9 +456,7 @@ public:
             return p;
         };
         const auto outer = shapeOf (r);
-        auto capArea = r.reduced (bezel + rim);
-        if (backlit)
-            capArea.removeFromBottom (rim * 0.4f);
+        const auto capArea = capAreaFor (r);
         const auto cap = shapeOf (capArea);
 
         const auto& sc = surfaceColours();
@@ -536,7 +539,7 @@ public:
             ink = isEnabled() ? sc.silk : sc.silk.withAlpha (0.35f);
         else
             ink = isEnabled() || dimCap ? sc.keyPrint : sc.keyPrint.withAlpha (0.4f);
-        auto content = capArea.reduced (juce::jmin (3.0f, capArea.getWidth() * 0.06f), 0.5f);
+        auto content = contentArea (capArea);
         if (label.isEmpty() && arrow != 0)
         {
             const auto t = content.withSizeKeepingCentre (content.getHeight() * 0.4f, content.getHeight() * 0.4f);
@@ -561,8 +564,8 @@ public:
         if (label.isNotEmpty())
         {
             const int lines = juce::StringArray::fromLines (label).size();
-            // The print is small on the cap, in a wider face than the panel's.
-            const float size = juce::jlimit (7.0f, 14.0f, content.getHeight() * (lines > 1 ? 0.4f : 0.46f));
+            const float size = labelSizeFor (content, lines);
+            // (labelHeight() gives the same size, for the tests.)
             g.setColour (ink);
             g.setFont (keyFont (size));
             if (arrow != 0)
@@ -581,7 +584,7 @@ public:
                 g.drawText (label, group, arrow < 0 ? juce::Justification::centredRight : juce::Justification::centredLeft);
                 return;
             }
-            g.drawFittedText (label, content.toNearestInt(), juce::Justification::centred, lines, 0.6f);
+            g.drawFittedText (label, content.toNearestInt(), juce::Justification::centred, lines, kMinSqueeze);
             if (framed)
             {
                 const float s = size * 1.05f;
@@ -648,6 +651,50 @@ public:
     }
 
 private:
+    /** The key in its bounds (round and square keys: the largest square). */
+    juce::Rectangle<float> keyArea() const
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        if (shape != Shape::Rect)
+            r = r.withSizeKeepingCentre (juce::jmin (r.getWidth(), r.getHeight()), juce::jmin (r.getWidth(), r.getHeight()));
+        return r;
+    }
+    static float bezelFor (float side) { return juce::jlimit (1.0f, 2.0f, side * 0.06f); }
+    float rimFor (float side) const { return backlit ? juce::jlimit (1.5f, 4.0f, side * 0.1f) : 0.0f; }
+    /** The cap inside the bezel (and a backlit key's rim, thicker at the bottom). */
+    juce::Rectangle<float> capAreaFor (juce::Rectangle<float> r) const
+    {
+        const float side = juce::jmin (r.getWidth(), r.getHeight());
+        const float rim = rimFor (side);
+        auto capArea = r.reduced (bezelFor (side) + rim);
+        if (backlit)
+            capArea.removeFromBottom (rim * 0.4f);
+        return capArea;
+    }
+    static juce::Rectangle<float> contentArea (juce::Rectangle<float> capArea)
+    {
+        return capArea.reduced (juce::jmin (3.0f, capArea.getWidth() * 0.06f), 0.5f);
+    }
+    /** The print's height: about 0.62 of the cap (two lines: 0.47 each),
+        9 to 20 px as long as the cap holds it; a long word on a narrow cap
+        smaller, so that every line fits without squeezing (a fitted text
+        breaks a word too wide for its line). In a wider face than the panel's. */
+    float labelSizeFor (juce::Rectangle<float> content, int numLines) const
+    {
+        const float h = content.getHeight();
+        float size = juce::jmin (juce::jlimit (9.0f, 20.0f, h * (numLines > 1 ? 0.47f : 0.62f)), h / (float) juce::jmax (1, numLines) * 0.95f);
+        float widest = 0.0f;
+        for (const auto& line : juce::StringArray::fromLines (label))
+            widest = juce::jmax (widest, juce::GlyphArrangement::getStringWidth (keyFont (size), line));
+        if (arrow != 0)
+            widest += size * 0.9f;
+        const float room = content.getWidth() * 0.94f;
+        if (widest > room)
+            size = juce::jmax (7.0f, size * room / widest);
+        return size;
+    }
+    static constexpr float kMinSqueeze = 0.8f;
+
     void fire (std::function<void()> f)
     {
         // The callback may rebuild (and delete) this key: run a copy.

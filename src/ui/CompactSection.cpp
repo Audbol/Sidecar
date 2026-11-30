@@ -459,7 +459,7 @@ void CompactSection::paint (juce::Graphics& g)
 
     r.removeFromTop (2.0f);
     const float cellW = r.getWidth() / 2.0f, cellH = r.getHeight() / (float) (layout::compact::kNumKeys / 2);
-    g.setFont (juce::Font (juce::FontOptions (juce::jlimit (6.0f, 12.0f, cellH * 0.62f))));
+    g.setFont (juce::Font (juce::FontOptions (juce::jlimit (7.0f, 14.0f, cellH * 0.74f), juce::Font::bold)));
     for (int i = 0; i < keys.size(); ++i)
     {
         auto cell = juce::Rectangle<float> (r.getX() + cellW * (float) (i % 2), r.getY() + cellH * (float) (i / 2), cellW, cellH).reduced (1.0f, 0.5f);

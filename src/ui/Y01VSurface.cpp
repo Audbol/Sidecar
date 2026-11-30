@@ -6566,7 +6566,10 @@ void Y01VSurface::resized()
     design = juce::AffineTransform::scale (scale).translated (((float) getWidth() - scale * kDesignWidth) * 0.5f,
                                                               ((float) getHeight() - scale * kDesignHeight) * 0.5f);
 
-    universalKey.setBounds (1806, 14, 104, 28);
+    // The title bar's right end: the window keys (windowchrome), then UNIVERSAL MIXER.
+    auto bar = juce::Rectangle<int> (0, 0, kDesignWidth, kTopBar);
+    placeWindowControls (bar, theme.text);
+    universalKey.setBounds (bar.getRight() - 114, 14, 104, 28);
     display.setBounds (kLcdX, kLcdY, y01v::Display::kWidth, y01v::Display::kHeight);
     meter.setBounds (1730, 186, 130, 184);
     wheel.setBounds (kRightCx - 65, 716, 130, 130);
@@ -6921,7 +6924,7 @@ void Y01VSurface::paint (juce::Graphics& g)
     g.setColour (theme.textDim);
     g.setFont (type::font (type::kCaption));
     g.drawText ("Not affiliated with or endorsed by any console maker; product names are their owners' trademarks.",
-                top.reduced (sizes::kGapLarge, 0).withTrimmedLeft (90).withTrimmedRight (200), juce::Justification::centredLeft);
+                top.reduced (sizes::kGapLarge, 0).withTrimmedLeft (90).withTrimmedRight (200 + windowControls.getWidth()), juce::Justification::centredLeft);
 }
 
 } // namespace livedaw::ui

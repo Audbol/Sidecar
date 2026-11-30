@@ -21,6 +21,8 @@
 #include "ui/Pages.h"
 #include "ui/SurfaceSections.h"
 #include "ui/UiContext.h"
+#include "ui/WingSurface.h"
+#include "ui/MainComponent.h"
 
 #include <functional>
 #include <typeinfo>
@@ -530,6 +532,172 @@ public:
             display.showScreen (ui::Screen::UsbRecorder);
             shoot ("screen-usbrecorder");
         }
+
+        compactLegibility();
+        chooserEnter();
+    }
+
+    /** START SIDECAR: Enter picks the selected tile, as a click does (it crashed the app). */
+    void chooserEnter()
+    {
+        beginTest ("START SIDECAR: Enter starts the selected console, as a click does");
+        // A home of its own, without the user's kept consoles (they would ask "pick it up?" first).
+        const auto home = juce::File::createTempFile ("sidecar-home");
+        home.createDirectory();
+        const auto setHome = [] (const juce::String& path)
+        {
+           #if JUCE_WINDOWS
+            _putenv_s ("SIDECAR_HOME", path.toRawUTF8());
+           #else
+            setenv ("SIDECAR_HOME", path.toRawUTF8(), 1);
+           #endif
+        };
+        const auto before = juce::SystemStats::getEnvironmentVariable ("SIDECAR_HOME", {});
+        setHome (home.getFullPathName());
+        chooserEnterIn();
+        setHome (before);
+        home.deleteRecursively();
+    }
+
+    void chooserEnterIn()
+    {
+        MixerEngine engine (0);
+        engine.setNumChannels (40);
+        WingRig rig (engine);
+        ui::MainComponent main (rig.devices, engine, rig.host, rig.show, rig.log, rig.settings);
+        main.setSize (1680, 1000);
+        main.setVisible (true);
+        bool noticeAsked = false;
+        int notices = 0;
+        main.showMixerChooser (false, [] {}, [&noticeAsked, &notices] { noticeAsked = true; ++notices; });
+        test::pumpMessages (100);
+        juce::Component* chooser = nullptr;
+        for (auto* c : main.getChildren())
+            if (c->isVisible() && c->getWantsKeyboardFocus() && c->getBounds() == main.getLocalBounds())
+                chooser = c;
+        expect (chooser != nullptr, "the chooser shows");
+        if (chooser == nullptr)
+            return;
+        juce::Component::SafePointer<juce::Component> safe (chooser);
+        // Windows sends Enter twice before anything else runs: as the key, then as the character
+        // typed. The second one used to start the console again and close the chooser twice.
+        chooser->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+        if (safe != nullptr)
+            chooser->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+        test::pumpMessages (300);
+        expect (noticeAsked && notices == 1, "then the start-up notice, once (" + juce::String (notices) + ")");
+        expect (safe == nullptr, "the chooser closed");
+        bool wing = false;
+        for (auto* c : main.getChildren())
+            wing = wing || (dynamic_cast<ui::WingSurface*> (c) != nullptr && c->isVisible());
+        expect (wing, "the WING (the first tile) started");
+    }
+
+    /** A tester on a 27-inch 2K screen found the COMPACT's keys too small to
+        read: every key of the surface prints its label at least 11 px tall
+        on a 2K window (10 px on a full HD one; two lines a size smaller),
+        SELECT and MUTE are at least 30 px tall there (26), and the faders
+        keep a usable travel. */
+    void compactLegibility()
+    {
+        beginTest ("The WING's keys are legible: the COMPACT on full HD, 2K and 4K, the WING on 4K (LIVEDAW_UI_SNAPSHOTS keeps the pictures)");
+        MixerEngine engine (0);
+        engine.setNumChannels (40);
+        WingRig rig (engine);
+        rig.ctx.interfaceKind = ui::InterfaceKind::Wing;
+        rig.ctx.consoleModel = ConsoleModel::Compact;
+        rig.show.layers.setModel (ConsoleModel::Compact);
+        ui::setSurfaceFinish (ui::SurfaceFinish::Black);
+        ui::ConsoleLookAndFeel look;
+        juce::LookAndFeel::setDefaultLookAndFeel (&look);
+        daw::Session recording (engine.getRecorder(), &rig.settings);
+        rig.ctx.recording = &recording;
+        ui::cc::Assignments assignments (rig.show);
+        rig.ctx.customControls = &assignments;
+        rig.selected = engine.getChannels()[0].get();
+        {
+            ui::WingSurface skin (rig.ctx);
+            const auto visibleIn = [&skin] (juce::Component* c)
+            {
+                for (; c != nullptr && c != &skin; c = c->getParentComponent())
+                    if (! c->isVisible() || c->getBounds().isEmpty())
+                        return false;
+                return c == &skin;
+            };
+            // (4K at 100 %: 3840 x 2160 less the taskbar; at Windows' usual 150 % it is the 2K window.)
+            const struct
+            {
+                ConsoleModel model;
+                int w, h;
+                float minPrint;
+                const char* file;
+            } windows[] = { { ConsoleModel::Compact, 2560, 1360, 11.0f, "wing-compact-2k.png" },
+                            { ConsoleModel::Compact, 1920, 1010, 10.0f, "wing-compact-hd.png" },
+                            { ConsoleModel::Compact, 3840, 2110, 11.0f, "wing-compact-4k.png" },
+                            { ConsoleModel::Full, 3840, 2110, 11.0f, "wing-full-4k.png" } };
+            for (const auto& win : windows)
+            {
+                if (win.model != rig.ctx.consoleModel)
+                {
+                    rig.ctx.consoleModel = win.model;
+                    rig.show.layers.setModel (win.model);
+                    skin.consoleModelChanged (true);
+                }
+                skin.setSize (win.w, win.h);
+                skin.selectionChanged();
+                skin.refreshAll();
+                test::pumpMessages (100);
+                // Sizes as the window shows them (a 4K window scales the whole surface up).
+                const auto shown = [&skin] (juce::Component* c, float size)
+                {
+                    return size * skin.getLocalArea (c, c->getLocalBounds().toFloat()).getHeight() / (float) juce::jmax (1, c->getHeight());
+                };
+                int keys = 0, strips = 0;
+                for (auto* key : findAll<ui::SurfaceKey> (skin))
+                {
+                    if (! visibleIn (key) || key->getLabel().isEmpty())
+                        continue;
+                    ++keys;
+                    // (Two lines on a key print a size smaller.)
+                    const float print = shown (key, key->labelHeight());
+                    expect (print >= win.minPrint - (key->getLabel().containsChar ('\n') ? 1.0f : 0.0f),
+                            juce::String (win.file) + ": " + key->getLabel().replace ("\n", " ") + " prints " + juce::String (print, 1) + " px");
+                    if (key->getLabel() == "SELECT" || key->getLabel() == "MUTE")
+                    {
+                        ++strips;
+                        const float h = shown (key, (float) key->getHeight());
+                        expect (h >= (win.w >= 2560 ? 30.0f : 26.0f), juce::String (win.file) + ": a strip key is " + juce::String (h, 1) + " px tall");
+                    }
+                }
+                expect (keys > 50 && strips >= 26, juce::String (win.file) + ": " + juce::String (keys) + " keys, " + juce::String (strips) + " strip keys");
+                // The keys beside the screen (they once shrank back to 12 px on a 1392 px tall window).
+                int screenKeys = 0;
+                const juce::StringArray screenKeyNames { "HOME", "EFFECTS", "METERS", "ROUTING", "SETUP", "LIBRARY", "UTILITY" };
+                for (auto* b : findAll<juce::Button> (skin))
+                    if (visibleIn (b) && screenKeyNames.contains (b->getButtonText()))
+                    {
+                        ++screenKeys;
+                        const float print = shown (b, ui::MainDisplay::screenKeyPrint (b->getLocalBounds().toFloat()));
+                        expect (print >= (win.w >= 2560 ? 18.0f : 14.0f),
+                                juce::String (win.file) + ": " + b->getButtonText() + " prints " + juce::String (print, 1) + " px on a key " + juce::String (b->getHeight()) + " px tall");
+                    }
+                expectEquals (screenKeys, 7, juce::String (win.file) + ": the keys beside the screen");
+                for (auto* fader : findAll<juce::Slider> (skin))
+                    if (visibleIn (fader) && fader->getSliderStyle() == juce::Slider::LinearVertical && fader->getProperties()["surfaceFader"])
+                        expect (shown (fader, (float) fader->getHeight()) >= (win.w >= 2560 ? 200.0f : 110.0f),
+                                juce::String (win.file) + ": a fader is " + juce::String (shown (fader, (float) fader->getHeight()), 0) + " px");
+                if (const auto folder = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_UI_SNAPSHOTS", {}); folder.isNotEmpty())
+                {
+                    const auto picture = skin.createComponentSnapshot (skin.getLocalBounds(), true, 1.0f);
+                    juce::FileOutputStream out (juce::File (folder).getChildFile (win.file));
+                    out.setPosition (0);
+                    out.truncate();
+                    juce::PNGImageFormat().writeImageToStream (picture, out);
+                }
+            }
+        }
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+        ui::setSurfaceFinish (ui::SurfaceFinish::Silver);
     }
 };
 

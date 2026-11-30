@@ -439,7 +439,7 @@ public:
             g.fillRoundedRectangle (face, 3.5f);
             g.setColour (rimLight);
             const auto keyText = getButtonText();
-            g.setFont (silkFont (juce::jlimit (10.0f, 15.0f, face.getHeight() * 0.3f)));
+            g.setFont (silkFont (MainDisplay::screenKeyPrint (getLocalBounds().toFloat())));
             g.drawFittedText (keyText, face.toNearestInt().reduced (2, 0), juce::Justification::centred, 2, 0.7f);
             return;
         }
@@ -2122,6 +2122,16 @@ namespace
     int displayScreenHeight (int height) { return height - 16 - displayEncoderHeight (height) - 8; }
 } // namespace
 
+float MainDisplay::screenKeyPrint (juce::Rectangle<float> keySize)
+{
+    // The face inside the bezel and the rim that carries the light (ConsoleKey::paintButton):
+    // its print about half its height, 13 to 22 px.
+    const auto ring = keySize.reduced (2.0f);
+    const float rim = juce::jlimit (1.5f, 4.0f, juce::jmin (ring.getWidth(), ring.getHeight()) * 0.1f);
+    const float faceH = ring.getHeight() - rim * 2.4f;
+    return juce::jlimit (13.0f, 22.0f, faceH * 0.5f);
+}
+
 int MainDisplay::preferredWidth (int height)
 {
     const int screenW = displayScreenHeight (height) * 16 / 10;
@@ -2185,11 +2195,12 @@ void MainDisplay::resized()
     auto right = frameArea.withLeft (screenArea.getRight() + 10).reduced (6, 0);
 
     // The seven keys over the full height of the screen: HOME level with its
-    // top, UTILITY level with its bottom.
-    const int keyH = juce::jlimit (24, 46, screenArea.getHeight() * 8 / 100);
+    // top, UTILITY level with its bottom. Tall enough for print that reads from
+    // a seat: about two thirds of their pitch.
+    const int keyH = juce::jlimit (28, 56, screenArea.getHeight() * 11 / 100);
     const float pitch = (float) (screenArea.getHeight() - keyH) / 6.0f;
     auto keyRow = [&] (int i) { return juce::roundToInt ((float) screenArea.getY() + pitch * (float) i); };
-    const int keyW = juce::jmin (nav.getWidth() - 14, 80);
+    const int keyW = juce::jmin (nav.getWidth() - 10, 88);
     for (int i = 0; i < screenButtons.size(); ++i)
         screenButtons[i]->setBounds (juce::Rectangle<int> (nav.getCentreX() - keyW / 2, keyRow (i), keyW, keyH));
 

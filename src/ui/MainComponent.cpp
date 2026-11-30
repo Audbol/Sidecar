@@ -795,12 +795,31 @@ void MainComponent::paint (juce::Graphics& g)
 
 void MainComponent::resized()
 {
-    if (editor != nullptr)
-        editor->setBounds (getLocalBounds());
     if (skin != nullptr)
         skin->setBounds (getLocalBounds());
+    if (editor != nullptr)
+        editor->setBounds (underTitleBar());
     if (mixerChooserWindow != nullptr)
-        mixerChooserWindow->setBounds (getLocalBounds());
+        mixerChooserWindow->setBounds (underTitleBar());
+}
+
+juce::Rectangle<int> MainComponent::underTitleBar() const
+{
+    // While the skin's top bar is the window's title bar, what covers the skin leaves it showing.
+    if (skin == nullptr || ! skin->getWindowControls().isVisible())
+        return getLocalBounds();
+    const auto keys = getLocalArea (skin.get(), skin->getWindowControls().getBounds());
+    return getLocalBounds().withTrimmedTop (juce::jmax (0, keys.getBottom()));
+}
+
+juce::Component::WindowControlKind MainComponent::windowControlAt (juce::Point<float> p) const
+{
+    if (skin == nullptr)
+        return WindowControlKind::client;
+    for (auto* c : getChildren())
+        if (c != skin.get() && c->isVisible() && c->getBounds().toFloat().contains (p))
+            return WindowControlKind::client;
+    return skin->windowControlAt (skin->getLocalPoint (this, p));
 }
 
 void MainComponent::focusGained (FocusChangeType)
@@ -1029,7 +1048,7 @@ void MainComponent::showEditor (bool shown)
         editor = std::make_unique<DawEditor> (ctx, *recording);
         editor->onClose = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->showEditor (false); }); };
         addChildComponent (*editor);
-        editor->setBounds (getLocalBounds());
+        editor->setBounds (underTitleBar());
     }
     editorShown = shown;
     skin->setCovered (shown);
@@ -1068,6 +1087,14 @@ void MainComponent::setFullScreen (bool shouldBe)
     else
     {
         juce::Desktop::getInstance().setKioskModeComponent (nullptr);
+    }
+    // Full screen has no title bar: the skin's bar loses the window keys (and gets them back).
+    windowchrome::kiosk() = shouldBe;
+    resized();
+    if (skin != nullptr)
+        skin->resized();
+    if (! shouldBe)
+    {
 #if JUCE_LINUX || JUCE_BSD
         window->setUsingNativeTitleBar (true);
         window->setResizable (true, true);
@@ -1091,9 +1118,15 @@ void MainComponent::showStartupNotice()
 
 void MainComponent::showMixerChooser (bool canContinue, std::function<void()> beforeFresh, std::function<void()> done)
 {
-    // Closing destroys the window whose key is calling: after that key's callback.
-    const auto close = [this, done]
+    // Closing destroys the window whose key is calling: after that key's callback. Once a choice
+    // closes it, nothing else is taken from it: a second Enter (Windows sends the key, then the
+    // character, before the close runs) started the console again and crashed.
+    const auto closing = std::make_shared<bool> (false);
+    const auto close = [this, done, closing]
     {
+        if (*closing)
+            return;
+        *closing = true;
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this), done]
         {
             if (safe == nullptr)
@@ -1130,8 +1163,10 @@ void MainComponent::showMixerChooser (bool canContinue, std::function<void()> be
         return {};
     };
     options.onContinue = close;
-    options.onMixer = [this, beforeFresh, close, canContinue] (InterfaceKind kind)
+    options.onMixer = [this, beforeFresh, close, canContinue, closing] (InterfaceKind kind)
     {
+        if (*closing)
+            return;
         const auto fresh = [this, beforeFresh, close, kind, canContinue] (int hostChannels)
         {
             if (canContinue)
@@ -1171,7 +1206,7 @@ void MainComponent::showMixerChooser (bool canContinue, std::function<void()> be
     };
     mixerChooserWindow = mixerChooser::create (std::move (options));
     addChildComponent (*mixerChooserWindow);
-    mixerChooserWindow->setBounds (getLocalBounds());
+    mixerChooserWindow->setBounds (underTitleBar());
     mixerChooserWindow->setVisible (true);
 }
 

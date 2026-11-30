@@ -515,8 +515,10 @@ void AnalogSurface::resized()
     storeKey.setBounds (bar.removeFromLeft (80));
     bar.removeFromLeft (6);
     newKey.setBounds (bar.removeFromLeft (70));
-    universalKey.setBounds (getLocalBounds().removeFromTop (kBarHeight).removeFromRight (190).reduced (universal::sizes::kGap, 7));
-    routingKey.setBounds (getLocalBounds().removeFromTop (kBarHeight).withTrimmedRight (190).removeFromRight (110).reduced (universal::sizes::kGap, 7));
+    auto right = getLocalBounds().removeFromTop (kBarHeight);
+    placeWindowControls (right, theme.text);
+    universalKey.setBounds (right.removeFromRight (190).reduced (universal::sizes::kGap, 7));
+    routingKey.setBounds (right.removeFromRight (110).reduced (universal::sizes::kGap, 7));
     if (routingOverlay != nullptr)
         routingOverlay->setBounds (getLocalBounds().withTrimmedTop (kBarHeight).reduced (8));
 

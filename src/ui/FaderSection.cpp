@@ -481,12 +481,12 @@ void FaderSection::resized()
 
     // VIEW level with the scribble strips; the layer keys from the SELECT row
     // down (the center section's SOF FLIP first, under its caption).
-    auto c = column.reduced (4, 0);
+    auto c = column.reduced (3, 0);
     const auto scribble = n > 0 ? strips[0]->getScribbleArea() : juce::Rectangle<int> (0, 4, 10, 56);
     const int viewSize = juce::jmin (juce::roundToInt ((float) c.getWidth() * 0.66f), 40);
     viewKey.setBounds (juce::Rectangle<int> (viewSize, viewSize).withCentre ({ c.getCentreX(), scribble.getCentreY() }));
 
-    const int keyW = c.getWidth() - 6;
+    const int keyW = c.getWidth() - 2;
     c.setTop (scribble.getBottom() + 10);
     if (section == LayerSet::Center)
         c.removeFromTop (14); // the caption
@@ -495,7 +495,7 @@ void FaderSection::resized()
     const int numKeys = layerKeys.size() + 2 + (section == LayerSet::Center ? 1 : 0);
     // (Down to 16 px a key in the shortest windows, so all of them fit.)
     const int pitch = juce::jlimit (16, 44, c.getHeight() / juce::jmax (1, numKeys));
-    const int keyH = juce::jmin (juce::roundToInt ((float) keyW * 0.66f), pitch - juce::jmax (4, pitch / 4));
+    const int keyH = juce::jmin (juce::roundToInt ((float) keyW * 0.66f), pitch - juce::jmax (4, pitch / 5));
     auto place = [&] (juce::Component& k)
     {
         const auto cell = c.removeFromTop (pitch);

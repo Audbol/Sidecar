@@ -1322,9 +1322,13 @@ void Sq5Surface::resized()
 {
     if (getWidth() <= 0 || getHeight() <= 0)
         return;
-    const auto scale = juce::jmin ((float) getWidth() / kDesignWidth, (float) getHeight() / kDesignHeight);
-    design = juce::AffineTransform::scale (scale).translated (((float) getWidth() - scale * kDesignWidth) * 0.5f,
-                                                              ((float) getHeight() - scale * kDesignHeight) * 0.5f);
+    // The panel has no top bar of its own: while the window's title bar is Sidecar's
+    // (windowchrome) a slim one goes above it, with the window keys.
+    const int barH = windowchrome::shown() ? windowchrome::kSlimBar : 0;
+    const auto room = getLocalBounds().withTrimmedTop (barH);
+    const auto scale = juce::jmin ((float) room.getWidth() / kDesignWidth, (float) room.getHeight() / kDesignHeight);
+    design = juce::AffineTransform::scale (scale).translated (((float) room.getWidth() - scale * kDesignWidth) * 0.5f,
+                                                              (float) room.getY() + ((float) room.getHeight() - scale * kDesignHeight) * 0.5f);
 
     display.setBounds (570, 12, sq5::Display::kWidth, sq5::Display::kHeight);
     universalKey.setBounds (1806, 12, 104, 26);
@@ -1334,6 +1338,15 @@ void Sq5Surface::resized()
 
     for (auto* child : getChildren())
         child->setTransform (design);
+    auto bar = getLocalBounds().withHeight (barH);
+    placeWindowControls (bar, Theme::dark().text);
+    windowControls.setTransform ({});
+    if (barH > 0)
+    {
+        // UNIVERSAL MIXER moves up into the bar, as on the other surfaces.
+        universalKey.setTransform ({});
+        universalKey.setBounds (bar.removeFromRight (170).reduced (sizes::kGapSmall, 3));
+    }
     maximiser.layout();
 }
 
@@ -1354,6 +1367,18 @@ void Sq5Surface::paint (juce::Graphics& g)
 {
     const auto& l = look();
     g.fillAll (juce::Colour (0xff0b0b0c));
+    if (windowControls.isVisible())
+    {
+        // The slim title bar (windowchrome): what this is, as the other surfaces' bars say it.
+        const auto& theme = Theme::dark();
+        auto bar = getLocalBounds().withHeight (windowControls.getHeight()).withTrimmedRight (windowControls.getWidth() + 170).reduced (sizes::kGapLarge, 0);
+        g.setColour (theme.text);
+        g.setFont (type::font (type::kLabel, true));
+        g.drawText ("SQ-5", bar.removeFromLeft (70), juce::Justification::centredLeft);
+        g.setColour (theme.textDim);
+        g.setFont (type::font (type::kCaption));
+        g.drawText ("Not affiliated with or endorsed by any console maker; product names are their owners' trademarks.", bar, juce::Justification::centredLeft);
+    }
     g.addTransform (design);
     hw::panel (g, juce::Rectangle<int> (kDesignWidth, kDesignHeight).toFloat(), l);
 

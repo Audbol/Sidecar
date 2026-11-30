@@ -5942,7 +5942,7 @@ void Y02RSurface::paint (juce::Graphics& g)
     g.setColour (theme.textDim);
     g.setFont (type::font (type::kCaption));
     g.drawText ("Not affiliated with or endorsed by any console maker; product names are their owners' trademarks.",
-                top.reduced (sizes::kGapLarge, 0).withTrimmedLeft (90).withTrimmedRight (200), juce::Justification::centredLeft);
+                top.reduced (sizes::kGapLarge, 0).withTrimmedLeft (90).withTrimmedRight (200 + windowControls.getWidth()), juce::Justification::centredLeft);
 
     const auto red = juce::Colour (0xffff4a36), green = juce::Colour (0xff40d070), amber = juce::Colour (0xfff0c030);
     // A row of LEDs (lit: `on` of each), round or square.
@@ -6346,6 +6346,7 @@ void Y02RSurface::resized()
     }
     auto area = designBounds();
     auto top = area.removeFromTop (kTopBar);
+    placeWindowControls (top, theme.text);
     universalKey.setBounds (top.removeFromRight (190).reduced (sizes::kGap, 7));
     area.removeFromLeft (14);
     area.removeFromRight (14); // the wooden cheeks

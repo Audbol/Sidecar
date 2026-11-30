@@ -14,7 +14,7 @@ namespace livedaw::ui::layout
 {
 
 /** A fader section's layer column (VIEW, the layer keys, the shift keys). */
-constexpr int kBankColumnWidth = 56;
+constexpr int kBankColumnWidth = 64;
 
 // A fader strip `w` px wide, top to bottom: a 3 px margin, the display window
 // (the light bar's row and the LCD, wider than tall as on the console: about
@@ -58,7 +58,7 @@ namespace compact
     constexpr int kNumKeys = 16;
 
     /** The key section's keys for strips `stripW` wide. */
-    inline int keyWidth (int stripW) { return juce::jlimit (30, 64, stripW * 4 / 5); }
+    inline int keyWidth (int stripW) { return juce::jlimit (30, 76, stripW * 17 / 20); }
     /** The key section: two key columns and fader 13, with margins. */
     inline int keySectionWidth (int stripW) { return 2 * keyWidth (stripW) + stripW + 30; }
     /** The monitoring panel right of the display unit. */
@@ -129,7 +129,7 @@ namespace compact
         // The band level with the scribble strips: two rows of mode keys, VIEW
         // over fader 13.
         auto band = c.withHeight (juce::jmax (0, topRows - 6)).withTrimmedTop (6);
-        const int modeH = juce::jlimit (12, 34, juce::jmin (band.getHeight() / 2 - 6, keyW * 3 / 4));
+        const int modeH = juce::jlimit (12, 38, juce::jmin (band.getHeight() / 2 - 6, keyW * 3 / 4));
         const int rowPitch = band.getHeight() / 2;
         for (int i = 0; i < 4; ++i)
         {
@@ -144,7 +144,7 @@ namespace compact
         k.lcd = rest.removeFromTop (juce::jlimit (juce::jmin (40, rest.getHeight() / 3), 140, rest.getHeight() * 28 / 100));
         rest.removeFromTop (juce::jmin (8, rest.getHeight()));
         const int pitch = rest.getHeight() / (kNumKeys / 2);
-        const int keyH = juce::jmax (1, juce::jmin (keyW * 2 / 3, pitch - juce::jmax (3, pitch / 4)));
+        const int keyH = juce::jmax (1, juce::jmin (keyW * 2 / 3, pitch - juce::jmax (3, pitch / 5)));
         for (int i = 0; i < kNumKeys; ++i)
         {
             const int cy = rest.getY() + pitch * (i / 2) + pitch / 2;

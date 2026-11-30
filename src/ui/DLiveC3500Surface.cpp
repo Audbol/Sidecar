@@ -788,7 +788,7 @@ void DLiveC3500Surface::paintUnder (juce::Graphics& g)
     g.setColour (theme.textDim);
     g.setFont (type::font (type::kCaption));
     g.drawText ("Not affiliated with or endorsed by any console maker; product names are their owners' trademarks.",
-                top.reduced (sizes::kGapLarge, 0).withTrimmedLeft (170).withTrimmedRight (390), juce::Justification::centredLeft);
+                top.reduced (sizes::kGapLarge, 0).withTrimmedLeft (170).withTrimmedRight (390 + windowControls.getWidth()), juce::Justification::centredLeft);
 
     // The upper panel, nearly black; the surface under it.
     const juce::Rectangle<float> upper (0.0f, (float) kTopBar, (float) kDesignWidth, (float) (kStripsY - kTopBar));
@@ -954,6 +954,7 @@ void DLiveC3500Surface::resized()
     for (auto* c : getChildren())
         c->setTransform (design);
     auto bar = juce::Rectangle<int> (kDesignWidth, kTopBar);
+    placeWindowControls (bar, theme.text);
     universalKey.setBounds (bar.removeFromRight (190).reduced (sizes::kGap, 5));
     c1500Key.setBounds (bar.removeFromRight (190).reduced (sizes::kGap, 5));
     for (auto [host, x] : { std::pair<juce::Component*, int> { &leftHost, kLeftScreenX }, { &rightHost, kRightScreenX } })

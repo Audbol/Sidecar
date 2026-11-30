@@ -955,7 +955,7 @@ void MonitorSection::paint (juce::Graphics& g)
         g.drawLine (mark.getX() + 1.0f, mark.getY() - 2.0f, mark.getX() + 1.0f, mark.getCentreY() + 2.0f, 1.0f);
         g.drawLine (mark.getX() + 1.0f, mark.getCentreY() + 2.0f, mark.getX() + 12.0f, mark.getCentreY() + 2.0f, 1.0f);
         drawIcon (g, Icon::Headphones, juce::Rectangle<float> (14.0f, 14.0f).withPosition (mark.getX() + 15.0f, mark.getY()), surfaceColours().surfacePrint);
-        drawSilk (g, mark.withTrimmedLeft (32.0f), "PHONES", 9.0f, juce::Justification::centredLeft, surfaceColours().surfacePrint);
+        drawSilk (g, mark.withTrimmedLeft (32.0f), "PHONES", 11.0f, juce::Justification::centredLeft, surfaceColours().surfacePrint);
 
         const juce::String name = juce::String (kAppName).toUpperCase();
         auto logo = logoArea.toFloat().withSizeKeepingCentre ((float) logoArea.getWidth() * 0.7f, (float) logoArea.getHeight() * 0.2f);
@@ -976,7 +976,7 @@ void MonitorSection::paint (juce::Graphics& g)
     {
         g.setColour (surfaceColours().sectionLine);
         g.fillRect (bar.toFloat().reduced ((float) bar.getWidth() * 0.06f, 0.0f).withHeight (1.5f));
-        drawSilk (g, bar.toFloat().withTrimmedTop (2.0f), title, juce::jlimit (8.0f, 12.0f, (float) bar.getHeight() * 0.72f));
+        drawSilk (g, bar.toFloat().withTrimmedTop (2.0f), title, juce::jlimit (10.0f, 14.0f, (float) bar.getHeight() * 0.8f));
     }
 
     // The USB socket plate: socket, 5V 1000mA, the USB mark and the ACCESS LED.
@@ -999,13 +999,13 @@ void MonitorSection::paint (juce::Graphics& g)
 
     // Captions under the pots and keys.
     auto below = [] (juce::Component& c, int h) { return c.getBounds().withY (c.getBottom() + 3).withHeight (h).expanded (24, 0).toFloat(); };
-    drawSilk (g, below (talkLevel, 12), "TALK LEVEL", 10.0f);
-    drawSilk (g, below (phonesLevel, 12), "PHONES LEVEL", 10.0f);
-    drawSilk (g, below (monitorLevel, 12), "MONITOR LEVEL", 10.0f);
-    drawSilk (g, below (talkA, 12), "TALK A", 9.0f);
-    drawSilk (g, below (talkB, 12), "TALK B", 9.0f);
-    drawSilk (g, below (dimKey, 12), "ATTENUATE", 9.0f);
-    drawSilk (g, below (monoKey, 12), "MONO", 9.0f);
+    drawSilk (g, below (talkLevel, 15), "TALK LEVEL", 12.0f);
+    drawSilk (g, below (phonesLevel, 15), "PHONES LEVEL", 12.0f);
+    drawSilk (g, below (monitorLevel, 15), "MONITOR LEVEL", 12.0f);
+    drawSilk (g, below (talkA, 15), "TALK A", 11.0f);
+    drawSilk (g, below (talkB, 15), "TALK B", 11.0f);
+    drawSilk (g, below (dimKey, 15), "ATTENUATE", 11.0f);
+    drawSilk (g, below (monoKey, 15), "MONO", 11.0f);
 }
 
 void MonitorSection::setConsoleModel (ConsoleModel m)
@@ -1029,7 +1029,7 @@ void MonitorSection::resized()
     // USB AUDIO/DATA: VIEW at the left, the socket plate; MONITORING/TALKBACK:
     // three pots over the TALK A, TALK B, DIM and MONO keys.
     auto p = wingPanel.reduced (6, 6);
-    const int barH = juce::jlimit (13, 18, p.getHeight() / 14);
+    const int barH = juce::jlimit (15, 20, p.getHeight() / 13);
     usbTitle = p.removeFromTop (barH);
     auto usbRow = p.removeFromTop (juce::jlimit (40, 96, p.getHeight() * 30 / 100));
     const int viewSize = juce::jlimit (28, 42, usbRow.getHeight() - 10);

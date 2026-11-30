@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ui/WindowControls.h"
+
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace juce
@@ -19,6 +21,8 @@ namespace livedaw::ui
 class Skin : public juce::Component
 {
 public:
+    Skin() { addChildComponent (windowControls); }
+
     /** The console's structure changed, or a show was loaded. */
     virtual void refreshAll() = 0;
     /** The fader banks (layers) changed. */
@@ -41,8 +45,57 @@ public:
     virtual void setCovered (bool shouldBeCovered) { covered = shouldBeCovered; }
     bool isCovered() const noexcept { return covered; }
 
+    /** What the window has at `p` (in this skin) while the skin's top bar is its
+        title bar (windowchrome): the window keys, the caption (the bar's band
+        and anything above it where the skin itself takes the click, not one of its
+        keys), or the client area. */
+    juce::Component::WindowControlKind windowControlAt (juce::Point<float> p) const
+    {
+        using Kind = juce::Component::WindowControlKind;
+        if (! windowControls.isVisible() || windowControls.getBounds().isEmpty())
+            return Kind::client;
+        const auto local = windowControls.getLocalPoint (this, p);
+        if (windowControls.getLocalBounds().toFloat().contains (local))
+        {
+            switch (windowControls.partAt (local))
+            {
+                case WindowControls::Part::Minimise: return Kind::minimise;
+                case WindowControls::Part::Maximise: return Kind::maximise;
+                case WindowControls::Part::Close:    return Kind::close;
+            }
+        }
+        // (A surface drawn to a design size may have a band of window above or beside its bar.)
+        const auto keys = getLocalArea (&windowControls, windowControls.getLocalBounds().toFloat());
+        if (p.y >= keys.getBottom())
+            return Kind::client;
+        return const_cast<Skin*> (this)->getComponentAt (p.toInt()) == this ? Kind::caption : Kind::client;
+    }
+
+    /** The window keys (for tests). */
+    WindowControls& getWindowControls() noexcept { return windowControls; }
+
 protected:
+    /** While the skin's top bar is the window's title bar (windowchrome::shown()):
+        puts the window keys at the right end of `bar`, as tall as it, and takes
+        their width off it; otherwise hides them and leaves `bar` as it is.
+        `ink` is the bar's text colour. */
+    void placeWindowControls (juce::Rectangle<int>& bar, juce::Colour ink)
+    {
+        const bool shown = windowchrome::shown();
+        windowControls.setVisible (shown);
+        if (! shown)
+        {
+            windowControls.setBounds ({});
+            return;
+        }
+        windowControls.ink = ink;
+        windowControls.hover = ink.withAlpha (0.12f);
+        windowControls.setBounds (bar.removeFromRight (windowchrome::kWidth));
+        windowControls.toFront (false);
+    }
+
     bool covered = false;
+    WindowControls windowControls;
 };
 
 } // namespace livedaw::ui

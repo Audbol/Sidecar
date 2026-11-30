@@ -351,6 +351,10 @@ public:
                                                     "audio settings.");
         };
 
+       #if JUCE_WINDOWS
+        // The skins' top bars are the window's title bar (set before the skin is first laid out).
+        ui::windowchrome::drawnByApp() = true;
+       #endif
         auto* main = new ui::MainComponent (deviceManager, *engine, *pluginHost, *show, log, settings);
         mainComponent = main;
         mainWindow = std::make_unique<MainWindow> (getApplicationName(), main, settings.getValue ("ui.windowState"));
@@ -423,7 +427,12 @@ private:
         MainWindow (const juce::String& name, juce::Component* content, const juce::String& savedState)
             : DocumentWindow (name, ui::Colours::background, DocumentWindow::allButtons)
         {
-            setUsingNativeTitleBar (true);
+            // On Windows the skin's top bar is the title bar (ui::windowchrome): no native one, and
+            // no JUCE one either; Windows still moves, snaps, sizes and maximises the window
+            // (findControlAtPoint).
+            setUsingNativeTitleBar (! ui::windowchrome::drawnByApp());
+            if (ui::windowchrome::drawnByApp())
+                setTitleBarHeight (0);
            #if JUCE_LINUX || JUCE_BSD
             // Windows and macOS take the icon from the executable / app bundle.
             setIcon (juce::ImageCache::getFromMemory (BinaryData::sidecar256_png, BinaryData::sidecar256_pngSize));
@@ -443,7 +452,7 @@ private:
             juce::ignoreUnused (savedState);
             setTitleBarHeight (0);
            #else
-            setResizable (true, true);
+            setResizable (true, ! ui::windowchrome::drawnByApp());
             // The WING's whole surface: a 1280 x 720 screen less a taskbar and
             // the title bar. Below that the 24 faders of the default layers
             // and the custom controls no longer fit side by side with usable
@@ -504,7 +513,7 @@ private:
             content fits with the title bar on screen. */
         juce::Rectangle<int> contentArea (const juce::Displays::Display& display) const
         {
-            juce::BorderSize<int> frame (32, 0, 0, 0);
+            juce::BorderSize<int> frame (ui::windowchrome::drawnByApp() ? 0 : 32, 0, 0, 0);
             if (auto* peer = getPeer())
                 if (const auto size = peer->getFrameSizeIfPresent())
                     frame = *size;
@@ -527,6 +536,30 @@ private:
             auto bounds = getBounds();
             bounds.setSize (juce::jmin (bounds.getWidth(), area.getWidth()), juce::jmin (bounds.getHeight(), area.getHeight()));
             setBounds (bounds.constrainedWithin (area));
+        }
+
+        /** No border round the content while the skin's bar is the title bar: the edges size the
+            window from inside it (as Windows does for a window without a frame). */
+        juce::BorderSize<int> getBorderThickness() const override
+        {
+            return ui::windowchrome::drawnByApp() ? juce::BorderSize<int>() : DocumentWindow::getBorderThickness();
+        }
+
+        /** Where the skin's bar is the title bar: its window keys, the caption (Windows drags, snaps
+            and maximises the window there), a few pixels at the top that size it, the rest client. */
+        WindowControlKind findControlAtPoint (juce::Point<float> p) const override
+        {
+            if (! ui::windowchrome::drawnByApp() || isKioskMode())
+                return DocumentWindow::findControlAtPoint (p);
+            if (! isFullScreen() && p.y < 4.0f)
+                return p.x < 12.0f ? WindowControlKind::sizeTopLeft
+                     : p.x >= (float) getWidth() - 12.0f ? WindowControlKind::sizeTopRight : WindowControlKind::sizeTop;
+            // The side edges size the window (Windows' own border, emulated inside it, takes "client" points).
+            if (! isFullScreen() && (p.x < 6.0f || p.x >= (float) getWidth() - 6.0f))
+                return WindowControlKind::client;
+            if (auto* content = dynamic_cast<ui::MainComponent*> (getContentComponent()))
+                return content->windowControlAt (content->getLocalPoint (this, p));
+            return WindowControlKind::client;
         }
 
         // The window passes the keyboard focus on to the console, so its

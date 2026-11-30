@@ -87,6 +87,8 @@ public:
         allows, its right-hand column) wants at that height: more than this
         only leaves empty panel beside it. */
     static int preferredWidth (int height);
+    /** The print's height on a key beside the screen (HOME .. UTILITY, CLR SOLO) of `keySize`. */
+    static float screenKeyPrint (juce::Rectangle<float> keySize);
     /** The height the display unit needs for a screen `screenHeight` px tall. */
     static int heightForScreen (int screenHeight);
     /** The smallest screen height whose body text (TypeScale::body) is still

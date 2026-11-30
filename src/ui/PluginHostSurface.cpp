@@ -912,7 +912,10 @@ void PluginHostSurface::resized()
     for (auto* c : getChildren())
         c->setTransform (design);
 
-    universalKey.setBounds (kDesignWidth - kScreenX - 200, 6, 200, 44);
+    // The bar's right end: the window keys (windowchrome), then UNIVERSAL MIXER.
+    auto bar = juce::Rectangle<int> (kDesignWidth, kTopBar);
+    placeWindowControls (bar, theme.text);
+    universalKey.setBounds (juce::jmin (kDesignWidth - kScreenX - 200, bar.getRight() - 200 - sizes::kGap), 6, 200, 44);
 
     // The screen: its tabs across the top, the page under them.
     screenHost.setBounds (kScreenX, kScreenY, kScreenW, kScreenH);

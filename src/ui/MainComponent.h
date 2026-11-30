@@ -37,6 +37,11 @@ public:
     bool keyPressed (const juce::KeyPress&) override;
     void focusGained (FocusChangeType) override;
 
+    /** What the window has at `p` (here) while the skin's top bar is the title bar
+        (windowchrome): the skin's answer, or the client area where something over
+        the skin (a pop-up, the editor) takes the click. Called by the main window. */
+    juce::Component::WindowControlKind windowControlAt (juce::Point<float> p) const;
+
     /** File the show was last opened from / saved to. */
     juce::File getShowFile() const { return showFile; }
     void setShowFile (const juce::File& f) { showFile = f; updateTitle(); }
@@ -76,6 +81,8 @@ public:
     juce::String getWindowStateBeforeFullScreen() const { return windowStateBeforeFullScreen; }
 
 private:
+    /** The window less the skin's top bar while that is the title bar (windowchrome): where the editor and the mixer chooser go. */
+    juce::Rectangle<int> underTitleBar() const;
     class SoloWatcher;
 
     /** setInterface skips offering a kept console (A FRESH one was chosen). */

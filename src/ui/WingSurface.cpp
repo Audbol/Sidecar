@@ -101,7 +101,7 @@ WingSurface::WingSurface (UiContext& c) : universalKey ("UNIVERSAL MIXER", unive
     splitter.setTooltip ("Drag to resize the screen and the fader sections");
     splitter.onDrag = [this] (int delta)
     {
-        topFraction = juce::jlimit (0.3f, 0.7f, topFraction + (float) delta / (float) juce::jmax (1, getHeight()));
+        topFraction = juce::jlimit (0.3f, 0.7f, topFraction + (float) delta / (float) juce::jmax (1, surfaceBounds().getHeight()));
         resized();
     };
     splitter.onDragEnd = [this] { ctx.settings.setValue ("ui.topFraction", topFraction); };
@@ -270,9 +270,10 @@ bool WingSurface::skinKeyPressed (const juce::KeyPress& key)
 //==============================================================================
 void WingSurface::paint (juce::Graphics& g)
 {
+    g.addTransform (surfaceTransform());
     paintSurface (g);
-    if (! screenMaximized)
-        surfacetopbar::paint (g, universal::Theme::dark(), getLocalBounds(),
+    if (! screenMaximized || windowchrome::shown())
+        surfacetopbar::paint (g, universal::Theme::dark(), surfaceBounds(),
                               ctx.consoleModel == ConsoleModel::Rack ? "WING RACK" : ctx.consoleModel == ConsoleModel::Compact ? "WING COMPACT" : "WING");
 }
 
@@ -288,7 +289,7 @@ void WingSurface::paintSurface (juce::Graphics& g)
         g.fillRect (rackPanel);
         if (! isRack())
             return;
-        const int ear = juce::jmin (36, (getWidth() - rackPanel.getWidth()) / 2);
+        const int ear = juce::jmin (36, (surfaceBounds().getWidth() - rackPanel.getWidth()) / 2);
         if (ear >= 14)
             for (const int x : { rackPanel.getX() - ear, rackPanel.getRight() })
             {
@@ -311,7 +312,8 @@ void WingSurface::paintSurface (juce::Graphics& g)
 
 juce::Rectangle<int> WingSurface::bodyArea() const
 {
-    return screenMaximized ? getLocalBounds() : getLocalBounds().withTrimmedTop (surfacetopbar::kHeight);
+    // Screen only keeps the bar while it is the window's title bar (else nothing would move or close the window).
+    return screenMaximized && ! windowchrome::shown() ? surfaceBounds() : surfaceBounds().withTrimmedTop (surfacetopbar::kHeight);
 }
 
 int WingSurface::topRowHeight() const
@@ -319,7 +321,7 @@ int WingSurface::topRowHeight() const
     const int h = bodyArea().getHeight();
     // Wide windows are short for their width: past 2:1 the top row (and with
     // it the screen, the most important part) takes up to 8 % more.
-    const float aspect = (float) getWidth() / (float) juce::jmax (1, h);
+    const float aspect = (float) surfaceBounds().getWidth() / (float) juce::jmax (1, h);
     const float wideBoost = juce::jlimit (0.0f, 0.08f, (aspect - 2.0f) * 0.06f);
     // Short windows (a 1366 x 768 laptop) keep the screen legible, as tall as
     // the fader sections' compact layout (meters folded away) allows.
@@ -397,14 +399,14 @@ void WingSurface::placeDisplay (juce::Rectangle<int> bounds)
     // so it stays sharp at 4K).
     if (screenMaximized)
     {
-        const auto all = getLocalBounds();
+        const auto all = bodyArea();
         const float scale = juce::jmax (1.0f, (float) all.getHeight() / kMaxScreenOnlyLayoutHeight);
-        display->setTransform (juce::AffineTransform::scale (scale));
+        display->setTransform (juce::AffineTransform::scale (scale).translated ((float) all.getX(), (float) all.getY()).followedBy (surfaceTransform()));
         display->setBounds (0, 0, (int) std::ceil ((float) all.getWidth() / scale), (int) std::ceil ((float) all.getHeight() / scale));
     }
     else
     {
-        display->setTransform ({});
+        display->setTransform (surfaceTransform());
         display->setBounds (bounds);
     }
 }
@@ -607,7 +609,13 @@ void WingSurface::layoutTopRow()
 
 void WingSurface::resized()
 {
-    surfacetopbar::place (universalKey, getWidth());
+    surfaceScale = juce::jmax (1.0f, juce::jmin ((float) getWidth() / kLayoutWidth, (float) getHeight() / kLayoutHeight));
+    for (auto* c : getChildren())
+        if (c != display.get()) // (placeDisplay sets the display's own)
+            c->setTransform (surfaceTransform());
+    auto bar = surfaceBounds().removeFromTop (surfacetopbar::kHeight);
+    placeWindowControls (bar, universal::Theme::dark().text);
+    surfacetopbar::place (universalKey, bar);
     layoutTopRow();
 
     // Auto-width sections may now hold a different number of faders.
@@ -620,7 +628,7 @@ void WingSurface::resized()
             sections[s]->refresh();
 
     if (lockOverlay != nullptr)
-        lockOverlay->setBounds (getLocalBounds());
+        lockOverlay->setBounds (surfaceBounds());
 }
 
 void WingSurface::saveScreenshot()
@@ -657,7 +665,8 @@ void WingSurface::holdHomeLock (const juce::String& held)
     {
         lockOverlay = std::make_unique<LockOverlay> (*this);
         addAndMakeVisible (*lockOverlay);
-        lockOverlay->setBounds (getLocalBounds());
+        lockOverlay->setTransform (surfaceTransform());
+        lockOverlay->setBounds (surfaceBounds());
         lockOverlay->setVisible (! covered);
     }
     else

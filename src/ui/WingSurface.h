@@ -57,8 +57,20 @@ public:
 private:
     class LockOverlay;
 
-    /** The surface under its top bar (the whole window while only the screen shows). */
+    /** The surface under its top bar (the whole window while only the screen shows), in the
+        surface's own size (surfaceBounds). */
     juce::Rectangle<int> bodyArea() const;
+    /** Past about 2560 x 1400 (a 4K screen at 100 %) the surface is laid out at that size and
+        scaled up as a whole, as Windows' own display scaling would: its parts keep their
+        proportions and grow with the window instead of stopping at their largest size. */
+    float surfaceScale = 1.0f;
+    static constexpr float kLayoutWidth = 2560.0f, kLayoutHeight = 1400.0f;
+    /** The window in the surface's own (unscaled) size. */
+    juce::Rectangle<int> surfaceBounds() const
+    {
+        return { juce::roundToInt ((float) getWidth() / surfaceScale), juce::roundToInt ((float) getHeight() / surfaceScale) };
+    }
+    juce::AffineTransform surfaceTransform() const { return juce::AffineTransform::scale (surfaceScale); }
     void paintSurface (juce::Graphics&);
     void saveScreenshot();
     /** Hold HOME (with the keys of `held`): locks or unlocks the surface (SurfaceLock). */

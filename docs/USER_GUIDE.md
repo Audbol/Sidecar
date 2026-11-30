@@ -419,7 +419,17 @@ like the finish. The COMPACT is black, so it always shows the black finish. It f
   - **Screen only** (F10, Ctrl+Shift+F, the maximize key under the right-hand
   column or a double-click on an empty part of the status bar; Esc returns) shows just
   the display with its keys and knobs, as large as the window allows; **F11** makes the
-  window full screen. Both work together and are remembered.
+  window full screen. Both work together and are remembered. On Windows the WING's top
+  bar stays above the screen: it is the window's title bar.
+  - On a window larger than about 2560 x 1400 (a 4K screen at 100 % scaling) the whole
+  surface is drawn larger, as Windows' display scaling would, so it fills the window.
+  - **The title bar (Windows):** Sidecar's window has no separate title bar. Each console's
+  top bar (the console's name, UNIVERSAL MIXER) and the Universal Mixer's first header row
+  take its place, with minimise, maximise and close at the right end. Drag an empty part
+  of the bar to move the window (to a screen edge to snap it), double-click it to maximise,
+  point at maximise for Windows' snap layouts, and size the window from its edges. The
+  SQ-5, whose panel has no top bar, gets a slim one. Full screen (F11) has no bar. macOS
+  and Linux keep their own title bars.
   - The **status bar**: the selected channel's tab in its colour (number box, icon,
     name; the number opens **CHANNEL SELECT**, the rest Channel Home; a red TALKBACK
     frame on the talkback channel and while talking), the status tiles (the SIP badge

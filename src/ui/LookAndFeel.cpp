@@ -53,7 +53,7 @@ const SurfacePalette& SurfacePalette::of (SurfaceFinish finish)
         .keyPrint = juce::Colour (0xff1b1c1f),
         .keyFace = juce::Colour (0xff3e3d41),
         .keyRim = juce::Colour (0xffacabb4),
-        .keyLegend = juce::Colour (0xffbdbbc3),
+        .keyLegend = juce::Colour (0xffd8d6de),
         .keyBezel = juce::Colour (0xff17181a),
         .faderCapTop = juce::Colour (0xff1c1d1f).brighter (0.5f),
         .faderCapUpper = juce::Colour (0xff1c1d1f),
@@ -89,7 +89,7 @@ const SurfacePalette& SurfacePalette::of (SurfaceFinish finish)
         .keyPrint = juce::Colour (0xff1c1e3c),
         .keyFace = juce::Colour (0xff2a2a2e),
         .keyRim = juce::Colour (0xffaaa2e2),
-        .keyLegend = juce::Colour (0xffa497d8),
+        .keyLegend = juce::Colour (0xffc4bbf0),
         .keyBezel = juce::Colour (0xff08090a),
         .faderCapTop = juce::Colour (0xffd9dbdf),
         .faderCapUpper = juce::Colour (0xff7d8086),
@@ -184,11 +184,17 @@ namespace
 
         if (numerals)
         {
-            g.setFont (keyFont (juce::jlimit (8.0f, 12.0f, w * 0.15f)));
+            g.setFont (keyFont (juce::jlimit (9.0f, 13.0f, w * 0.16f)));
             g.setColour (sc.surfacePrint);
             const float textX = slotX + outer + 2.0f;
+            // A short fader leaves out the numbers that would run into the one above (-oo stays).
+            float lastY = -1.0e6f;
             for (double db : { 10.0, 5.0, 0.0, -5.0, -10.0, -20.0, -30.0, -40.0, -50.0, -60.0, -100.0 })
             {
+                const float room = g.getCurrentFont().getHeight() * 0.9f;
+                if (db > -90.0 && (yOf (db) - lastY < room || yOf (-100.0) - yOf (db) < room))
+                    continue;
+                lastY = yOf (db);
                 const auto text = db <= -90.0 ? juce::String::fromUTF8 ("-\xe2\x88\x9e") : juce::String ((int) db);
                 g.drawText (text, juce::Rectangle<float> (textX, yOf (db) - 6.0f, bounds.getRight() - textX, 12.0f), juce::Justification::centredRight);
             }

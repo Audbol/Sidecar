@@ -721,10 +721,11 @@ void FaderStrip::resized()
         scribbleArea = barArea = lcdArea = {};
     }
 
-    // SELECT, SOLO and MUTE are small keys, about two thirds of the strip wide.
+    // SELECT, SOLO and MUTE: about four fifths of the strip wide, tall enough
+    // for print that reads from a seat (the fader gives way).
     b = b.reduced (2, 0);
-    const int keyH = juce::jlimit (18, 28, juce::roundToInt ((float) w * 0.42f));
-    const int keyW = juce::jmin (juce::roundToInt ((float) w * 0.68f), keyH * 3);
+    const int keyH = juce::jlimit (22, 36, juce::roundToInt ((float) w * 0.44f));
+    const int keyW = juce::jmin (juce::roundToInt ((float) w * 0.8f), keyH * 3);
     auto key = [&] (SurfaceKey& k)
     {
         k.setBounds (b.removeFromTop (keyH).withSizeKeepingCentre (keyW, keyH));

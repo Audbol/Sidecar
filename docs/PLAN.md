@@ -235,6 +235,10 @@ The owner wants a lot of work done here; what comes first is theirs to say.
 - [ ] WING: Mixing Station write coverage, the owner's open questions
       (`UNIVERSAL_MIXER.md`, "Still open from the WING work").
 - [x] WING: page-by-page audit against the manual (`WING_GAPS.md`); BALANCE, REMOTE LOCK and the SD RECORDER keys fixed.
+- [x] WING and WING COMPACT legibility (a tester on a 27-inch 2K screen): larger print on every surface key, bigger
+      SELECT / SOLO / MUTE and layer keys, brighter print on the dark keys; `WingUiTests` checks the print on 2K and full HD.
+- [x] One bar for the title bar and the surfaces' top bars on Windows (a tester's request; `ui::windowchrome`, `Skin::windowControlAt`,
+      checked on every surface by "Window title bar"). Still to try on the real window: dragging, snapping, maximise, edges, two screens.
 - [x] WING RACK as a console model: its front panel (the display and the four-channel section), its five layers, the mute
       groups, custom controls and transports on its eight keys, VIEW and HOME as the manual's RACK tables, `wing-rack` to remote clients.
 - [ ] WING RACK, still open: look at it in a render (never built or drawn yet); the FADERS screen's left toolbar (manual 5.1
