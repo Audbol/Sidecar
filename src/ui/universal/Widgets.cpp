@@ -111,7 +111,88 @@ namespace
             setColour (juce::TooltipWindow::outlineColourId, t.outline);
         }
 
-        juce::Font getPopupMenuFont() override { return type::font (type::kLabel); }
+        // The menus, as the keys that open them: the keys' type, a column for the tick, the
+        // shortcut at the right, quiet section headings and rows a finger can hit.
+        juce::Font getPopupMenuFont() override { return type::font (type::kLabel, true); }
+
+        void getIdealPopupMenuItemSize (const juce::String& text, bool isSeparator, int standardHeight, int& width, int& height) override
+        {
+            LookAndFeel_V4::getIdealPopupMenuItemSize (text, isSeparator, standardHeight, width, height);
+            if (isSeparator)
+                height = 9;
+            else
+            {
+                height = juce::jmax (height, 36);
+                width += 34; // the tick's column
+            }
+        }
+
+        void drawPopupMenuBackground (juce::Graphics& g, int width, int height) override
+        {
+            g.fillAll (theme.raised);
+            g.setColour (theme.outline);
+            g.drawRect (0, 0, width, height, 1);
+        }
+
+        void drawPopupMenuSectionHeader (juce::Graphics& g, const juce::Rectangle<int>& area, const juce::String& name) override
+        {
+            g.setFont (type::font (type::kCaption, true));
+            g.setColour (theme.textDim);
+            g.drawFittedText (name.toUpperCase(), area.reduced (16, 0).withTrimmedTop (6), juce::Justification::centredLeft, 1, 0.8f);
+        }
+
+        void drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator, bool isActive, bool isHighlighted, bool isTicked, bool hasSubMenu,
+                                const juce::String& text, const juce::String& shortcutKeyText, const juce::Drawable*, const juce::Colour* textColour) override
+        {
+            if (isSeparator)
+            {
+                g.setColour (theme.outline);
+                g.fillRect (area.reduced (12, 0).withSizeKeepingCentre (area.getWidth() - 24, 1));
+                return;
+            }
+            auto r = area.reduced (4, 1).toFloat();
+            const bool lit = isHighlighted && isActive;
+            if (lit)
+            {
+                g.setColour (theme.accent);
+                g.fillRoundedRectangle (r, sizes::kRadius);
+            }
+            const auto ink = ! isActive ? theme.textDim.withAlpha (0.55f) : lit ? theme.textOnAccent : (textColour != nullptr ? *textColour : theme.text);
+            auto content = r.reduced (8.0f, 0.0f);
+            const auto tick = content.removeFromLeft (18.0f).withSizeKeepingCentre (11.0f, 9.0f);
+            if (isTicked)
+            {
+                juce::Path p;
+                p.startNewSubPath (tick.getX(), tick.getCentreY());
+                p.lineTo (tick.getX() + tick.getWidth() * 0.38f, tick.getBottom());
+                p.lineTo (tick.getRight(), tick.getY());
+                g.setColour (lit ? ink : theme.accent);
+                g.strokePath (p, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+            content.removeFromLeft (6.0f);
+            if (hasSubMenu)
+            {
+                const auto c = content.removeFromRight (10.0f).withSizeKeepingCentre (5.0f, 9.0f);
+                juce::Path p;
+                p.startNewSubPath (c.getX(), c.getY());
+                p.lineTo (c.getRight(), c.getCentreY());
+                p.lineTo (c.getX(), c.getBottom());
+                g.setColour (lit ? ink : theme.textDim);
+                g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+            if (shortcutKeyText.isNotEmpty())
+            {
+                const auto font = type::font (type::kCaption);
+                g.setFont (font);
+                g.setColour (lit ? ink : theme.textDim);
+                const float w = juce::GlyphArrangement::getStringWidth (font, shortcutKeyText) + 4.0f;
+                g.drawText (shortcutKeyText, content.removeFromRight (w), juce::Justification::centredRight, false);
+                content.removeFromRight (12.0f);
+            }
+            g.setFont (getPopupMenuFont());
+            g.setColour (ink);
+            g.drawFittedText (text, content.toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
+        }
 
         void drawCallOutBoxBackground (juce::CallOutBox&, juce::Graphics& g, const juce::Path& path, juce::Image&) override
         {
@@ -830,6 +911,35 @@ void ToggleKey::paintButton (juce::Graphics& g, bool highlighted, bool down)
         return;
     }
     const auto area = getLocalBounds().toFloat().reduced (1.5f);
+    // A label that doesn't fit is set smaller rather than cut ("IN...").
+    const auto fitted = [this] (float room)
+    {
+        auto font = type::font (type::kLabel, true);
+        if (const float w = juce::GlyphArrangement::getStringWidth (font, getButtonText()); w * 0.7f > room && w > 0.0f)
+            font = font.withHeight (juce::jmax (9.0f, font.getHeight() * room / (w * 0.7f)));
+        return font;
+    };
+    if (menu)
+    {
+        // A field that opens a list: flat in its well, the label at the left, a chevron at the right.
+        g.setColour (down ? theme.raised : highlighted ? theme.lifted (theme.well, 0.08f) : theme.well);
+        g.fillRoundedRectangle (area, sizes::kRadius);
+        g.setColour (lit ? colour : halfLit ? colour.withAlpha (0.6f) : theme.outline);
+        g.drawRoundedRectangle (area.reduced (0.5f), sizes::kRadius, lit ? 1.6f : 1.0f);
+        auto inner = area.reduced (juce::jmin (10.0f, area.getWidth() * 0.1f), 0.0f);
+        const auto chevron = inner.removeFromRight (9.0f).withSizeKeepingCentre (9.0f, 5.0f);
+        juce::Path v;
+        v.startNewSubPath (chevron.getX(), chevron.getY());
+        v.lineTo (chevron.getCentreX(), chevron.getBottom());
+        v.lineTo (chevron.getRight(), chevron.getY());
+        g.setColour (lit ? colour : (isEnabled() ? theme.textDim : theme.textDim.withAlpha (0.5f)));
+        g.strokePath (v, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        inner.removeFromRight (6.0f);
+        g.setFont (fitted (inner.getWidth()));
+        g.setColour (isEnabled() ? theme.text : theme.textDim);
+        g.drawFittedText (getButtonText(), inner.toNearestInt(), juce::Justification::centredLeft, 1, 0.7f);
+        return;
+    }
     if (tab)
     {
         if (highlighted || down)
@@ -880,18 +990,27 @@ void ToggleKey::paintButton (juce::Graphics& g, bool highlighted, bool down)
         }
         g.setColour (lit ? theme.textOnAccent : (isEnabled() ? theme.hw.keyText : theme.textDim));
     }
+    if (icon != Icon::None)
+    {
+        // An arrow, in the label's colour (it points the way the key steps).
+        const float s = juce::jmin (12.0f, area.getHeight() * 0.3f);
+        const auto c = area.getCentre().translated (0.0f, down ? 1.0f : -1.0f);
+        juce::Path arrow;
+        if (icon == Icon::Previous)
+            arrow.addTriangle (c.x - s * 0.6f, c.y, c.x + s * 0.5f, c.y - s * 0.7f, c.x + s * 0.5f, c.y + s * 0.7f);
+        else
+            arrow.addTriangle (c.x + s * 0.6f, c.y, c.x - s * 0.5f, c.y - s * 0.7f, c.x - s * 0.5f, c.y + s * 0.7f);
+        g.fillPath (arrow.createPathWithRoundedCorners (1.5f));
+        return;
+    }
     // A narrow key (the channel panel's INVERT, LOW CUT in a slim column) makes its
-    // label smaller rather than cut it ("IN...").
-    auto font = type::font (type::kLabel, true);
-    const float room = area.getWidth() - 8.0f;
-    if (const float w = juce::GlyphArrangement::getStringWidth (font, getButtonText()); w * 0.7f > room && w > 0.0f)
-        font = font.withHeight (juce::jmax (9.0f, font.getHeight() * room / (w * 0.7f)));
-    g.setFont (font);
+    // label smaller rather than cut it.
+    g.setFont (fitted (area.getWidth() - 8.0f));
     // A key with a device tag: a label that would reach the tag keeps to its left.
     auto textArea = area.toNearestInt().reduced (4, 0);
     if (const float tag = deviceTagWidth (device); tag > 0.0f)
     {
-        const float half = juce::GlyphArrangement::getStringWidth (font, getButtonText()) / 2.0f;
+        const float half = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), getButtonText()) / 2.0f;
         if (area.getCentreX() + half > area.getRight() - 5.0f - tag)
             textArea.removeFromRight ((int) tag);
     }

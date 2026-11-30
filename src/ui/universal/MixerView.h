@@ -357,6 +357,7 @@ private:
     /** The strips on the faders follow the Sends on Fader state (only when it changed, unless `force`). */
     void applySendsOnFader (bool force);
     void showSofMenu();
+    void showFaderMenu();
     void connect (StripColumn&);
     /** Scrolls the selected strip into view when the selection moved. */
     void revealSelection();

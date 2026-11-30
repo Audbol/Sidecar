@@ -148,7 +148,7 @@ private:
 };
 
 FxRackView::FxRackView (UiContext& c, const Theme& t)
-    : device (t), pluginKey ("PLUGIN", t.accent, t), panelKey ("FRONT PANEL", t.accent, t), savePresetKey ("SAVE PRESET", t.accent, t),
+    : device (t), pluginKey ("PLUG-IN", t.accent, t), panelKey ("FRONT PANEL", t.accent, t), savePresetKey ("SAVE PRESET", t.accent, t),
       loadPresetKey ("LOAD PRESET", t.accent, t), params (t), ctx (c), theme (t),
       tiles (std::make_unique<Tiles> (*this))
 {

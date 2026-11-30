@@ -25,6 +25,7 @@ PluginBlockCard::PluginBlockCard (UiContext& c, const Theme& t)
             openEditor();
     };
     menuKey.isOn = [] { return false; };
+    menuKey.menu = true;
     menuKey.onClick = [this] { showMenu(); };
     for (auto* key : { &onKey, &editKey, &menuKey })
         addAndMakeVisible (*key);

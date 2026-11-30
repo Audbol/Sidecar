@@ -3985,7 +3985,33 @@ public:
                 return false;
             };
             using M = ui::UniversalSkin;
-            for (const int id : { (int) M::kMenuUndo, (int) M::kMenuThemeDark, (int) M::kMenuStripWidth, (int) M::kMenuWindow, (int) M::kMenuResetStrips, (int) M::kMenuShortcuts })
+            {
+                // The menus as the keys: rows a finger can hit, the shortcut at the right, a tick column, headings.
+                auto& look = dynamic_cast<juce::LookAndFeel_V4&> (lookAndFeelFor (skin.getTheme()));
+                int w = 0, h = 0;
+                look.getIdealPopupMenuItemSize ("Undo", false, 0, w, h);
+                expect (h >= 36, "a menu row is finger-sized: " + juce::String (h));
+                auto menu = skin.buildMenu();
+                bool undoShortcut = false;
+                for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
+                    undoShortcut = undoShortcut || (it.getItem().itemID == M::kMenuUndo && it.getItem().shortcutKeyDescription.endsWith ("+Z"));
+                expect (undoShortcut, "Undo's shortcut is its own column, not spaces in its name");
+                juce::Image image (juce::Image::ARGB, 320, 250, true, juce::SoftwareImageType());
+                juce::Graphics g (image);
+                look.drawPopupMenuBackground (g, 320, 250);
+                look.drawPopupMenuItem (g, { 0, 4, 320, 36 }, false, true, true, false, false, "Undo", "Ctrl+Z", nullptr, nullptr);
+                look.drawPopupMenuItem (g, { 0, 40, 320, 36 }, false, false, false, false, false, "Redo", "Ctrl+Y", nullptr, nullptr);
+                look.drawPopupMenuItem (g, { 0, 76, 320, 9 }, true, true, false, false, false, {}, {}, nullptr, nullptr);
+                look.drawPopupMenuItem (g, { 0, 85, 320, 36 }, false, true, false, false, true, "Theme", {}, nullptr, nullptr);
+                look.drawPopupMenuItem (g, { 0, 121, 320, 36 }, false, true, false, true, false, "Second header row", {}, nullptr, nullptr);
+                look.drawPopupMenuSectionHeader (g, { 0, 157, 320, 28 }, "Console themes");
+                look.drawPopupMenuItem (g, { 0, 185, 320, 36 }, false, true, false, false, false, "Jump to a strip...", "Ctrl+J", nullptr, nullptr);
+                expect (keepPicture (image, "universal-menu.png"));
+            }
+            expect (skin.getShowKey().menu && skin.getMenuKey().menu && skin.getViewKey().menu, "keys that open a list look like one");
+            expectEquals (skin.getShowKey().getButtonText(), skin.getShowTitle(), "SHOW names the show");
+            expect (skin.nextSceneKey.icon == ToggleKey::Icon::Next && skin.prevSceneKey.icon == ToggleKey::Icon::Previous);
+            for (const int id : { (int) M::kMenuUndo, (int) M::kMenuThemeDark, (int) M::kMenuStripWidth, (int) M::kMenuWindow, (int) M::kMenuResetStrips, (int) M::kMenuHeader, (int) M::kMenuShortcuts })
                 expect (menuHas (id), "always in MENU: " + juce::String (id));
             for (int v = 0; v <= (int) V::Controls; ++v)
                 expect (! menuHas (M::kMenuView + v), "the views are the tabs, not MENU's");
@@ -4012,7 +4038,7 @@ public:
             expect (! skin.areViewTabsFolded());
             skin.setSize (800, 1280);
             expect (skin.areViewTabsFolded() && skin.getViewKey().getButtonText() == "VIEW: MIXER", skin.getViewKey().getButtonText());
-            expect (skin.getViewKey().getWidth() >= 120 && skin.getViewKey().getRight() <= skin.getConnectKey().getX());
+            expect (skin.getViewKey().getWidth() >= 120 && skin.getViewKey().getRight() <= skin.getBackKey().getX(), "VIEW clear of the keys at the right");
             skin.showView (V::Scenes);
             expectEquals (skin.getViewKey().getButtonText(), juce::String ("VIEW: SCENES"));
             skin.showView (V::Mixer);
@@ -4055,6 +4081,21 @@ public:
             expect (skin.getView() == V::Mixer && skin.getMixer().isJumpListShown());
             skin.getMixer().setJumpListShown (false);
             expect (skin.skinKeyPressed (juce::KeyPress (juce::KeyPress::pageDownKey)));
+        }
+
+        beginTest ("CONNECT shows only for a console Sidecar can control a real one of (the X32)");
+        {
+            for (const ld::ProfileId profile : { ld::kProfileWing, ld::kProfileX32, ld::kProfileDLive, ld::kProfileUniversal })
+            {
+                MixerEngine engine (0);
+                engine.configureProfile (profile);
+                UiRig rig (engine);
+                auto skin = std::make_unique<ui::UniversalSkin> (rig.ctx);
+                skin->setSize (1920, 1080);
+                const bool x32 = profile == ld::kProfileX32;
+                expect (skin->getConnectKey().isVisible() == x32, "profile " + juce::String ((int) profile));
+                expect (skin->getMenuKey().getRight() <= skin->getWidth());
+            }
         }
 
         beginTest ("FX RACK: a slot's bypass on its tile");

@@ -15,6 +15,7 @@ HostRackPanel::HostRackPanel (UiContext& c, const Theme& t)
             onClose();
     };
     keyKey.isOn = [this] { return ! getKey().isNone(); };
+    keyKey.menu = true;
     keyKey.onClick = [this] { showKeyMenu(); };
     keyKey.setTooltip ("The sidechain key of the selected plug-in: a channel's input or output");
     addAndMakeVisible (closeKey);

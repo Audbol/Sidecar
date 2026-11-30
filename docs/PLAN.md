@@ -205,7 +205,11 @@ The owner wants a lot of work done here; what comes first is theirs to say.
       1 the header rows and MENU (done: SOF once, MENU only what has no key on screen, VIEW key on a narrow window, the
       second row in groups); 2 the CHANNEL panel and the inspector as one place for the selected strip (done: the panel in
       the MIXER while CHANNEL is on, the inspector when asked for and everywhere else; the panel's MUTE and SOLO gone); 3 the strips' small INPUT and FILTER boxes and the "WING" tags on every block (done: only a
-      borrowed block's tag is drawn, no second line repeating a box's name, shorter INPUT, insert and delay text).
+      borrowed block's tag is drawn, no second line repeating a box's name, shorter INPUT, insert and delay text);
+      4 (owner: "you can do better") keys by role (tab, switch with a light, menu key with a chevron, plain action), menus
+      in the keys' style with real shortcuts and ticks, a slimmer header (the show named on its key, MORE / LESS in MENU,
+      scene arrows round the scene's name, FADERS a list) and one set of words (done). Left: the console surfaces' own
+      Sidecar keys, if the owner wants them in the same style.
 - [ ] Look at it again in the renders after that pass; then the list in `UNIVERSAL_MIXER.md`, "Interface pass".
 - [ ] COPY FROM (owner, November 2026): copy a kept console's (or a show file's) names, preamp, EQ, dynamics, faders and sends
       into the running console, the EQ fitted to this console's own EQ. Plan in `COPY_BETWEEN_CONSOLES.md`: 1 session layer,

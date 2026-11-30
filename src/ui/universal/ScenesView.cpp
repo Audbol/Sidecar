@@ -203,6 +203,7 @@ ScenesView::ScenesView (UiContext& c, const Theme& t)
                     });
     };
     fadeKey.setTooltip ("Glide the faders, pans and send levels over this time when recalled");
+    fadeKey.menu = true;
     fadeKey.onClick = [this]
     {
         const auto s = selected >= 0 ? ctx.show.getScene (selected) : std::nullopt;

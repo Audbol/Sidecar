@@ -199,10 +199,10 @@ private:
 };
 
 UniversalSkin::UniversalSkin (UiContext& c)
-    : prevSceneKey ("PREV", themeOf (c).accent, themeOf (c)), nextSceneKey ("GO NEXT", themeOf (c).accent, themeOf (c)), clearSoloKey ("CLR SOLO", themeOf (c).solo, themeOf (c)),
+    : prevSceneKey ("PREV", themeOf (c).accent, themeOf (c)), nextSceneKey ("NEXT", themeOf (c).accent, themeOf (c)), clearSoloKey ("CLEAR SOLO", themeOf (c).solo, themeOf (c)),
       dimKey ("DIM", themeOf (c).solo, themeOf (c)), talkAKey ("TALK A", themeOf (c).solo, themeOf (c)), talkBKey ("TALK B", themeOf (c).solo, themeOf (c)),
       ctx (c), theme (themeOf (c)),
-      wingKey (backTo (c.engine.getProfile()).key, themeOf (c).accent, themeOf (c)), showKey ("SHOW", theme.accent, theme), menuKey ("MENU", theme.accent, theme), headerKey ("LESS", theme.accent, theme), connectKey ("CONNECT", theme.accent, theme), viewKey ("MIXER", theme.accent, theme), mixer (c, theme), routingView (c, theme), fxRack (c, theme),
+      wingKey (backTo (c.engine.getProfile()).key, themeOf (c).accent, themeOf (c)), showKey ("SHOW", theme.accent, theme), menuKey ("MENU", theme.accent, theme), connectKey ("CONNECT", theme.accent, theme), viewKey ("MIXER", theme.accent, theme), mixer (c, theme), routingView (c, theme), fxRack (c, theme),
       monitoring (c, theme), scenes (c, theme), library (c, theme), recorder (c, theme), setup (c, theme), controls (c, theme), inspector (c, theme), bridge (c, theme), history (c.engine)
 {
     setLookAndFeel (&universal::lookAndFeelFor (theme));
@@ -294,7 +294,10 @@ UniversalSkin::UniversalSkin (UiContext& c)
                 safe->runShowCommand (item);
         });
     };
+    // SHOW, MENU and VIEW open lists: menu keys. SHOW names the show.
     showKey.setTooltip ("The show: new, open, save");
+    for (auto* key : { &showKey, &menuKey, &viewKey })
+        key->menu = true;
     // MENU: what has no key, and what has a key that isn't on screen now.
     menuKey.onClick = [this]
     {
@@ -305,12 +308,10 @@ UniversalSkin::UniversalSkin (UiContext& c)
                 safe->runMenuCommand (item);
         });
     };
-    menuKey.setTooltip ("Undo, theme, strip width, windows, and what has no key on screen");
+    menuKey.setTooltip ("Undo, theme, strip width, windows, the second row, and what has no key on screen");
     addAndMakeVisible (menuKey);
-    // The header's second row (the strips' controls and the show's keys) can be put away for strip height.
+    // The header's second row (the strips' controls and the show's keys) can be put away for strip height (MENU).
     row2Shown = ctx.settings.getBoolValue (uiprefs::universalHeader, true);
-    headerKey.onClick = [this] { setSecondRowShown (! row2Shown); };
-    addAndMakeVisible (headerKey);
     remotebar::setup (connectKey, ctx);
     addAndMakeVisible (connectKey);
     for (auto* part : mixer.getHeaderParts())
@@ -332,6 +333,8 @@ UniversalSkin::UniversalSkin (UiContext& c)
     nextSceneKey.onClick = [this] { logRecall (ctx, "the next scene", ctx.show.recallNext()); };
     prevSceneKey.setTooltip ("Recall the previous scene");
     nextSceneKey.setTooltip ("Recall the next scene");
+    prevSceneKey.icon = universal::ToggleKey::Icon::Previous; // arrows either side of the scene's name
+    nextSceneKey.icon = universal::ToggleKey::Icon::Next;
     clearSoloKey.isOn = [&engine = ctx.engine] { return engine.anySoloActive.load(); };
     clearSoloKey.onClick = [this] { monitoring.clearAllSolos(); };
     dimKey.isOn = [&engine = ctx.engine] { return engine.monitorDim.load(); };
@@ -447,6 +450,28 @@ namespace
         { "MONITORING", UniversalSkin::View::Monitoring }, { "SCENES", UniversalSkin::View::Scenes },  { "LIBRARY", UniversalSkin::View::Library },
         { "RECORDER", UniversalSkin::View::Recorder },   { "CONTROLS", UniversalSkin::View::Controls }, { "SETUP", UniversalSkin::View::Setup }
     };
+    // The same in a menu's words, in the tabs' order.
+    const char* const kViewItems[] = { "Mixer", "Routing", "FX rack", "Monitoring", "Scenes", "Library", "Recorder", "Controls", "Setup" };
+
+    juce::String shortcut (const juce::String& key)
+    {
+       #if JUCE_MAC
+        return "Cmd+" + key;
+       #else
+        return "Ctrl+" + key;
+       #endif
+    }
+
+    /** A menu item with its shortcut at the right (drawn by the theme's look). */
+    void addItem (juce::PopupMenu& menu, int id, const juce::String& text, const juce::String& keys, bool enabled = true, bool ticked = false)
+    {
+        juce::PopupMenu::Item item (text);
+        item.itemID = id;
+        item.isEnabled = enabled;
+        item.isTicked = ticked;
+        item.shortcutKeyDescription = keys;
+        menu.addItem (std::move (item));
+    }
 }
 
 bool UniversalSkin::keyOnScreen (const juce::Component& key) const
@@ -461,9 +486,11 @@ void UniversalSkin::showViewMenu()
 {
     juce::PopupMenu menu;
     menu.setLookAndFeel (&universal::lookAndFeelFor (theme));
-    int f = 1;
-    for (const auto& [name, v] : kViewNames)
-        menu.addItem (kMenuView + (int) v, juce::String (name) + "   F" + juce::String (f++), true, view == v);
+    for (int i = 0; i < (int) std::size (kViewNames); ++i)
+    {
+        const auto v = kViewNames[i].second;
+        addItem (menu, kMenuView + (int) v, kViewItems[i], "F" + juce::String (i + 1), true, view == v);
+    }
     juce::Component::SafePointer<UniversalSkin> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&viewKey).withStandardItemHeight (sizes::kTouch - 8).withMinimumWidth (200),
                         [safe] (int item)
@@ -477,8 +504,8 @@ juce::PopupMenu UniversalSkin::buildMenu()
 {
     juce::PopupMenu menu, themes, showMenu;
     menu.setLookAndFeel (&universal::lookAndFeelFor (theme));
-    menu.addItem (kMenuUndo, "Undo mix change   Ctrl+Z", history.canUndo());
-    menu.addItem (kMenuRedo, "Redo mix change   Ctrl+Y", history.canRedo());
+    addItem (menu, kMenuUndo, "Undo", shortcut ("Z"), history.canUndo());
+    addItem (menu, kMenuRedo, "Redo", shortcut ("Y"), history.canRedo());
     menu.addSeparator();
     for (int i = 0; i < Theme::kNumLooks; ++i)
         themes.addItem (kMenuTheme + i, Theme::titleOf ((Theme::Look) i), true, theme.look == (Theme::Look) i);
@@ -506,6 +533,7 @@ juce::PopupMenu UniversalSkin::buildMenu()
     windows.addItem (kMenuDockAll, "Every window back into this one", anyDetached);
     menu.addSubMenu ("Windows (other screens)", windows);
     menu.addItem (kMenuResetStrips, "Reset the strips' sections");
+    menu.addItem (kMenuHeader, "Second header row", true, row2Shown);
     menu.addItem (kMenuShortcuts, "Keyboard shortcuts...");
 
     // What has a key that isn't on screen now (a narrow window, the second row put away, another view).
@@ -527,7 +555,7 @@ juce::PopupMenu UniversalSkin::buildMenu()
         menu.addSubMenu ("Show: " + getShowTitle(), showMenu);
     }
     if (offScreen (mixer.getJumpKey()))
-        menu.addItem (kMenuJump, "Jump to a strip...   Ctrl+J");
+        addItem (menu, kMenuJump, "Jump to a strip...", shortcut ("J"));
     const bool anyScene = ctx.show.getNumScenes() > 0;
     if (offScreen (prevSceneKey))
         menu.addItem (kMenuPreviousScene, "Previous scene", anyScene);
@@ -577,6 +605,8 @@ void UniversalSkin::runMenuCommand (int item)
         mixer.getStripLayout().reset();
         mixer.applyStripLayout();
     }
+    else if (item == kMenuHeader)
+        setSecondRowShown (! row2Shown);
     else if (item == kMenuShortcuts)
         showShortcuts();
     else if (item >= kMenuWindow && item < kMenuWindow + kNumSections)
@@ -744,6 +774,8 @@ void UniversalSkin::timerCallback()
         key->refresh();
     {
         // A real console under remote control: its name and status in the header's connection place.
+        if (remotebar::supported (ctx) != connectKey.isVisible())
+            resized(); // another console loaded: CONNECT comes or goes
         const auto info = remotebar::infoOf (ctx);
         remotebar::refresh (connectKey, ctx, shownRemote);
         Connection c { ctx.engine.getRemoteSession().consoleName() + (info.name.isNotEmpty() ? " " + info.name : juce::String()),
@@ -752,6 +784,8 @@ void UniversalSkin::timerCallback()
         if (c.remote != connection.remote || c.connected != connection.connected || c.status != connection.status || c.console != connection.console)
             setConnection (c);
     }
+    if (const auto title = getShowTitle(); showKey.getButtonText() != title)
+        showKey.setButtonText (title); // saved under a name, or another show opened
     const auto scene = getSceneReadout();
     if (scene != shownScene)
     {
@@ -875,25 +909,28 @@ void UniversalSkin::paint (juce::Graphics& g)
         g.setFont (type::font (type::kLabel));
         if (info.getWidth() > 760)
             g.drawText (shownStatus, info.removeFromRight (190), juce::Justification::centredRight);
-        g.setColour (theme.text);
-        g.setFont (type::font (type::kValue, true));
-        g.drawFittedText (getShowTitle(), info.removeFromLeft (juce::jmin (260, info.getWidth() / 2)), juce::Justification::centredLeft, 1, 0.7f);
+        if (! showKey.isVisible()) // else the SHOW key names it
+        {
+            g.setColour (theme.text);
+            g.setFont (type::font (type::kValue, true));
+            g.drawFittedText (getShowTitle(), info.removeFromLeft (juce::jmin (260, info.getWidth() / 2)), juce::Justification::centredLeft, 1, 0.7f);
+        }
         g.setColour (theme.textDim);
         const auto font = type::font (type::kLabel);
         g.setFont (font);
         g.drawFittedText (juce::GlyphArrangement::getStringWidth (font, summary) * 0.8f <= (float) info.getWidth() ? summary : summaryShort,
                           info, juce::Justification::centredLeft, 1, 0.8f);
     }
-    // The current scene, beside the keys that step through the show.
+    // The current scene, between the arrows that step through the show: SCENE over its name.
     if (! sceneArea.isEmpty())
     {
+        auto readout = sceneArea.withSizeKeepingCentre (sceneArea.getWidth(), juce::jmin (sceneArea.getHeight(), 38));
         g.setColour (theme.textDim);
-        g.setFont (type::font (type::kCaption, true));
-        auto readout = sceneArea;
-        g.drawText ("SCENE", readout.removeFromLeft (52), juce::Justification::centredLeft);
+        g.setFont (type::font (type::kMicro, true));
+        g.drawText ("SCENE", readout.removeFromTop (13), juce::Justification::centred);
         g.setColour (shownScene.isNotEmpty() ? theme.text : theme.textDim);
         g.setFont (type::font (type::kLabel, true));
-        g.drawFittedText (shownScene.isNotEmpty() ? shownScene : juce::String::fromUTF8 ("\xe2\x80\x94"), readout, juce::Justification::centredLeft, 1, 0.75f);
+        g.drawFittedText (shownScene.isNotEmpty() ? shownScene : juce::String ("NO SCENE"), readout, juce::Justification::centred, 1, 0.75f);
     }
 }
 
@@ -916,29 +953,33 @@ void UniversalSkin::resized()
         r.removeFromRight (sizes::kGapSmall);
     };
 
-    // Row 1: the title and connection, the views, the console's way back, SHOW, MENU and the header's key.
-    headerKey.setButtonText (row2Shown ? "LESS" : "MORE");
-    headerKey.setTooltip (row2Shown ? "Hide the second header row for more strip height" : "Show the second header row");
-    fromRight (bar, headerKey, 64);
-    fromRight (bar, menuKey, 84);
+    // Row 1: the title and connection, the views, and at the right the show (named, a menu key),
+    // CONNECT, the console's way back and MENU.
+    fromRight (bar, menuKey, 96);
     if (wingKey.isVisible())
         fromRight (bar, wingKey, 160);
-    fromRight (bar, connectKey, 110);
+    // CONNECT only for a console Sidecar can control a real one of (remotebar::supported).
+    connectKey.setVisible (remotebar::supported (ctx));
+    if (connectKey.isVisible())
+        fromRight (bar, connectKey, 110);
     const bool showShown = w >= 1500;
     showKey.setVisible (showShown);
+    showKey.setButtonText (getShowTitle());
     if (showShown)
-        fromRight (bar, showKey, 96);
+        fromRight (bar, showKey, w >= 1800 ? 220 : 170);
     // With the second row put away, what a show needs stays on the first one where it fits.
     const bool oneRow = ! row2Shown && w >= 1500;
-    for (auto* key : { &prevSceneKey, &talkAKey, &talkBKey })
+    for (auto* key : { &talkAKey, &talkBKey })
         key->setVisible (false);
-    for (auto* key : { &nextSceneKey, &clearSoloKey, &dimKey })
+    for (auto* key : { &prevSceneKey, &nextSceneKey, &clearSoloKey, &dimKey })
         key->setVisible (oneRow);
     if (oneRow)
     {
         fromRight (bar, dimKey, 64);
-        fromRight (bar, clearSoloKey, 104);
-        fromRight (bar, nextSceneKey, 96);
+        fromRight (bar, clearSoloKey, 116);
+        bar.removeFromRight (sizes::kGap);
+        fromRight (bar, nextSceneKey, 52);
+        fromRight (bar, prevSceneKey, 52);
     }
     titleArea = bar.removeFromLeft (w >= 1500 ? 250 : 180);
     bar.removeFromLeft (sizes::kGap);
@@ -988,7 +1029,7 @@ void UniversalSkin::resized()
         }
         if (dim)
             fromRight (keys, dimKey, 64);
-        fromRight (keys, clearSoloKey, 104);
+        fromRight (keys, clearSoloKey, 116);
         // Three groups, a line between each: the strips' keys (or the show), the scenes, the monitors.
         const int groupGap = w >= 1000 ? sizes::kGapLarge : sizes::kGap; // a narrow window keeps its room for keys
         const auto divide = [this, &keys, groupGap]
@@ -997,10 +1038,11 @@ void UniversalSkin::resized()
             keys.removeFromRight (groupGap);
         };
         divide();
-        fromRight (keys, nextSceneKey, 96);
-        fromRight (keys, prevSceneKey, 64);
+        // The scenes: the current one between the arrows that step through them.
+        fromRight (keys, nextSceneKey, 52);
         if (readout)
-            sceneArea = keys.removeFromRight (w >= 1500 ? 210 : 170).withTrimmedRight (sizes::kGap);
+            sceneArea = keys.removeFromRight (w >= 1500 ? 220 : 180).reduced (sizes::kGapSmall, 0);
+        fromRight (keys, prevSceneKey, 52);
         divide();
         (view == View::Mixer ? mixerKeysArea : infoArea) = keys;
     }

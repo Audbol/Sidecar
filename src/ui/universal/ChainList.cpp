@@ -177,6 +177,7 @@ ChainList::ChainList (UiContext& c, const Theme& t)
     viewport.getVerticalScrollBar().setColour (juce::ScrollBar::thumbColourId, theme.outline);
     addAndMakeVisible (viewport);
 
+    addKey.menu = true; // it opens the list of what can be added
     addKey.onClick = [this]
     {
         auto menu = buildAddMenu();

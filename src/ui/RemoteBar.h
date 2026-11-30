@@ -34,6 +34,14 @@ namespace remotebar
         return text;
     }
 
+    /** True if the console loaded can control a real one (there is a remote session for it: the X32
+        today), or a session runs. CONNECT shows only then: on another console it couldn't connect. */
+    inline bool supported (const UiContext& c)
+    {
+        auto& session = c.engine.getRemoteSession();
+        return session.isActive() || session.requiredProfile() == (int) c.engine.getProfile();
+    }
+
     /** Lit while a session runs; a click asks for the address and connects, or disconnects. */
     inline void setup (universal::ToggleKey& key, UiContext& c)
     {

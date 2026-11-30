@@ -170,6 +170,7 @@ public:
         kMenuShortcuts = 53,
         kMenuStripWidth = 54, // + 0 narrow, 1 normal, 2 wide
         kMenuResetStrips = 57,
+        kMenuHeader = 58,
         kMenuWindow = 70, // + the section (Section): 70 to 78
         kMenuDockAll = 80
     };
@@ -205,7 +206,7 @@ private:
     bool talkHeld[2] { false, false };
     UiContext& ctx;
     const universal::Theme& theme;
-    universal::ToggleKey wingKey, showKey, menuKey, headerKey, connectKey, viewKey;
+    universal::ToggleKey wingKey, showKey, menuKey, connectKey, viewKey;
     void showViewMenu();
     /** True if `key` is shown on this window now (it and every parent up to the skin visible). */
     bool keyOnScreen (const juce::Component& key) const;

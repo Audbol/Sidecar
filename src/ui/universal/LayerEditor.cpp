@@ -145,6 +145,7 @@ LayerEditor::LayerEditor (UiContext& c, const Theme& t) : ctx (c), theme (t)
     bankKey = key ("BANK", [this] { showBankMenu (bankKey->getScreenBounds()); }, "The console bank the layer occupies on a console with user layers (SQ-5, dLive)");
     key ("ADD SELECTED", [this] { addSelectedStrip(); }, "Add the selected strip to the layer");
     dcaKey = key ("ADD DCA", [this] { showDcaMenu(); }, "Add a DCA to the layer");
+    dcaKey->menu = true;
     key ("SPACER", [this] { addSpacer(); }, "A gap before the selected entry");
     key ("REMOVE", [this] { removeEntry(); }, "Take the selected entry out of the layer");
     key ("UP", [this] { moveEntry (-1); }, "Move the entry up");

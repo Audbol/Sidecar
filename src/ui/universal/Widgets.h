@@ -201,7 +201,11 @@ private:
 };
 
 /** A key that shows a state: lit in its colour while `isOn`; `isHalfOn` (a
-    mute by a group, say) lights only its outline. */
+    mute by a group, say) lights only its outline.
+
+    In the Universal Mixer a key looks like what it does: a TAB (a line under it), a
+    switch (a key with a light: `isOn` set), a MENU key (a field with a chevron, its
+    label at the left: it opens a list) and an action (a key without a light). */
 class ToggleKey final : public juce::Button
 {
 public:
@@ -215,6 +219,17 @@ public:
     juce::String device;
     /** A page tab (the Universal Mixer's): no key face, the name dim, a line under it while on. */
     bool tab = false;
+    /** A key that opens a list (a menu, a choice): a flat field, its label at the left and a chevron at
+        the right; lit (`isOn`), its outline and chevron in its colour. */
+    bool menu = false;
+    /** An arrow in place of its label (the scene keys); the label stays its name for tooltips and readers. */
+    enum class Icon
+    {
+        None,
+        Previous,
+        Next
+    };
+    Icon icon = Icon::None;
     /** Drawn as a console's rubber key (a console surface's hardware look), on
         `face` if it has its own colour; null: the Universal Mixer's flat key. */
     const hw::Look* look = nullptr;

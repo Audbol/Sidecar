@@ -997,17 +997,12 @@ MixerView::MixerView (UiContext& c, const Theme& t)
     // FADERS shows or hides the faders at any moment (the overviews then take the columns); an app setting.
     fadersShown = ctx.settings.getBoolValue (uiprefs::universalFaders, true);
     knobsShown = ctx.settings.getBoolValue (uiprefs::universalKnobs, false);
-    fadersKey.isOn = [this] { return fadersShown; };
-    // FADERS cycles faders, knobs, none.
-    fadersKey.onClick = [this]
-    {
-        if (! fadersShown)
-            setFaderMode (0);
-        else
-            setFaderMode (knobsShown ? 2 : 1);
-        ctx.settings.setValue (uiprefs::universalFaders, fadersShown);
-        ctx.settings.setValue (uiprefs::universalKnobs, knobsShown);
-    };
+    // What the columns show under their overview: faders, knobs or nothing; a menu key named after it.
+    fadersKey.onClick = [this] { showFaderMenu(); };
+    fadersKey.setTooltip ("What the strips show under their processing: faders, knobs, or the processing only");
+    // The keys that open a list look like it (a field with a chevron).
+    for (auto* key : { &fadersKey, &sofKey, &filterMenuKey, &bankKey, &layerMenuKey })
+        key->menu = true;
     addAndMakeVisible (fadersKey);
     // SOF: a bus, main or matrix on the faders.
     sofKey.isOn = [this] { return ctx.sendsOnFader; };
@@ -1347,8 +1342,27 @@ void MixerView::setFadersShown (bool shown)
         c->setFaderShown (shown);
     if (extraPinned != nullptr)
         extraPinned->setFaderShown (shown);
-    fadersKey.setButtonText (shown && knobsShown ? "KNOBS" : "FADERS");
+    fadersKey.setButtonText (! shown ? "NO FADERS" : knobsShown ? "KNOBS" : "FADERS");
     fadersKey.refresh();
+}
+
+void MixerView::showFaderMenu()
+{
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&lookAndFeelFor (theme));
+    const int mode = ! fadersShown ? 2 : knobsShown ? 1 : 0;
+    menu.addItem (1, "Faders", true, mode == 0);
+    menu.addItem (2, "Knobs (more strips fit)", true, mode == 1);
+    menu.addItem (3, "No faders (the processing only)", true, mode == 2);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fadersKey).withStandardItemHeight (sizes::kTouch - 8),
+                        [safe = juce::Component::SafePointer<MixerView> (this)] (int item)
+                        {
+                            if (safe == nullptr || item <= 0)
+                                return;
+                            safe->setFaderMode (item - 1);
+                            safe->ctx.settings.setValue (uiprefs::universalFaders, safe->fadersShown);
+                            safe->ctx.settings.setValue (uiprefs::universalKnobs, safe->knobsShown);
+                        });
 }
 
 void MixerView::setFaderMode (int mode)
@@ -2016,14 +2030,14 @@ void MixerView::layoutHeader (juce::Rectangle<int> area, bool visible)
         area.removeFromRight (sizes::kGapSmall);
     };
     // Two groups: what the strips show (SOF, CHANNEL, FADERS), then which strips (BANK, the layers, JUMP, the filter).
-    fromRight (fadersKey, 96);
+    fromRight (fadersKey, 132);
     fromRight (channelKey, 108);
-    fromRight (sofKey, 72);
+    fromRight (sofKey, 88);
     const int groupGap = area.getWidth() >= 600 ? sizes::kGapLarge : sizes::kGapSmall; // a narrow window keeps its room for keys
     area.removeFromRight (groupGap);
     headerDivider = visible ? sofKey.getX() - (sizes::kGapSmall + groupGap) / 2 : -1;
     if (banks)
-        fromRight (bankKey, 112);
+        fromRight (bankKey, 124);
     // The layers' keys next to BANK: a key each while there are few and there is room for them
     // (the filter keys keep at least 200 px), else one menu key.
     fromRight (layerEditKey, 84);
@@ -2091,7 +2105,7 @@ void MixerView::showLayerMenu()
 {
     juce::PopupMenu menu;
     menu.setLookAndFeel (&lookAndFeelFor (theme));
-    menu.addItem (1, "ALL STRIPS (no layer)", true, layerId.isEmpty());
+    menu.addItem (1, "All strips (no layer)", true, layerId.isEmpty());
     const auto& all = ctx.show.layers.getUserLayers();
     for (int i = 0; i < (int) all.size(); ++i)
         menu.addItem (i + 2, all[(size_t) i].name, true, all[(size_t) i].id == layerId);

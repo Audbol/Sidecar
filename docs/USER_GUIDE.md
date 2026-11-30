@@ -804,24 +804,33 @@ console that isn't a WING opens in the Universal Mixer.
 
 ### The top bar and the views
 
-The top bar shows how many channels, aux, buses, mains, matrices, DCAs, mute groups
-and FX slots the console has, and the show's name (UNTITLED SHOW until it is saved).
-Its **SHOW** key opens the show menu: **New show**, **Open...**, **Save** and **Save
-as...**, as on the WING's LIBRARY. Under it, the view keys show one view at a time:
+A key looks like what it does. A **tab** (the views, the strip filters) has a line
+under it while it is shown. A **switch** (JUMP, CHANNEL, MUTE, DIM) has a light and
+fills with its colour while on. A **menu key** is a field with a chevron (▾) and its
+current choice at the left: a tap opens its list (the show, MENU, the bank, SOF, FADERS,
+ADD). Any other key does one thing when pressed (CLEAR SOLO, COPY). The menus match the
+keys: a tick before the choice that is on, a shortcut at the right, a heading over a
+group, and rows tall enough for a finger.
+
+The top bar shows the console's counts and, on its right, the show's name as a menu
+key (UNTITLED SHOW until it is saved): **New show**, **Open...**, **Save** and **Save
+as...**, as on the WING's LIBRARY. Beside it are **CONNECT** (only on a console Sidecar
+can control a real one of: the X32 for now), the way back to the console's surface and
+**MENU**. The view keys show one view at a time:
 **MIXER**, **ROUTING**, **FX RACK**, **MONITORING**, **SCENES**, **LIBRARY**,
 **RECORDER**, **CONTROLS** and **SETUP**. A window too narrow for them (a tablet held
 upright) has one **VIEW** key instead, named after the view shown, with the views in
 its list. The inspector of the selected strip opens beside any of them.
 
 The second row has three groups, with a line between each. At the left, the MIXER's
-strip keys (in another view, the show's name and the console's counts). In the middle,
-the current scene with **PREV** and **GO NEXT**. At the right, **CLR SOLO** (lit while
-anything is soloed) and, on a wide window, **DIM**, **TALK A** and **TALK B**. **LESS**
-puts the second row away for taller strips; **MORE** brings it back. The top bar also
-shows the DSP load and the time.
+strip keys (in another view, the console's counts). In the middle, the current scene
+between two arrows: the left one recalls the previous scene, the right one the next.
+At the right, **CLEAR SOLO** (lit while anything is soloed) and, on a wide window,
+**DIM**, **TALK A** and **TALK B**. **MENU > Second header row** puts the row away for
+taller strips, and brings it back. The top bar also shows the DSP load and the time.
 
 **MENU** holds what has no key: undo and redo, the theme, the strip width, the windows,
-resetting the strips' sections and the keyboard shortcuts. An action whose key isn't on
+the second header row, resetting the strips' sections and the keyboard shortcuts. An action whose key isn't on
 screen (on a narrow window, with the second row put away, or JUMP outside the MIXER)
 is in MENU until its key is back, so each one is in one place at a time.
 
@@ -869,8 +878,9 @@ bar). **ALL** shows everything; **CHANNELS**, **AUX**, **BUSES**, **MAINS** and
 - its fader with the output meter beside it, both on the fader's scale (the meter's
   colour turns at -18 dB, -6 dB and 0 dBFS), and the fader's value under them.
 
-**FADERS** hides or shows every fader at any moment. Hidden, the overview takes the
-whole column, to watch the processing.
+**FADERS** chooses what the columns show under their processing: **Faders**, **Knobs**
+(more strips fit) or **No faders**, where the overview takes the whole column to watch
+the processing. The key is named after the choice.
 
 The first main stays in view at the right of the columns whatever is scrolled. A tap
 on a strip's overview opens what you tapped in the inspector: **IN**, **GATE**, **DYN**
