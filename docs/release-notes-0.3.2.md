@@ -24,6 +24,9 @@ slimmer header, less clutter on strips and blocks.
 B, scenes and safes; SQ-5 cue list and side chains; 02R automix and its real display; 01V
 libraries and CH COPY; ProMix 01 CUE pages; surfaces matched to photos.
 
+**Start-up:** the notice (what Sidecar is, how complete each console is) now comes first,
+and START SIDECAR after it.
+
 **Fixes:** audio drivers that are slow to start no longer freeze Sidecar, and safe mode
 starts with the audio off (#29); an insert's FX picker no longer lets two inserts share one
 FX slot by accident (#26); START SIDECAR no longer crashes when Enter picks a console; the
