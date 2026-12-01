@@ -150,6 +150,8 @@ set(LIVEDAW_ENGINE_SOURCES
     src/engine/Recorder.cpp
     src/engine/UsbRecorder.cpp
     src/engine/VirtualAudioDevice.cpp
+    src/engine/VirgilAudioDevice.cpp
+    src/engine/VirgilPlusDevice.cpp
     src/engine/WingRemote.cpp
     src/engine/WebRemote.cpp)
 
@@ -181,8 +183,35 @@ if(NOT MSVC)
     target_compile_options(livedaw_warning_overrides INTERFACE -Wno-float-equal)
 endif()
 
+#-------------------------------------------------------------------------------
+# Virgil's client library (third_party/virgil, see its README.md): the Virgil network
+# soundcard as an audio device type of Sidecar's own (src/engine/VirgilAudioDevice.cpp),
+# no ASIO in between. Windows, macOS and Linux.
+#-------------------------------------------------------------------------------
+if(NOT ANDROID AND NOT IOS)
+    find_package(Threads REQUIRED)
+    add_library(sidecar_virgil STATIC
+        third_party/virgil/src/client.cpp
+        third_party/virgil/src/platform.cpp
+        third_party/virgil/src/resampler.cpp
+        third_party/virgil/src/shm.cpp)
+    target_include_directories(sidecar_virgil PUBLIC ${CMAKE_SOURCE_DIR}/third_party/virgil/include)
+    target_compile_features(sidecar_virgil PUBLIC cxx_std_17)
+    target_link_libraries(sidecar_virgil PUBLIC Threads::Threads)
+    if(WIN32)
+        target_compile_definitions(sidecar_virgil PRIVATE NOMINMAX _WIN32_WINNT=0x0A00 _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(sidecar_virgil PUBLIC avrt winmm advapi32)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_libraries(sidecar_virgil PUBLIC rt)
+    endif()
+endif()
+
 function(livedaw_configure_juce_target target)
     target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(TARGET sidecar_virgil)
+        target_link_libraries(${target} PRIVATE sidecar_virgil)
+        target_compile_definitions(${target} PRIVATE LIVEDAW_VIRGIL=1)
+    endif()
 
     target_compile_definitions(${target} PRIVATE
         JUCE_WEB_BROWSER=0
@@ -545,6 +574,7 @@ if(LIVEDAW_BUILD_TESTS)
         tests/RecorderTests.cpp
         tests/UsbRecorderTests.cpp
         tests/UsbAudioTests.cpp
+        tests/VirgilDeviceTests.cpp
         tests/DawTests.cpp
         tests/WingTests.cpp
         tests/WebTests.cpp

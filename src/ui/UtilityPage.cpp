@@ -1,5 +1,6 @@
 #include "ui/Pages.h"
 #include "ui/StartupNotice.h"
+#include "engine/AudioDeviceNotes.h"
 #include "engine/AudioWatch.h"
 
 namespace livedaw::ui
@@ -99,6 +100,14 @@ void UtilityPage::timerCallback()
         health.push_back ({ "LATENCY", "IN " + juce::String (device->getInputLatencyInSamples()) + " / OUT " + juce::String (device->getOutputLatencyInSamples()), 0 });
         health.push_back ({ "CALLBACKS", running ? "RUNNING" : "STALLED", running ? 0 : 2 });
         health.push_back ({ "XRUNS", juce::String (device->getXRunCount()), device->getXRunCount() > 0 ? 1 : 0 });
+        // A device of parts (Virgil + another device): what is missing, and what the bridge costs.
+        if (auto* notes = dynamic_cast<livedaw::AudioDeviceNotes*> (device))
+        {
+            if (const auto missing = notes->getDropoutNote(); missing.isNotEmpty())
+                health.push_back ({ "MISSING", missing.toUpperCase(), 2 });
+            if (const auto bridge = notes->getBridgeNote(); bridge.isNotEmpty())
+                health.push_back ({ "BRIDGE", bridge.toUpperCase(), 0 });
+        }
     }
     else
     {

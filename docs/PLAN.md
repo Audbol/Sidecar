@@ -314,6 +314,38 @@ The owner wants a lot of work done here; what comes first is theirs to say.
 - [ ] Shows and recordings: open and save through Android's file picker, not only the app's storage.
 - [ ] A test-build path for the CI (Windows runner) once it's worth it; iOS after Android.
 
+## 7b. Virgil, the owner's network soundcard, without ASIO
+
+- [x] A "Virgil" audio device type of Sidecar's own (`src/engine/VirgilAudioDevice.cpp`, Virgil's
+      client library in `third_party/virgil`): the mixer runs on Virgil's network clock, reading
+      and writing its shared memory as Virgil's own drivers do, on Windows, macOS and Linux.
+      Tested against a stand-in for Virgil's service (every frame in order, outputs where
+      Virgil takes them, the service stopping and coming back).
+- [ ] Try it with the owner's Virgil. The one on the owner's PC (2026-12-01) still has
+      shared-memory layout 2; Sidecar's copy is layout 3 (Virgil 0.8.5): update Virgil first.
+- [x] "Virgil + another device" (`src/engine/VirgilPlusDevice.cpp`): Virgil and a second
+      device (an ASIO interface, say) as one device, so both run together. Virgil leads the
+      clock; the second device comes across through Virgil's adaptive bridge
+      (`third_party/virgil/include/virgil/resampler.h`), set up as Virgil's own ASIO host sets
+      it up, timed by Virgil's media clock; Virgil's channels first, then the other's; more
+      than 64 channels in groups that stay in step; Virgil's own drivers left out of the list.
+- [x] Dropouts ride out: either part stopping leaves the other running (an error would make
+      Sidecar's watchdog reopen both); the second device is picked up again when its driver
+      restarts itself (another block size: new bridges) or by opening it again with back-off;
+      one that never sends a block is left open (issue #29). Said on the UTILITY page
+      (MISSING, BRIDGE) and in the log (`src/engine/AudioDeviceNotes.h`).
+- [ ] Try the pair with real gear (an ASIO interface beside the owner's Virgil): the bridge's
+      latency (one of Virgil's blocks, two of the interface's and 2 ms; a block more out),
+      dropouts over an hour, unplugging the interface while playing.
+- [ ] Decide: which clock leads. Virgil now; the interface leading would keep its outputs
+      (a PA on it, say) clear of anything on the network side, and could read Virgil's rings
+      straight from the clock anchor with no FIFO (as Virgil's own drivers do).
+- [ ] Decide: line the two sets of channels up (a fixed bridge delay, Virgil's inputs read
+      that much further back) at the cost of latency on Virgil's, or leave them as they are.
+      The outboard insert round trip (EXT) uses Virgil's latency for both sets now.
+- [ ] Better time stamps from ASIO drivers (JUCE drops ASIOTime's system time; Virgil's own
+      ASIO host keeps it).
+
 ## 8. Consoles after these
 
 Research is in `NEW_CONSOLES_RESEARCH.md`; documents and photos are outside the repository.

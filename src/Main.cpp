@@ -6,6 +6,8 @@
 #include "engine/PluginScanner.h"
 #include "engine/Show.h"
 #include "engine/VirtualAudioDevice.h"
+#include "engine/VirgilAudioDevice.h"
+#include "engine/VirgilPlusDevice.h"
 #include "ui/MainComponent.h"
 #include "ui/ShowPanel.h"
 
@@ -81,6 +83,19 @@ private:
         const auto now = juce::Time::getMillisecondCounter();
         auto* device = deviceManager.getCurrentAudioDevice();
 
+        // A device that rides out a part of it dropping out says so here, not as an error
+        // (an error restarts the whole device below).
+        const auto* notes = dynamic_cast<AudioDeviceNotes*> (device);
+        const auto note = notes != nullptr ? notes->getDropoutNote() : juce::String();
+        if (note != lastNote)
+        {
+            if (note.isNotEmpty())
+                log.warning ("Audio device: " + note);
+            else
+                log.info ("Audio device: every part is back");
+            lastNote = note;
+        }
+
         const auto callbacks = audiowatch::check (device != nullptr && device->isPlaying() && engine.isDeviceRunning(),
                                                   engine.hasCalledBackSinceStart(), now,
                                                   engine.getDeviceStartTime(), engine.getLastCallbackTime());
@@ -148,7 +163,7 @@ private:
     bool haveGoodSetup = false, restartPending = false, silentReported = false;
     int attempts = 0;
     juce::uint32 nextAttemptMs = 0;
-    juce::String lastDescription;
+    juce::String lastDescription, lastNote;
 };
 
 //==============================================================================
@@ -325,6 +340,12 @@ public:
         // so it is never picked by default over real hardware.
         deviceManager.getAvailableDeviceTypes();
         deviceManager.addAudioDeviceType (std::make_unique<VirtualAudioIODeviceType>());
+       #if LIVEDAW_VIRGIL
+        // Virgil's network soundcard, without its ASIO driver (lists a device while its service runs).
+        deviceManager.addAudioDeviceType (std::make_unique<VirgilAudioIODeviceType>());
+        // ... and with a second device beside it (an ASIO interface, say), bridged to Virgil's clock.
+        deviceManager.addAudioDeviceType (std::make_unique<VirgilPlusAudioIODeviceType>());
+       #endif
 
         // Safe mode also starts without the audio interface (on the device with
         // no hardware behind it): a driver that hangs or crashes Sidecar would
