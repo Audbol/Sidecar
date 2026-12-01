@@ -154,9 +154,10 @@ New-Item -ItemType Directory -Force $OutDir | Out-Null
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("sidecar-apk-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Force $stage | Out-Null
 try {
-    # JUCE's Java classes: the application, the activity and the bridge that loads the library.
-    $javaDirs = 'juce_core/native/javacore/init', 'juce_core/native/javacore/app', 'juce_gui_basics/native/javaopt/app' |
-        ForEach-Object { Join-Path $modules $_ }
+    # JUCE's Java classes: the application, the activity and the bridge that loads the library;
+    # then Sidecar's own (the USB audio driver's Android side).
+    $javaDirs = @('juce_core/native/javacore/init', 'juce_core/native/javacore/app', 'juce_gui_basics/native/javaopt/app' |
+        ForEach-Object { Join-Path $modules $_ }) + (Join-Path $PSScriptRoot 'java')
     $javaFiles = Get-ChildItem $javaDirs -Recurse -Filter '*.java' | ForEach-Object { $_.FullName }
     $classes = Join-Path $stage 'classes'
     New-Item -ItemType Directory -Force $classes | Out-Null

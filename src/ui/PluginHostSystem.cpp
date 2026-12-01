@@ -1,8 +1,7 @@
 #include "ui/PluginHostSystem.h"
 
 #include "engine/FxSlots.h"
-
-#include <juce_audio_utils/juce_audio_utils.h> // AudioDeviceSelectorComponent
+#include "ui/AudioDeviceChooser.h"
 
 #include <set>
 
@@ -345,7 +344,7 @@ void SystemPage::openAudio()
     if (audioOverlay == nullptr)
     {
         audioOverlay = std::make_unique<Overlay> (theme, "AUDIO SETTINGS",
-                                                  std::make_unique<juce::AudioDeviceSelectorComponent> (ctx.deviceManager, 0, 256, 0, 256, false, false, false, false),
+                                                  std::make_unique<AudioDeviceChooser> (ctx.deviceManager),
                                                   760, [this] { closePanel(); });
         addChildComponent (*audioOverlay);
     }

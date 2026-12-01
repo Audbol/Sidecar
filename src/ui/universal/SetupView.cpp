@@ -224,7 +224,7 @@ void SetupView::showPage (Page p)
     if (p == Page::Audio && device == nullptr)
     {
         // The audio device's page lists every driver and device, which costs time a visit to another page never needs.
-        device = std::make_unique<juce::AudioDeviceSelectorComponent> (ctx.deviceManager, 0, 256, 0, 256, false, false, false, false);
+        device = std::make_unique<AudioDeviceChooser> (ctx.deviceManager);
         addChildComponent (*device);
         resized();
     }

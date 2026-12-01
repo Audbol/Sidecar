@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/AudioDeviceChooser.h"
 #include "ui/UiContext.h"
 #include "ui/universal/BenchmarkPanel.h"
 #include "ui/universal/MixerConfigPanel.h"
@@ -100,7 +101,7 @@ private:
     Page page = Page::Console;
     std::array<int, NumKinds> pending {};
     std::vector<std::unique_ptr<Row>> rows;
-    std::unique_ptr<juce::AudioDeviceSelectorComponent> device;
+    std::unique_ptr<AudioDeviceChooser> device;
     std::unique_ptr<juce::FileChooser> copyChooser;
     juce::String status;
 

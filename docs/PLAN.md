@@ -278,11 +278,22 @@ The owner wants a lot of work done here; what comes first is theirs to say.
 - [x] Build an APK on Windows without Gradle (`packaging/android/build-android.ps1`); runs in a
       Pixel Tablet emulator: every console, Oboe audio with the microphone, full screen, drawn
       through OpenGL ES (about 50 frames a second), touch as a mouse.
-- [ ] arm64: under the emulator's arm translation it starts, then about 2 s in an early thread
-      ("Thread-3", attached to Java) jumps to address 0, in safe mode too; the x86_64 build runs
-      cleanly. Settle it on a real arm64 device (the owner's Android phone will do).
+- [x] arm64: runs on the owner's tablet (0.3.3-test.1, 2026-11-30). Under the emulator's arm
+      translation it stops about 2 s in (an early thread jumps to address 0): the translation's
+      doing, not Sidecar's.
 - [ ] Try it on a real tablet: speed, a USB interface's channels and latency, the buffer size
-      (the emulator offers 4800 samples).
+      (the emulator offers 4800 samples). It starts, and the USB report works.
+- [ ] Sidecar's own USB audio driver (`docs/ANDROID-USB-AUDIO.md`): every channel of a
+      class-compliant interface at low latency, past Android's audio path.
+  - [ ] Find and describe: permission, claiming, the descriptor parser, a USB report.
+        Tested with descriptors built from the specifications, and on the owner's tablet with
+        a stereo class 1 interface (read right; its descriptors are a test now). Still to
+        try: a class 2 interface, with READ CLOCKS (the owner's 32-channel console card).
+  - [ ] Playback: rate, alternate setting, feedback; a clean tone for 10 minutes.
+  - [ ] Recording and full duplex: implicit feedback, the engine on it, priority and
+        latency measured; an hour without dropouts.
+  - [ ] Into the app: "USB direct" in the audio settings, plug and unplug, safe mode, docs.
+  - [ ] Later: USB MIDI on the same device, interface quirks, audio with the screen off.
 - [ ] Touch for what needs a right-click, the mouse wheel or a hover (menus, fine adjustment,
       tooltips); a long press for the right-click first.
 - [ ] Alert windows sit off centre until the window has gone full screen.

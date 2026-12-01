@@ -18,15 +18,18 @@ surface needs a tablet's screen.
   USB interface works where the tablet supports one; how many channels and how low the
   latency depends on the tablet. The first start asks for the microphone, which is how
   Android lets an app read audio inputs; without it Sidecar runs with outputs only.
+  Sidecar's own USB audio driver is being built (`docs/ANDROID-USB-AUDIO.md`): for now
+  USB INTERFACES in the audio settings describes the USB audio interfaces plugged in.
 - **Files** (settings, the autosave, shows, the event log) are in the app's own storage.
 - **Touch** works as a mouse does: tap for a click, drag for a fader or knob. Controls
   that need a right-click, the mouse wheel or a hover don't work by touch yet.
 
 ## Not tried yet
 
-Only the emulator's x86_64 build has run cleanly. The arm64 build (tablets and phones) starts under
-the emulator's arm translation and then stops about two seconds in; whether a real arm64 device
-does the same is still to find out.
+The arm64 build (tablets and phones) runs on a real tablet: it starts, and USB INTERFACES
+describes a stereo USB interface correctly. Under the emulator's arm translation it stops about
+two seconds in, so try arm64 on a real device and the x86_64 build in the emulator. Speed,
+latency and the consoles themselves haven't been tried on a tablet yet.
 
 ## Building
 

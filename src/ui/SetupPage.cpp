@@ -2,6 +2,7 @@
 #include "engine/AppPaths.h"
 #include "engine/Recorder.h"
 #include "engine/UsbRecorder.h"
+#include "ui/AudioDeviceChooser.h"
 #include "ui/CustomControlsPage.h"
 #include "ui/MixerChooser.h"
 #include "ui/HomeScreens.h"
@@ -939,11 +940,11 @@ namespace
     class DeviceBody final : public juce::Component
     {
     public:
-        explicit DeviceBody (juce::AudioDeviceManager& dm) : selector (dm, 0, 256, 0, 256, false, false, false, false) { addAndMakeVisible (selector); }
+        explicit DeviceBody (juce::AudioDeviceManager& dm) : selector (dm) { addAndMakeVisible (selector); }
         void resized() override { selector.setBounds (getLocalBounds().reduced (12, 0)); }
 
     private:
-        juce::AudioDeviceSelectorComponent selector;
+        AudioDeviceChooser selector;
     };
 
     /** AUDIO (fig. 34): AUDIO CLOCK + INPUT SELECT | PREFERENCES | SOLO SYSTEM | AUDIO DEVICE + AUTOMIX + AUDIO ERRORS. */

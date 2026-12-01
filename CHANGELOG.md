@@ -5,6 +5,8 @@ All notable changes to Sidecar are listed here. Versions follow
 
 ## [Unreleased]
 
+- Android: the first part of Sidecar's own USB audio driver (`docs/ANDROID-USB-AUDIO.md`), which is to stream every channel of a class-compliant USB interface at low latency without Android's audio path. The audio settings have USB INTERFACES: each USB audio interface plugged in, after Android's permission, described from its descriptors (audio class 1 or 2, channels, bit depths, sample rates, endpoints and how they keep time), with READ CLOCKS to ask a class 2 interface's clock for its rates and COPY to send the report. No audio through it yet. Tried on a real arm64 tablet with a stereo USB interface, whose descriptors are now a test.
+
 ## [0.3.2] - 2026-11-30
 
 - At start-up the notice (what Sidecar is, how complete each console is) comes first and START SIDECAR after it is closed, rather than after a console was chosen; turned off for this version, START SIDECAR shows straight away. Enter closes the notice without reaching START SIDECAR, which also picks with Enter. In safe mode, and when STARTUP files choose the show, the order is as before.

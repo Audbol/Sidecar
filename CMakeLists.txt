@@ -128,6 +128,9 @@ endif()
 #-------------------------------------------------------------------------------
 set(LIVEDAW_ENGINE_SOURCES
     src/engine/FxSlots.cpp
+    src/engine/usbaudio/UsbAndroid.cpp
+    src/engine/usbaudio/UsbDescriptors.cpp
+    src/engine/usbaudio/UsbFs.cpp
     src/engine/InterfacePatch.cpp
     src/engine/Models.cpp
     src/engine/Strip.cpp
@@ -246,6 +249,8 @@ function(livedaw_configure_juce_target target)
         endif()
         file(GLOB juce_module_sources "${juce_modules}/*/*.cpp" "${juce_modules}/*/*.mm")
         set_source_files_properties(${juce_module_sources} TARGET_DIRECTORY ${target} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        # The USB driver's Android side asks for JUCE's JNI helpers before juce_core.h.
+        set_source_files_properties(src/engine/usbaudio/UsbAndroid.cpp TARGET_DIRECTORY ${target} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
     endif()
 endfunction()
 
@@ -405,6 +410,7 @@ set(LIVEDAW_UI_SOURCES
     src/ui/universal/BenchmarkPanel.cpp
     src/ui/universal/MixerConfigPanel.cpp
     src/ui/MidiRemoteUi.cpp
+    src/ui/AudioDeviceChooser.cpp
     src/ui/DawSurface.cpp)
 
 target_sources(LiveDAW PRIVATE src/Main.cpp ${LIVEDAW_ENGINE_SOURCES} ${LIVEDAW_DAW_SOURCES} ${LIVEDAW_UI_SOURCES})
@@ -535,6 +541,7 @@ if(LIVEDAW_BUILD_TESTS)
         tests/DeviceTests.cpp
         tests/RecorderTests.cpp
         tests/UsbRecorderTests.cpp
+        tests/UsbAudioTests.cpp
         tests/DawTests.cpp
         tests/WingTests.cpp
         tests/WebTests.cpp
