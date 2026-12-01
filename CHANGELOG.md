@@ -6,6 +6,7 @@ All notable changes to Sidecar are listed here. Versions follow
 ## [Unreleased]
 
 - Android: the first part of Sidecar's own USB audio driver (`docs/ANDROID-USB-AUDIO.md`), which is to stream every channel of a class-compliant USB interface at low latency without Android's audio path. The audio settings have USB INTERFACES: each USB audio interface plugged in, after Android's permission, described from its descriptors (audio class 1 or 2, channels, bit depths, sample rates, endpoints and how they keep time), with READ CLOCKS to ask a class 2 interface's clock for its rates and COPY to send the report. No audio through it yet. Tried on a real arm64 tablet with a stereo USB interface, whose descriptors are now a test.
+- Android: the USB driver's playback (its second part). TEST TONE in USB INTERFACES plays a 1 kHz tone at -20 dB straight to the interface: it picks the playback setting and rate (48 kHz where it runs), sets the rate, streams isochronous transfers about 2 ms long with 12 ms queued, and follows an asynchronous interface's feedback. A line above the keys counts packets, errors and gaps (the queue running dry: a click) and shows the rate measured against the tablet's clock. WAKE + AUDIO also plays a low-latency stream of silence on the tablet's built-in speaker, whose callback refills the queue too: Android may run it at real-time priority, which an app can't give a thread of its own. The report says who refilled how much, each one's longest wait, and how long the thread was ready but had no CPU.
 
 ## [0.3.2] - 2026-11-30
 

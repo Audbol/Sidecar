@@ -29,4 +29,6 @@ int open (const std::string& name);
 /** The descriptors of an open device, as usbfs gives them (UsbDescriptors.h). */
 std::vector<uint8_t> rawDescriptors (const std::string& name);
 void close (const std::string& name);
+/** Android's id for the built-in speaker (an audio output), 0 when there's none. */
+int builtInSpeaker();
 } // namespace livedaw::usbaudio::androidusb

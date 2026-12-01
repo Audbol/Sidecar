@@ -1,11 +1,16 @@
-// Sidecar's own USB audio driver (docs/ANDROID-USB-AUDIO.md): reading what an interface is.
-// The descriptors here are built from USB-IF's audio class specifications; real interfaces'
-// descriptors (from Sidecar's USB report) join them as testers send them.
+// Sidecar's own USB audio driver (docs/ANDROID-USB-AUDIO.md): reading what an interface is, and
+// what streaming needs besides the USB itself. The descriptors here are built from USB-IF's
+// audio class specifications; real interfaces' descriptors (from Sidecar's USB report) join
+// them as testers send them.
 
 #include "engine/usbaudio/UsbDescriptors.h"
+#include "engine/usbaudio/UsbPlayer.h"
+#include "engine/usbaudio/UsbStream.h"
 
 #include <juce_core/juce_core.h>
 
+#include <algorithm>
+#include <cmath>
 #include <initializer_list>
 #include <vector>
 
@@ -367,6 +372,95 @@ public:
             r.ranges = ranges;
             const auto text = describe (d, Speed::high, {}, {}, { r }, nullptr, 0);
             expect (text.find ("now 48000 Hz, valid; rates 44100, 48000, 96000") != std::string::npos, text);
+        }
+
+        beginTest ("Streaming: frames a packet, feedback, sample formats, which setting");
+        {
+            // An hour at 44.1 kHz, 1000 packets a second: 44 or 45 frames each, none lost.
+            PacketClock c441 (44100, 1000, 49);
+            uint64_t total = 0;
+            int smallest = 1000, largest = 0;
+            for (int i = 0; i < 3600 * 1000; ++i)
+            {
+                const int n = c441.next();
+                total += (uint64_t) n;
+                smallest = std::min (smallest, n);
+                largest = std::max (largest, n);
+            }
+            expect (total == 44100ull * 3600ull);
+            expectEquals (smallest, 44);
+            expectEquals (largest, 45);
+
+            PacketClock high (48000, 8000, 8);
+            bool allSix = true;
+            for (int i = 0; i < 80000; ++i)
+                allSix = allSix && high.next() == 6;
+            expect (allSix);
+
+            // Feedback: what the interface asks for, never past the packet's room.
+            PacketClock fb (48000, 1000, 49);
+            fb.setFeedback (48.25);
+            total = 0;
+            for (int i = 0; i < 1000; ++i)
+                total += (uint64_t) fb.next();
+            expect (total == 48250, juce::String ((juce::int64) total));
+            fb.setFeedback (60.0);
+            expectEquals (fb.next(), 49);
+            fb.setFeedback (0.0);
+            expectEquals (fb.next(), 48);
+
+            const uint8_t fs48[] = { 0x00, 0x00, 0x0C };       // 10.14: 48 frames a millisecond
+            expectEquals (decodeFeedback (fs48, 3, 48.0), 48.0);
+            const uint8_t fs441[] = { 0x66, 0x06, 0x0B };      // 10.14: 44.1
+            expect (std::abs (decodeFeedback (fs441, 3, 44.1) - 44.1) < 0.001);
+            const uint8_t hs6[] = { 0x00, 0x00, 0x06, 0x00 };  // 16.16: 6 frames a microframe
+            expectEquals (decodeFeedback (hs6, 4, 6.0), 6.0);
+            expectEquals (decodeFeedback (hs6, 4, 48.0, 8), 48.0); // a packet every 8 microframes
+            const uint8_t fsIn1616[] = { 0x00, 0x00, 0x30, 0x00 }; // 16.16 at full speed, as some send
+            expectEquals (decodeFeedback (fsIn1616, 4, 48.0), 48.0);
+            const uint8_t nonsense[] = { 0xFF, 0xFF, 0xFF };
+            expectEquals (decodeFeedback (nonsense, 3, 48.0), 0.0);
+            expectEquals (decodeFeedback (fs48, 2, 48.0), 0.0);
+
+            const float in[] = { 0.5f, -1.0f, 1.0f, 0.0f };
+            uint8_t pcm16[8] {};
+            toUsbPcm (in, 4, 2, 16, pcm16);
+            const uint8_t want16[] = { 0x00, 0x40, 0x00, 0x80, 0xFF, 0x7F, 0x00, 0x00 };
+            expect (std::equal (std::begin (want16), std::end (want16), pcm16));
+            uint8_t pcm24[12] {};
+            toUsbPcm (in, 4, 3, 24, pcm24);
+            expect (pcm24[0] == 0x00 && pcm24[1] == 0x00 && pcm24[2] == 0x40);
+            uint8_t pcm24in4[16] {};
+            toUsbPcm (in, 4, 4, 24, pcm24in4);
+            expect (pcm24in4[8] == 0x00 && pcm24in4[9] == 0xFF && pcm24in4[11] == 0x7F); // the low byte left empty
+            float back[4] {};
+            fromUsbPcm (pcm24, 4, 3, back);
+            for (int i = 0; i < 4; ++i)
+                expect (std::abs (back[i] - in[i]) < 1.0e-6f, juce::String (back[i]));
+
+            const auto ownersDevice = parse (ownersStereoInterface());
+            const auto& owners = ownersDevice.configurations[0].functions[0];
+            auto play = chooseStream (owners, false, 48000, Speed::full);
+            expect (play.valid() && play.interfaceNumber == 1 && play.alt.alt == 1 && play.alt.channels == 2);
+            expect (! chooseStream (owners, false, 96000, Speed::full).valid());
+            expectEquals ((int) chooseRate (owners, false, 48000, Speed::full), 48000);
+            expectEquals ((int) chooseRate (owners, false, 96000, Speed::full), 48000);
+            expectEquals ((int) chooseRate (owners, false, 32000, Speed::full), 32000);
+            const auto rec = chooseStream (owners, true, 44100, Speed::full);
+            expect (rec.valid() && rec.interfaceNumber == 2 && rec.alt.alt == 3);
+
+            const auto c2Device = parse (class2Interface());
+            const auto& c2 = c2Device.configurations[0].functions[0];
+            play = chooseStream (c2, false, 48000, Speed::high);
+            expect (play.valid() && play.alt.channels == 32);
+            expect (! chooseStream (c2, false, 96000, Speed::high).valid()); // 8 frames a microframe at most
+
+           #if ! defined(__linux__)
+            UsbPlayer player;
+            std::string error;
+            expect (! player.start (-1, owners, 48000, Speed::full, 12, nullptr, error));
+            expect (error == "not on this system", error);
+           #endif
         }
 
         beginTest ("Broken descriptors: warnings, never a crash");

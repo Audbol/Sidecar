@@ -7,6 +7,8 @@ import android.hardware.usb.UsbConstants;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.os.Build;
 
 import java.util.HashMap;
@@ -78,6 +80,19 @@ public final class UsbAudio
     {
         final UsbDeviceConnection connection = connections.get (name);
         return connection != null ? connection.getRawDescriptors() : null;
+    }
+
+    /** The built-in speaker's audio device id, 0 when there's none. The USB driver's real-time
+        callback plays its silence there, not on a USB interface Android still thinks it has. */
+    public static int builtInSpeaker (Context context)
+    {
+        final AudioManager audio = (AudioManager) context.getSystemService (Context.AUDIO_SERVICE);
+        if (audio == null)
+            return 0;
+        for (AudioDeviceInfo d : audio.getDevices (AudioManager.GET_DEVICES_OUTPUTS))
+            if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+                return d.getId();
+        return 0;
     }
 
     public static synchronized void close (String name)

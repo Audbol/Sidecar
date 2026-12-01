@@ -288,8 +288,22 @@ The owner wants a lot of work done here; what comes first is theirs to say.
   - [ ] Find and describe: permission, claiming, the descriptor parser, a USB report.
         Tested with descriptors built from the specifications, and on the owner's tablet with
         a stereo class 1 interface (read right; its descriptors are a test now). Still to
-        try: a class 2 interface, with READ CLOCKS (the owner's 32-channel console card).
+        try: a class 2 interface, with READ CLOCKS (the owner's 32-channel console card, not at
+        hand for now: steps 2 and 3 go ahead on the stereo one).
   - [ ] Playback: rate, alternate setting, feedback; a clean tone for 10 minutes.
+        Written (`UsbStream`, `UsbPlayer`, TEST TONE in the USB report, counting packets,
+        errors and gaps). First run on the tablet (0.3.3-test.2, 12 ms queued, nice -19):
+        10 minutes, no bus errors, but clicks every few seconds and about 2 ms a second
+        missing (-2200 ppm): the thread comes back too late now and then. 0.3.3-test.4
+        (counting gaps properly, QUEUE 6 to 48 ms): 12 ms queued, 36 gaps in 2 minutes with
+        the longest wait 21.9 ms; 24 ms queued, 2 gaps but one wait of 54 ms. More queue
+        isn't the answer. 0.3.3-test.5 also refills from a low-latency AAudio stream's
+        callback (silence on the tablet's own output), which Android runs at real-time
+        priority, and reads how long the thread sat ready with no CPU (schedstat): that
+        tells a late thread from completions the kernel hands back late. It stuttered the
+        whole time (-45%): the stream got 20 ms calls at normal priority, most likely on the
+        USB interface Android still thinks it has. 0.3.3-test.6: WAKE picks the thread alone
+        or the thread plus that stream, now on the built-in speaker.
   - [ ] Recording and full duplex: implicit feedback, the engine on it, priority and
         latency measured; an hour without dropouts.
   - [ ] Into the app: "USB direct" in the audio settings, plug and unplug, safe mode, docs.

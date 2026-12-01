@@ -131,6 +131,8 @@ set(LIVEDAW_ENGINE_SOURCES
     src/engine/usbaudio/UsbAndroid.cpp
     src/engine/usbaudio/UsbDescriptors.cpp
     src/engine/usbaudio/UsbFs.cpp
+    src/engine/usbaudio/UsbPlayer.cpp
+    src/engine/usbaudio/UsbStream.cpp
     src/engine/InterfacePatch.cpp
     src/engine/Models.cpp
     src/engine/Strip.cpp
@@ -453,7 +455,8 @@ if(ANDROID)
         JUCE_PUSH_NOTIFICATIONS=1
         JUCE_PUSH_NOTIFICATIONS_ACTIVITY="com/rmsl/juce/JuceActivity")
     # The window draws through OpenGL ES (src/Main.cpp): a tablet's CPU can't fill its screen.
-    target_link_libraries(LiveDAW PRIVATE juce::juce_opengl)
+    # AAudio: the USB driver's real-time callback (src/engine/usbaudio/UsbPlayer.cpp).
+    target_link_libraries(LiveDAW PRIVATE juce::juce_opengl aaudio)
 endif()
 
 #-------------------------------------------------------------------------------

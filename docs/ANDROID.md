@@ -19,7 +19,8 @@ surface needs a tablet's screen.
   latency depends on the tablet. The first start asks for the microphone, which is how
   Android lets an app read audio inputs; without it Sidecar runs with outputs only.
   Sidecar's own USB audio driver is being built (`docs/ANDROID-USB-AUDIO.md`): for now
-  USB INTERFACES in the audio settings describes the USB audio interfaces plugged in.
+  USB INTERFACES in the audio settings describes the USB audio interfaces plugged in, and
+  its TEST TONE plays a 1 kHz tone through one, past Android's audio.
 - **Files** (settings, the autosave, shows, the event log) are in the app's own storage.
 - **Touch** works as a mouse does: tap for a click, drag for a fader or knob. Controls
   that need a right-click, the mouse wheel or a hover don't work by touch yet.

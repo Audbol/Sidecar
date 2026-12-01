@@ -162,11 +162,24 @@ void close (const std::string& name)
     env->CallStaticVoidMethod (cls, m, n.get());
     threw (env);
 }
+
+int builtInSpeaker()
+{
+    auto* env = juce::getEnv();
+    auto* cls = env != nullptr ? helper (env) : nullptr;
+    const auto m = cls != nullptr ? method (env, cls, "builtInSpeaker", "(Landroid/content/Context;)I") : nullptr;
+    if (m == nullptr)
+        return 0;
+    const auto context = juce::getAppContext();
+    const int id = env->CallStaticIntMethod (cls, m, context.get());
+    return threw (env) ? 0 : id;
+}
 #else
 bool available() { return false; }
 std::vector<DeviceEntry> listDevices() { return {}; }
 void requestPermission (const std::string&) {}
 int open (const std::string&) { return -1; }
+int builtInSpeaker() { return 0; }
 std::vector<uint8_t> rawDescriptors (const std::string&) { return {}; }
 void close (const std::string&) {}
 #endif
