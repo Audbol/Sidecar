@@ -220,8 +220,9 @@ for the files of each version.
   newer: open it once, then *System Settings > Privacy & Security > Open Anyway*).
   Allow microphone access when asked: that is how macOS lets Sidecar read your audio
   interface's inputs.
-- **Linux arm64** (a Raspberry Pi 4 or 5 on 64-bit Raspberry Pi OS): unpack the
-  `Linux-aarch64` tarball and run `Sidecar`. Experimental, and untested on a Pi so far.
+- **Linux arm64** (a Raspberry Pi 4 or 5 on 64-bit Raspberry Pi OS Bookworm or newer):
+  unpack the `Linux-aarch64` tarball and run `Sidecar`. Built on Debian Bookworm.
+  Experimental, and untested on a Pi so far.
 - **Linux** (x86_64, glibc 2.38 or newer: Ubuntu 24.04+, Debian 13+, Fedora 39+ and
   similar): run the AppImage (`chmod +x Sidecar-*.AppImage`; it needs FUSE, or start
   it with `--appimage-extract-and-run`), or extract the tarball and run `Sidecar`;
