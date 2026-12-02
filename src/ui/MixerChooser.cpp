@@ -7,9 +7,11 @@
 namespace livedaw::ui::mixerChooser
 {
 
-const std::array<Mixer, 12>& mixers()
+const std::vector<Mixer>& mixers()
 {
-    static const std::array<Mixer, 12> list { { { InterfaceKind::Wing, "WING", "" },
+    static const std::vector<Mixer> list = []
+    {
+        std::vector<Mixer> all { { InterfaceKind::Wing, "WING", "" },
                                                { InterfaceKind::Universal, "UNIVERSAL", "" },
                                                { InterfaceKind::X32, "X32", "" },
                                                { InterfaceKind::ProMix, "PROMIX 01", "" },
@@ -20,7 +22,11 @@ const std::array<Mixer, 12>& mixers()
                                                { InterfaceKind::Dm2000, "DM2000", "" },
                                                { InterfaceKind::Pro2, "PRO2", "" },
                                                { InterfaceKind::Xenyx1202, "XENYX Q1202USB", "" },
-                                               { InterfaceKind::PluginHost, "PLUGIN HOST", "" } } };
+                                               { InterfaceKind::PluginHost, "PLUGIN HOST", "" } };
+        if (! kHasPlugins)
+            all.pop_back(); // the PLUGIN HOST: no plug-ins on Android
+        return all;
+    }();
     return list;
 }
 

@@ -10,19 +10,20 @@
 namespace livedaw::ui::universal
 {
 
-/** The output ports ROUTING offers: LOCAL OUT (at least the WING's 8), and
-    AES50 B / C when the interface has that many outputs. */
+/** The output ports ROUTING offers: the computer's devices' (Virgil's, then the
+    interface's) on a console that has them as groups; else LOCAL OUT (at least the
+    WING's 8), and AES50 B / C when the interface has that many outputs. */
 std::vector<int> outputPorts (MixerEngine&);
 /** An output port as ROUTING names it ("LCL 3", "B 1"). */
 juce::String outputPortName (int port);
 
 /** The ROUTING view: patch matrices for any configuration. INPUTS puts the
     console's channels and aux down the side against one group of sources
-    (the WING's port groups, ui::routing: the interface's inputs as LOCAL IN
-    and AES50 B / C, the oscillators, playback, the USB player, the strips'
-    signals, the user signals); a point is a channel's MAIN input (a stereo
-    source or a strip's signal takes the pair). OUTPUTS puts one group of the
-    interface's outputs down the side against every bus, main and matrix side
+    (the WING's port groups, ui::routing: the computer's devices, VIRGIL and
+    INTERFACE, the oscillators, playback, the USB player, the strips' signals,
+    the user signals); a point is a channel's MAIN input (a stereo source or a
+    strip's signal takes the pair). OUTPUTS puts one device's outputs down the
+    side against every bus, main and matrix side
     and the two monitor paths; a point feeds the port (replacing whatever
     fed it). */
 class RoutingView final : public juce::Component, private juce::Timer
@@ -36,8 +37,7 @@ public:
     enum class Page
     {
         Inputs,
-        Outputs,
-        Interface // the audio interface's own patch (ui::InterfacePage), named by its driver
+        Outputs
     };
     void showPage (Page);
     Page getPage() const noexcept { return page; }
@@ -51,8 +51,7 @@ public:
     /** PATCH 1:1 (INPUTS): the channels and aux in order from the group's sources, as many as there are. */
     void patchOneToOne();
 
-    ToggleKey inputsTab, outputsTab, interfaceTab, oneToOneKey;
-    std::unique_ptr<juce::Component> interfacePage;
+    ToggleKey inputsTab, outputsTab, oneToOneKey;
     ChoiceBar group;
     PatchGrid grid;
 
@@ -79,7 +78,7 @@ private:
     UiContext& ctx;
     const Theme& theme;
     Page page = Page::Inputs;
-    routing::Group inputGroup = routing::Group::LocalIn, outputGroup = routing::Group::LocalOut;
+    routing::Group inputGroup = routing::Group::Interface, outputGroup = routing::Group::Interface;
     int structureVersion = -1;
     std::vector<Strip*> inputStrips;
     std::vector<int> sources, ports;

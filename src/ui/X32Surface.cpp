@@ -608,6 +608,24 @@ void X32Surface::paintArtwork (juce::Graphics& g)
     }
 }
 
+std::vector<Skin::Part> X32Surface::surfaceParts() const
+{
+    if (maximiser.isOn())
+        return {};
+    std::vector<Part> parts;
+    addPart (parts, "SCREEN", { &display });
+    addPart (parts, "CHANNEL", { &channel });
+    addPart (parts, "MONITOR", { &monitor });
+    // The fader area in three: the input faders with their layer keys, the group faders
+    // with theirs and the main, and SCENES, ASSIGN and MUTE GROUPS.
+    const int lastInput = inputs[(size_t) getNumInputFaders() - 1]->getRight();
+    const int afterMain = main->getRight() + sizes::kGap;
+    addPart (parts, "INPUT FADERS", fadersArea.withRight (lastInput), design);
+    addPart (parts, "GROUPS + MAIN", fadersArea.withLeft (lastInput).withRight (afterMain), design);
+    addPart (parts, "SCENES + ASSIGN", fadersArea.withLeft (afterMain), design);
+    return parts;
+}
+
 void X32Surface::resized()
 {
     // Laid out at the design size, then scaled to the window.

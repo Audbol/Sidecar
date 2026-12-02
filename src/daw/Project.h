@@ -37,6 +37,7 @@ namespace ids
     LIVEDAW_DAW_ID (loopEnd)
     LIVEDAW_DAW_ID (loopOn)
     LIVEDAW_DAW_ID (abOn)
+    LIVEDAW_DAW_ID (devicePorts)
 
     LIVEDAW_DAW_ID (colour)
     LIVEDAW_DAW_ID (stereo)

@@ -10,14 +10,12 @@
 namespace livedaw
 {
 
-/** The audio interface (ASIO, CoreAudio, ALSA, JACK, WASAPI ...) as a device of its
-    own: which of its inputs feeds each of the console's input ports (LOCAL IN, AES50
-    B and C: 3 x 48) and which console output port (LOCAL OUT, AES50 B and C) each of
-    its outputs plays, like a stagebox patch. Straight through by default: interface
-    input n is input port n, output n plays output port n, as before.
-
-    The message thread sets it; the audio callback reads it (atomics). MixerEngine
-    applies it in its device callback; processBlock stays on the console's ports. */
+/** Sidecar's INTERFACE PATCH from before the computer's audio devices had routing groups
+    of their own (VIRGIL, INTERFACE): which interface input fed each of the console's input
+    ports (LOCAL IN, AES50 B and C: 3 x 48) and which console output port each interface
+    output played, kept in the settings per device. Nothing plays through it any more: it
+    is read so that shows and scenes from then move their patches to INTERFACE through it
+    (toLegacyTables, MixerEngine::setLegacyCabling). */
 class InterfacePatch
 {
 public:
@@ -49,7 +47,17 @@ public:
     bool isStraight() const noexcept { return straight.load (std::memory_order_relaxed); }
     void reset() noexcept;
 
-    /** Saved with the show (nothing when straight). */
+    /** The patch as the engine's legacy cabling: empty tables when straight; else, for each
+        console port (ld::kNumHwSources), the interface input on it and the interface output
+        that played it (-1 none: the ports past its 144 had none then). */
+    void toLegacyTables (std::vector<int32_t>& inputs, std::vector<int32_t>& outputs) const;
+    /** Where the settings keep a device's patch. */
+    static juce::String settingsKey (const juce::String& deviceType, const juce::String& deviceName)
+    {
+        return "interfacePatch." + juce::File::createLegalFileName (deviceType + "." + deviceName);
+    }
+
+    /** Saved in the settings (nothing when straight). */
     std::unique_ptr<juce::XmlElement> toXml() const;
     /** Loads `xml` (an <InterfacePatch>), straight without one. */
     void fromXml (const juce::XmlElement* xml);

@@ -349,7 +349,6 @@ set(LIVEDAW_UI_SOURCES
     src/ui/EffectsPage.cpp
     src/ui/MetersPage.cpp
     src/ui/RoutingPage.cpp
-    src/ui/InterfacePage.cpp
     src/ui/SetupPage.cpp
     src/ui/LibraryPage.cpp
     src/ui/UtilityPage.cpp
@@ -366,6 +365,7 @@ set(LIVEDAW_UI_SOURCES
     src/ui/daw/RecorderPage.cpp
     src/ui/UsbRecorderPage.cpp
     src/ui/WingPopups.cpp
+    src/ui/SurfaceParts.cpp
     src/ui/StartupNotice.cpp
     src/ui/MixerChooser.cpp
     src/ui/CustomControlsPage.cpp

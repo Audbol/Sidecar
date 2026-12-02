@@ -269,7 +269,7 @@ The owner wants a lot of work done here; what comes first is theirs to say.
 - [x] 0.3.1: the PLUGIN HOST console, planned in `docs/PLUGIN_HOST.md`. Built in eight steps; still to try with real plug-ins and a real MIDI controller.
 - [ ] 0.3.1: a private test build for the owner to try PLUGIN HOST, then the release.
 - [ ] MIDI remote control of the owner's 01V, ProMix 01 and DM2000, in a session on the computer they are connected to (prompt ready).
-- [ ] Raspberry Pi: build the Linux arm64 package on Debian Bookworm (a container on the arm runner), so it
+- [x] Raspberry Pi: build the Linux arm64 package on Debian Bookworm (a container on the arm runner, from 2026-12-02), so it
       runs on Raspberry Pi OS Bookworm. 0.3.0's needs glibc 2.38, GLIBCXX 3.4.32 and ALSA 1.2.10 (a user's
       Pi 5 could not start it); Raspberry Pi OS Trixie has them.
 
@@ -308,10 +308,36 @@ The owner wants a lot of work done here; what comes first is theirs to say.
         latency measured; an hour without dropouts.
   - [ ] Into the app: "USB direct" in the audio settings, plug and unplug, safe mode, docs.
   - [ ] Later: USB MIDI on the same device, interface quirks, audio with the screen off.
-- [ ] Touch for what needs a right-click, the mouse wheel or a hover (menus, fine adjustment,
-      tooltips); a long press for the right-click first.
+- [ ] Touch for what needs a right-click, the mouse wheel or a hover (the owner's note, 2026-12-01:
+      "the entire app doesn't feel very touch friendly"; on the tablet and touch screens alike).
+      `ui/TouchGestures.h`: `touch::Swipe` (a finger swipes a list that scrolls by rows; a row is
+      picked by a tap) and `touch::Hold` (a finger held still is a right-click).
+  - [x] WING: the list pop-ups and the custom controls lists swipe; held: a source on ROUTING
+        (a stereo channel's right input), an FX slot's menu, HOME's wrench (process order), the
+        plugin chain's cards and chips. Most keys already switch on a hold, as on the console.
+  - [ ] The other consoles' lists that scroll only by the wheel: dLive (scenes, routing, meters,
+        MixRack, the right-hand pages), PRO2 screen, the plugin host's pages, SQ-5, DM2000/ProMix
+        displays, 01V/02R.
+  - [ ] Right-click menus elsewhere: the DAW (timeline, tracks; zoom by pinch instead of
+        Ctrl + wheel), the recorder, the PRO2 screen, the Universal skin's menu.
+  - [ ] Shift for fine adjustment while dragging; the EQ graphs' Q (the wheel only); tooltips.
+  - [x] The tablet (1280 x 800 dp on 11"): a whole surface drew at about half a finger's size
+        (the WING's keys ~18 dp). The owner chose (2026-12-01): open on the screen, and the surface
+        one part at a time at finger size, on every console but the Q1202USB. `ui/SurfaceParts`:
+        the surface laid out twice the window's size, one part zoomed to fill the window, a bar of
+        finger-sized tabs along the bottom (the parts, then WHOLE); each skin names its parts
+        (`Skin::surfaceParts`, the screen first). On by default on Android (`ui.surfaceParts`).
+  - [ ] Tablet parts, next: try on the owner's tablet; a key that opens a screen page while
+        another part shows (the WING's VIEW keys) could switch to the screen; a SETUP switch for
+        touch screens on computers; the parts' sizes checked against fingers on each console.
 - [ ] Alert windows sit off centre until the window has gone full screen.
 - [ ] Shows and recordings: open and save through Android's file picker, not only the app's storage.
+- [x] No plug-ins on Android (the owner's note, 2026-12-01): one switch, `kHasPlugins` in
+      `ui/UiContext.h`. Gone there: PLUGIN HOST from the console lists and the start-up
+      notice, the plug-in items of the FX slot menu (the outboard insert stays) and of the
+      Universal's chain list (PLUG-IN, PLUGIN HOST RACK), the plug-in scanner and overview
+      (Ctrl+Shift+P), the benchmark's plug-in test; SETUP > SIDECAR's PLUGINS tab is OPTIONS
+      (DELAY COMPENSATION, GAIN BYPASS). A show from a computer keeps its plug-in slots.
 - [ ] A test-build path for the CI (Windows runner) once it's worth it; iOS after Android.
 
 ## 7b. Virgil, the owner's network soundcard, without ASIO
@@ -321,8 +347,14 @@ The owner wants a lot of work done here; what comes first is theirs to say.
       and writing its shared memory as Virgil's own drivers do, on Windows, macOS and Linux.
       Tested against a stand-in for Virgil's service (every frame in order, outputs where
       Virgil takes them, the service stopping and coming back).
-- [ ] Try it with the owner's Virgil. The one on the owner's PC (2026-12-01) still has
-      shared-memory layout 2; Sidecar's copy is layout 3 (Virgil 0.8.5): update Virgil first.
+- [x] Tried with the owner's Virgil 0.8.4 on the shop computer (Elite1, 2026-12-01): Sidecar
+      connects and plays (test.7). That computer stalls up to ~9 ms every few seconds, which
+      drops Virgil's own network audio both ways. Not Sidecar (2026-12-02): with Sidecar
+      closed (only Virgil's desktop audio app connected) it stalls the same, ~9 dropouts a
+      minute. LatencyMon's worst there is ~2 ms (a thread woken 2.06 ms late; the network
+      driver 2.1 ms in one go), so the other ~7 ms are likely in how Virgil's own threads
+      wait: one for Virgil, not Sidecar. Elite1 also has Hyper-V ("vEthernet (Default Switch)").
+      The PC this is built on has an old Virgil 0.6.0 (layout 2), not for testing.
 - [x] "Virgil + another device" (`src/engine/VirgilPlusDevice.cpp`): Virgil and a second
       device (an ASIO interface, say) as one device, so both run together. Virgil leads the
       clock; the second device comes across through Virgil's adaptive bridge
@@ -345,6 +377,31 @@ The owner wants a lot of work done here; what comes first is theirs to say.
       The outboard insert round trip (EXT) uses Virgil's latency for both sets now.
 - [ ] Better time stamps from ASIO drivers (JUCE drops ASIOTime's system time; Virgil's own
       ASIO host keeps it).
+
+## 7c. The computer's audio devices as routing groups of their own
+
+The owner's call (2026-12-01): the computer's devices must not occupy a console's own I/O
+(LOCAL IN, AES50, CARD...): that tangles shows and is confusing. They are groups of their own,
+VIRGIL and INTERFACE, numbered apart in the engine (`sources::DEVICE_SOURCE_BASE`).
+
+- [x] Engine: VIRGIL n and INTERFACE n as sources and output ports (`ProfileSpec::device_ports`);
+      a console with them has nothing on its own ports; `prepare_devices` splits the device
+      (Virgil's channels first); output patch and safes by slot; a trim of -18 .. +48 dB.
+- [x] Old shows, scenes and presets move their patches to INTERFACE when loaded
+      (`livedaw-session/src/device_ports.rs`, through the old INTERFACE PATCH from the
+      settings); saved again they say so (`devicePorts="1"`).
+- [x] WING and Universal: VIRGIL and INTERFACE first in the group menus (set apart), the
+      console's own ports n/a; HOME source select and ALT list by device; the WING remote's
+      USB and MOD groups are INTERFACE and VIRGIL. The INTERFACE PATCH page is gone.
+- [x] The audio settings scroll instead of running off the page (note 3 of the test.7 notes).
+- [ ] X32, SQ-5, dLive, PRO2, DM2000 and the plug-in host: the groups in their routing
+      pages (each keeps the old wiring, its own ports carrying the device, until then).
+- [ ] 01V, 02R, ProMix 01 and Xenyx (channels wired to the desk's own inputs): a CABLING page
+      in SETUP saying which device channel plugs into each of the desk's inputs and outputs.
+- [ ] The WING remote's outputs to USB / MOD tested with WING apps; the outboard insert's
+      RETURN on INTERFACE.
+- [x] Notes 1-2 of the test.7 notes: the WING's SETUP > SIDECAR console keys in two rows
+      (names in full); SETUP > SIDECAR > PLUGINS' rows get their height (the sandbox key shows).
 
 ## 8. Consoles after these
 

@@ -383,6 +383,23 @@ public:
 
     /** Keys stacked top to bottom (MONITORS' SWITCH MODE, fig. 80). */
     bool vertical = false;
+    /** Side by side keys in this many rows, left to right then down (a long list of names). */
+    int rows = 1;
+
+    /** Key `i`'s area (in the frame `r`). */
+    juce::Rectangle<float> keyArea (juce::Rectangle<float> r, int i) const
+    {
+        const int n = juce::jmax (1, names.size());
+        if (vertical)
+        {
+            const float h = r.getHeight() / (float) n;
+            return juce::Rectangle<float> (r.getX(), r.getY() + h * (float) i, r.getWidth(), h).reduced (0.0f, 1.0f);
+        }
+        const int numRows = juce::jlimit (1, n, rows), cols = (n + numRows - 1) / numRows;
+        const float w = r.getWidth() / (float) cols, h = r.getHeight() / (float) numRows;
+        return juce::Rectangle<float> (r.getX() + w * (float) (i % cols), r.getY() + h * (float) (i / cols), w, h)
+            .reduced (1.0f, numRows > 1 ? 1.0f : 0.0f);
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -393,12 +410,9 @@ public:
         g.setColour (juce::Colours::black);
         g.fillRect (r);
         r = r.reduced (1.0f);
-        const float w = r.getWidth() / (float) juce::jmax (1, names.size());
-        const float h = r.getHeight() / (float) juce::jmax (1, names.size());
         for (int i = 0; i < names.size(); ++i)
         {
-            auto k = vertical ? juce::Rectangle<float> (r.getX(), r.getY() + h * (float) i, r.getWidth(), h).reduced (0.0f, 1.0f)
-                              : juce::Rectangle<float> (r.getX() + w * (float) i, r.getY(), w, r.getHeight()).reduced (1.0f, 0.0f);
+            auto k = keyArea (r, i);
             const bool on = i == shown;
             auto fill = on ? (i < (int) litColours.size() ? litColours[(size_t) i] : Dark::choice) : Dark::key;
             // Dark ink on a lit key, light ink on the grey of a lit OFF.
@@ -431,8 +445,14 @@ public:
     {
         if (names.isEmpty() || setter == nullptr || ! getLocalBounds().contains (e.getPosition()))
             return;
-        setter (juce::jlimit (0, names.size() - 1, vertical ? e.y * names.size() / juce::jmax (1, getHeight()) : e.x * names.size() / juce::jmax (1, getWidth())));
-        repaint();
+        const auto frame = getLocalBounds().toFloat().reduced (1.0f);
+        for (int i = 0; i < names.size(); ++i)
+            if (keyArea (frame, i).expanded (1.0f).contains (e.position))
+            {
+                setter (i);
+                repaint();
+                return;
+            }
     }
 
 private:

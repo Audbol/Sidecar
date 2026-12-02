@@ -2,6 +2,7 @@
 
 #include "ui/DisplayPage.h"
 #include "ui/ScreenWidgets.h"
+#include "ui/TouchGestures.h"
 
 #include <array>
 
@@ -314,6 +315,9 @@ private:
     // list whose thumb is dragged with the scroll it started from.
     bool barPressed = false;
     int dragList = -1, dragScroll = 0;
+    // A finger swiping a list's rows (the list, or -1).
+    touch::Swipe swipe;
+    int swipeList = -1;
     juce::Rectangle<int> header, prevKey, nextKey, userKey, gpioKey, title, layerHeader, layerBody, settingsHeader, controlHeader, colourKey, clearKey, nameKey,
         colourBox, clearBox, nameBox;
     struct Element

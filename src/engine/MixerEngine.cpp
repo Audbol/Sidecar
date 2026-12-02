@@ -1,4 +1,5 @@
 #include "engine/MixerEngine.h"
+#include "engine/AudioDeviceNotes.h"
 
 #if JUCE_LINUX || JUCE_BSD
  #include <pthread.h>
@@ -515,18 +516,15 @@ void MixerEngine::prepare (double sampleRate, int blockSize, const juce::BigInte
         return map;
     };
 
+    // By the device's own channel numbering: its first virgilIns / virgilOuts are Virgil's
+    // (VIRGIL), the rest the INTERFACE group's; the engine places them.
     const auto inMap = build (activeIns, inputNames.size());
     const auto outMap = build (activeOuts, outputNames.size());
-    // The patch's numbering (the hardware's) to the callback's (enabled channels only).
-    inActive.assign (inMap.begin(), inMap.end());
-    outActive.assign (outMap.begin(), outMap.end());
-    outHardware.assign ((size_t) InterfacePatch::kMaxChannels, -1);
-    for (size_t hw = 0; hw < outMap.size(); ++hw)
-        if (juce::isPositiveAndBelow (outMap[hw], InterfacePatch::kMaxChannels))
-            outHardware[(size_t) outMap[hw]] = (int) hw;
-
-    ld::ld_engine_prepare (engine, sampleRate, blockSize, inMap.data(), (int32_t) inMap.size(),
-                           outMap.data(), (int32_t) outMap.size());
+    if (portsCarryDevice) // prepareOffline for tests from before the device groups: the console's own ports too
+        ld::ld_engine_prepare (engine, sampleRate, blockSize, inMap.data(), (int32_t) inMap.size(), outMap.data(), (int32_t) outMap.size());
+    else
+        ld::ld_engine_prepare_devices (engine, sampleRate, blockSize, inMap.data(), (int32_t) inMap.size(), outMap.data(),
+                                       (int32_t) outMap.size(), virgilIns, virgilOuts);
 
     // Plugins live on the C++ side and are prepared here, also while the device is stopped.
     fx.prepare (sampleRate, blockSize);
@@ -538,7 +536,11 @@ void MixerEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     outputNames = device->getOutputChannelNames();
     deviceTypeName = device->getTypeName();
     deviceName = device->getName();
-    preparePatch (juce::jmax (device->getCurrentBufferSizeSamples(), 4096));
+    // Virgil's channels (the VIRGIL group) come first; the rest are INTERFACE.
+    portsCarryDevice = false;
+    const auto* notes = dynamic_cast<const AudioDeviceNotes*> (device);
+    virgilIns = notes != nullptr ? juce::jlimit (0, inputNames.size(), notes->getVirgilChannels (true)) : 0;
+    virgilOuts = notes != nullptr ? juce::jlimit (0, outputNames.size(), notes->getVirgilChannels (false)) : 0;
 
     // JUCE calls this from the thread that (re)starts the device, which is the
     // message thread for AudioDeviceManager.
@@ -595,13 +597,15 @@ void MixerEngine::audioDeviceError (const juce::String& errorMessage)
     });
 }
 
-void MixerEngine::prepareOffline (double sampleRate, int blockSize, int numHwIns, int numHwOuts)
+void MixerEngine::prepareOffline (double sampleRate, int blockSize, int numHwIns, int numHwOuts, bool deviceGroups, int virgil)
 {
     inputNames.clear();
     outputNames.clear();
     deviceTypeName = "Offline";
     deviceName = {};
-    preparePatch (juce::jmax (blockSize, 4096));
+    virgilIns = juce::jlimit (0, numHwIns, virgil);
+    virgilOuts = juce::jlimit (0, numHwOuts, virgil);
+    portsCarryDevice = ! deviceGroups;
 
     for (int i = 0; i < numHwIns; ++i)
         inputNames.add ("In " + juce::String (i + 1));
@@ -628,20 +632,6 @@ void MixerEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     processDeviceBlock (inputChannelData, numInputChannels, outputChannelData, numOutputChannels, numSamples);
 }
 
-void MixerEngine::preparePatch (int maxBlock)
-{
-    // Message thread, before the device runs: the callback never allocates.
-    patchCapacity = maxBlock;
-    // Indexed like the callback's channels (enabled ones), up to the interface's most.
-    constexpr auto n = (size_t) InterfacePatch::kMaxChannels;
-    portOutputs.assign (n, std::vector<float> ((size_t) maxBlock, 0.0f));
-    silence.assign ((size_t) maxBlock, 0.0f);
-    portInPointers.assign (n, nullptr);
-    portOutPointers.assign (n, nullptr);
-    for (size_t c = 0; c < n; ++c)
-        portOutPointers[c] = portOutputs[c].data();
-}
-
 void MixerEngine::processDeviceBlock (const float* const* ins, int numIns, float* const* outs, int numOuts, int numSamples) noexcept
 {
     // A real console under remote control does the audio: nothing is processed or passed here.
@@ -654,43 +644,32 @@ void MixerEngine::processDeviceBlock (const float* const* ins, int numIns, float
                 std::fill_n (outs[o], numSamples, 0.0f);
         return;
     }
-    // Straight through (the default), or no room prepared: the device's channels are the ports.
-    if (interfacePatch.isStraight() || numSamples > patchCapacity || portInPointers.empty()
-        || numIns > InterfacePatch::kMaxChannels || numOuts > InterfacePatch::kMaxChannels)
-    {
-        processBlock (ins, numIns, outs, numOuts, numSamples);
-        return;
-    }
-    // The engine reads console input port p from the callback's channel inActive[p]; the patch
-    // names interface inputs by their hardware number. So channel inActive[p] gets the input
-    // patched to port p (or silence). (Only ports up to the interface's channel count exist.)
-    const int hwIns = (int) inActive.size(), hwOuts = (int) outActive.size();
-    const auto enabledIn = [&] (int hw) { return juce::isPositiveAndBelow (hw, hwIns) ? inActive[(size_t) hw] : -1; };
-    for (int c = 0; c < numIns; ++c)
-        portInPointers[(size_t) c] = silence.data();
-    for (int p = 0; p < juce::jmin (hwIns, InterfacePatch::kPorts); ++p)
-    {
-        const int to = inActive[(size_t) p];
-        if (! juce::isPositiveAndBelow (to, numIns))
-            continue;
-        const int from = enabledIn (interfacePatch.inputFor (p));
-        portInPointers[(size_t) to] = juce::isPositiveAndBelow (from, numIns) && ins[from] != nullptr ? ins[from] : silence.data();
-    }
-    processBlock (portInPointers.data(), numIns, portOutPointers.data(), numOuts, numSamples);
-    // ... and each interface output plays the console output port patched to it, which the
-    // engine wrote at channel outActive[port].
-    for (int o = 0; o < numOuts; ++o)
-    {
-        if (outs[o] == nullptr)
-            continue;
-        const int hw = outHardware[(size_t) o];
-        const int port = hw >= 0 ? interfacePatch.outputSource (hw) : -1;
-        const int from = juce::isPositiveAndBelow (port, hwOuts) ? outActive[(size_t) port] : -1;
-        if (juce::isPositiveAndBelow (from, numOuts))
-            std::copy_n (portOutputs[(size_t) from].data(), numSamples, outs[o]);
-        else
-            std::fill_n (outs[o], numSamples, 0.0f);
-    }
+    processBlock (ins, numIns, outs, numOuts, numSamples);
+}
+
+int MixerEngine::getDeviceGroupSize (bool virgil, bool inputs) const noexcept
+{
+    const int total = (inputs ? inputNames : outputNames).size(), first = inputs ? virgilIns : virgilOuts;
+    return virgil ? juce::jmin (first, ld::kNumVirgilPorts) : juce::jlimit (0, ld::kNumInterfacePorts, total - first);
+}
+
+int MixerEngine::deviceChannelOf (int port, bool output) const noexcept
+{
+    const int total = (output ? outputNames : inputNames).size(), first = output ? virgilOuts : virgilIns;
+    int channel = -1;
+    if (isVirgilPort (port))
+        channel = port - ld::kVirgilSourceBase < first ? port - ld::kVirgilSourceBase : -1;
+    else if (isInterfacePort (port))
+        channel = first + port - ld::kInterfaceSourceBase;
+    else if (juce::isPositiveAndBelow (port, ld::kNumHwSources) && consolePortsCarryDevice())
+        channel = port;
+    return juce::isPositiveAndBelow (channel, total) ? channel : -1;
+}
+
+juce::String MixerEngine::getPortChannelName (int port, bool output) const
+{
+    const int channel = deviceChannelOf (port, output);
+    return channel >= 0 ? (output ? outputNames : inputNames)[channel] : juce::String();
 }
 
 void MixerEngine::processBlock (const float* const* ins, int numIns,

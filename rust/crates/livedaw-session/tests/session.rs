@@ -241,7 +241,8 @@ fn scenes_respect_scope_and_recall_safe() {
 
     show.scene_mut(0).unwrap().scope = section::ALL;
     show.recall_scene(&engine, &mut np, 0);
-    assert_eq!(a.params.input_left.load(Relaxed), 0);
+    // The WING's factory patch: channel 1 on the audio interface's first input.
+    assert_eq!(a.params.input_left.load(Relaxed), livedaw_engine::sources::INTERFACE_SOURCE_BASE);
 }
 
 #[test]
@@ -2151,7 +2152,7 @@ fn channel_presets_load_onto_other_strips_within_their_scope() {
     assert!(b.params.gate().on.load(Relaxed));
     assert_eq!(b.params.input.trim_db.load(), 6.0);
     assert_eq!(b.params.fader_db.load(), 0.0, "the fader is outside the preset's scope");
-    assert_eq!(b.params.input_left.load(Relaxed), 1, "nor the input patch");
+    assert_eq!(b.params.input_left.load(Relaxed), livedaw_engine::sources::INTERFACE_SOURCE_BASE + 1, "nor the input patch");
     assert_ne!(b.name(), "Kick");
 
     // UPDATE SCOPE: the fader and name too; through a file, onto an aux.

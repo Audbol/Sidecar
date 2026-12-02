@@ -2107,6 +2107,22 @@ void DLiveSurface::paint (juce::Graphics& g)
     }
 }
 
+std::vector<Skin::Part> DLiveSurface::surfaceParts() const
+{
+    if (maximiser.isOn())
+        return {};
+    // The touchscreen, the panel above the strips in two halves, and the strips in two.
+    std::vector<Part> parts;
+    addPart (parts, "SCREEN", { &screenHost });
+    constexpr int half = kDesignWidth / 2;
+    addPart (parts, "LEFT PANEL", { 0, kTopBar, half, kStripsY - kTopBar }, design);
+    addPart (parts, "RIGHT PANEL", { half, kTopBar, half, kStripsY - kTopBar }, design);
+    const int split = stripX (6) - kGroupGap / 2;
+    addPart (parts, "STRIPS 1-6", { 0, kStripsY - 4, split, kDesignHeight - kStripsY + 4 }, design);
+    addPart (parts, "STRIPS 7-12", { split, kStripsY - 4, kDesignWidth - split, kDesignHeight - kStripsY + 4 }, design);
+    return parts;
+}
+
 void DLiveSurface::resized()
 {
     const float s = juce::jmin ((float) getWidth() / (float) kDesignWidth, (float) getHeight() / (float) kDesignHeight);

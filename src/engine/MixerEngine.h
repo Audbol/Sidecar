@@ -3,7 +3,6 @@
 #include "engine/Analysis.h"
 #include "engine/FaderLaw.h"
 #include "engine/FxSlots.h"
-#include "engine/InterfacePatch.h"
 #include "engine/Recorder.h"
 #include "engine/UsbRecorder.h"
 #include "engine/Strip.h"
@@ -491,18 +490,20 @@ public:
     /** User patch n (0-based) to an external source (a port, playback channel or USB PLAYER); else OFF. */
     void setUserPatch (int n, int source) const noexcept { ld::ld_source_set_user_patch (engine, n, source); }
 
-    /** ROUTING > OUTPUTS for sources: the source on hardware output `port` (-1 none). */
+    /** ROUTING > OUTPUTS for sources: the source on hardware output `port` (-1 none): a
+        console's port, or a device's (VIRGIL, INTERFACE: the patch is by slot). */
     int getOutputSource (int port) const noexcept
     {
-        return juce::isPositiveAndBelow (port, numPatchOutputs) ? outputPatch[port].load() : -1;
+        const int slot = ld::hwSlotOf (port);
+        return juce::isPositiveAndBelow (slot, numPatchOutputs) ? outputPatch[slot].load() : -1;
     }
     /** `source` onto output `port` of the patch itself, as a console's factory patch does: a bus,
         main or matrix signal may feed several outputs this way (the 01V's OMNI OUT and Option I/O
         assignments). Clear the output first: this replaces only the patch's entry. */
     void setOutputSource (int port, int source) const noexcept
     {
-        if (juce::isPositiveAndBelow (port, numPatchOutputs))
-            outputPatch[port].store (source);
+        if (const int slot = ld::hwSlotOf (port); juce::isPositiveAndBelow (slot, numPatchOutputs))
+            outputPatch[slot].store (source);
     }
     /** `source` (an input index; a bus, main or matrix signal moves that strip's
         output there) to output `port`, replacing whatever fed it. */
@@ -579,11 +580,39 @@ public:
     const juce::String& getDeviceTypeName() const noexcept { return deviceTypeName; }
     const juce::String& getDeviceName() const noexcept { return deviceName; }
 
-    /** The audio interface's patch to the console's ports (ROUTING's interface page);
-        straight through by default. The device callback applies it. */
-    InterfacePatch& getInterfacePatch() noexcept { return interfacePatch; }
-    /** One device block through the interface patch, as the device callback runs it
-        (for tests: what the interface's inputs and outputs carry). */
+    //==============================================================================
+    // The computer's audio devices as routing groups of their own (ABI 60), apart from
+    // the console's ports: VIRGIL n is source and output port ld::kVirgilSourceBase + n - 1
+    // (Virgil's network soundcard), INTERFACE n ld::kInterfaceSourceBase + n - 1 (any other
+    // device, or the second of "Virgil + another device").
+
+    static constexpr bool isVirgilPort (int port) noexcept
+    {
+        return port >= ld::kVirgilSourceBase && port < ld::kVirgilSourceBase + ld::kNumVirgilPorts;
+    }
+    static constexpr bool isInterfacePort (int port) noexcept
+    {
+        return port >= ld::kInterfaceSourceBase && port < ld::kInterfaceSourceBase + ld::kNumInterfacePorts;
+    }
+    static constexpr bool isDevicePort (int port) noexcept { return isVirgilPort (port) || isInterfacePort (port); }
+    /** The device's channels in the VIRGIL or the INTERFACE group (inputs or outputs). */
+    int getDeviceGroupSize (bool virgil, bool inputs) const noexcept;
+    /** Whether the console's own ports carry the device's channels, in order: a console whose
+        routing has no VIRGIL and INTERFACE groups yet. Otherwise they carry nothing. */
+    bool consolePortsCarryDevice() const noexcept { return ld::ld_engine_console_ports_carry_device (engine); }
+    /** The device's own channel (its index in the device's numbering) behind a source or output
+        port: a VIRGIL or INTERFACE one, or a console's port where they carry the device; -1 none. */
+    int deviceChannelOf (int port, bool output) const noexcept;
+    /** The device's name for the channel behind a port (see deviceChannelOf), or {}. */
+    juce::String getPortChannelName (int port, bool output) const;
+    /** How the device fed the console's own ports before the devices had groups (the old
+        INTERFACE PATCH for this device): shows and scenes from then move their patches to
+        INTERFACE through it. Empty tables: straight through. */
+    void setLegacyCabling (const std::vector<int32_t>& inputs, const std::vector<int32_t>& outputs) const noexcept
+    {
+        ld::ld_engine_set_legacy_cabling (engine, inputs.data(), (int32_t) inputs.size(), outputs.data(), (int32_t) outputs.size());
+    }
+    /** One device block, as the device callback runs it (for tests). */
     void processDeviceBlock (const float* const* ins, int numIns, float* const* outs, int numOuts, int numSamples) noexcept;
     int getNumWorkerThreads() const noexcept { return ld::ld_engine_num_workers (engine); }
 
@@ -624,8 +653,12 @@ public:
                                            const juce::AudioIODeviceCallbackContext& context) override;
 
     /** Prepares the engine without a real device (tests / offline rendering).
-        Hardware channel numbers map 1:1 to the buffers passed to processBlock(). */
-    void prepareOffline (double sampleRate, int blockSize, int numHardwareInputs, int numHardwareOutputs);
+        Hardware channel numbers map 1:1 to the buffers passed to processBlock(). Their
+        channels are the INTERFACE group's (`virgil`: its first ones Virgil's, VIRGIL);
+        without `deviceGroups` they also play on the console's own ports in order, on any
+        console, as before the devices had groups (tests written then use that). */
+    void prepareOffline (double sampleRate, int blockSize, int numHardwareInputs, int numHardwareOutputs, bool deviceGroups = false,
+                         int virgil = 0);
 
     /** Runs one block. Buffers are the *active* device channels, as JUCE delivers them. */
     void processBlock (const float* const* inputs, int numInputs,
@@ -657,17 +690,10 @@ private:
 
     juce::StringArray inputNames, outputNames;
     juce::String deviceTypeName, deviceName;
-    InterfacePatch interfacePatch;
-    /** The console's ports while a patch is in use (sized when the device starts). The
-        engine numbers the device's channels by those enabled (`inActive`: hardware index to
-        enabled index, -1 when off); the patch by the hardware's. */
-    std::vector<std::vector<float>> portOutputs;
-    std::vector<float> silence;
-    std::vector<const float*> portInPointers;
-    std::vector<float*> portOutPointers;
-    std::vector<int> inActive, outActive, outHardware;
-    int patchCapacity = 0;
-    void preparePatch (int maxBlock);
+    /** How many of the device's first channels are Virgil's (the VIRGIL group); the rest are INTERFACE. */
+    int virgilIns = 0, virgilOuts = 0;
+    /** prepareOffline without device groups: the console's own ports carry the channels too. */
+    bool portsCarryDevice = false;
     std::atomic<juce::uint32> lastCallbackMs { 0 };
     std::atomic<juce::uint32> deviceStartMs { 0 };
     std::atomic<bool> calledBack { false };

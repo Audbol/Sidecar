@@ -1937,6 +1937,8 @@ void CustomControlsPage::mouseDown (const juce::MouseEvent& e)
     // The scroll bar: ▲ ▼ a row, the well above or below the thumb a page,
     // the thumb dragged.
     const auto pos = e.getPosition();
+    swipe.press (e);
+    swipeList = -1;
     for (int i = 0; i < 3; ++i)
     {
         auto& l = lists[i];
@@ -1956,10 +1958,24 @@ void CustomControlsPage::mouseDown (const juce::MouseEvent& e)
         barPressed = true;
         return;
     }
+    // A finger swipes a list's rows; a row is chosen when it lifts without swiping.
+    for (int i = 0; i < 3; ++i)
+        if (lists[i].body.contains (pos))
+            swipeList = i;
 }
 
 void CustomControlsPage::mouseDrag (const juce::MouseEvent& e)
 {
+    if (swipeList >= 0)
+    {
+        const auto& l = lists[swipeList];
+        const int pitch = l.rowAreas.size() > 1 ? l.rowAreas[1].getY() - l.rowAreas[0].getY()
+                        : l.rowAreas.empty()   ? 0
+                                               : l.rowAreas[0].getHeight();
+        if (const int rows = swipe.rows (e, pitch); rows != 0)
+            scrollList (swipeList, l.scroll + rows);
+        return;
+    }
     if (dragList < 0)
         return;
     const auto& l = lists[dragList];
@@ -1976,6 +1992,8 @@ void CustomControlsPage::mouseUp (const juce::MouseEvent& e)
         dragList = -1;
         return;
     }
+    if (swipe.isSwiping())
+        return;
     const auto pos = e.getPosition();
     if (prevKey.contains (pos) || nextKey.contains (pos))
     {

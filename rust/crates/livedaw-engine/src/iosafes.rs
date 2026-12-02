@@ -10,7 +10,7 @@ use crate::sources::NUM_SOURCES;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Hardware output ports with a safe (as many as there are hardware sources).
-pub const NUM_SAFE_OUTPUTS: usize = crate::sources::NUM_HW_SOURCES;
+pub const NUM_SAFE_OUTPUTS: usize = crate::sources::NUM_HW_SLOTS; // by slot (`sources::hw_slot`)
 
 const fn words(bits: usize) -> usize {
     bits.div_ceil(64)

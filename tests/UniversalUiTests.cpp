@@ -30,7 +30,6 @@
 #include "ui/universal/ValueControls.h"
 #include "ui/universal/Widgets.h"
 #include "ui/WingPopups.h"
-#include "ui/InterfacePage.h"
 #include "ui/universal/ScreenTheme.h"
 #include "daw/Session.h"
 
@@ -965,15 +964,19 @@ public:
             auto& view = *viewOwner;
             view.setSize (1200, 700);
 
-            // INPUTS: the channels and aux against LOCAL IN.
-            const int ins = engine.getHardwareInputNames().size();
-            expect (view.getGroup() == ui::routing::Group::LocalIn);
+            // INPUTS: the channels and aux against the audio interface's inputs (INTERFACE; no
+            // device here: its first 8, n/a), the computer's devices instead of the console's ports.
+            constexpr int iface = ld::kInterfaceSourceBase;
+            expect (view.getGroup() == ui::routing::Group::Interface);
+            const auto offered = view.groups();
+            expect (offered.front() == ui::routing::Group::Interface, "no Virgil here: INTERFACE first");
+            expect (std::find (offered.begin(), offered.end(), ui::routing::Group::LocalIn) == offered.end(), "no LOCAL IN");
             expectEquals (view.grid.getNumRows(), 4 + 1);
-            expectEquals (view.grid.getNumColumns(), ui::routing::tileCount (ui::routing::Group::LocalIn, ins));
+            expectEquals (view.grid.getNumColumns(), 8);
             auto& ch1 = *engine.getChannels()[0];
             auto& ch2 = *engine.getChannels()[1];
             view.grid.tap (0, 2);
-            expectEquals (ch1.params.inputLeft.load(), 2);
+            expectEquals (ch1.params.inputLeft.load(), iface + 2);
             expect (view.grid.getState (0, 2) == PatchGrid::On);
             ch2.params.stereo = true;
             view.grid.tap (1, 4);
@@ -987,26 +990,26 @@ public:
             view.grid.tap (0, 1);
             expectEquals (ch1.params.inputLeft.load(), MixerEngine::oscSource (1));
 
-            // OUTPUTS: the ports against every bus, main and matrix side and the monitor paths.
+            // OUTPUTS: the interface's outputs against every bus, main and matrix side and the monitor paths.
             view.showPage (RoutingView::Page::Outputs);
-            expect (view.getGroup() == ui::routing::Group::LocalOut);
+            expect (view.getGroup() == ui::routing::Group::Interface);
             expectEquals (view.grid.getNumColumns(), (6 + 2 + 3) * 2 + 4);
             const int main1L = 2 * 6; // after the buses' sides
             auto& main1 = *engine.getMains()[0];
-            // MAIN 1 L moves to LCL 6 (a side feeds one port).
+            // MAIN 1 L moves to IF 6 (a side feeds one port).
             view.grid.tap (5, main1L);
-            expectEquals (main1.params.outputLeft.load(), 5);
+            expectEquals (main1.params.outputLeft.load(), iface + 5);
             expect (view.grid.getState (5, main1L) == PatchGrid::On);
             // Another signal on the port replaces it.
             auto& mtx3 = *engine.getMatrices()[2];
             view.grid.tap (5, 2 * (6 + 2 + 2) + 1);
-            expectEquals (mtx3.params.outputRight.load(), 5);
+            expectEquals (mtx3.params.outputRight.load(), iface + 5);
             expectEquals (main1.params.outputLeft.load(), -1, "one signal per port");
             view.grid.tap (5, 2 * (6 + 2 + 2) + 1);
             expectEquals (mtx3.params.outputRight.load(), -1, "a tap on the patch takes it away");
             engine.monitorOutputLeft = -1;
             view.grid.tap (6, 2 * (6 + 2 + 3)); // SPEAKERS L
-            expectEquals (engine.monitorOutputLeft.load(), 6);
+            expectEquals (engine.monitorOutputLeft.load(), iface + 6);
         }
 
         beginTest ("FX RACK shows the slots in use and sets the selected slot's device, panel and parameters");
@@ -1077,8 +1080,10 @@ public:
             expectEquals (view.phones.source.items().size(), 1 + 2 + 4);
             view.phones.source.chooseItem (2);
             expectEquals (engine.phones.source.source.load(), MixerEngine::monitorSourceIndex (StripKind::Matrix, 1), "MTX.2");
+            expect (! engine.consolePortsCarryDevice(), "the Universal's own ports carry nothing from the computer");
+            expectEquals ((int) ui::universal::outputPorts (engine).size(), 8, "the interface's first 8 outputs, without a device");
             view.speakers.outputLeft.chooseItem (2);
-            expectEquals (engine.monitorOutputLeft.load(), 1);
+            expectEquals (engine.monitorOutputLeft.load(), ld::kInterfaceSourceBase + 1, "the interface's output 2");
             view.speakers.outputLeft.chooseItem (0);
             expectEquals (engine.monitorOutputLeft.load(), -1, "OFF");
             view.soloMode.chooseItem (0);
@@ -4207,9 +4212,9 @@ public:
                 s->params.inputLeft = -1;
             view.grid.patchRange ({ 1, 4 }, { 3, 6 });
             expectEquals (engine.getChannels()[0]->params.inputLeft.load(), -1);
-            expectEquals (engine.getChannels()[1]->params.inputLeft.load(), 4);
-            expectEquals (engine.getChannels()[2]->params.inputLeft.load(), 5);
-            expectEquals (engine.getChannels()[3]->params.inputLeft.load(), 6);
+            expectEquals (engine.getChannels()[1]->params.inputLeft.load(), ld::kInterfaceSourceBase + 4);
+            expectEquals (engine.getChannels()[2]->params.inputLeft.load(), ld::kInterfaceSourceBase + 5);
+            expectEquals (engine.getChannels()[3]->params.inputLeft.load(), ld::kInterfaceSourceBase + 6);
             view.grid.setCrosshair ({ 2, 5 });
             expect (keepPicture (view.createComponentSnapshot (view.getLocalBounds()), "universal-routing-crosshair.png"));
             view.showPage (RoutingView::Page::Outputs);
@@ -4928,11 +4933,6 @@ public:
                     controls->showEditor (true);
                     check (*controls, findChild<ui::CustomControlsPage> (*controls), "cc-edit");
 
-                    auto routing = std::make_unique<RoutingView> (rig.ctx, *t);
-                    routing->setSize (1280, 640);
-                    routing->showPage (RoutingView::Page::Interface);
-                    auto* page = findChild<ui::InterfacePage> (*routing);
-                    expect (page != nullptr && themeDrawnIn (*page) == t, "interface page in " + title);
                 }
                 rig.ctx.customControls = nullptr;
                 rig.ctx.recording = nullptr;
@@ -5125,10 +5125,6 @@ public:
                         skin->getControls().showEditor (true);
                         keep (*skin, "spacing-cc-edit-" + tag + ".png");
                         skin->getControls().showEditor (false);
-                        skin->showView (V::Routing);
-                        skin->getRouting().showPage (RoutingView::Page::Interface);
-                        keep (*skin, "spacing-interface-" + tag + ".png");
-                        skin->getRouting().showPage (RoutingView::Page::Inputs);
                         skin->showView (V::Mixer);
                     }
                 }

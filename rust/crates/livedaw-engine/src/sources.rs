@@ -63,9 +63,26 @@ pub const USR_SOURCE_BASE: i32 = 0x50000;
 pub const NUM_SEND_FX: usize = 24;
 pub const NUM_FX_RETURNS: usize = 2 * NUM_SEND_FX;
 pub const FX_RETURN_SOURCE_BASE: i32 = 0x60000;
+/// The computer's audio devices: their channels are sources and output ports
+/// of their own, apart from every console's ports (which keep the console's
+/// numbering, `0..NUM_HW_SOURCES`): VIRGIL n (Virgil's network soundcard) is
+/// `VIRGIL_SOURCE_BASE + n - 1`, INTERFACE n (any other audio device, or the
+/// second device of "Virgil + another device") `INTERFACE_SOURCE_BASE + n - 1`.
+/// Output ports are numbered alike.
+pub const DEVICE_SOURCE_BASE: i32 = 0x70000;
+pub const NUM_VIRGIL_PORTS: usize = 512;
+pub const NUM_INTERFACE_PORTS: usize = 256;
+pub const NUM_DEVICE_PORTS: usize = NUM_VIRGIL_PORTS + NUM_INTERFACE_PORTS;
+pub const VIRGIL_SOURCE_BASE: i32 = DEVICE_SOURCE_BASE;
+pub const INTERFACE_SOURCE_BASE: i32 = DEVICE_SOURCE_BASE + NUM_VIRGIL_PORTS as i32;
+/// The engine's hardware slots (the device map's numbering, `Engine::prepare`):
+/// the console's ports, then the devices' (Virgil's, the interface's).
+pub const NUM_HW_SLOTS: usize = NUM_HW_SOURCES + NUM_DEVICE_PORTS;
 /// Sources: the hardware ports, the playback channels, the USB PLAYER, the
-/// oscillators, then the USR group.
-pub const NUM_SOURCES: usize = NUM_HW_SOURCES + NUM_PLAYBACK_CHANNELS + USB_CHANNELS + NUM_OSCILLATORS + NUM_USR_SOURCES;
+/// oscillators, the USR group, then the devices' channels (at the end, so
+/// the table indices saved before them stay).
+pub const NUM_SOURCES: usize =
+    NUM_HW_SOURCES + NUM_PLAYBACK_CHANNELS + USB_CHANNELS + NUM_OSCILLATORS + NUM_USR_SOURCES + NUM_DEVICE_PORTS;
 /// Table index of USB PLAYER 1.
 pub const USB_PLAYER_SOURCE_INDEX: usize = NUM_HW_SOURCES + NUM_PLAYBACK_CHANNELS;
 /// Table index of OSC 1.
@@ -73,6 +90,44 @@ pub const OSC_SOURCE_INDEX: usize = USB_PLAYER_SOURCE_INDEX + USB_CHANNELS;
 /// Table index of USR 1 (the first user signal); USR 25 (the first user
 /// patch) is `USR_SOURCE_INDEX + NUM_USER_SIGNALS`.
 pub const USR_SOURCE_INDEX: usize = OSC_SOURCE_INDEX + NUM_OSCILLATORS;
+/// Table index of VIRGIL 1; INTERFACE 1 is `DEVICE_SOURCE_INDEX + NUM_VIRGIL_PORTS`.
+pub const DEVICE_SOURCE_INDEX: usize = USR_SOURCE_INDEX + NUM_USR_SOURCES;
+
+/// The device channel (0-based: Virgil's, then the interface's at
+/// `NUM_VIRGIL_PORTS`) a source or output port refers to, if any.
+pub fn device_channel(port: i32) -> Option<usize> {
+    let n = port.checked_sub(DEVICE_SOURCE_BASE)?;
+    usize::try_from(n).ok().filter(|&n| n < NUM_DEVICE_PORTS)
+}
+
+/// The hardware slot of a source or output port: a console's port is its own
+/// slot, a device channel comes after them. None for anything else.
+pub fn hw_slot(port: i32) -> Option<usize> {
+    match device_channel(port) {
+        Some(n) => Some(NUM_HW_SOURCES + n),
+        None => usize::try_from(port).ok().filter(|&p| p < NUM_HW_SOURCES),
+    }
+}
+
+/// The port of hardware slot `slot` (inverse of [`hw_slot`]).
+pub fn slot_port(slot: usize) -> Option<i32> {
+    if slot < NUM_HW_SOURCES {
+        Some(slot as i32)
+    } else if slot < NUM_HW_SLOTS {
+        Some(DEVICE_SOURCE_BASE + (slot - NUM_HW_SOURCES) as i32)
+    } else {
+        None
+    }
+}
+
+/// The source table index of hardware slot `slot`.
+fn slot_index(slot: usize) -> usize {
+    if slot < NUM_HW_SOURCES {
+        slot
+    } else {
+        DEVICE_SOURCE_INDEX + (slot - NUM_HW_SOURCES)
+    }
+}
 
 /// The oscillator an input index refers to, if any.
 pub fn osc_channel(input: i32) -> Option<usize> {
@@ -111,9 +166,7 @@ pub(crate) mod internal {
 /// An external source a user patch can copy (a hardware port, a playback
 /// channel or the USB player; not an oscillator, a user signal or a strip).
 pub fn is_external_source(input: i32) -> bool {
-    usize::try_from(input).is_ok_and(|p| p < NUM_HW_SOURCES)
-        || playback_channel(input).is_some()
-        || usb_player_channel(input).is_some()
+    hw_slot(input).is_some() || playback_channel(input).is_some() || usb_player_channel(input).is_some()
 }
 
 /// A user signal's SOURCE group (`/io/in/USR/n/user/grp`, USR 1-24).
@@ -292,6 +345,11 @@ impl GainRange {
     /// Groups without a gain on the WING (WLIVE PLAY, the USB player, the
     /// oscillators): fixed at 0 dB.
     pub const NONE: Self = Self { min: 0.0, max: 0.0, step: 0.0 };
+    /// The computer's audio devices (VIRGIL, INTERFACE): a digital gain, -18 ..
+    /// +48 dB in 0.5 dB steps (their preamps, if any, are the device's). It
+    /// holds every LOCAL IN and AES50 gain, so shows from before the devices had
+    /// groups keep theirs (`livedaw_session::device_ports`).
+    pub const TRIM: Self = Self { min: -18.0, max: 48.0, step: 0.5 };
 
     /// The group has a GAIN.
     pub fn has_gain(&self) -> bool {
@@ -322,12 +380,14 @@ pub const NUM_LOCAL_SOURCES: usize = 48;
 
 /// The GAIN range of source `index`: LOCAL IN's ports take the local
 /// preamps', the other hardware ports (AES50 B / C and beyond) the AES50
-/// stage boxes', the rest has none.
+/// stage boxes', the computer's devices a trim, the rest has none.
 pub fn source_gain_range(index: usize) -> GainRange {
     if index < NUM_LOCAL_SOURCES {
         GainRange::LOCAL
     } else if index < NUM_HW_SOURCES {
         GainRange::AES50
+    } else if (DEVICE_SOURCE_INDEX..DEVICE_SOURCE_INDEX + NUM_DEVICE_PORTS).contains(&index) {
+        GainRange::TRIM
     } else {
         GainRange::NONE
     }
@@ -451,6 +511,9 @@ impl SourceParams {
 /// The table index of input port `port` (a hardware input or a playback
 /// channel), None for ports without a source.
 pub fn source_index(port: i32) -> Option<usize> {
+    if let Some(n) = device_channel(port) {
+        return Some(DEVICE_SOURCE_INDEX + n);
+    }
     if let Some(n) = usr_channel(port) {
         return Some(USR_SOURCE_INDEX + n);
     }
@@ -476,8 +539,10 @@ pub fn source_port(index: usize) -> Option<i32> {
         Some(USB_PLAYER_SOURCE_BASE + (index - USB_PLAYER_SOURCE_INDEX) as i32)
     } else if index < USR_SOURCE_INDEX {
         Some(OSC_SOURCE_BASE + (index - OSC_SOURCE_INDEX) as i32)
-    } else if index < NUM_SOURCES {
+    } else if index < DEVICE_SOURCE_INDEX {
         Some(USR_SOURCE_BASE + (index - USR_SOURCE_INDEX) as i32)
+    } else if index < NUM_SOURCES {
+        Some(DEVICE_SOURCE_BASE + (index - DEVICE_SOURCE_INDEX) as i32)
     } else {
         None
     }
@@ -742,7 +807,7 @@ pub(crate) struct SourceDsp {
 impl SourceDsp {
     /// Allocates for a device (message thread, device stopped).
     pub fn prepare(&mut self, num_hw_inputs: usize, block_size: usize, sample_rate: f64) {
-        let num_hw = num_hw_inputs.min(NUM_HW_SOURCES);
+        let num_hw = num_hw_inputs.min(NUM_HW_SLOTS);
         let usr_slot = num_hw.next_multiple_of(2) + NUM_PLAYBACK_CHANNELS + USB_CHANNELS + NUM_OSCILLATORS;
         let count = usr_slot + NUM_USR_SOURCES;
         self.num_hw = num_hw;
@@ -880,7 +945,8 @@ impl SourceDsp {
             let first = pair * 2;
             let raw =
                 [hw.get(first).copied().unwrap_or(std::ptr::null()), hw.get(first + 1).copied().unwrap_or(std::ptr::null())];
-            let [l, r] = self.process_pair(table, first, first, raw, n, mute_groups);
+            // A console's port is its own table entry; a device channel's comes after the USR group.
+            let [l, r] = self.process_pair(table, slot_index(first), first, raw, n, mute_groups);
             self.hw_out[first] = l;
             if first + 1 < self.num_hw {
                 self.hw_out[first + 1] = r;

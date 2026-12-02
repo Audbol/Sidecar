@@ -97,7 +97,7 @@ public:
             expectEquals ((int) routing::portGroups().size(), (int) groups.size());
             expectEquals (juce::String (routing::info (Group::Aes50B).name), juce::String ("AES50 B"));
             routing::setProfile (engine.getProfile());
-            expectEquals ((int) groups.size(), (int) Group::BusDirect + 1);
+            expectEquals ((int) groups.size(), (int) Group::Interface + 1); // the WING's 25, VIRGIL and INTERFACE
             for (int i = 0; i < (int) groups.size(); ++i)
             {
                 const auto& p = groups[(size_t) i];
@@ -127,7 +127,8 @@ public:
             expectEquals (routing::sourceLabel (MixerEngine::usrSource (24)), juce::String ("USR 25"));
             expectEquals (inputPortName (MixerEngine::usrSource (2)), juce::String ("USR 3"));
             expect (routing::groupOfSource (MixerEngine::usrSource (30)) == Group::UserSignal);
-            expectEquals (MixerEngine::sourceIndex (MixerEngine::usrSource (55)), ld::kNumSources - 1);
+            expectEquals (MixerEngine::sourceIndex (MixerEngine::usrSource (55)), ld::kNumSources - ld::kNumDevicePorts - 1); // then the devices'
+            expectEquals (MixerEngine::sourceIndex (ld::kInterfaceSourceBase + ld::kNumInterfacePorts - 1), ld::kNumSources - 1);
             expect (! MixerEngine::sourceGainRange (MixerEngine::sourceIndex (MixerEngine::usrSource (0))).hasGain());
             expectEquals (MixerEngine::matrixDirectName (ld::kDirectSoloBus), juce::String ("MON.BUS"));
             expectEquals (MixerEngine::matrixDirectName (-1), juce::String ("OFF"));
@@ -219,40 +220,54 @@ public:
                             list.add (routing::info ((Group) id).name);
                 return list.joinIntoString (",");
             };
+            // The computer's devices first, set apart (Sidecar's own), then the console's.
             expectEquals (names (routing::sourceMenu (true)),
-                          juce::String ("LOCAL IN,AUX IN,AES/EBU IN,OSCILLATOR,AES50 A,AES50 B,AES50 C,ST CONNECT,USB AUDIO,WLIVE PLAY,DANTE,"
+                          juce::String ("VIRGIL,INTERFACE,LOCAL IN,AUX IN,AES/EBU IN,OSCILLATOR,AES50 A,AES50 B,AES50 C,ST CONNECT,USB AUDIO,WLIVE PLAY,DANTE,"
                                         "USB PLAYER,BUS,MAIN,MATRIX,USER SIGNAL"));
             expectEquals (names (routing::sourceMenu (false)),
-                          juce::String ("LOCAL IN,AUX IN,AES/EBU IN,OSCILLATOR,AES50 A,AES50 B,AES50 C,ST CONNECT,USB AUDIO,WLIVE PLAY,DANTE,"
+                          juce::String ("VIRGIL,INTERFACE,LOCAL IN,AUX IN,AES/EBU IN,OSCILLATOR,AES50 A,AES50 B,AES50 C,ST CONNECT,USB AUDIO,WLIVE PLAY,DANTE,"
                                         "USB PLAYER,USER SIGNAL"));
             expect (names (routing::sourceMenu (true, true)).endsWith ("USER SIGNAL,MONITOR,FX SEND,CH DIRECT,BUS DIRECT"));
             expectEquals (names (routing::outputMenu()),
-                          juce::String ("LOCAL OUT,AUX OUT,AES/EBU OUT,AES50 A,AES50 B,AES50 C,ST CONNECT,USB AUDIO,WLIVE REC,DANTE,RECORDER"));
-            expect (routing::sourceMenu (true).spacedRows == std::vector<int> { 3 });
+                          juce::String ("VIRGIL,INTERFACE,LOCAL OUT,AUX OUT,AES/EBU OUT,AES50 A,AES50 B,AES50 C,ST CONNECT,USB AUDIO,WLIVE REC,DANTE,RECORDER"));
+            expect (routing::sourceMenu (true).spacedRows == std::vector<int> ({ 1, 4 }));
+            expect (routing::outputMenu().spacedRows == std::vector<int> { 1 });
 
             // The WING COMPACT has no local aux inputs or outputs: no AUX IN / AUX OUT.
             for (bool channels : { true, false })
             {
                 const auto compact = names (routing::sourceMenu (channels, ! channels, true));
-                expect (! compact.contains ("AUX IN") && compact.startsWith ("LOCAL IN,AES/EBU IN,"), compact);
+                expect (! compact.contains ("AUX IN") && compact.startsWith ("VIRGIL,INTERFACE,LOCAL IN,AES/EBU IN,"), compact);
             }
             expectEquals (names (routing::outputMenu (true)),
-                          juce::String ("LOCAL OUT,AES/EBU OUT,AES50 A,AES50 B,AES50 C,ST CONNECT,USB AUDIO,WLIVE REC,DANTE,RECORDER"));
+                          juce::String ("VIRGIL,INTERFACE,LOCAL OUT,AES/EBU OUT,AES50 A,AES50 B,AES50 C,ST CONNECT,USB AUDIO,WLIVE REC,DANTE,RECORDER"));
         }
 
-        beginTest ("Default patch: each local input on its channel, MAIN 1 on LOCAL OUT 1-2");
+        beginTest ("Default patch: the computer's inputs on the channels in order, MAIN 1 on its first two outputs");
         {
-            // The console's init patches channels 1-8 to LCL 1-8 (its eight
-            // local inputs); Sidecar patches every input of the interface.
+            // The console's init patches channels 1-8 to LCL 1-8 (its eight local inputs);
+            // Sidecar patches every input of the computer's devices: Virgil's, then the interface's.
             MixerEngine engine (0);
-            OfflineRig rig (engine, 8, 2);
+            auto& main = *engine.getStrips (StripKind::Main)[0];
+            expectEquals (main.params.outputLeft.load(), routing::outputAt (routing::Group::Interface, 0));
+            expectEquals (main.params.outputRight.load(), routing::outputAt (routing::Group::Interface, 1));
+            engine.prepareOffline (48000.0, OfflineRig::kBlock, 8, 2, true);
             engine.setNumChannels (40);
             for (int i = 0; i < 8; ++i)
-                expectEquals (routing::sourceLabel (engine.getChannels()[(size_t) i]->getInputLeft()), "LCL " + juce::String (i + 1));
+                expectEquals (routing::sourceLabel (engine.getChannels()[(size_t) i]->getInputLeft()), "IF " + juce::String (i + 1));
             expectEquals (engine.getChannels()[8]->getInputLeft(), -1);
-            auto& main = *engine.getStrips (StripKind::Main)[0];
-            expectEquals (main.params.outputLeft.load(), routing::outputAt (routing::Group::LocalOut, 0));
-            expectEquals (main.params.outputRight.load(), routing::outputAt (routing::Group::LocalOut, 1));
+
+            MixerEngine withVirgil (0);
+            withVirgil.prepareOffline (48000.0, OfflineRig::kBlock, 8, 2, true, 4);
+            withVirgil.setNumChannels (40);
+            expectEquals (routing::sourceLabel (withVirgil.getChannels()[0]->getInputLeft()), juce::String ("VRG 1"));
+            expectEquals (routing::sourceLabel (withVirgil.getChannels()[4]->getInputLeft()), juce::String ("IF 1"));
+
+            // Tests from before the devices had groups wire the device onto the console's ports.
+            MixerEngine old (0);
+            OfflineRig rig (old, 8, 2);
+            old.setNumChannels (40);
+            expectEquals (routing::sourceLabel (old.getChannels()[0]->getInputLeft()), juce::String ("LCL 1"));
         }
 
         beginTest ("The ROUTING lock starts locked, and INITIALIZE locks it again");

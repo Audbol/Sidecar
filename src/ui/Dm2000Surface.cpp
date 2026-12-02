@@ -2356,6 +2356,29 @@ void Dm2000Surface::paintArtwork (juce::Graphics& g)
     }
 }
 
+std::vector<Skin::Part> Dm2000Surface::surfaceParts() const
+{
+    if (maximiser.isOn())
+        return {};
+    // The LCD, the panel around it (left of it, the selected channel, right of the
+    // selected channel), the three banks of eight strips and the master section (the meter
+    // bridge, as wide as the surface, shows on WHOLE).
+    std::vector<Part> parts;
+    addPart (parts, "SCREEN", { &display });
+    const int upper = kCenterBottom - kHaTop;
+    addPart (parts, "LEFT PANEL", { 0, kHaTop, kLcdX, upper }, panelDesign);
+    addPart (parts, "CHANNEL", { kSelX, kHaTop, kSelW, upper }, panelDesign);
+    addPart (parts, "RIGHT PANEL", { kSelX + kSelW, kHaTop, kDesignWidth - kSelX - kSelW, upper }, panelDesign);
+    const auto between = [] (int bank) { return (stripCx (bank * 8 - 1) + stripCx (bank * 8)) / 2; };
+    const int lower = kDesignHeight - kCenterBottom;
+    addPart (parts, "STRIPS 1-8", { 0, kCenterBottom, between (1), lower }, panelDesign);
+    addPart (parts, "STRIPS 9-16", { between (1), kCenterBottom, between (2) - between (1), lower }, panelDesign);
+    const int masterX = stripCx (23) + 32;
+    addPart (parts, "STRIPS 17-24", { between (2), kCenterBottom, masterX - between (2), lower }, panelDesign);
+    addPart (parts, "MASTER", { masterX, kCenterBottom, kDesignWidth - masterX, lower }, panelDesign);
+    return parts;
+}
+
 void Dm2000Surface::resized()
 {
     // The panel is 1920 x 1080; the meter bridge, when shown, sits above it, so the design is taller

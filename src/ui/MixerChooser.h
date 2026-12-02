@@ -5,6 +5,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <vector>
 
 /** The window Sidecar opens with: continue where the user left off (the console
     the autosave restored), or start a fresh console of one of the mixers. The
@@ -20,8 +21,8 @@ struct Mixer
     const char* note;
 };
 
-/** The mixers, in InterfaceKind's order. */
-const std::array<Mixer, 12>& mixers();
+/** The mixers, in InterfaceKind's order (on Android without the PLUGIN HOST, the last). */
+const std::vector<Mixer>& mixers();
 
 /** A mixer's name with its note: "X32". */
 juce::String label (InterfaceKind);

@@ -433,11 +433,17 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// channels are the WING-LIVE card (CRD), the USB player's four channels the
 /// PLAY group, the two oscillators the OSC group, USR 1-56 the user signals
 /// and user patches (manual 2.6), BUS / MAIN / MTX n the strips' signals
-/// (2k-1 = left of strip k, 2k = right). On import, the other input groups
-/// (AUX, SC, USB, MOD, AES) land on the port of the same number.
+/// (2k-1 = left of strip k, 2k = right). The computer's audio devices are the
+/// WING's own ways to a computer and to the network: INTERFACE n is USB n (the
+/// WING's USB audio), VIRGIL n is MOD n (its module slot, the Dante card). On
+/// import, the other input groups (AUX, SC, AES) land on the port of the same
+/// number.
 pub mod port {
     use super::PLAYBACK_SOURCE_BASE;
     use livedaw_engine::routing::{strip_source, strip_source_input};
+    use livedaw_engine::sources::{
+        device_channel, INTERFACE_SOURCE_BASE, NUM_INTERFACE_PORTS, NUM_VIRGIL_PORTS, VIRGIL_SOURCE_BASE,
+    };
     use livedaw_engine::sources::{osc_channel, usr_channel, NUM_OSCILLATORS, NUM_USR_SOURCES, OSC_SOURCE_BASE, USR_SOURCE_BASE};
     use livedaw_engine::{StripKind, USB_CHANNELS, USB_PLAYER_SOURCE_BASE};
 
@@ -457,6 +463,12 @@ pub mod port {
         }
         if let Some(n) = usr_channel(src) {
             return Some(("USR", n as i32 + 1));
+        }
+        if let Some(n) = device_channel(src) {
+            return Some(match n.checked_sub(NUM_VIRGIL_PORTS) {
+                Some(i) => ("USB", i as i32 + 1),
+                None => ("MOD", n as i32 + 1),
+            });
         }
         if let Some((kind, number, side)) = strip_source(src) {
             let group = match kind {
@@ -494,14 +506,30 @@ pub mod port {
                 };
                 Some(strip_source_input(kind, (n - 1) as usize / 2, (n - 1) as usize % 2)).filter(|s| *s >= 0)
             }
-            "LCL" | "AUX" | "SC" | "USB" | "MOD" | "AES" => Some(n - 1),
+            "USB" => (n <= NUM_INTERFACE_PORTS as i32).then_some(INTERFACE_SOURCE_BASE + n - 1),
+            "MOD" => (n <= NUM_VIRGIL_PORTS as i32).then_some(VIRGIL_SOURCE_BASE + n - 1),
+            "LCL" | "AUX" | "SC" | "AES" => Some(n - 1),
             _ => None,
         }
     }
 
-    /// A WING output (group, number) as a hardware output port.
+    /// A WING output (group, number) as a hardware output port: blocks 0-2 the
+    /// AES50 ones (LCL is A), 3 USB (INTERFACE), 4 MOD (VIRGIL).
     pub fn output_port(block: usize, n: i32) -> i32 {
-        block as i32 * BLOCK + n - 1
+        match block {
+            3 => INTERFACE_SOURCE_BASE + n - 1,
+            4 => VIRGIL_SOURCE_BASE + n - 1,
+            _ => block as i32 * BLOCK + n - 1,
+        }
+    }
+
+    /// The most outputs of a block (`output_port`).
+    pub fn block_outputs(block: usize) -> i32 {
+        match block {
+            3 => NUM_INTERFACE_PORTS.min(64) as i32,
+            4 => NUM_VIRGIL_PORTS.min(64) as i32,
+            _ => BLOCK,
+        }
     }
 
     /// The input groups in the WING's order (`/cfg/solo/$srcsgrp` 1-13).
@@ -509,22 +537,24 @@ pub mod port {
 
     /// Input groups whose sources are Sidecar's sources (ROUTING > SOURCES):
     /// LOCAL IN (the same ports as AES50 A), the AES50 ports, the WING-LIVE
-    /// card, the USB player, the oscillators and the USR group (user signals
-    /// and user patches). The other groups only share port numbers with them
-    /// here (for patches from WING snapshots): their source settings are
-    /// stored as set.
-    pub const SOURCE_GROUPS: [&str; 8] = ["LCL", "A", "B", "C", "CRD", "PLAY", "OSC", "USR"];
+    /// card, the USB player, the oscillators, the USR group (user signals
+    /// and user patches) and the computer's devices (USB, MOD). The other
+    /// groups only share port numbers with them here (for patches from WING
+    /// snapshots): their source settings are stored as set.
+    pub const SOURCE_GROUPS: [&str; 10] = ["LCL", "A", "B", "C", "CRD", "PLAY", "OSC", "USR", "USB", "MOD"];
 
     /// Output groups that are Sidecar's outputs: LOCAL OUT (ports 1-8 here, as
-    /// A 1-8) and the AES50 blocks.
-    pub const OUT_GROUPS: [&str; 4] = ["LCL", "A", "B", "C"];
+    /// A 1-8), the AES50 blocks and the computer's devices (USB, MOD).
+    pub const OUT_GROUPS: [&str; 6] = ["LCL", "A", "B", "C", "USB", "MOD"];
 
-    /// An output group's first port (LCL is A).
+    /// An output group's block (`output_port`; LCL is A).
     pub fn out_block(group: &str) -> Option<usize> {
         match group {
             "LCL" | "A" => Some(0),
             "B" => Some(1),
             "C" => Some(2),
+            "USB" => Some(3),
+            "MOD" => Some(4),
             _ => None,
         }
     }
@@ -1303,7 +1333,9 @@ pub fn bind(parts: &[&str]) -> Binding {
             number(n, livedaw_engine::USB_CHANNELS as u16).map_or(Binding::Stored, |n| Binding::RecOut(n as u8 - 1, *f == "in"))
         }
         ["io", "out", g, n, f] => match (port::out_block(g), number(n, 64)) {
-            (Some(b), Some(n)) if n as i32 <= port::BLOCK && (*f == "grp" || *f == "in") => Binding::Out(b as u8, n, *f == "in"),
+            (Some(b), Some(n)) if n as i32 <= port::block_outputs(b) && (*f == "grp" || *f == "in") => {
+                Binding::Out(b as u8, n, *f == "in")
+            }
             _ => Binding::None,
         },
         ["io", "in", g @ ("$BUS" | "$MAIN" | "$MTX"), n, f] => {
@@ -1455,7 +1487,7 @@ fn io_safe_index(sf: SafeF, n: u16) -> Option<(bool, usize)> {
         }
         SafeF::Output(g) => {
             let block = port::out_block(SAFE_OUTPUT_GROUPS[g as usize].0)?;
-            usize::try_from(port::output_port(block, i32::from(n))).ok().map(|p| (true, p))
+            livedaw_engine::sources::hw_slot(port::output_port(block, i32::from(n))).map(|p| (true, p))
         }
         _ => None,
     }
@@ -4297,8 +4329,9 @@ mod tests {
         assert_eq!(c.get(node(&c, "/io/out/A/8/in")), Some(Value::Int(4)));
         let m2 = c.strip(StripKind::Main, 2).unwrap();
         assert_eq!((m2.params.output_left.load(Relaxed), m2.params.output_right.load(Relaxed)), (6, 7));
-        assert_eq!(c.get(node(&c, "/io/out/A/1/grp")), Some(Value::str("MAIN"))); // Main 1 on ports 1/2
-                                                                                  // Stereo sources.
+        // Main 1 on the audio interface's outputs 1/2 (the WING's USB).
+        assert_eq!(c.get(node(&c, "/io/out/USB/1/grp")), Some(Value::str("MAIN")));
+        // Stereo sources.
         c.set(node(&c, "/ch/5/in/conn/grp"), &Value::str("A")).unwrap();
         c.set(node(&c, "/ch/5/in/conn/in"), &Value::Int(9)).unwrap();
         c.set(node(&c, "/io/in/A/9/mode"), &Value::str("ST")).unwrap();
@@ -4560,8 +4593,11 @@ mod tests {
         assert!(c.is_mapped(node(&c, "/io/in/LCL/5/name")));
         assert_eq!(c.get(node(&c, "/io/in/LCL/5/name")), Some(Value::str("Snare")));
         // Groups Sidecar doesn't have only share port numbers: their settings are stored.
-        assert!(!c.is_mapped(node(&c, "/io/in/USB/5/name")));
-        assert_eq!(c.binding(node(&c, "/io/in/USB/5/name")), Binding::Stored);
+        assert!(!c.is_mapped(node(&c, "/io/in/AUX/5/name")));
+        assert_eq!(c.binding(node(&c, "/io/in/AUX/5/name")), Binding::Stored);
+        // USB is the computer's audio interface (INTERFACE n), MOD Virgil (VIRGIL n): Sidecar's sources.
+        assert!(c.is_mapped(node(&c, "/io/in/USB/5/name")));
+        assert!(c.is_mapped(node(&c, "/io/in/MOD/5/name")));
         // MODE pairs Sidecar's sources.
         c.set(node(&c, "/io/in/A/7/mode"), &Value::str("M/S")).unwrap();
         assert_eq!(table.get(7).unwrap().mode.load(Relaxed), source_mode::MID_SIDE);
@@ -5726,15 +5762,17 @@ mod tests {
         assert_eq!(cov.mapped, 79325, "{}", cov.report());
         // 90 settings: the COMPACT's mfdr, cscmode, autosel_CMPCT, mfdrkeep, busspill, mainspill,
         // mtxspill and dcacc, the RACK's autosel_RCK and the surface lock (cnslock) among them.
-        assert_eq!((cov.settings, cov.stored), (90, 5273), "{}", cov.report());
+        // (USB and MOD are the computer's devices: Sidecar's sources and outputs, not stored.)
+        assert_eq!((cov.settings, cov.stored), (90, 4265), "{}", cov.report());
         for (g, (m, t)) in &cov.by_group {
             assert!(m == t || g == "/$ctl/daw", "{g}: {m} of {t}");
         }
         assert_eq!(cov.by_group["/$ctl/daw"], (14, 15));
         // The engine-backed share: everything but the settings and the stored values.
         // (The COMPACT's key sets count here on either model; the routing: every
-        // bus to every other bus, USR 1-56 and their user/..., the matrices' dir/in.)
-        assert_eq!(cov.mapped - cov.settings - cov.stored, 73962);
+        // bus to every other bus, USR 1-56 and their user/..., the matrices' dir/in,
+        // USB and MOD: the computer's devices.)
+        assert_eq!(cov.mapped - cov.settings - cov.stored, 74970);
         let b = bindings();
         let row = |p: &str| match schema().resolve(p, &NoModels) {
             Some(Node::Row(r)) => r as usize,
@@ -5767,7 +5805,6 @@ mod tests {
             ("/io/in/$MON/1/name", "PHONES"),
             ("/io/in/$MON/3/icon", "503"),
             ("/io/in/$SEND/3/name", "FX SEND 2"),
-            ("/io/in/USB/1/name", "USB 1/2"),
             ("/$ctl/lib/$scenes", ""),
             ("/fx/1/$emode", "ST"),
             ("/$ctl/$globals/mousespd", "1.77"),
@@ -5800,8 +5837,8 @@ mod tests {
                 }
             }
         }
-        assert!(checked > 4876, "{checked}");
-        // Unbound parameters answer the factory value too (where the strip is missing).
+        assert!(checked > 3960, "{checked}"); // USB and MOD map to the computer's devices
+                                              // Unbound parameters answer the factory value too (where the strip is missing).
         let e8 = Engine::new(0);
         e8.set_num_channels(8);
         let c8 = Console::new(&e8, &st);
@@ -5961,8 +5998,10 @@ mod tests {
         assert_eq!(get_text(&c, "/io/out/REC/4/grp"), "SEND");
         set("/io/out/REC/4/grp", Value::str("OFF"));
         assert_eq!(get_text(&c, "/io/out/REC/4/grp"), "OFF");
-        // Outputs Sidecar doesn't have are stored.
-        assert_eq!(c.binding(node(&c, "/io/out/USB/1/grp")), Binding::Stored);
+        // Outputs Sidecar doesn't have are stored; USB and MOD are the computer's devices.
+        assert_eq!(c.binding(node(&c, "/io/out/AUX/1/grp")), Binding::Stored);
+        assert_eq!(c.binding(node(&c, "/io/out/USB/1/grp")), Binding::Out(3, 1, false));
+        assert_eq!(c.binding(node(&c, "/io/out/MOD/2/in")), Binding::Out(4, 2, true));
     }
 
     #[test]

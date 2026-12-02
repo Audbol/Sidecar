@@ -394,7 +394,7 @@ UniversalSkin::UniversalSkin (UiContext& c)
             mixer.setFilter (m.filter);
         // Each view's page as it was (a page that isn't offered here stays on the first).
         using RoutingPage = universal::RoutingView::Page;
-        if (m.routingPage >= 0 && m.routingPage <= (int) RoutingPage::Interface)
+        if (m.routingPage >= 0 && m.routingPage <= (int) RoutingPage::Outputs)
             routingView.showPage ((RoutingPage) m.routingPage);
         if (m.scenesPage >= 0 && m.scenesPage <= (int) universal::ScenesView::Page::Safes)
             scenes.showPage ((universal::ScenesView::Page) m.scenesPage);

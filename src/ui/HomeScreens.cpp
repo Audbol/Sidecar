@@ -578,12 +578,26 @@ void showAltSourceMenu (UiContext& ctx, int current, juce::Component* target, st
         return;
     juce::StringArray items { "NONE" };
     std::vector<int> sources { -1 };
-    const auto& names = ctx.engine.getHardwareInputNames();
-    const int numInputs = names.isEmpty() ? 64 : names.size();
-    for (int i = 0; i < numInputs; ++i)
+    const auto add = [&] (int port)
     {
-        items.add (inputPortName (i) + (i < names.size() && names[i].isNotEmpty() ? "  " + names[i].toUpperCase() : juce::String()));
-        sources.push_back (i);
+        const auto name = ctx.engine.getPortChannelName (port, false);
+        items.add (inputPortName (port) + (name.isNotEmpty() ? "  " + name.toUpperCase() : juce::String()));
+        sources.push_back (port);
+    };
+    if (ctx.engine.consolePortsCarryDevice())
+    {
+        const auto& names = ctx.engine.getHardwareInputNames();
+        for (int i = 0; i < (names.isEmpty() ? 64 : names.size()); ++i)
+            add (i);
+    }
+    else
+    {
+        // The computer's devices: Virgil's channels, then the interface's (INTERFACE 1-64 without a device).
+        const int virgil = ctx.engine.getDeviceGroupSize (true, true), iface = ctx.engine.getDeviceGroupSize (false, true);
+        for (int i = 0; i < virgil; ++i)
+            add (ld::kVirgilSourceBase + i);
+        for (int i = 0; i < (virgil + iface == 0 ? 64 : iface); ++i)
+            add (ld::kInterfaceSourceBase + i);
     }
     for (int ch = 0; ch < Recorder::kNumPlaybackChannels; ++ch)
     {
@@ -1084,7 +1098,6 @@ public:
         g.fillRect (inner);
         tiles.clear();
         const float pw = inner.getWidth() / 8.0f, ph = inner.getHeight() / 3.0f;
-        const int numPorts = ctx.engine.getHardwareInputNames().size();
         for (int i = 0; i < 24; ++i)
         {
             const int port = sourceAt (group, i);
@@ -1092,10 +1105,11 @@ public:
                 continue;
             auto cell = juce::Rectangle<float> (inner.getX() + pw * (float) (i % 8), inner.getY() + ph * (float) (i / 8), pw, ph).reduced (pw * 0.04f, ph * 0.05f);
             tiles.push_back ({ cell.toNearestInt(), port });
-            const bool missing = port >= 0 && port < ld::kPlaybackSourceBase && port >= numPorts;
+            const bool hardware = MixerEngine::isDevicePort (port) || juce::isPositiveAndBelow (port, ld::kNumHwSources);
+            const bool missing = hardware && ctx.engine.deviceChannelOf (port, false) < 0;
             if (missing)
             {
-                // A port the audio interface doesn't have: "n/a" on a dark tile.
+                // A port with nothing behind it (a channel the device doesn't have): "n/a" on a dark tile.
                 g.setColour (juce::Colour (0xff10103a));
                 g.fillRect (cell.removeFromTop (cell.getHeight() * 0.2f));
                 g.setColour (colours::panel);
@@ -1136,11 +1150,34 @@ private:
 
     static int sourceIndexOf (int port) { return port >= 0 ? MixerEngine::sourceIndex (port) : -1; }
 
-    int numHardwareGroups() const
+    /** The computer's inputs in pages of 24: VIRGIL and INTERFACE (n/a past the device's
+        channels), or AUDIO IN (the console's own ports) on a console without those groups. */
+    struct HardwarePage
     {
-        const int ports = ctx.engine.getHardwareInputNames().size();
-        return juce::jmax (1, (ports + kGroupSize - 1) / kGroupSize);
+        juce::String name;
+        int first, count;
+    };
+    std::vector<HardwarePage> hardwarePages() const
+    {
+        std::vector<HardwarePage> pages;
+        const auto add = [&pages] (const char* prefix, int base, int channels)
+        {
+            for (int k = 0; k < juce::jmax (1, channels); k += kGroupSize)
+                pages.push_back ({ juce::String (prefix) + juce::String (k + 1) + "-" + juce::String (k + kGroupSize), base + k, kGroupSize });
+        };
+        auto& engine = ctx.engine;
+        if (engine.consolePortsCarryDevice())
+            add ("AUDIO IN ", 0, engine.getHardwareInputNames().size());
+        else
+        {
+            if (const int virgil = engine.getDeviceGroupSize (true, true); virgil > 0)
+                add ("VIRGIL ", ld::kVirgilSourceBase, virgil);
+            if (const int iface = engine.getDeviceGroupSize (false, true); iface > 0 || pages.empty())
+                add ("INTERFACE ", ld::kInterfaceSourceBase, iface);
+        }
+        return pages;
     }
+    int numHardwareGroups() const { return (int) hardwarePages().size(); }
     int numPlaybackGroups() const { return (Recorder::kNumPlaybackChannels + kGroupSize - 1) / kGroupSize; }
     /** After the ports and playback channels: USB PLAYER, OSCILLATOR, then the
         internal sources (manual 2.6) in pages of 24: BUS 1-12, BUS 13-16, MAIN,
@@ -1172,7 +1209,7 @@ private:
         const int hw = numHardwareGroups();
         auto range = [] (const char* prefix, int first, int last) { return juce::String (prefix) + juce::String (first) + "-" + juce::String (last); };
         if (g < hw)
-            return range ("AUDIO IN ", g * kGroupSize + 1, g * kGroupSize + kGroupSize);
+            return hardwarePages()[(size_t) g].name;
         if (g < hw + numPlaybackGroups())
             return range ("PLAY ", (g - hw) * kGroupSize + 1, juce::jmin (Recorder::kNumPlaybackChannels, (g - hw + 1) * kGroupSize));
         const int k = g - hw - numPlaybackGroups();
@@ -1184,7 +1221,10 @@ private:
     {
         const int hw = numHardwareGroups();
         if (g < hw)
-            return g * kGroupSize + i;
+        {
+            const auto page = hardwarePages()[(size_t) g];
+            return i < page.count ? page.first + i : kNoSource;
+        }
         if (g < hw + numPlaybackGroups())
         {
             const int channel = (g - hw) * kGroupSize + i;

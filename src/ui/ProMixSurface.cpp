@@ -4820,6 +4820,24 @@ void ProMixSurface::paint (juce::Graphics& g)
     }
 }
 
+std::vector<Skin::Part> ProMixSurface::surfaceParts() const
+{
+    if (maximiser.isOn())
+        return {};
+    // The LCD, the panel above the strips in two halves, and the strips in three:
+    // CH1-8, CH9-16, and ST IN, RTN / SEND and ST OUT.
+    std::vector<Part> parts;
+    addPart (parts, "SCREEN", { &display });
+    const int top = analogArea.getY(), split = selKeys[0]->getY() - 6, bottom = kDesignHeight - split;
+    addPart (parts, "LEFT PANEL", { 0, top, kDesignWidth / 2, split - top }, design);
+    addPart (parts, "RIGHT PANEL", { kDesignWidth / 2, top, kDesignWidth / 2, split - top }, design);
+    const auto between = [this] (int i) { return (faders[(size_t) i - 1]->getRight() + faders[(size_t) i]->getX()) / 2 - 1; };
+    addPart (parts, "CH 1-8", { 0, split, between (8), bottom }, design);
+    addPart (parts, "CH 9-16", { between (8), split, between (16) - between (8), bottom }, design);
+    addPart (parts, "ST IN + OUT", { between (16), split, kDesignWidth - between (16), bottom }, design);
+    return parts;
+}
+
 void ProMixSurface::resized()
 {
     // Laid out at the design size, then scaled to the window.

@@ -34,7 +34,13 @@ namespace livedaw::ui::routing
       MONITOR's PHONES and SPEAKERS.
 
     The other groups (AUX IN, AES/EBU, ST CONNECT, USB AUDIO, DANTE, ...) can
-    be selected and show their tiles n/a, as the console shows a missing card. */
+    be selected and show their tiles n/a, as the console shows a missing card.
+
+    Sidecar's own, set apart at the top of the menus: the computer's audio
+    devices, VIRGIL (Virgil's network soundcard) and INTERFACE (any other audio
+    device), as many tiles as the device has channels. On a console that has
+    them (the WING, the Universal) the console's own ports (LOCAL IN, AES50...)
+    carry nothing from the computer and show n/a. */
 enum class Group
 {
     LocalIn,
@@ -61,8 +67,13 @@ enum class Group
     WliveRec,
     Recorder,
     ChDirect, // OUTPUTS source groups (Sidecar's own): channels and aux, buses PRE / POST FADER (DirectOut)
-    BusDirect
+    BusDirect,
+    Virgil, // the computer's audio devices (Sidecar's own; ld::kVirgilSourceBase, ld::kInterfaceSourceBase)
+    Interface
 };
+
+/** Sidecar's groups of the computer's audio devices. */
+constexpr bool isDeviceGroup (Group g) noexcept { return g == Group::Virgil || g == Group::Interface; }
 
 /** The console's profile whose port groups the routing pages show (the WING's
     until the app says otherwise; MainComponent follows the console's). Message
@@ -129,6 +140,24 @@ inline int tileCount (Group g, int numHardware)
     if (p.maxSize > p.size)
         return juce::jlimit (p.size, p.maxSize, (numHardware + 7) / 8 * 8);
     return p.size;
+}
+
+/** The ports behind a group that tileCount grows with: a device group's channels; the
+    device's channels for a console's own groups only where they carry them (a console
+    without the devices' groups); none otherwise (the console's own sizes). */
+inline int hardwareCount (Group g, const MixerEngine& engine, bool outputs)
+{
+    if (isDeviceGroup (g))
+        return engine.getDeviceGroupSize (g == Group::Virgil, ! outputs);
+    if (! engine.consolePortsCarryDevice())
+        return 0;
+    return (outputs ? engine.getHardwareOutputNames() : engine.getHardwareInputNames()).size();
+}
+
+/** The tiles group `g` shows on this engine (tileCount with hardwareCount). */
+inline int tileCountOn (Group g, const MixerEngine& engine, bool outputs)
+{
+    return tileCount (g, hardwareCount (g, engine, outputs));
 }
 
 /** The source (a strip's input index) of tile `index` of an input group, or
@@ -212,6 +241,10 @@ inline Group groupOfSource (int source)
         return Group::WlivePlay;
     if (UsbRecorder::isPlayerSource (source))
         return Group::UsbPlayer;
+    if (MixerEngine::isVirgilPort (source))
+        return Group::Virgil;
+    if (MixerEngine::isInterfacePort (source))
+        return Group::Interface;
     Group g = Group::LocalIn;
     int number = 0;
     if (hardwareGroupOf (source, false, g, number))
@@ -234,6 +267,10 @@ inline int numberInGroup (int source)
         return n;
     if (const int n = UsbRecorder::playerChannelOf (source); n >= 0)
         return n;
+    if (MixerEngine::isVirgilPort (source))
+        return source - ld::kVirgilSourceBase;
+    if (MixerEngine::isInterfacePort (source))
+        return source - ld::kInterfaceSourceBase;
     Group g = Group::LocalIn;
     if (int n = 0; hardwareGroupOf (source, false, g, n))
         return n;
@@ -276,6 +313,10 @@ inline int outputNumber (int port)
 {
     if (isRecorderPort (port))
         return port - kRecorderPortBase + 1;
+    if (MixerEngine::isVirgilPort (port))
+        return port - ld::kVirgilSourceBase + 1;
+    if (MixerEngine::isInterfacePort (port))
+        return port - ld::kInterfaceSourceBase + 1;
     Group g = Group::LocalOut;
     if (int n = 0; hardwareGroupOf (port, true, g, n))
         return n + 1;
@@ -287,6 +328,10 @@ inline Group groupOfOutput (int port)
 {
     if (isRecorderPort (port))
         return Group::Recorder;
+    if (MixerEngine::isVirgilPort (port))
+        return Group::Virgil;
+    if (MixerEngine::isInterfacePort (port))
+        return Group::Interface;
     Group g = Group::LocalOut;
     if (int n = 0; hardwareGroupOf (port, true, g, n))
         return g;
@@ -347,14 +392,16 @@ inline Menu sourceMenu (bool forChannels, bool monitor = false, bool compact = f
 {
     auto id = [] (Group g) { return (int) g; };
     Menu m;
-    m.rows = { { id (Group::LocalIn), compact ? -1 : id (Group::AuxIn), id (Group::AesIn), id (Group::Oscillator) },
+    // The computer's audio devices first, set apart (Sidecar's own), then the console's.
+    m.rows = { { id (Group::Virgil), id (Group::Interface), -1, -1 },
+               { id (Group::LocalIn), compact ? -1 : id (Group::AuxIn), id (Group::AesIn), id (Group::Oscillator) },
                { id (Group::Aes50A), id (Group::Aes50B), id (Group::Aes50C), id (Group::StConnect) },
                { id (Group::UsbAudio), id (Group::WlivePlay), id (Group::Dante), id (Group::UsbPlayer) } };
     if (forChannels)
         m.rows.push_back ({ id (Group::Bus), id (Group::Main), id (Group::Matrix), id (Group::UserSignal) });
     else
         m.rows.push_back ({ -1, -1, -1, id (Group::UserSignal) });
-    m.spacedRows = { 3 };
+    m.spacedRows = { 1, 4 };
     if (monitor)
         m.rows.push_back ({ id (Group::Monitor), id (Group::FxSend), id (Group::ChDirect), id (Group::BusDirect) });
     return m;
@@ -381,10 +428,12 @@ void paintSourceTile (juce::Graphics&, juce::Rectangle<int>, MixerEngine&, Group
 inline Menu outputMenu (bool compact = false)
 {
     auto id = [] (Group g) { return (int) g; };
-    return { { { id (Group::LocalOut), compact ? -1 : id (Group::AuxOut), id (Group::AesOut), -1 },
+    // The computer's audio devices first, set apart (Sidecar's own), then the console's.
+    return { { { id (Group::Virgil), id (Group::Interface), -1, -1 },
+               { id (Group::LocalOut), compact ? -1 : id (Group::AuxOut), id (Group::AesOut), -1 },
                { id (Group::Aes50A), id (Group::Aes50B), id (Group::Aes50C), id (Group::StConnect) },
                { id (Group::UsbAudio), id (Group::WliveRec), id (Group::Dante), id (Group::Recorder) } },
-             {} };
+             { 1 } };
 }
 
 } // namespace livedaw::ui::routing

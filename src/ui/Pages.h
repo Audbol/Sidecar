@@ -6,6 +6,7 @@
 #include "ui/ScreenWidgets.h"
 #include "ui/ShowPanel.h"
 #include "ui/TapTempo.h"
+#include "ui/TouchGestures.h"
 #include "ui/WingPopups.h"
 
 #include <memory>
@@ -169,8 +170,7 @@ private:
     {
         Channels,
         Sources,
-        Outputs,
-        Interface // Sidecar's: the audio interface's own patch (InterfacePage)
+        Outputs
     };
 
     /** A signal that can feed an output: a strip's left or right channel,
@@ -193,7 +193,6 @@ private:
     /** The tiles of the OUTPUTS source group (n/a tiles for groups without signals here). */
     std::vector<Signal> signals() const;
     int numTargetPages() const;
-    int numHardware (bool outputs) const;
     Strip* selectedStrip() const;
     /** The source table index of the selected channel's MAIN (or, editing
         ALT, ALT) input, -1 if none. */
@@ -236,8 +235,8 @@ private:
 
     UiContext& ctx;
     Mode mode = Mode::Channels;
-    std::unique_ptr<juce::Component> interfacePage;
-    Group inputGroup = Group::LocalIn, outputGroup = Group::LocalOut, signalGroup = Group::Bus;
+    // The computer's audio interface first: the console's own ports carry nothing from it.
+    Group inputGroup = Group::Interface, outputGroup = Group::Interface, signalGroup = Group::Bus;
     int targetPage = 0, signalPage = 0, layoutVersion = -1;
     int selectedPort = 0, selectedSource = 0;
     StripKind selectedKind = StripKind::Channel;
@@ -329,6 +328,9 @@ private:
     int refreshTicks = 0;
     bool draggingGain = false;
     HoldKey phantomHold { [this] { switchPhantom(); }, [this] { repaint (sourcePhantomKey); } };
+    // A right-click on a source, or a finger held on it: the right input of a stereo channel.
+    touch::Hold rightInputHold;
+    int rightPortAt (juce::Point<int>) const;
 };
 
 /** SETUP (manual 5.5): the tabs GENERAL | AUDIO | SURFACE | REMOTE | DAW (and

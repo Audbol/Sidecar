@@ -103,7 +103,8 @@ juce::String AudioFileFormat::check (int numChannels, double sampleRate) const
 
 std::vector<AudioFileFormat> AudioFileFormat::recordChoices()
 {
-    return { wav (32), wav (24), aiff (24), flac (24), mp3 (320), mp3 (256), mp3 (192), mp3 (128) };
+    // FLAC 16: 16-bit files at the session's rate (48 kHz on a network soundcard), about half the size of 24-bit WAV.
+    return { wav (32), wav (24), aiff (24), flac (24), flac (16), mp3 (320), mp3 (256), mp3 (192), mp3 (128) };
 }
 
 std::vector<AudioFileFormat> AudioFileFormat::exportChoices()

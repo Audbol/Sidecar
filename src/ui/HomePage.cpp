@@ -9,6 +9,7 @@
 #include "ui/MeterBallistics.h"
 #include "ui/MeterComponent.h"
 #include "ui/ResponseGraph.h"
+#include "ui/TouchGestures.h"
 #include "ui/WingPopups.h"
 
 namespace livedaw::ui
@@ -1277,7 +1278,14 @@ private:
 class HomePage::BlockColumn final : public juce::Component, private juce::Timer
 {
 public:
-    explicit BlockColumn (HomePage& p) : page (p) { startTimerHz (8); }
+    explicit BlockColumn (HomePage& p) : page (p)
+    {
+        startTimerHz (8);
+        // A right-click on the wrench, or a finger held on it: the process order.
+        orderHold.accepts = [this] (const juce::MouseEvent& e) { return wrench.contains (e.getPosition()); };
+        orderHold.onHold = [this] (const juce::MouseEvent&) { showOrderMenu(); };
+        addMouseListener (&orderHold, false);
+    }
 
     void setStrip (Strip* s)
     {
@@ -1553,9 +1561,7 @@ public:
 
         if (wrench.contains (pos))
         {
-            if (e.mods.isPopupMenu())
-                showOrderMenu();
-            else
+            if (! orderHold.wasFired()) // else the order list is open
             {
                 editing = ! editing;
                 repaint();
@@ -2208,6 +2214,7 @@ private:
     juce::Rectangle<float> faderBar;
     juce::Rectangle<int> wrench, gapArea;
     juce::Component orderAnchor; // where the process order list opens (not shown)
+    touch::Hold orderHold;
     int keyLeft = 0;
     std::vector<float> eqCurve;
     int builtOrder = -1, thumbWidth = 0, dragY = 0;

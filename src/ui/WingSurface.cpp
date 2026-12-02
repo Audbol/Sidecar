@@ -607,6 +607,41 @@ void WingSurface::layoutTopRow()
     placeDisplay (top);
 }
 
+std::vector<Skin::Part> WingSurface::surfaceParts() const
+{
+    // Only the screen: it fills the window already.
+    if (screenMaximized)
+        return {};
+    std::vector<Part> parts;
+    addPart (parts, "SCREEN", { display.get() });
+    if (isRack())
+    {
+        addPart (parts, "CHANNELS", { rackSection.get() });
+        return parts;
+    }
+    if (isCompact())
+    {
+        addPart (parts, "MONITOR", { monitor.get() });
+        addPart (parts, "FADERS", { sections[LayerSet::Left].get(), dawSections[LayerSet::Left].get() });
+        addPart (parts, "KEYS", { compactKeys.get() });
+        return parts;
+    }
+    // The 4-Channel column (or the custom controls' lower part) beside the channel strip on
+    // a wide window, under the monitoring panel on a narrow one.
+    const auto* column = ccInBottomRow ? (const juce::Component*) fourChannel.get() : (const juce::Component*) customControls.get();
+    const bool stacked = monitor->getX() == column->getX();
+    addPart (parts, "CHANNEL STRIP", { channelStrip.get(), stacked ? nullptr : column });
+    addPart (parts, "MONITOR", { monitor.get(), stacked ? column : nullptr });
+    addPart (parts, "LEFT FADERS", { sections[LayerSet::Left].get(), dawSections[LayerSet::Left].get() });
+    addPart (parts, "CENTER FADERS", { sections[LayerSet::Center].get(), dawSections[LayerSet::Center].get() });
+    // The custom controls and the four strips right of them: narrow, so together.
+    if (ccInBottomRow)
+        addPart (parts, "CUSTOM + RIGHT", { customControls.get(), sections[LayerSet::Right].get(), dawSections[LayerSet::Right].get() });
+    else
+        addPart (parts, "RIGHT FADERS", { sections[LayerSet::Right].get(), dawSections[LayerSet::Right].get() });
+    return parts;
+}
+
 void WingSurface::resized()
 {
     surfaceScale = juce::jmax (1.0f, juce::jmin ((float) getWidth() / kLayoutWidth, (float) getHeight() / kLayoutHeight));

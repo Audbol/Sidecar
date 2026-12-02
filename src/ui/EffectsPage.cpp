@@ -7,6 +7,7 @@
 #include "ui/HomeWidgets.h"
 #include "ui/ModelParams.h"
 #include "ui/Pages.h"
+#include "ui/TouchGestures.h"
 #include "ui/WingWidgets.h"
 
 namespace livedaw::ui
@@ -91,7 +92,14 @@ namespace
 class EffectsPage::Tile final : public juce::Component, private juce::Timer
 {
 public:
-    Tile (UiContext& c, int s, EffectsPage& p) : ctx (c), slot (s), page (p) { startTimerHz (10); }
+    Tile (UiContext& c, int s, EffectsPage& p) : ctx (c), slot (s), page (p)
+    {
+        startTimerHz (10);
+        // A right-click, or a finger held still off the knob: the slot's menu.
+        menuHold.accepts = [this] (const juce::MouseEvent& e) { return ! knobArea.contains (e.position); };
+        menuHold.onHold = [this] (const juce::MouseEvent&) { showFxSlotMenu (ctx, slot, this); };
+        addMouseListener (&menuHold, false);
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -321,9 +329,9 @@ public:
     void mouseUp (const juce::MouseEvent& e) override
     {
         auto& params = ctx.engine.getFx().params (slot);
-        if (e.mods.isPopupMenu())
-            showFxSlotMenu (ctx, slot, this);
-        else if (onArea.contains (e.position))
+        if (menuHold.wasFired())
+            return; // the menu is open
+        if (onArea.contains (e.position))
             params.bypass = ! params.bypass.load();
         else if (sourceArea.contains (e.position) || prePostArea.contains (e.position))
         {
@@ -407,6 +415,7 @@ private:
     float dragStart = 0.0f;
     int ringParam = -1;
     bool draggingMix = false;
+    touch::Hold menuHold;
 };
 
 //==============================================================================

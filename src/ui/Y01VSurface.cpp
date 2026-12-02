@@ -6558,6 +6558,24 @@ void Y01VSurface::timerCallback()
     }
 }
 
+std::vector<Skin::Part> Y01VSurface::surfaceParts() const
+{
+    if (maximiser.isOn())
+        return {};
+    // The LCD, the panel either side of it, the strips in two and the master section.
+    std::vector<Part> parts;
+    addPart (parts, "SCREEN", { &display });
+    const auto lcd = display.getBounds();
+    constexpr int upperBottom = kSelY - 40;
+    addPart (parts, "LEFT PANEL", { 0, kTopBar, lcd.getX(), upperBottom - kTopBar }, design);
+    addPart (parts, "RIGHT PANEL", { lcd.getRight(), kTopBar, kDesignWidth - lcd.getRight(), upperBottom - kTopBar }, design);
+    const int half = stripCx (kStrips / 2) - kStripPitch / 2, last = stripCx (kStrips - 1) + kStripPitch / 2;
+    addPart (parts, "STRIPS 1-7", { 0, upperBottom, half, kDesignHeight - upperBottom }, design);
+    addPart (parts, "STRIPS 8-14", { half, upperBottom, last - half, kDesignHeight - upperBottom }, design);
+    addPart (parts, "MASTER", { last, upperBottom, kDesignWidth - last, kDesignHeight - upperBottom }, design);
+    return parts;
+}
+
 void Y01VSurface::resized()
 {
     if (getWidth() <= 0 || getHeight() <= 0)

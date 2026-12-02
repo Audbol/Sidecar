@@ -172,6 +172,12 @@ BenchmarkPanel::BenchmarkPanel (UiContext& c, const Theme& t)
         addAndMakeVisible (*sizeKeys[i]);
         addAndMakeVisible (*testKeys[i]);
     }
+    // No plug-ins on Android: no plug-in test.
+    if (! kHasPlugins)
+    {
+        tests[4] = false;
+        testKeys[4]->setVisible (false);
+    }
     for (auto* k : { &startKey, &cancelKey, &quickKey, &textKey, &csvKey, &compareKey, &logKey })
         addAndMakeVisible (k);
     body = std::make_unique<Body> (t);
@@ -482,7 +488,8 @@ void BenchmarkPanel::resized()
     }
     left.removeFromTop (20); // TESTS
     for (auto& k : testKeys)
-        key (*k);
+        if (k->isVisible())
+            key (*k);
     left.removeFromTop (sizes::kGap);
     key (textKey);
     key (csvKey);

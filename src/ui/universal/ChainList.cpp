@@ -213,7 +213,7 @@ juce::PopupMenu ChainList::buildAddMenu() const
         menu.addItem (id++, stepName ({ ld::kStepBlock, (int) kind }));
     menu.addSeparator();
     // A hosted plugin (VST3, AU, LV2), not in an FX slot; a real console under remote control runs its own processing.
-    if (! models::remoteHeld())
+    if (kHasPlugins && ! models::remoteHeld())
     {
         menu.addItem (101, "PLUG-IN...");
         // The PLUGIN HOST's rack as a device of this console's strip: the host's tiles, docked editors,
@@ -423,7 +423,7 @@ int ChainList::insertionPoint() const
 
 void ChainList::choosePlugin()
 {
-    if (strip == nullptr || models::remoteHeld())
+    if (! kHasPlugins || strip == nullptr || models::remoteHeld())
         return;
     juce::Component::SafePointer<ChainList> safe (this);
     auto menu = pluginTypesMenu (ctx, [safe] (const juce::PluginDescription& desc)

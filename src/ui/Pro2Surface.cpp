@@ -2547,6 +2547,22 @@ void Pro2Surface::paint (juce::Graphics& g)
     }
 }
 
+std::vector<Skin::Part> Pro2Surface::surfaceParts() const
+{
+    if (maximiser.isOn())
+        return {};
+    // The screen, the panel either side of it, and the bays in two: input and channel at
+    // the left, mix and master (with the trackball) at the right.
+    std::vector<Part> parts;
+    addPart (parts, "SCREEN", { &screen });
+    constexpr int panelBottom = kLcdY - 20, split = 1010;
+    addPart (parts, "LEFT PANEL", { 0, kTopBar, kScreenX, panelBottom - kTopBar }, design);
+    addPart (parts, "RIGHT PANEL", { kScreenX + kScreenW, kTopBar, kDesignWidth - kScreenX - kScreenW, panelBottom - kTopBar }, design);
+    addPart (parts, "INPUT + CHANNEL", { 0, panelBottom, split, kDesignHeight - panelBottom }, design);
+    addPart (parts, "MIX + MASTER", { split, panelBottom, kDesignWidth - split, kDesignHeight - panelBottom }, design);
+    return parts;
+}
+
 void Pro2Surface::resized()
 {
     const float s = juce::jmin ((float) getWidth() / (float) kDesignWidth, (float) getHeight() / (float) kDesignHeight);

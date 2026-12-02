@@ -29,6 +29,15 @@ class MidiProtocol;
 namespace livedaw::ui
 {
 
+/** Plug-ins (VST3, AU, LV2), the PLUGIN HOST and the plug-in sandbox. None on Android, whose
+    build hosts no plug-ins: there the app doesn't offer them (a show from a computer keeps its
+    plug-in slots, shown empty). */
+#if JUCE_ANDROID
+inline constexpr bool kHasPlugins = false;
+#else
+inline constexpr bool kHasPlugins = true;
+#endif
+
 struct KnobBinding;
 class WebMirror;
 class PluginPictures;
@@ -318,6 +327,7 @@ namespace uiprefs
 
     // The window (MainComponent).
     constexpr const char* screenMaximized = "ui.screenMaximized";   // bool: only the main display (F10)
+    constexpr const char* surfaceParts = "ui.surfaceParts";         // bool: one part of the surface at a time (default on a tablet)
     constexpr const char* dliveSurface = "ui.dliveSurface";         // "c3500" (default) or "c1500": which surface a dLive shows
     constexpr const char* interfaceKind = "ui.interface";           // "wing" (default) or "universal": the window's skin
     constexpr const char* universalChannel = "ui.universalChannel"; // bool, default true: the MIXER view shows the selected strip's panel
@@ -479,8 +489,8 @@ juce::String describeStrip (const Strip&);
 /** The strip's name, or its label ("CH 3") when it has a default name. */
 juce::String stripName (const Strip&);
 
-/** A channel input index as the console names its port (the WING's here): "LCL 3" for LOCAL IN
-    (the interface's inputs 1-48, the remote's AES50 A), "B 1" / "C 1" for
+/** A channel input index as the console names its port (the WING's here): "VRG 3" and "IF 3" for
+    the computer's devices (VIRGIL, INTERFACE), "LCL 3" for LOCAL IN (the remote's AES50 A), "B 1" / "C 1" for
     AES50 B / C (inputs 49-96, 97-144), "IN 145" past them; "PLAY 5" for a
     multitrack playback channel, "PLAYER 1" for the USB player, "OSC 1" for an
     oscillator. pad = 2: "LCL 03". */
@@ -513,8 +523,13 @@ inline juce::String inputPortName (int input, int pad = 0)
         }
         return prefix + juce::String (n / 2 + 1) + (n % 2 == 0 ? "L" : "R");
     }
-    // An interface input: its group of the console's (the WING's LOCAL IN, AES50 B
-    // and C by 48; an X32's local, AES50 A and B, card and aux in).
+    // The computer's audio devices (Sidecar's own groups): "VRG 3", "IF 3".
+    if (MixerEngine::isVirgilPort (input))
+        return juce::String (routing::info (routing::Group::Virgil).prefix) + " " + juce::String (input - ld::kVirgilSourceBase + 1).paddedLeft ('0', pad);
+    if (MixerEngine::isInterfacePort (input))
+        return juce::String (routing::info (routing::Group::Interface).prefix) + " " + juce::String (input - ld::kInterfaceSourceBase + 1).paddedLeft ('0', pad);
+    // A port of the console's: its group (the WING's LOCAL IN, AES50 B and C by 48;
+    // an X32's local, AES50 A and B, card and aux in).
     routing::Group group = routing::Group::LocalIn;
     if (int n = 0; routing::hardwareGroupOf (input, false, group, n))
         return juce::String (routing::info (group).prefix) + " " + juce::String (n + 1).paddedLeft ('0', pad);

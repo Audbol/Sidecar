@@ -1592,6 +1592,7 @@ pub fn capture(engine: &Engine, sections: u32, only: Option<&[StripRef]>, bridge
     let (mains, matrices) = (engine.num_strips(StripKind::Main), engine.num_strips(StripKind::Matrix));
     let mut state = Element::new("State");
     state.set("version", CONSOLE_VERSION).set("sections", sections);
+    crate::device_ports::mark(engine, &mut state);
 
     for s in &index.strips {
         if contains(only, &StripRef::of(s)) {
@@ -1855,6 +1856,9 @@ pub fn apply(
     mut fades: Option<&mut Vec<FadeTarget>>,
     bridge: &mut dyn PluginBridge,
 ) -> ApplyResult {
+    // From before the computer's devices had groups: their ports move to INTERFACE.
+    let migrated = crate::device_ports::migrated(engine, state);
+    let state = migrated.as_ref().unwrap_or(state);
     let index = StripIndex::new(engine);
     let mut result = ApplyResult::default();
     let captured = state.int_or("sections", section::ALL as i32) as u32;
@@ -1972,7 +1976,7 @@ fn output_patches(engine: &Engine, index: &StripIndex) -> Vec<i32> {
 /// the recall gave to another one is left unpatched).
 fn keep_safe_outputs(engine: &Engine, index: &StripIndex, before: &[i32]) {
     let safes = &engine.io_safes().outputs;
-    let safe = |port: i32| usize::try_from(port).is_ok_and(|p| safes.get(p));
+    let safe = |port: i32| livedaw_engine::sources::hw_slot(port).is_some_and(|p| safes.get(p));
     let after = output_patches(engine, index);
     if after.len() != before.len() {
         return;
@@ -2006,6 +2010,7 @@ pub fn save_console(engine: &Engine, bridge: &mut dyn PluginBridge) -> Element {
     let (mains, matrices) = (engine.num_strips(StripKind::Main), engine.num_strips(StripKind::Matrix));
     let mut console = Element::new("Console");
     console.set("version", CONSOLE_VERSION).set("profile", engine.profile().id());
+    crate::device_ports::mark(engine, &mut console);
     capture_config(engine, &mut console);
     put_b(&mut console, "outputProtection", &engine.controls.output_protection);
     put_f(&mut console, "outputCeilingDb", &engine.controls.output_ceiling_db);
@@ -2197,6 +2202,10 @@ pub fn load_console(engine: &Engine, console: &Element, bridge: &mut dyn PluginB
     let mut result = ApplyResult::default();
     let config = read_config(console, &mut result.warnings);
     engine.set_config(&config);
+    // From before the computer's devices had groups: their ports move to INTERFACE
+    // (now that the console it is for is set up).
+    let migrated = crate::device_ports::migrated(engine, console);
+    let console = migrated.as_ref().unwrap_or(console);
 
     get_b(console, "outputProtection", &engine.controls.output_protection);
     get_f(console, "outputCeilingDb", &engine.controls.output_ceiling_db);

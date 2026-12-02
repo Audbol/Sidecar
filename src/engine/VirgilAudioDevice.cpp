@@ -134,6 +134,9 @@ public:
             previous->audioDeviceStopped();
     }
 
+    // All of its channels are Virgil's.
+    int getVirgilChannels (bool inputs) const override { return (int) (inputs ? rxChannels : txChannels); }
+
     juce::String getDropoutNote() const override
     {
         return serviceDown.load() ? juce::String ("Virgil's service stopped: its channels are silent until it's back") : juce::String();

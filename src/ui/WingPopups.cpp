@@ -2,6 +2,7 @@
 
 #include "ui/LookAndFeel.h"
 #include "ui/ScreenWidgets.h"
+#include "ui/TouchGestures.h"
 
 #include <map>
 
@@ -890,6 +891,25 @@ namespace
                 scrollBy (p.y < scrollBar.getCentreY() ? -1 : 1);
                 return;
             }
+            // A finger picks when it lifts without swiping the list.
+            if (swipe.press (e))
+                pick (p);
+        }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (const int rows = swipe.rows (e, rowHeight); rows != 0)
+                scrollBy (rows);
+        }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (swipe.tapped (e))
+                pick (e.getMouseDownPosition());
+        }
+
+        void pick (juce::Point<int> p)
+        {
             const int index = hit (p);
             if (index >= 0 && ! isDisabled (index))
                 choose (index);
@@ -1048,6 +1068,7 @@ namespace
         std::vector<int> cells; // the item in each cell, column by column (-1: a gap)
         juce::Rectangle<int> list, captionArea, body, scrollBar;
         int rowHeight = 30, columnWidth = 100, numRows = 0, visibleRows = 0, scroll = 0, hover = -1;
+        touch::Swipe swipe;
     };
 
     //==========================================================================

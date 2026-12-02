@@ -764,9 +764,11 @@ mod tests {
             ld_source_initialize(e, 4);
             assert!((*table.add(4)).is_default() || (*table.add(4)).mode.load(Relaxed) == 1);
 
-            // The oscillators, then the USR group: USR 56 is the last source.
+            // The oscillators, the USR group, then the computer's devices: INTERFACE 256 is the last source.
             assert_eq!(ld_source_index(sources::OSC_SOURCE_BASE + 1), sources::OSC_SOURCE_INDEX as i32 + 1);
-            assert_eq!(ld_source_index(sources::USR_SOURCE_BASE + 55), count - 1);
+            assert_eq!(ld_source_index(sources::USR_SOURCE_BASE + 55), sources::DEVICE_SOURCE_INDEX as i32 - 1);
+            assert_eq!(ld_source_index(sources::VIRGIL_SOURCE_BASE), sources::DEVICE_SOURCE_INDEX as i32);
+            assert_eq!(ld_source_index(sources::INTERFACE_SOURCE_BASE + 255), count - 1);
             let mut n = 0;
             let usr = ld_engine_user_signals(e, &mut n);
             assert_eq!((n, std::mem::size_of::<UserSignalParams>()), (24, 16), "UserSignalParams in livedaw_engine.h");

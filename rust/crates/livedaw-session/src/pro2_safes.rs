@@ -215,10 +215,10 @@ impl DirectPatch {
     /// After the recall: a port that had or now has a safe channel's direct output gets back
     /// what it had.
     pub(crate) fn restore(&self, engine: &Engine) {
-        for (port, (p, &was)) in engine.output_patch().ports.iter().zip(&self.before).enumerate() {
+        for (p, &was) in engine.output_patch().ports.iter().zip(&self.before) {
             let now = p.load(Relaxed);
             if now != was && (self.is_safe(now) || self.is_safe(was)) {
-                engine.output_patch().set(port as i32, was);
+                p.store(was, Relaxed); // by slot: a console's port, or a device channel's
             }
         }
     }

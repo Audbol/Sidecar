@@ -105,12 +105,16 @@ const WING_BLOCK: i32 = 48;
 /// The input (a hardware port, playback channel or USB PLAYER channel) of the
 /// outboard RETURN `group` / `n` (1-based), None for OFF or an input Sidecar
 /// doesn't have. As the remote's patch (`livedaw_wing::map::port`): LCL n is A
-/// n, the WING-LIVE card (CRD) the recorder's playback channels, the other
+/// n, the WING-LIVE card (CRD) the recorder's playback channels, USB n the
+/// audio interface's (INTERFACE n), MOD n Virgil's (VIRGIL n), the other
 /// groups the port of the same number.
 pub fn ext_return_input(group: &str, n: i32) -> Option<i32> {
+    use crate::sources::{INTERFACE_SOURCE_BASE, NUM_INTERFACE_PORTS, NUM_VIRGIL_PORTS, VIRGIL_SOURCE_BASE};
     let n = n.max(1);
     match group {
-        "A" | "LCL" | "AUX" | "SC" | "USB" | "MOD" | "AES" => Some(n - 1),
+        "USB" => (n <= NUM_INTERFACE_PORTS as i32).then_some(INTERFACE_SOURCE_BASE + n - 1),
+        "MOD" => (n <= NUM_VIRGIL_PORTS as i32).then_some(VIRGIL_SOURCE_BASE + n - 1),
+        "A" | "LCL" | "AUX" | "SC" | "AES" => Some(n - 1),
         "B" => Some(WING_BLOCK + n - 1),
         "C" => Some(2 * WING_BLOCK + n - 1),
         "CRD" => (n <= 64).then_some(PLAYBACK_SOURCE_BASE + n - 1),

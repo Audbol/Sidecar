@@ -1,7 +1,6 @@
 #include "dsp/DspUtils.h"
 #include "engine/DirectOut.h"
 #include "ui/Pages.h"
-#include "ui/InterfacePage.h"
 
 namespace livedaw::ui
 {
@@ -178,6 +177,21 @@ void routing::drawGroupIcon (juce::Graphics& g, Group group, juce::Rectangle<flo
             p.addRoundedRectangle (juce::Rectangle<float> (P (0.22f, 0.2f), P (0.78f, 0.8f)), s * 0.06f);
             g.strokePath (p, stroke);
             rj45 (juce::Rectangle<float> (P (0.33f, 0.33f), P (0.67f, 0.63f)));
+            return;
+        case Group::Virgil:
+            // Sidecar's: Virgil's network soundcard, a network socket over its V.
+            p.addRoundedRectangle (juce::Rectangle<float> (P (0.22f, 0.16f), P (0.78f, 0.84f)), s * 0.06f);
+            g.strokePath (p, stroke);
+            rj45 (juce::Rectangle<float> (P (0.33f, 0.26f), P (0.67f, 0.52f)));
+            text ("V", 0.5f, 0.68f, 0.22f, 0.4f);
+            return;
+        case Group::Interface:
+            // Sidecar's: the computer's audio interface, its front with two inputs and a knob.
+            p.addRoundedRectangle (juce::Rectangle<float> (P (0.1f, 0.3f), P (0.9f, 0.72f)), s * 0.05f);
+            g.strokePath (p, stroke);
+            ring (0.3f, 0.51f, 0.1f);
+            ring (0.55f, 0.51f, 0.1f);
+            g.fillEllipse (juce::Rectangle<float> (s * 0.1f, s * 0.1f).withCentre (P (0.77f, 0.51f)));
             return;
         case Group::UsbPlayer:
         case Group::Recorder:
@@ -441,14 +455,16 @@ namespace
         }
     }
 
-    /** False for an interface port the interface doesn't have (drawn n/a). */
+    /** False for a port with nothing behind it (drawn n/a): a device channel the device
+        doesn't have, or a console's own port where those carry nothing from the computer
+        (a console with the VIRGIL and INTERFACE groups). */
     bool sourceAvailable (MixerEngine& engine, int source)
     {
         if (source < 0)
             return false;
         const auto group = routing::groupOfSource (source);
-        if (group == Group::LocalIn || group == Group::Aes50B || group == Group::Aes50C)
-            return source < engine.getHardwareInputNames().size();
+        if (group == Group::LocalIn || group == Group::Aes50B || group == Group::Aes50C || routing::isDeviceGroup (group))
+            return engine.deviceChannelOf (source, false) >= 0;
         return true;
     }
 
@@ -592,9 +608,26 @@ RoutingPage::RoutingPage (UiContext& c) : ctx (c)
     anchor.setInterceptsMouseClicks (false, false);
     addAndMakeVisible (anchor);
     startTimerHz (10); // the source meters
+
+    rightInputHold.accepts = [this] (const juce::MouseEvent& e) { return rightPortAt (e.getPosition()) >= 0; };
+    rightInputHold.onHold = [this] (const juce::MouseEvent& e)
+    {
+        if (const int i = rightPortAt (e.getPosition()); i >= 0)
+            if (const int source = routing::sourceAt (inputGroup, i); source >= 0)
+                assignInput (source, true);
+    };
+    addMouseListener (&rightInputHold, false);
 }
 
 RoutingPage::~RoutingPage() = default;
+
+int RoutingPage::rightPortAt (juce::Point<int> pos) const
+{
+    for (size_t i = 0; i < rightPorts.size(); ++i)
+        if (rightPorts[i].contains (pos))
+            return (int) i;
+    return -1;
+}
 
 void RoutingPage::setLocked (bool shouldLock)
 {
@@ -634,9 +667,7 @@ std::vector<StatusKey> RoutingPage::getStatusKeys()
 {
     return { { "CHANNELS", Icon::ChannelFaders, mode == Mode::Channels, [this] { setMode (Mode::Channels); } },
              { "SOURCES", Icon::SourcesIn, mode == Mode::Sources, [this] { setMode (Mode::Sources); } },
-             { "OUTPUTS", Icon::OutputsOut, mode == Mode::Outputs, [this] { setMode (Mode::Outputs); } },
-             // Sidecar's: the audio interface as a device of its own, named by its driver.
-             { interfaceLabel (ctx.engine), Icon::Xlr, mode == Mode::Interface, [this] { setMode (Mode::Interface); } } };
+             { "OUTPUTS", Icon::OutputsOut, mode == Mode::Outputs, [this] { setMode (Mode::Outputs); } } };
 }
 
 std::vector<Strip*> RoutingPage::channelTargets() const
@@ -722,7 +753,7 @@ std::vector<RoutingPage::Signal> RoutingPage::signals() const
         // Any source straight to an output (manual 5.4 OUTPUTS, chapter 2:
         // "sent directly from any input to any output"); USER SIGNAL's
         // user signals and user patches too. Sidecar's missing ports are n/a.
-        const int count = routing::tileCount (signalGroup, numHardware (false));
+        const int count = routing::tileCountOn (signalGroup, ctx.engine, false);
         for (int i = 0; i < count; ++i)
         {
             const int source = routing::sourceAt (signalGroup, i);
@@ -735,11 +766,6 @@ std::vector<RoutingPage::Signal> RoutingPage::signals() const
 int RoutingPage::numTargetPages() const
 {
     return juce::jmax (1, ((int) channelTargets().size() + kTargetsPerPage - 1) / kTargetsPerPage);
-}
-
-int RoutingPage::numHardware (bool outputs) const
-{
-    return (outputs ? ctx.engine.getHardwareOutputNames() : ctx.engine.getHardwareInputNames()).size();
 }
 
 bool RoutingPage::sourcePresent (int source) const
@@ -785,23 +811,11 @@ void RoutingPage::setMode (Mode m)
 {
     mode = m;
     groupMenu.reset();
-    // The interface's page covers the console's while it shows.
-    if (m == Mode::Interface && interfacePage == nullptr)
-    {
-        interfacePage = std::make_unique<InterfacePage> (ctx);
-        addAndMakeVisible (*interfacePage);
-    }
-    if (interfacePage != nullptr)
-    {
-        interfacePage->setVisible (m == Mode::Interface);
-        interfacePage->setBounds (getLocalBounds());
-        interfacePage->toFront (false);
-    }
     // SOURCES has no BUS, MAIN or MATRIX group (their signals have no source
-    // settings): back to LOCAL IN when CHANNELS showed one.
+    // settings): back to the audio interface's when CHANNELS showed one.
     if (m == Mode::Sources && (inputGroup == Group::Bus || inputGroup == Group::Main || inputGroup == Group::Matrix))
     {
-        inputGroup = Group::LocalIn;
+        inputGroup = Group::Interface;
         selectSource (routing::sourceAt (inputGroup, 0));
     }
     if (auto* s = selectedStrip(); s == nullptr || ! s->isInput())
@@ -883,8 +897,6 @@ void RoutingPage::timerCallback()
 
 void RoutingPage::resized()
 {
-    if (interfacePage != nullptr)
-        interfacePage->setBounds (getLocalBounds());
     // [WING px] Each side: a header box 80 tall, an 8 px gap, then the tiles in
     // a framed black box. CHANNELS and OUTPUTS split the page 544 | 712,
     // SOURCES 712 | 544 (the settings on the right).
@@ -1028,13 +1040,13 @@ void RoutingPage::layoutTiles()
         if (split)
             separator = wingRect (24.0f, 96.0f + (float) channelRows * pitchY - (pitchY - tileH) + (pitchY - tileH + gap) / 2.0f - 1.5f, 512.0f, 3.0f);
         leftGrid = wingRect (8.0f, 88.0f, 544.0f, lastBottom + 8.0f - 88.0f);
-        grid (rightGrid, rightX, rightW, 88.0f, 80.0f, 76.0f, 68.0f, routing::tileCount (inputGroup, numHardware (false)), rightPorts);
+        grid (rightGrid, rightX, rightW, 88.0f, 80.0f, 76.0f, 68.0f, routing::tileCountOn (inputGroup, ctx.engine, false), rightPorts);
     }
     else if (mode == Mode::Sources)
-        grid (leftGrid, 8.0f, 712.0f, 88.0f, 80.0f, 76.0f, 68.0f, routing::tileCount (inputGroup, numHardware (false)), leftPorts);
+        grid (leftGrid, 8.0f, 712.0f, 88.0f, 80.0f, 76.0f, 68.0f, routing::tileCountOn (inputGroup, ctx.engine, false), leftPorts);
     else
     {
-        grid (leftGrid, 8.0f, 544.0f, 67.0f, 59.0f, 76.0f, 69.0f, routing::tileCount (outputGroup, numHardware (true)), leftPorts);
+        grid (leftGrid, 8.0f, 544.0f, 67.0f, 59.0f, 76.0f, 69.0f, routing::tileCountOn (outputGroup, ctx.engine, true), leftPorts);
         const auto list = signals();
         const int pages = juce::jmax (1, ((int) list.size() + kSignalsPerPage - 1) / kSignalsPerPage);
         signalPage = juce::jlimit (0, pages - 1, signalPage);
@@ -1411,7 +1423,7 @@ void RoutingPage::paintOutputTile (juce::Graphics& g, juce::Rectangle<int> area,
     // label (olive: one side of a stereo signal). Unpatched: dim strip, darker body.
     const int port = routing::outputAt (group, index);
     const auto feeder = port >= 0 ? feederOf (port) : Signal { nullptr, -1 };
-    const bool present = port >= 0 && (routing::isRecorderPort (port) || port < numHardware (true));
+    const bool present = port >= 0 && (routing::isRecorderPort (port) || ctx.engine.deviceChannelOf (port, true) >= 0);
     const auto colour = feeder.channel < 0         ? consoleColour (1)
                         : feeder.strip != nullptr  ? feeder.strip->getColour()
                         : feeder.source >= 0       ? sourceColour (ctx.engine, feeder.source)
@@ -2117,8 +2129,9 @@ namespace
     /** A user signal's SOURCE groups (/io/in/USR/n/user/grp) and their strips. */
     constexpr StripKind kUserKinds[] = { StripKind::Channel, StripKind::Aux, StripKind::Bus, StripKind::Main, StripKind::Matrix };
     const char* const kUserGroups[] = { "OFF", "CH", "AUX", "BUS", "MAIN", "MTX" };
-    /** The groups a user patch copies from (the WING's LCL ... AES that Sidecar has). */
-    constexpr routing::Group kPatchGroups[] = { Group::LocalIn, Group::Aes50B, Group::Aes50C, Group::WlivePlay, Group::UsbPlayer };
+    /** The groups a user patch copies from: the computer's devices, and the WING's LCL ... AES that Sidecar has. */
+    constexpr routing::Group kPatchGroups[] = { Group::Virgil, Group::Interface, Group::LocalIn, Group::Aes50B, Group::Aes50C,
+                                                Group::WlivePlay, Group::UsbPlayer };
 } // namespace
 
 juce::String RoutingPage::userSourceText() const
@@ -2216,7 +2229,7 @@ void RoutingPage::showUserSourceMenu()
             const auto g = kPatchGroups[(size_t) group - 1];
             juce::StringArray items;
             std::vector<int> ports;
-            for (int i = 0; i < routing::tileCount (g, safe->numHardware (false)); ++i)
+            for (int i = 0; i < routing::tileCountOn (g, safe->ctx.engine, false); ++i)
                 if (const int port = routing::sourceAt (g, i); port >= 0)
                 {
                     items.add (safe->sourceName (port));
@@ -2789,6 +2802,8 @@ void RoutingPage::mouseUp (const juce::MouseEvent& e)
 {
     const auto pos = e.getPosition();
     phantomHold.release();
+    if (rightInputHold.wasFired())
+        return; // the right input is set
     if (draggingGain)
     {
         draggingGain = false;
@@ -2959,9 +2974,10 @@ void RoutingPage::mouseUp (const juce::MouseEvent& e)
         for (size_t i = 0; i < rightPorts.size(); ++i)
             if (rightPorts[i].contains (pos))
             {
-                // Right click or shift: the right input of a stereo channel.
+                // Shift: the right input of a stereo channel (a right-click or a held finger set it as
+                // it was pressed, rightInputHold).
                 if (const int source = routing::sourceAt (inputGroup, (int) i); source >= 0)
-                    assignInput (source, e.mods.isPopupMenu() || e.mods.isShiftDown());
+                    assignInput (source, e.mods.isShiftDown());
                 return;
             }
         for (size_t i = 0; i < leftPorts.size(); ++i)

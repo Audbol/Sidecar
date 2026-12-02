@@ -380,6 +380,7 @@ public:
     bool skinKeyPressed (const juce::KeyPress& key) override { return maximiser.keyPressed (key); }
     void selectionChanged() override;
     void showChanged() override { display.refresh(); }
+    std::vector<Part> surfaceParts() const override;
 
     static constexpr int kNumFaders = 19; // CH1-16, ST IN, RTN / SEND, ST OUT
 

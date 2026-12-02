@@ -2,6 +2,7 @@
 #include "engine/PluginHost.h"
 #include "engine/SandboxedPlugin.h"
 #include "ui/LookAndFeel.h"
+#include "ui/TouchGestures.h"
 
 #include <algorithm>
 #include <iterator>
@@ -121,6 +122,9 @@ class PluginChainView::Card final : public juce::Component, public juce::Settabl
 public:
     Card (PluginChainView& o, juce::AudioPluginInstance& p) : owner (o), plugin (p)
     {
+        // A right-click on the title, or a finger held on it: the plugin's menu.
+        menuHold.onHold = [this] (const juce::MouseEvent&) { owner.showMemberMenu (index, *this); };
+        addMouseListener (&menuHold, false);
         editor.reset (plugin.hasEditor() ? plugin.createEditorAndMakeActive() : nullptr);
         if (editor == nullptr)
             editor = std::make_unique<juce::GenericAudioProcessorEditor> (plugin);
@@ -338,14 +342,15 @@ public:
 
     void mouseUp (const juce::MouseEvent& e) override
     {
-        if (e.mods.isPopupMenu())
-            owner.showMemberMenu (index, *this);
-        else if (collapsed && vertical)
+        if (menuHold.wasFired())
+            return; // the menu is open
+        if (collapsed && vertical)
             owner.setCollapsed (index, false);
         else if (e.y < kTitleHeight)
             owner.select (index);
     }
 
+    touch::Hold menuHold;
     PluginChainView& owner;
     juce::AudioPluginInstance& plugin;
     /** The editor's parent, scaled by a transform zoom; it follows the
@@ -488,7 +493,12 @@ private:
 class PluginChainView::Chip final : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    explicit Chip (PluginChainView& o) : owner (o) {}
+    explicit Chip (PluginChainView& o) : owner (o)
+    {
+        // A right-click, or a finger held still: the plugin's menu.
+        menuHold.onHold = [this] (const juce::MouseEvent&) { owner.showMemberMenu (index, *this); };
+        addMouseListener (&menuHold, false);
+    }
 
     int index = 0;
     juce::String name, latency;
@@ -557,10 +567,9 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        juce::ignoreUnused (e);
         dragging = false;
         startX = getX();
-        if (e.mods.isPopupMenu())
-            owner.showMemberMenu (index, *this);
     }
 
     void mouseDrag (const juce::MouseEvent&) override;
@@ -568,6 +577,7 @@ public:
 
 private:
     PluginChainView& owner;
+    touch::Hold menuHold;
     bool dragging = false;
     int startX = 0;
 };
@@ -720,7 +730,7 @@ private:
 
 void PluginChainView::Chip::mouseDrag (const juce::MouseEvent& e)
 {
-    if (e.mods.isPopupMenu() || owner.cards.size() < 2)
+    if (menuHold.wasFired() || owner.cards.size() < 2)
         return;
     if (! dragging && std::abs (e.getDistanceFromDragStartX()) > 5)
     {
@@ -738,8 +748,8 @@ void PluginChainView::Chip::mouseDrag (const juce::MouseEvent& e)
 
 void PluginChainView::Chip::mouseUp (const juce::MouseEvent& e)
 {
-    if (e.mods.isPopupMenu())
-        return;
+    if (menuHold.wasFired())
+        return; // the menu is open
     if (dragging)
     {
         dragging = false;

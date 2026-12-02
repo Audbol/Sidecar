@@ -10,6 +10,7 @@ pub mod console;
 pub mod copy;
 pub mod cues;
 pub mod custom;
+pub mod device_ports;
 pub mod globals;
 pub mod layers;
 pub mod legacy;

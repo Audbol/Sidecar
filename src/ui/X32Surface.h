@@ -458,6 +458,7 @@ public:
     bool skinKeyPressed (const juce::KeyPress& key) override { return maximiser.keyPressed (key); }
     void selectionChanged() override;
     void showChanged() override { display.refreshStrip(); }
+    std::vector<Part> surfaceParts() const override;
 
     /** The model: the full-size X32 (16 input faders) or the X32 COMPACT (8,
         in twice the layers), kept in the app settings. */

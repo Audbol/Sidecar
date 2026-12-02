@@ -74,7 +74,41 @@ public:
     /** The window keys (for tests). */
     WindowControls& getWindowControls() noexcept { return windowControls; }
 
+    /** A part of the surface a tablet shows on its own, at finger size (SurfaceParts):
+        its name on the tab and its area in the skin, as laid out now. */
+    struct Part
+    {
+        juce::String name;
+        juce::Rectangle<int> area;
+    };
+    /** The surface's parts as laid out now, its screen first. None: the skin always shows
+        whole (a small surface, the Universal Mixer, or only the screen showing). */
+    virtual std::vector<Part> surfaceParts() const { return {}; }
+    /** How much larger than the window a tablet lays the surface out while it shows one
+        part at a time: about 2 makes the keys of a large console finger-sized. */
+    virtual float surfacePartsZoom() const { return 2.0f; }
+
 protected:
+    /** Adds the area around those of `comps` that show (children of the skin) to `parts` as
+        `name`, if any shows. */
+    static void addPart (std::vector<Part>& parts, const juce::String& name, std::initializer_list<const juce::Component*> comps)
+    {
+        juce::Rectangle<int> area;
+        for (const auto* c : comps)
+            if (c != nullptr && c->isVisible() && ! c->getBounds().isEmpty())
+                area = area.isEmpty() ? c->getBoundsInParent() : area.getUnion (c->getBoundsInParent());
+        if (! area.isEmpty())
+            parts.push_back ({ name, area });
+    }
+    /** A surface laid out at a design size and scaled to the window: `designArea` in the skin,
+        as `name`. */
+    static void addPart (std::vector<Part>& parts, const juce::String& name, juce::Rectangle<int> designArea,
+                         const juce::AffineTransform& design)
+    {
+        if (! designArea.isEmpty())
+            parts.push_back ({ name, designArea.toFloat().transformedBy (design).getSmallestIntegerContainer() });
+    }
+
     /** While the skin's top bar is the window's title bar (windowchrome::shown()):
         puts the window keys at the right end of `bar`, as tall as it, and takes
         their width off it; otherwise hides them and leaves `bar` as it is.

@@ -91,26 +91,32 @@ void showSourceMenu (UiContext& ctx, const Recorder::Source& current, juce::Comp
     juce::PopupMenu menu;
     menu.addSectionHeader ("RECORD SOURCE");
 
-    // Hardware inputs, in groups of 8.
-    const auto& names = ctx.engine.getHardwareInputNames();
-    const int numInputs = names.isEmpty() ? 64 : names.size();
+    // The computer's inputs, in groups of 8: Virgil's, then the interface's (64 without a device).
     juce::PopupMenu inputs;
-    for (int group = 0; group * 8 < numInputs; ++group)
+    const auto addDevice = [&] (const char* prefix, int base, int count)
     {
-        juce::PopupMenu sub;
-        for (int i = group * 8; i < juce::jmin (numInputs, group * 8 + 8); ++i)
+        for (int group = 0; group * 8 < count; ++group)
         {
-            const auto name = "IN " + juce::String (i + 1) + (i < names.size() && names[i].isNotEmpty() ? "  (" + names[i] + ")" : juce::String());
-            sub.addItem (name, true, is (Kind::HardwareInput, i, StripKind::Channel, 0), [chosen, i]
+            juce::PopupMenu sub;
+            for (int i = group * 8; i < juce::jmin (count, group * 8 + 8); ++i)
             {
-                Recorder::Source s;
-                s.kind = Kind::HardwareInput;
-                s.port = i;
-                chosen (s);
-            });
+                const int port = base + i;
+                const auto channel = ctx.engine.getPortChannelName (port, false);
+                const auto name = juce::String (prefix) + " " + juce::String (i + 1) + (channel.isNotEmpty() ? "  (" + channel + ")" : juce::String());
+                sub.addItem (name, true, is (Kind::HardwareInput, port, StripKind::Channel, 0), [chosen, port]
+                {
+                    Recorder::Source s;
+                    s.kind = Kind::HardwareInput;
+                    s.port = port;
+                    chosen (s);
+                });
+            }
+            inputs.addSubMenu (juce::String (prefix) + " " + juce::String (group * 8 + 1) + "-" + juce::String (juce::jmin (count, group * 8 + 8)), sub);
         }
-        inputs.addSubMenu ("IN " + juce::String (group * 8 + 1) + "-" + juce::String (juce::jmin (numInputs, group * 8 + 8)), sub);
-    }
+    };
+    const int virgil = ctx.engine.getDeviceGroupSize (true, true), iface = ctx.engine.getDeviceGroupSize (false, true);
+    addDevice ("VIRGIL", ld::kVirgilSourceBase, virgil);
+    addDevice ("INTERFACE", ld::kInterfaceSourceBase, virgil + iface == 0 ? 64 : iface);
     menu.addSubMenu ("HARDWARE INPUT", inputs, true, nullptr, current.kind == Kind::HardwareInput);
 
     auto strips = [&] (StripKind kind, Kind tap)
@@ -515,7 +521,7 @@ void DawEditorState::addTrack()
     const int n = project.getNumTracks();
     t.colour = 1 + n % 18;
     t.source.kind = Recorder::Source::Kind::HardwareInput;
-    t.source.port = n;
+    t.source.port = ld::kInterfaceSourceBase + n; // the interface's input n (INTERFACE n)
     const int row = rowOf (session.selectedTrack);
     selectTrack (project.addTrack (t, row >= 0 ? row + 1 : -1));
 }

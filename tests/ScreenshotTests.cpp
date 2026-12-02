@@ -36,6 +36,7 @@
 #include "ui/Sq5Surface.h"
 #include "ui/Scribble.h"
 #include "ui/WingSurface.h"
+#include "ui/SurfaceParts.h"
 #include "daw/Session.h"
 
 #include <set>
@@ -8303,6 +8304,47 @@ private:
             expect (! keys.isVisible() && skin.windowControlAt ({ 100.0f, y }) == Kind::client, name + ": full screen");
             ui::windowchrome::kiosk() = false;
         };
+        // A tablet: every console with a screen in parts, its screen first, each part filling
+        // the window and larger than on the whole surface; the small analog mixer, the
+        // Universal Mixer and the plug-in host whole, without the bar.
+        const auto checkParts = [this] (ui::Skin& skin, const juce::String& name)
+        {
+            juce::Component window;
+            window.setSize (1280, 800);
+            window.addAndMakeVisible (skin);
+            ui::SurfaceParts parts;
+            window.addChildComponent (parts);
+            parts.attach (&skin);
+            parts.setOn (true);
+            parts.layout (window.getLocalBounds());
+            if (name == "Universal Mixer" || name == "Q1202USB" || name == "PLUGIN HOST")
+            {
+                expect (parts.getParts().empty() && ! parts.isVisible() && skin.getBounds() == window.getLocalBounds(), name + ": whole, no bar");
+                window.removeAllChildren();
+                return;
+            }
+            expect (parts.getParts().size() >= 4 && parts.getParts().front().name.endsWith ("SCREEN") && parts.isVisible(),
+                    name + ": in parts, a screen first");
+            const auto body = window.getLocalBounds().withTrimmedBottom (ui::SurfaceParts::kBarHeight);
+            parts.show (ui::SurfaceParts::kWhole);
+            const auto whole = parts.getParts();
+            for (size_t i = 0; i < whole.size(); ++i)
+            {
+                parts.show ((int) i);
+                if (i >= parts.getParts().size())
+                    break;
+                const auto part = parts.getParts()[i];
+                const auto what = name + " " + part.name;
+                expect (skin.getLocalBounds().expanded (2).contains (part.area), what + ": on the surface");
+                const auto shown = window.getLocalArea (&skin, part.area);
+                expect (body.expanded (1).contains (shown) && (shown.getWidth() >= body.getWidth() - 2 || shown.getHeight() >= body.getHeight() - 2),
+                        what + ": fills the window");
+                if (whole[i].name == part.name)
+                    expect (shown.getWidth() * 10 >= whole[i].area.getWidth() * 13,
+                            what + ": " + juce::String (shown.getWidth()) + " px wide, " + juce::String (whole[i].area.getWidth()) + " on the whole surface");
+            }
+            window.removeAllChildren();
+        };
         const auto onProfile = [&] (ld::ProfileId profile, auto make, const juce::String& name)
         {
             MixerEngine engine (0);
@@ -8320,6 +8362,7 @@ private:
             rig.selected = engine.getChannels()[0].get();
             auto skin = make (rig.ctx);
             check (*skin, name);
+            checkParts (*skin, name);
         };
         onProfile (ld::kProfileWing, [] (ui::UiContext& c) { c.interfaceKind = ui::InterfaceKind::Wing; return std::make_unique<ui::WingSurface> (c); }, "WING");
         onProfile (ld::kProfileUniversal, [] (ui::UiContext& c) { return std::make_unique<ui::UniversalSkin> (c); }, "Universal Mixer");

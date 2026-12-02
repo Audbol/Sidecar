@@ -131,7 +131,7 @@ use std::sync::Arc;
 // engine's console data, which shows keep, is the Rust side's alone.)
 // ABI 56, among others: a dLive input channel's preamp block (ld_strip_preamp_block),
 // which dynamics models a slot may hold (ld_dyn_model_allowed).
-pub const LD_ABI_VERSION: i32 = 59;
+pub const LD_ABI_VERSION: i32 = 60;
 
 fn guard<T>(default: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(default)
@@ -479,6 +479,54 @@ pub unsafe extern "C" fn ld_engine_prepare(
     let ins = if in_map.is_null() { &[][..] } else { std::slice::from_raw_parts(in_map, num_hw_inputs.max(0) as usize) };
     let outs = if out_map.is_null() { &[][..] } else { std::slice::from_raw_parts(out_map, num_hw_outputs.max(0) as usize) };
     guard((), || e.prepare(sample_rate, block_size.max(1) as usize, ins, outs));
+}
+
+/// [`ld_engine_prepare`] for a device whose first `virgil_ins` inputs and
+/// `virgil_outs` outputs are Virgil's (`Engine::prepare_devices`, ABI 60).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ld_engine_prepare_devices(
+    e: *const Engine,
+    sample_rate: f64,
+    block_size: i32,
+    in_map: *const i32,
+    num_hw_inputs: i32,
+    out_map: *const i32,
+    num_hw_outputs: i32,
+    virgil_ins: i32,
+    virgil_outs: i32,
+) {
+    let Some(e) = engine(e) else { return };
+    let ins = if in_map.is_null() { &[][..] } else { std::slice::from_raw_parts(in_map, num_hw_inputs.max(0) as usize) };
+    let outs = if out_map.is_null() { &[][..] } else { std::slice::from_raw_parts(out_map, num_hw_outputs.max(0) as usize) };
+    let (vi, vo) = (virgil_ins.max(0) as usize, virgil_outs.max(0) as usize);
+    guard((), || e.prepare_devices(sample_rate, block_size.max(1) as usize, ins, outs, vi, vo));
+}
+
+/// Whether the console's own ports carry the device's channels (ABI 60): its
+/// profile has no VIRGIL and INTERFACE groups.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_console_ports_carry_device(e: *const Engine) -> bool {
+    engine(e).is_some_and(|e| e.board_ports())
+}
+
+/// How the interface fed a console's own ports before the devices had groups
+/// (`Engine::set_legacy_cabling`, ABI 60). Null tables: straight through.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_set_legacy_cabling(
+    e: *const Engine,
+    inputs: *const i32,
+    num_inputs: i32,
+    outputs: *const i32,
+    num_outputs: i32,
+) {
+    let Some(e) = engine(e) else { return };
+    let table =
+        |p: *const i32, n: i32| if p.is_null() { Vec::new() } else { std::slice::from_raw_parts(p, n.max(0) as usize).to_vec() };
+    e.set_legacy_cabling(livedaw_engine::LegacyCabling {
+        inputs: table(inputs, num_inputs),
+        outputs: table(outputs, num_outputs),
+    });
 }
 
 #[no_mangle]
@@ -1286,14 +1334,15 @@ pub unsafe extern "C" fn ld_engine_set_io_latency(e: *const Engine, samples: i32
 
 /// Recall safes of sources and outputs (ABI 21, GLOBAL SAFE): `kind` 0 = a
 /// source (its table index, `sources::source_index`), 1 = a hardware output
-/// port. -1 as the index: any of that kind is safe.
+/// port (a console's, or a device channel's). -1 as the index: any of that
+/// kind is safe.
 #[no_mangle]
 pub unsafe extern "C" fn ld_engine_io_safe(e: *const Engine, kind: i32, index: i32) -> bool {
     let Some(e) = engine(e) else { return false };
     let s = e.io_safes();
     match (kind, usize::try_from(index)) {
         (0, Ok(i)) => s.sources.get(i),
-        (1, Ok(i)) => s.outputs.get(i),
+        (1, Ok(_)) => livedaw_engine::sources::hw_slot(index).is_some_and(|slot| s.outputs.get(slot)),
         (0, Err(_)) => s.sources.any(),
         (1, Err(_)) => s.outputs.any(),
         _ => false,
@@ -1305,7 +1354,11 @@ pub unsafe extern "C" fn ld_engine_set_io_safe(e: *const Engine, kind: i32, inde
     let (Some(e), Ok(i)) = (engine(e), usize::try_from(index)) else { return };
     match kind {
         0 => e.io_safes().sources.set(i, safe),
-        1 => e.io_safes().outputs.set(i, safe),
+        1 => {
+            if let Some(slot) = livedaw_engine::sources::hw_slot(index) {
+                e.io_safes().outputs.set(slot, safe);
+            }
+        }
         _ => {}
     }
 }
@@ -1613,9 +1666,9 @@ mod tests {
             assert_eq!(law, LdFaderLaw::from(&FaderLaw::WING), "the Universal's faders are the WING's");
             assert_eq!((law.num_points, law.steps, law.position[1], law.db[4]), (5, 0, 0.0625, 10.0));
             let n = ld_engine_port_groups(e, std::ptr::null_mut(), 0);
-            assert_eq!(n, 25);
+            assert_eq!(n, 27, "the WING's 25, VIRGIL and INTERFACE");
             let mut groups = vec![LdPortGroup::default(); n as usize];
-            assert_eq!(ld_engine_port_groups(e, groups.as_mut_ptr(), 2), 25, "writes 2, says 25");
+            assert_eq!(ld_engine_port_groups(e, groups.as_mut_ptr(), 2), 27, "writes 2, says 27");
             assert_eq!(&groups[0].name[..9], b"LOCAL IN\0");
             assert_eq!((groups[1].first, groups[0].max_size), (-1, 48));
             assert_eq!(groups[2], LdPortGroup::default(), "not written");

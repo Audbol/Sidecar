@@ -88,7 +88,7 @@ use livedaw_recorder::usb::{RecTap, UsbDeck, USB_CHANNELS};
 use livedaw_recorder::{playback_channel, usb_player_channel, RecordStream, RecordTrackSpec, Recorder, SourceKind};
 use std::cell::UnsafeCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -153,7 +153,6 @@ impl Topology {
 struct DeviceConfig {
     sample_rate: f64,
     block_size: usize,
-    num_hw_inputs: usize,
 }
 
 struct Structure {
@@ -164,11 +163,104 @@ struct Structure {
     matrices: Vec<Arc<Strip>>,
     next_channel_id: i32,
     device: DeviceConfig,
+    /// Which hardware slots have a device channel behind them (`prepare`'s
+    /// maps, by slot: `sources::hw_slot`); empty before a device is prepared.
+    device_inputs: Vec<bool>,
+    device_outputs: Vec<bool>,
+    /// Whether a console's own ports carry the devices' channels whatever the
+    /// console (`prepare`, as before the devices had groups); None: as the
+    /// console has it (`ProfileSpec::device_ports`, `prepare_devices`).
+    board_override: Option<bool>,
     /// The configured counts (`Engine::configure`); a reset builds them.
     counts: Counts,
     /// The console emulated (`ConsoleConfig::profile`): the Universal once
     /// the counts leave the profile's (`set_num_strips`).
     profile: Profile,
+}
+
+/// How the audio interface fed a console's own ports before the devices had
+/// groups (`Engine::legacy_cabling`): empty tables are straight through.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LegacyCabling {
+    pub inputs: Vec<i32>,
+    pub outputs: Vec<i32>,
+}
+
+impl LegacyCabling {
+    /// The interface input that fed input port `port`: `port` itself without a
+    /// table; -1 for none.
+    pub fn input(&self, port: usize) -> i32 {
+        if self.inputs.is_empty() {
+            port as i32
+        } else {
+            self.inputs.get(port).copied().unwrap_or(port as i32)
+        }
+    }
+
+    /// The interface output that played output port `port` (-1 none).
+    pub fn output(&self, port: usize) -> i32 {
+        if self.outputs.is_empty() {
+            port as i32
+        } else {
+            self.outputs.get(port).copied().unwrap_or(port as i32)
+        }
+    }
+}
+
+/// Whether the console's own ports carry the devices' channels (in order).
+fn board_ports(st: &Structure) -> bool {
+    st.board_override.unwrap_or(!st.profile.spec().device_ports)
+}
+
+/// The device map by hardware slot (`sources::hw_slot`): channel `c` of the
+/// device (`map[c]`: its index in the callback's buffers, -1 inactive) is
+/// VIRGIL c+1 for the first `virgil`, INTERFACE n after them, and also the
+/// console's own port c (live only on a console without the devices' groups).
+fn device_slots(map: &[i32], virgil: usize) -> Vec<i32> {
+    use crate::sources::{NUM_HW_SLOTS, NUM_HW_SOURCES, NUM_INTERFACE_PORTS, NUM_VIRGIL_PORTS};
+    let mut slots = vec![-1; if map.is_empty() { 0 } else { NUM_HW_SLOTS }];
+    for (c, &active) in map.iter().enumerate() {
+        if c < NUM_HW_SOURCES {
+            slots[c] = active;
+        }
+        let device = if c < virgil {
+            (c < NUM_VIRGIL_PORTS).then_some(c)
+        } else {
+            (c - virgil < NUM_INTERFACE_PORTS).then_some(NUM_VIRGIL_PORTS + c - virgil)
+        };
+        if let Some(d) = device {
+            slots[NUM_HW_SOURCES + d] = active;
+        }
+    }
+    slots
+}
+
+/// A new input channel's source (its `index`, 0-based) when its console's
+/// factory doesn't patch it. A console whose routing offers the computer's
+/// devices (`ProfileSpec::device_ports`) takes their channels in order
+/// (Virgil's, then the interface's), or INTERFACE n before a device is
+/// prepared; the others take their own port `index`. None (-1) beyond the
+/// device's channels.
+fn default_input(st: &Structure, index: usize) -> i32 {
+    default_port(st, &st.device_inputs, index)
+}
+
+/// The `index`-th (0-based) port a new console takes by default, inputs or
+/// outputs (`present`: `Structure::device_inputs` or `device_outputs`).
+fn default_port(st: &Structure, present: &[bool], index: usize) -> i32 {
+    use crate::sources::{slot_port, INTERFACE_SOURCE_BASE, NUM_HW_SOURCES, NUM_INTERFACE_PORTS};
+    if !board_ports(st) {
+        if present.is_empty() {
+            return if index < NUM_INTERFACE_PORTS { INTERFACE_SOURCE_BASE + index as i32 } else { -1 };
+        }
+        let slot = present.iter().enumerate().skip(NUM_HW_SOURCES).filter(|(_, &wired)| wired).nth(index);
+        return slot.and_then(|(slot, _)| slot_port(slot)).unwrap_or(-1);
+    }
+    if present.is_empty() || present.get(index) == Some(&true) {
+        index as i32
+    } else {
+        -1
+    }
 }
 
 impl Structure {
@@ -298,6 +390,18 @@ impl SharedPtrs<'_> {
 pub type ConsoleHook = fn(&Engine, &str);
 
 pub struct Engine {
+    /// A console's own ports carry the devices' channels (in order, as before
+    /// the devices had groups of their own): the console emulated has no
+    /// VIRGIL and INTERFACE groups (`ProfileSpec::device_ports`). Read by the
+    /// audio thread each block, so a console change needs no new `prepare`.
+    board_ports: AtomicBool,
+    /// How the audio interface fed a console's own ports before the devices had
+    /// groups of their own (Sidecar's INTERFACE PATCH, as the show or the
+    /// settings kept it): `inputs[port]` the interface input on input `port`,
+    /// `outputs[port]` the interface output playing output `port` (-1 none).
+    /// Empty: straight through. Shows and scenes from then move their patches
+    /// to INTERFACE with it (`livedaw_session::device_ports`).
+    legacy_cabling: Mutex<LegacyCabling>,
     /// A console's own state beyond its strips (a ProMix 01's pairs, groups,
     /// dynamics processors...: its profile's text), and how often it was set.
     /// Shows and scenes keep it (`<ConsoleState>`); a reset clears it.
@@ -390,8 +494,10 @@ impl Engine {
         // Read LIVEDAW_TRACE_SLOW here: reading it allocates, and the audio
         // thread asks for it on its first block.
         crate::trace::enabled();
-        let device = DeviceConfig { sample_rate: DEFAULT_SAMPLE_RATE, block_size: DEFAULT_BLOCK, num_hw_inputs: 0 };
+        let device = DeviceConfig { sample_rate: DEFAULT_SAMPLE_RATE, block_size: DEFAULT_BLOCK };
         let engine = Self {
+            board_ports: AtomicBool::new(!Profile::Wing.spec().device_ports),
+            legacy_cabling: Mutex::new(LegacyCabling::default()),
             console_text: Mutex::new((String::new(), 0)),
             console_data: Mutex::new((String::new(), 0)),
             console_hook: Mutex::new(None),
@@ -409,6 +515,9 @@ impl Engine {
                 matrices: Vec::new(),
                 next_channel_id: 1,
                 device,
+                device_inputs: Vec::new(),
+                device_outputs: Vec::new(),
+                board_override: None,
                 counts: Profile::Wing.spec().counts,
                 profile: Profile::Wing,
             }),
@@ -524,9 +633,10 @@ impl Engine {
         st.buses = (0..c.buses).map(|i| self.new_strip(st, StripKind::Bus, i as i32)).collect();
         st.mains = (0..c.mains).map(|i| self.new_strip(st, StripKind::Main, i as i32)).collect();
         st.matrices = (0..c.matrices).map(|i| self.new_strip(st, StripKind::Matrix, i as i32)).collect();
-        // Main 1 plays on the first two outputs.
-        st.mains[0].params.output_left.store(0, Relaxed);
-        st.mains[0].params.output_right.store(1, Relaxed);
+        // Main 1 plays on the first two outputs (the devices' first two, on a
+        // console with the devices' groups).
+        st.mains[0].params.output_left.store(default_port(st, &st.device_outputs, 0), Relaxed);
+        st.mains[0].params.output_right.store(default_port(st, &st.device_outputs, 1), Relaxed);
     }
 
     fn publish(&self, st: &Structure) {
@@ -558,9 +668,8 @@ impl Engine {
         let strip = self.new_strip_in(st, StripKind::Channel, id, index);
         // Its own input, unless its console's factory patched it (an 02R's
         // tape returns on the card slots).
-        let patched = st.device.num_hw_inputs == 0 || index < st.device.num_hw_inputs;
         if strip.params.input_left.load(Relaxed) < 0 {
-            strip.params.input_left.store(if patched { index as i32 } else { -1 }, Relaxed);
+            strip.params.input_left.store(default_input(st, index), Relaxed);
         }
         strip
     }
@@ -723,6 +832,7 @@ impl Engine {
         };
         // Beyond the console emulated: the Universal Mixer's own.
         st.profile = st.profile.or_universal(&st.counts);
+        self.board_ports.store(board_ports(&st), Relaxed);
         // No longer a dLive: its RackUltra strips and Dyn8 engines stop.
         if !matches!(st.profile, Profile::AhDLive(_)) {
             self.ufx.stop();
@@ -863,6 +973,7 @@ impl Engine {
             }
             let old = st.counts.channels;
             st.profile = Profile::PluginHost(size);
+            self.board_ports.store(board_ports(&st), Relaxed);
             st.counts.channels = size.channels();
             old
         };
@@ -872,7 +983,7 @@ impl Engine {
             let source = DirectSource { kind: StripKind::Channel, number: port as i32 + 1, side: 0, post: true };
             self.output_patch.set(port as i32, source.code());
         }
-        let gone: Vec<usize> = self
+        let gone: Vec<i32> = self
             .output_patch
             .patched()
             .filter(|&(_, source)| {
@@ -881,7 +992,7 @@ impl Engine {
             .map(|(port, _)| port)
             .collect();
         for port in gone {
-            self.output_patch.set(port as i32, -1);
+            self.output_patch.set(port, -1);
         }
         self.update_keys();
         true
@@ -1077,10 +1188,10 @@ impl Engine {
             matches!(strip_source(source), Some((StripKind::Bus | StripKind::Matrix, ..)))
                 || matches!(strip_source(source), Some((StripKind::Main, slot, _)) if slot > 0)
         };
-        let patched: Vec<(usize, i32)> = self.output_patch.patched().collect();
+        let patched: Vec<(i32, i32)> = self.output_patch.patched().collect();
         for (port, source) in patched {
             if was_mix(source) {
-                self.output_patch.set(port as i32, -1);
+                self.output_patch.set(port, -1);
             }
         }
         layout.patch_mix_outputs(&self.output_patch);
@@ -1109,6 +1220,7 @@ impl Engine {
             let mut st = self.lock();
             st.counts = counts;
             st.profile = config.profile.or_universal(&counts);
+            self.board_ports.store(board_ports(&st), Relaxed);
         }
         self.reset();
         counts
@@ -1571,7 +1683,7 @@ impl Engine {
     /// Message thread: starts recording `tracks` from the current position
     /// (see [`Recorder::record`]) after checking that their sources exist.
     pub fn record(&self, tracks: &[RecordTrackSpec]) -> Result<(), String> {
-        let num_hw_inputs = self.lock().device.num_hw_inputs;
+        let present = self.lock().device_inputs.clone();
         for t in tracks {
             let src = &t.source;
             if src.kind == SourceKind::HardwareInput {
@@ -1580,7 +1692,8 @@ impl Engine {
                     let internal = playback_channel(port).is_some()
                         || usb_player_channel(port).is_some()
                         || crate::sources::osc_channel(port).is_some();
-                    if !internal && usize::try_from(port).map_or(true, |p| p >= num_hw_inputs) {
+                    let wired = crate::sources::hw_slot(port).is_some_and(|slot| present.get(slot) == Some(&true));
+                    if !internal && !wired {
                         return Err(format!("Input {} doesn't exist", port + 1));
                     }
                 }
@@ -1703,7 +1816,7 @@ impl Engine {
     /// patched like a source. False when `port` can't be patched or `source` is no
     /// direct out it knows.
     pub fn route_output_source(&self, port: i32, source: i32) -> bool {
-        if usize::try_from(port).map_or(true, |p| p >= NUM_PATCH_OUTPUTS) {
+        if crate::sources::hw_slot(port).is_none() {
             return false;
         }
         if source >= DIRECT_SOURCE_BASE && DirectSource::from_code(source).is_none() && DirectTap::from_code(source).is_none() {
@@ -2106,14 +2219,70 @@ impl Engine {
     // Device
 
     /// Prepares for a device configuration. `in_map[hw]` / `out_map[hw]` give the
-    /// index of hardware channel `hw` in the buffers passed to `process` (-1 = inactive).
+    /// index of the device's channel `hw` in the buffers passed to `process`
+    /// (-1 = inactive). All of them are the audio interface's (INTERFACE n).
     ///
     /// # Safety
     /// The audio callback must not be running (call it before the device starts).
     pub unsafe fn prepare(&self, sample_rate: f64, block_size: usize, in_map: &[i32], out_map: &[i32]) {
+        self.prepare_wired(sample_rate, block_size, in_map, out_map, (0, 0), Some(true));
+    }
+
+    /// [`prepare`](Self::prepare) for a device whose first `virgil_ins` inputs
+    /// and `virgil_outs` outputs are Virgil's (VIRGIL n) and the rest the
+    /// interface's (INTERFACE n): "Virgil + another device", or Virgil alone.
+    /// The console's own ports carry nothing from them, unless the console has
+    /// no VIRGIL and INTERFACE groups (`ProfileSpec::device_ports`): then they
+    /// take the device's channels in order, as before (`prepare` does that on
+    /// every console).
+    ///
+    /// # Safety
+    /// The audio callback must not be running (call it before the device starts).
+    pub unsafe fn prepare_devices(
+        &self,
+        sample_rate: f64,
+        block_size: usize,
+        in_map: &[i32],
+        out_map: &[i32],
+        virgil_ins: usize,
+        virgil_outs: usize,
+    ) {
+        self.prepare_wired(sample_rate, block_size, in_map, out_map, (virgil_ins, virgil_outs), None);
+    }
+
+    /// Whether the console's own ports carry the devices' channels now (a console
+    /// without the VIRGIL and INTERFACE groups, or [`prepare`](Self::prepare)).
+    pub fn board_ports(&self) -> bool {
+        self.board_ports.load(Relaxed)
+    }
+
+    /// See [`LegacyCabling`]: set before loading a show (its INTERFACE PATCH).
+    pub fn set_legacy_cabling(&self, cabling: LegacyCabling) {
+        *self.legacy_cabling.lock().unwrap_or_else(|e| e.into_inner()) = cabling;
+    }
+
+    pub fn legacy_cabling(&self) -> LegacyCabling {
+        self.legacy_cabling.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    unsafe fn prepare_wired(
+        &self,
+        sample_rate: f64,
+        block_size: usize,
+        in_map: &[i32],
+        out_map: &[i32],
+        virgil: (usize, usize),
+        board_override: Option<bool>,
+    ) {
+        let in_map = &device_slots(in_map, virgil.0);
+        let out_map = &device_slots(out_map, virgil.1);
         let block_size = block_size.max(1);
         let mut st = self.lock();
-        st.device = DeviceConfig { sample_rate, block_size, num_hw_inputs: in_map.len() };
+        st.board_override = board_override;
+        self.board_ports.store(board_ports(&st), Relaxed);
+        st.device = DeviceConfig { sample_rate, block_size };
+        st.device_inputs = in_map.iter().map(|&active| active >= 0).collect();
+        st.device_outputs = out_map.iter().map(|&active| active >= 0).collect();
 
         let a = &mut *self.audio.get();
         a.sample_rate = sample_rate;
@@ -2244,19 +2413,24 @@ impl Engine {
         while start < num_samples {
             let n = block.min(num_samples - start);
 
+            // A console with the devices' groups: its own ports carry nothing.
+            let board = self.board_ports.load(Relaxed);
+            let live = |hw: usize| board || hw >= crate::sources::NUM_HW_SOURCES;
             for (hw, &active) in a.hw_in_to_active.iter().enumerate() {
-                a.hw_in_ptrs[hw] = if active >= 0 && (active as usize) < ins.len() && !ins[active as usize].is_null() {
+                a.hw_in_ptrs[hw] = if live(hw) && active >= 0 && (active as usize) < ins.len() && !ins[active as usize].is_null()
+                {
                     ins[active as usize].add(start)
                 } else {
                     std::ptr::null()
                 };
             }
             for (hw, &active) in a.hw_out_to_active.iter().enumerate() {
-                a.hw_out_ptrs[hw] = if active >= 0 && (active as usize) < outs.len() && !outs[active as usize].is_null() {
-                    outs[active as usize].add(start)
-                } else {
-                    std::ptr::null_mut()
-                };
+                a.hw_out_ptrs[hw] =
+                    if live(hw) && active >= 0 && (active as usize) < outs.len() && !outs[active as usize].is_null() {
+                        outs[active as usize].add(start)
+                    } else {
+                        std::ptr::null_mut()
+                    };
             }
 
             // The recorder may shorten the chunk (loop end, ring switch).
@@ -3215,13 +3389,19 @@ impl Engine {
 
     unsafe fn write_outputs(&self, topo: &Topology, a: &mut AudioState, n: usize) {
         let outs = &a.hw_out_ptrs;
-        let add_to = |hw: i32, src: &[f32]| {
-            if hw >= 0 && (hw as usize) < outs.len() {
-                let dst = outs[hw as usize];
+        // By hardware slot (the output patch's index), or by output port (a
+        // console's, or a device channel's: `sources::hw_slot`).
+        let add_slot = |slot: usize, src: &[f32]| {
+            if let Some(&dst) = outs.get(slot) {
                 if !dst.is_null() {
                     let dst = std::slice::from_raw_parts_mut(dst, n);
                     dst.iter_mut().zip(src).for_each(|(d, s)| *d += s);
                 }
+            }
+        };
+        let add_to = |port: i32, src: &[f32]| {
+            if let Some(slot) = crate::sources::hw_slot(port) {
+                add_slot(slot, src);
             }
         };
 
@@ -3260,7 +3440,7 @@ impl Engine {
                 if let Some(s) = channel.filter(|s| s.profile() == Profile::MidasPro2) {
                     let last = &mut a.direct_gain[port];
                     let signal = pro2_direct_out(s, direct.side, last, &mut a.direct_scratch, a.block_counter, n);
-                    add_to(port as i32, signal);
+                    add_slot(port, signal);
                 } else if let Some(s) = dlive {
                     let last = &mut a.direct_gain[port];
                     let signal = dlive_direct_out(
@@ -3274,13 +3454,13 @@ impl Engine {
                         a.block_counter,
                         n,
                     );
-                    add_to(port as i32, signal);
+                    add_slot(port, signal);
                 } else if let Some(signal) = direct_signal(topo, direct, n) {
-                    add_to(port as i32, signal);
+                    add_slot(port, signal);
                 }
             } else if let Some(t) = DirectTap::from_code(source) {
                 if let Some(signal) = direct_tap_signal(topo, t, a.block_counter, n) {
-                    add_to(port as i32, signal);
+                    add_slot(port, signal);
                 }
             } else if let Some((kind, number, side)) = strip_source(source) {
                 // A bus, main or matrix (an X32's output signals): its output,
@@ -3288,11 +3468,11 @@ impl Engine {
                 if let Some(s) = topo.by_number(kind, number as i32 + 1) {
                     let d = s.dsp();
                     if !d.idle() {
-                        add_to(port as i32, d.out(side.min(d.channels().saturating_sub(1)), n));
+                        add_slot(port, d.out(side.min(d.channels().saturating_sub(1)), n));
                     }
                 }
             } else if let Some(p) = source_ptr(hw, internal, source) {
-                add_to(port as i32, std::slice::from_raw_parts(p, n));
+                add_slot(port, std::slice::from_raw_parts(p, n));
             }
         }
 

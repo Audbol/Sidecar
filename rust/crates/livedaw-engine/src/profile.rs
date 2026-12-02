@@ -461,6 +461,12 @@ pub struct ProfileSpec {
     /// Its sources and destinations as its routing pages group them: ranges
     /// of the engine's numbering (`ports.rs`).
     pub port_groups: &'static [PortGroup],
+    /// Its routing pages offer the computer's audio devices as groups of their
+    /// own (VIRGIL, INTERFACE: `sources::DEVICE_SOURCE_BASE`), and its own ports
+    /// carry nothing from them. Without it (consoles whose routing pages don't
+    /// have the devices' groups yet) its own ports take the devices' channels
+    /// in order, as before the devices had groups.
+    pub device_ports: bool,
     /// The models its blocks may hold (`livedaw_dsp::model`).
     pub models: &'static ModelTables,
     /// The remote protocols it speaks.
@@ -873,6 +879,7 @@ static WING: ProfileSpec = ProfileSpec {
     bus_fader: None,
     pan: PanLaw::WING,
     port_groups: WING_PORT_GROUPS,
+    device_ports: true,
     models: &WING_MODELS,
     remotes: Remotes::WING,
     palette: Palette::WING,
@@ -915,6 +922,7 @@ static UNIVERSAL: ProfileSpec = ProfileSpec {
     bus_fader: None,
     pan: PanLaw::WING,
     port_groups: WING_PORT_GROUPS,
+    device_ports: true,
     models: &livedaw_dsp::universal::MODELS,
     remotes: Remotes::WING,
     palette: Palette::WING,
@@ -962,6 +970,7 @@ static X32: ProfileSpec = ProfileSpec {
     bus_fader: None,
     pan: PanLaw::WING,
     port_groups: X32_PORT_GROUPS,
+    device_ports: false,
     models: &livedaw_dsp::x32::MODELS,
     remotes: Remotes { midi: Some(MidiProtocol::X32), network: &[NetworkProtocol::X32Osc] },
     palette: Palette::X32,
@@ -1013,6 +1022,7 @@ static PROMIX01: ProfileSpec = ProfileSpec {
     bus_fader: None,
     pan: PanLaw::WING,
     port_groups: PROMIX01_PORT_GROUPS,
+    device_ports: false,
     models: &livedaw_dsp::promix::MODELS,
     remotes: Remotes { midi: Some(MidiProtocol::ProMix01), network: &[] },
     palette: Palette::PROMIX01,
@@ -1152,6 +1162,7 @@ static Y02R: ProfileSpec = ProfileSpec {
     bus_fader: None,
     pan: PanLaw::WING,
     port_groups: Y02R_PORT_GROUPS,
+    device_ports: false,
     models: &livedaw_dsp::y02r::MODELS,
     remotes: Remotes { midi: Some(MidiProtocol::Yamaha02R), network: &[] },
     palette: Palette::Y02R,
@@ -1288,6 +1299,7 @@ static Y01V: ProfileSpec = ProfileSpec {
     bus_fader: Some(FaderLaw::Y01V_MASTER),
     pan: PanLaw::WING,
     port_groups: Y01V_PORT_GROUPS,
+    device_ports: false,
     models: &livedaw_dsp::y01v::MODELS,
     remotes: Remotes { midi: Some(MidiProtocol::Yamaha01V), network: &[] },
     palette: Palette::Y01V,
@@ -1823,6 +1835,7 @@ static DLIVE: ProfileSpec = ProfileSpec {
     bus_fader: None,
     pan: PanLaw::WING,
     port_groups: DLIVE_PORT_GROUPS,
+    device_ports: false,
     models: &livedaw_dsp::dlive::MODELS,
     remotes: Remotes { midi: None, network: &[NetworkProtocol::AhMidiTcp] },
     palette: Palette::DLIVE,
@@ -1970,6 +1983,7 @@ static DM2000: ProfileSpec = ProfileSpec {
     bus_fader: Some(FaderLaw::DM2000_MASTER),
     pan: PanLaw::WING,
     port_groups: DM2000_PORT_GROUPS,
+    device_ports: false,
     models: &livedaw_dsp::dm2000::MODELS,
     remotes: Remotes { midi: Some(MidiProtocol::Dm2000), network: &[] },
     palette: Palette::DM2000,
@@ -2086,6 +2100,7 @@ static XENYX1202: ProfileSpec = ProfileSpec {
     // Not in the guide (the pan knob's taper): the WING's.
     pan: PanLaw::WING,
     port_groups: XENYX1202_PORT_GROUPS,
+    device_ports: false,
     models: &livedaw_dsp::xenyx1202::MODELS,
     remotes: Remotes { midi: None, network: &[] },
     palette: Palette::XENYX1202,
@@ -2160,6 +2175,7 @@ const fn plugin_host_build(size: HostSize) -> ProfileSpec {
             HostSize::Ch32 => PLUGINHOST32_PORT_GROUPS,
             HostSize::Ch64 => PLUGINHOST64_PORT_GROUPS,
         },
+        device_ports: false,
         models: &livedaw_dsp::universal::MODELS,
         remotes: Remotes { midi: None, network: &[] },
         palette: Palette::PLUGINHOST,
@@ -2297,6 +2313,7 @@ static PRO2: ProfileSpec = ProfileSpec {
     // power crossfade" for the SIS image.
     pan: PanLaw::WING,
     port_groups: PRO2_PORT_GROUPS,
+    device_ports: false,
     models: &livedaw_dsp::midas_pro::MODELS,
     remotes: Remotes { midi: None, network: &[] },
     palette: Palette::PRO2,
@@ -2410,6 +2427,7 @@ static SQ5: ProfileSpec = ProfileSpec {
     bus_fader: None,
     pan: PanLaw::WING,
     port_groups: SQ5_PORT_GROUPS,
+    device_ports: false,
     models: &livedaw_dsp::sq::MODELS,
     remotes: Remotes { midi: Some(MidiProtocol::AhSq), network: &[NetworkProtocol::AhMidiTcp] },
     palette: Palette::SQ5,

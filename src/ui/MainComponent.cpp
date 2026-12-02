@@ -1,5 +1,5 @@
 #include "ui/MainComponent.h"
-#include "ui/InterfacePage.h"
+#include "engine/InterfacePatch.h"
 #include "engine/AppPaths.h"
 #include "ui/MidiRemoteUi.h"
 #include "ui/RoutingGroups.h"
@@ -166,9 +166,20 @@ MainComponent::MainComponent (juce::AudioDeviceManager& dm, MixerEngine& e, Plug
     ctx.selectStrip = [this] (Strip* strip) { selectStrip (strip); };
     ctx.getSelectedStrip = [this] { return getSelectedStrip(); };
     ctx.openPluginEditor = [this] (int slot) { openPluginEditor (slot); };
-    // The audio interface's patch is the computer's: it comes back with its device.
-    engine.onDeviceChanged = [this] { loadInterfacePatch (ctx); };
-    loadInterfacePatch (ctx); // the device may be running already
+    // Shows and scenes from before the devices had routing groups of their own move their
+    // patches to INTERFACE through the INTERFACE PATCH this device had then (the settings').
+    const auto legacyCabling = [this]
+    {
+        InterfacePatch patch;
+        const auto key = InterfacePatch::settingsKey (engine.getDeviceTypeName(), engine.getDeviceName());
+        if (const auto xml = juce::parseXML (settings.getValue (key)))
+            patch.fromXml (xml.get());
+        std::vector<int32_t> inputs, outputs;
+        patch.toLegacyTables (inputs, outputs);
+        engine.setLegacyCabling (inputs, outputs);
+    };
+    engine.onDeviceChanged = legacyCabling;
+    legacyCabling(); // the device may be running already
     ctx.pluginRemoved = [this] (juce::AudioProcessor* p)
     {
         closePluginWindowsFor (p);
@@ -189,10 +200,14 @@ MainComponent::MainComponent (juce::AudioDeviceManager& dm, MixerEngine& e, Plug
         captureProgress = std::move (progress);
         captureNextPluginPicture();
     };
-    ctx.showPluginScanner = [this] { showPluginScanner(); };
-    ctx.showPluginOverview = [this] { showPluginOverview(); };
+    // (None on Android: no plug-ins there, so keys that would open these do nothing.)
+    if (kHasPlugins)
+    {
+        ctx.showPluginScanner = [this] { showPluginScanner(); };
+        ctx.showPluginOverview = [this] { showPluginOverview(); };
+    }
     // The plugin overview was open when Sidecar quit: again (after the main window).
-    if (settings.getBoolValue (PluginOverviewWindow::openKey, false))
+    if (kHasPlugins && settings.getBoolValue (PluginOverviewWindow::openKey, false))
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->showPluginOverview(); });
     ctx.structureChanged = [this] { refreshAll(); };
     ctx.layersChanged = [this] { skin->refreshLayers(); };
@@ -348,6 +363,9 @@ MainComponent::MainComponent (juce::AudioDeviceManager& dm, MixerEngine& e, Plug
     // identity), then the interface (the WING surface unless the settings say
     // the Universal Mixer, or the console isn't a WING).
     applyConsoleModel (look.model, false);
+    // Just over the skin (which goes under it), under the editor and anything over the window.
+    addChildComponent (surfaceParts, 0);
+    surfaceParts.setOn (settings.getBoolValue (uiprefs::surfaceParts, SurfaceParts::onByDefault()));
     const auto savedKind = settings.getValue (uiprefs::interfaceKind);
     setInterface (savedKind == "universal" ? InterfaceKind::Universal
                   : savedKind == "x32"     ? InterfaceKind::X32
@@ -747,7 +765,8 @@ void MainComponent::setInterface (InterfaceKind kind, bool save)
     addChildComponent (*skin, 0); // under the editor and anything over the window
     skin->setCovered (editorShown);
     skin->setVisible (true);
-    skin->setBounds (getLocalBounds());
+    surfaceParts.attach (skin.get());
+    surfaceParts.layout (getLocalBounds());
     if (save)
     {
         skin->refreshAll();
@@ -796,7 +815,7 @@ void MainComponent::paint (juce::Graphics& g)
 void MainComponent::resized()
 {
     if (skin != nullptr)
-        skin->setBounds (getLocalBounds());
+        surfaceParts.layout (getLocalBounds());
     if (editor != nullptr)
         editor->setBounds (underTitleBar());
     if (mixerChooserWindow != nullptr)
@@ -873,7 +892,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
             logRecall (ctx, "next scene", show.recallNext());
             return true;
         }
-        if ((c == 'p' || k == 'p') && key.getModifiers().isShiftDown())
+        if (kHasPlugins && (c == 'p' || k == 'p') && key.getModifiers().isShiftDown())
         {
             showPluginOverview();
             return true;
@@ -1052,6 +1071,7 @@ void MainComponent::showEditor (bool shown)
     }
     editorShown = shown;
     skin->setCovered (shown);
+    surfaceParts.layout (getLocalBounds());
     if (editor != nullptr)
     {
         editor->setVisible (shown);

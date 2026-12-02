@@ -42,7 +42,7 @@ pub mod ufx;
 
 pub use analyser::{Analyser, AnalysisControls};
 pub use config::{ConsoleConfig, Counts};
-pub use engine::Engine;
+pub use engine::{Engine, LegacyCabling};
 pub use fx::{FxRack, InsertCallbacks};
 pub use groups::{AtomicGroupSet, GroupSet};
 pub use livedaw_recorder as recorder;

@@ -6,6 +6,7 @@
 #include "ui/MeterBank.h"
 #include "ui/PluginPictures.h"
 #include "ui/Skin.h"
+#include "ui/SurfaceParts.h"
 #include "ui/UiContext.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -170,6 +171,8 @@ private:
 
     /** The interface over the console (WingSurface or UniversalSkin). */
     std::unique_ptr<Skin> skin;
+    /** A tablet: the surface one part at a time, and the bar that picks it (over the skin). */
+    SurfaceParts surfaceParts;
     /** The window Sidecar opens with, over everything while it is open. */
     std::unique_ptr<juce::Component> mixerChooserWindow;
     std::unique_ptr<SoloWatcher> soloWatcher;

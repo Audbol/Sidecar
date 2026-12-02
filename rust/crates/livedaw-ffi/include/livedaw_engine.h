@@ -29,7 +29,7 @@ static_assert (sizeof (std::atomic<float>) == 4 && std::atomic<float>::is_always
 static_assert (sizeof (std::atomic<bool>) == 1 && std::atomic<bool>::is_always_lock_free);
 static_assert (sizeof (std::atomic<int32_t>) == 4 && std::atomic<int32_t>::is_always_lock_free);
 
-constexpr int kAbiVersion = 59;
+constexpr int kAbiVersion = 60;
 /** ABI 59: a monitor SOURCE that plays hardware input `port` and `port + 1` as they come in (a
     DM2000's 2TR inputs on its CONTROL ROOM keys): kMonitorPortSourceBase + port
     (Rust: livedaw_engine::params::PORT_SOURCE_BASE). */
@@ -129,6 +129,15 @@ constexpr int kNumUsrSources = kNumUserSignals + kNumUserPatches;
     24 since a dLive's RackUltra engines (FX 17-24) have returns too; it was 16. */
 constexpr int32_t kFxReturnSourceBase = 0x60000;
 constexpr int kNumSendFx = 24;
+/** ABI 60, the computer's audio devices, apart from every console's ports: VIRGIL n
+    (Virgil's network soundcard) is source and output port kVirgilSourceBase + n - 1,
+    INTERFACE n (any other audio device, or the second of "Virgil + another device")
+    kInterfaceSourceBase + n - 1. A console whose routing offers them (the WING's
+    profile, the Universal) has nothing on its own ports. */
+constexpr int32_t kDeviceSourceBase = 0x70000;
+constexpr int kNumVirgilPorts = 512, kNumInterfacePorts = 256, kNumDevicePorts = kNumVirgilPorts + kNumInterfacePorts;
+constexpr int32_t kVirgilSourceBase = kDeviceSourceBase;
+constexpr int32_t kInterfaceSourceBase = kDeviceSourceBase + kNumVirgilPorts;
 /** DYNAMICS KEY SOURCE of aux, buses, mains and matrices (DynSlotParams::scSource):
     kKeyStripBase * kind (StripKindId) + index; they take one of kNumOutputKeyTaps taps. */
 constexpr int32_t kKeyStripBase = 0x10000;
@@ -768,12 +777,22 @@ enum SourceMode : int32_t
     kSourceMidSide = 2
 };
 
-/** Sources: hardware ports 0..kNumHwSources-1, the playback channels, the USB
-    PLAYER, the oscillators, then the USR group (ABI 19). */
+/** Sources: a console's hardware ports 0..kNumHwSources-1, the playback channels,
+    the USB PLAYER, the oscillators, the USR group (ABI 19), then the computer's
+    devices (ABI 60: VIRGIL, INTERFACE). */
 constexpr int kNumHwSources = 576;
-constexpr int kNumSources = kNumHwSources + kNumPlaybackChannels + kUsbChannels + kNumOscillators + kNumUsrSources;
-/** ABI 19: hardware outputs the output patch can feed (ld_engine_output_patch). */
-constexpr int kNumPatchOutputs = kNumHwSources;
+constexpr int kNumSources = kNumHwSources + kNumPlaybackChannels + kUsbChannels + kNumOscillators + kNumUsrSources + kNumDevicePorts;
+/** ABI 60: hardware slots, a console's ports then the devices' (VIRGIL, INTERFACE):
+    the output patch (ld_engine_output_patch) and the output safes are indexed by slot. */
+constexpr int kNumHwSlots = kNumHwSources + kNumDevicePorts;
+constexpr int kNumPatchOutputs = kNumHwSlots;
+/** The slot of a source or output port (a console's port, or a device channel), -1 for none. */
+constexpr int hwSlotOf (int32_t port) noexcept
+{
+    return port >= kDeviceSourceBase && port < kDeviceSourceBase + kNumDevicePorts ? kNumHwSources + (port - kDeviceSourceBase)
+           : port >= 0 && port < kNumHwSources                                     ? port
+                                                                                   : -1;
+}
 
 /** ABI 19: a matrix's DIRECT IN (StripParams::directSource, /mtx/n/dir/in). */
 enum MatrixDirectInput : int32_t
@@ -1335,6 +1354,22 @@ extern "C"
 
     void ld_engine_prepare (const Engine*, double sampleRate, int32_t blockSize,
                             const int32_t* inMap, int32_t numHwInputs, const int32_t* outMap, int32_t numHwOutputs);
+    /** ABI 60: as ld_engine_prepare for a device whose first virgilIns inputs and
+        virgilOuts outputs are Virgil's (VIRGIL n), the rest the interface's
+        (INTERFACE n); a console with those groups has nothing on its own ports. */
+    void ld_engine_prepare_devices (const Engine*, double sampleRate, int32_t blockSize,
+                                    const int32_t* inMap, int32_t numHwInputs, const int32_t* outMap, int32_t numHwOutputs,
+                                    int32_t virgilIns, int32_t virgilOuts);
+    /** ABI 60: how the audio interface fed a console's own ports before the devices
+        had groups (the INTERFACE PATCH of a show being loaded): inputs[port] the
+        interface input on that input port, outputs[port] the interface output that
+        played that output port (-1 none). Null / 0: straight through. Old shows and
+        scenes move their patches to INTERFACE through it. */
+    void ld_engine_set_legacy_cabling (const Engine*, const int32_t* inputs, int32_t numInputs, const int32_t* outputs,
+                                       int32_t numOutputs);
+    /** ABI 60: whether the console's own ports carry the device's channels (its profile
+        has no VIRGIL and INTERFACE groups). */
+    bool ld_engine_console_ports_carry_device (const Engine*);
     void ld_engine_set_device_running (const Engine*, bool running);
     void ld_engine_process (const Engine*, const float* const* ins, int32_t numIns,
                             float* const* outs, int32_t numOuts, int32_t numSamples);

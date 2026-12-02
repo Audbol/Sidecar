@@ -6,6 +6,7 @@
 
 use crate::params::{WING_BUSES, WING_MAINS, WING_MATRICES};
 use crate::routing::STRIP_SOURCE_BASE;
+use crate::sources::{INTERFACE_SOURCE_BASE, NUM_INTERFACE_PORTS, NUM_VIRGIL_PORTS, VIRGIL_SOURCE_BASE};
 use crate::sources::{NUM_OSCILLATORS, NUM_USR_SOURCES, OSC_SOURCE_BASE, USR_SOURCE_BASE};
 use livedaw_recorder::{NUM_PLAYBACK_CHANNELS, PLAYBACK_SOURCE_BASE, USB_CHANNELS, USB_PLAYER_SOURCE_BASE};
 
@@ -55,6 +56,20 @@ const IN: (bool, bool) = (true, false);
 const OUT: (bool, bool) = (false, true);
 const BOTH: (bool, bool) = (true, true);
 
+/// The computer's audio devices, as groups of their own after a console's
+/// (`sources::DEVICE_SOURCE_BASE`; places 25 and 26 of the WING's list): Virgil's
+/// network soundcard, and the audio interface (any other device, or the second
+/// device of "Virgil + another device"). As many tiles as the device has
+/// channels, in rows of 8, up to the most the engine numbers.
+pub const VIRGIL_GROUP: PortGroup =
+    PortGroup { max_size: NUM_VIRGIL_PORTS as i32, ..PortGroup::new("VIRGIL", "VRG", BOTH, Some(VIRGIL_SOURCE_BASE), 8) };
+pub const INTERFACE_GROUP: PortGroup =
+    PortGroup { max_size: NUM_INTERFACE_PORTS as i32, ..PortGroup::new("INTERFACE", "IF", BOTH, Some(INTERFACE_SOURCE_BASE), 8) };
+/// Their places on a console whose routing pages don't offer them yet
+/// (`ProfileSpec::device_ports`): none.
+const NO_VIRGIL: PortGroup = PortGroup::new("VIRGIL", "VRG", BOTH, None, 0);
+const NO_INTERFACE: PortGroup = PortGroup::new("INTERFACE", "IF", BOTH, None, 0);
+
 const BUS_SOURCES: i32 = STRIP_SOURCE_BASE;
 const MAIN_SOURCES: i32 = BUS_SOURCES + 2 * WING_BUSES as i32;
 const MTX_SOURCES: i32 = MAIN_SOURCES + 2 * WING_MAINS as i32;
@@ -90,6 +105,8 @@ pub static WING_PORT_GROUPS: &[PortGroup] = &[
     // and aux, and the buses.
     PortGroup::new("CH DIRECT", "CH", IN, None, 0),
     PortGroup::new("BUS DIRECT", "BUS", IN, None, 0),
+    VIRGIL_GROUP,
+    INTERFACE_GROUP,
 ];
 
 /// The X32's port groups (Phase 4 step 10), in the WING's places (the app's
@@ -124,6 +141,8 @@ pub static X32_PORT_GROUPS: &[PortGroup] = &[
     PortGroup::new("RECORDER", "REC", OUT, None, USB_CHANNELS as i32),
     PortGroup::new("CH DIRECT", "CH", IN, None, 0),
     PortGroup::new("BUS DIRECT", "BUS", IN, None, 0),
+    NO_VIRGIL,
+    NO_INTERFACE,
 ];
 
 /// The Yamaha ProMix 01's port groups (Phase 5), in the WING's places as the
@@ -159,6 +178,8 @@ pub static PROMIX01_PORT_GROUPS: &[PortGroup] = &[
     PortGroup::new("RECORDER", "REC", OUT, None, USB_CHANNELS as i32),
     PortGroup::new("CH DIRECT", "CH", IN, None, 0),
     PortGroup::new("BUS DIRECT", "BUS", IN, None, 0),
+    NO_VIRGIL,
+    NO_INTERFACE,
 ];
 
 /// The Yamaha 02R's port groups (Phase 6), in the WING's places as the
@@ -195,6 +216,8 @@ pub static Y02R_PORT_GROUPS: &[PortGroup] = &[
     PortGroup::new("RECORDER", "REC", OUT, None, USB_CHANNELS as i32),
     PortGroup::new("CH DIRECT", "CH", IN, None, 0),
     PortGroup::new("BUS DIRECT", "BUS", IN, None, 0),
+    NO_VIRGIL,
+    NO_INTERFACE,
 ];
 
 /// The Yamaha 01V's port groups, in the WING's order: its inputs 1-16, the
@@ -228,6 +251,8 @@ pub static Y01V_PORT_GROUPS: &[PortGroup] = &[
     PortGroup::new("RECORDER", "REC", OUT, None, USB_CHANNELS as i32),
     PortGroup::new("CH DIRECT", "CH", IN, None, 0),
     PortGroup::new("BUS DIRECT", "BUS", IN, None, 0),
+    NO_VIRGIL,
+    NO_INTERFACE,
 ];
 
 /// The DM2000's inputs and outputs, in the engine's numbering (V2 Owner's Manual
@@ -269,6 +294,8 @@ pub static DM2000_PORT_GROUPS: &[PortGroup] = &[
     PortGroup::new("RECORDER", "REC", OUT, None, USB_CHANNELS as i32),
     PortGroup::new("CH DIRECT", "CH", IN, None, 0),
     PortGroup::new("BUS DIRECT", "BUS", IN, None, 0),
+    NO_VIRGIL,
+    NO_INTERFACE,
 ];
 
 /// The PRO2's inputs and outputs, in the engine's numbering (Owner's Manual pp.11,
@@ -370,6 +397,8 @@ pub static PRO2_PORT_GROUPS: &[PortGroup] = &[
     // The headphones and the talk output, after the others (the app's menus go by place).
     PortGroup::new("PHONES OUT", "PH", OUT, Some(pro2_ports::PHONES_OUT), 2),
     PortGroup::new("TALK OUT", "TLK", OUT, Some(pro2_ports::TALK_OUT), 1),
+    NO_VIRGIL,
+    NO_INTERFACE,
 ];
 
 /// The Allen & Heath SQ-5's port groups, in the WING's order: its 16 mic inputs
@@ -401,6 +430,8 @@ pub static SQ5_PORT_GROUPS: &[PortGroup] = &[
     PortGroup::new("RECORDER", "REC", OUT, None, USB_CHANNELS as i32),
     PortGroup::new("CH DIRECT", "CH", IN, None, 0),
     PortGroup::new("BUS DIRECT", "BUS", IN, None, 0),
+    NO_VIRGIL,
+    NO_INTERFACE,
 ];
 
 /// Where a dLive's sockets sit in the engine's numbering (inputs and outputs
@@ -449,6 +480,8 @@ pub static DLIVE_PORT_GROUPS: &[PortGroup] = &[
     PortGroup::new("RECORDER", "REC", OUT, None, USB_CHANNELS as i32),
     PortGroup::new("CH DIRECT", "CH", IN, None, 0),
     PortGroup::new("BUS DIRECT", "BUS", IN, None, 0),
+    NO_VIRGIL,
+    NO_INTERFACE,
 ];
 
 /// The group (of `groups`) an engine index belongs to, and its number there.
@@ -466,7 +499,7 @@ mod tests {
     #[test]
     fn the_wings_groups_cover_the_engines_numbering() {
         let g = WING_PORT_GROUPS;
-        assert_eq!(g.len(), 25);
+        assert_eq!(g.len(), 27);
         // Every source a group names is one the engine has.
         for group in g.iter().filter(|g| g.input && g.first.is_some()) {
             for n in 0..group.size {

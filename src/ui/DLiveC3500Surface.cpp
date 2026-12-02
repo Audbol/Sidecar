@@ -946,6 +946,22 @@ void DLiveC3500Surface::paintOver (juce::Graphics& g)
     }
 }
 
+std::vector<Skin::Part> DLiveC3500Surface::surfaceParts() const
+{
+    if (maximiser.isOn())
+        return {};
+    // The two touchscreens, each with the keys and rotaries around it, and the two banks.
+    std::vector<Part> parts;
+    addPart (parts, "LEFT SCREEN", { &leftHost });
+    addPart (parts, "RIGHT SCREEN", { &rightHost });
+    const int bankSplit = (stripX (kBankStrips - 1) + kStripW + stripX (kBankStrips)) / 2;
+    addPart (parts, "LEFT PANEL", { 0, kTopBar, kRightScreenX, kStripsY - kTopBar }, design);
+    addPart (parts, "RIGHT PANEL", { kRightScreenX - 24, kTopBar, kDesignWidth - kRightScreenX + 24, kStripsY - kTopBar }, design);
+    addPart (parts, "BANK 1", { 0, kStripsY - 4, bankSplit, kDesignHeight - kStripsY + 4 }, design);
+    addPart (parts, "BANK 2", { bankSplit, kStripsY - 4, kDesignWidth - bankSplit, kDesignHeight - kStripsY + 4 }, design);
+    return parts;
+}
+
 void DLiveC3500Surface::resized()
 {
     const float s = juce::jmin ((float) getWidth() / (float) kDesignWidth, (float) getHeight() / (float) kDesignHeight);

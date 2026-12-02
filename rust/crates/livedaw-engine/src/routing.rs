@@ -201,9 +201,9 @@ impl DirectTap {
 
 // ---- the output patch ---------------------------------------------------------------
 
-/// Hardware outputs the patch can feed (as many as there are input ports
-/// with a source).
-pub const NUM_PATCH_OUTPUTS: usize = crate::sources::NUM_HW_SOURCES;
+/// Hardware outputs the patch can feed: a console's output ports, then the
+/// computer devices' (`sources::hw_slot`: the patch is indexed by slot).
+pub const NUM_PATCH_OUTPUTS: usize = crate::sources::NUM_HW_SLOTS;
 
 /// ROUTING > OUTPUTS for sources: what each hardware output plays besides
 /// the strips routed to it. An input index as channels take it (a hardware
@@ -225,11 +225,11 @@ impl Default for OutputPatch {
 impl OutputPatch {
     /// The source on output `port` (-1 none).
     pub fn get(&self, port: i32) -> i32 {
-        usize::try_from(port).ok().and_then(|p| self.ports.get(p)).map_or(-1, |s| s.load(Relaxed))
+        crate::sources::hw_slot(port).and_then(|p| self.ports.get(p)).map_or(-1, |s| s.load(Relaxed))
     }
 
     pub fn set(&self, port: i32, source: i32) {
-        if let Some(s) = usize::try_from(port).ok().and_then(|p| self.ports.get(p)) {
+        if let Some(s) = crate::sources::hw_slot(port).and_then(|p| self.ports.get(p)) {
             s.store(source.max(-1), Relaxed);
         }
     }
@@ -239,8 +239,11 @@ impl OutputPatch {
     }
 
     /// The patched outputs: (port, source).
-    pub fn patched(&self) -> impl Iterator<Item = (usize, i32)> + '_ {
-        self.ports.iter().enumerate().map(|(i, p)| (i, p.load(Relaxed))).filter(|(_, s)| *s >= 0)
+    pub fn patched(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.ports.iter().enumerate().filter_map(|(slot, p)| {
+            let source = p.load(Relaxed);
+            (source >= 0).then_some((crate::sources::slot_port(slot)?, source))
+        })
     }
 }
 

@@ -573,6 +573,7 @@ public:
     void refreshAll() override;
     bool skinKeyPressed (const juce::KeyPress& key) override { return maximiser.keyPressed (key); }
     void selectionChanged() override;
+    std::vector<Part> surfaceParts() const override;
 
     static constexpr int kStrips = 14;
     static constexpr int kDesignWidth = 1920, kDesignHeight = 1080;

@@ -50,6 +50,8 @@ public:
         lays the surface out for it. */
     void consoleModelChanged (bool changed);
 
+    std::vector<Part> surfaceParts() const override;
+
     /** The WING RACK's four-channel section and the display (for tests). */
     RackSection& getRackSection() noexcept { return *rackSection; }
     MainDisplay& getDisplay() noexcept { return *display; }

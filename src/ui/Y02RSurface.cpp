@@ -6326,6 +6326,24 @@ void Y02RSurface::paint (juce::Graphics& g)
     }
 }
 
+std::vector<Skin::Part> Y02RSurface::surfaceParts() const
+{
+    if (maximiser.isOn())
+        return {};
+    // The display, the panel above the faders in two halves, and the faders in three:
+    // MIC/LINE 1-8, 9-16, and LINE 17/18-23/24 with STEREO and the scene keys.
+    std::vector<Part> parts;
+    addPart (parts, "SCREEN", { &display });
+    const int top = analogArea.getY(), split = bezelArea.getBottom() + 6, bottom = kDesignHeight - split;
+    addPart (parts, "LEFT PANEL", { 0, top, kDesignWidth / 2, split - top }, design);
+    addPart (parts, "RIGHT PANEL", { kDesignWidth / 2, top, kDesignWidth / 2, split - top }, design);
+    const int at9 = faders[8]->getX() - 1, at17 = faders[16]->getX() - 4;
+    addPart (parts, "FADERS 1-8", { 0, split, at9, bottom }, design);
+    addPart (parts, "FADERS 9-16", { at9, split, at17 - at9, bottom }, design);
+    addPart (parts, "17-24 + STEREO", { at17, split, kDesignWidth - at17, bottom }, design);
+    return parts;
+}
+
 void Y02RSurface::resized()
 {
     // The panel as the console has it (MAN pp.2-10, Getting Started p.4): the

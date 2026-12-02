@@ -193,7 +193,8 @@ public:
     juce::String open (const juce::BigInteger& inputChannels, const juce::BigInteger& outputChannels, double sampleRate, int bufferSize) override
     {
         close();
-        const int leaderIns = leader->getInputChannelNames().size(), leaderOuts = leader->getOutputChannelNames().size();
+        leaderIns = leader->getInputChannelNames().size();
+        leaderOuts = leader->getOutputChannelNames().size();
         secondInNames = second->getInputChannelNames();
         secondOutNames = second->getOutputChannelNames();
         if (auto e = leader->open (inputChannels.getBitRange (0, leaderIns), outputChannels.getBitRange (0, leaderOuts), sampleRate, bufferSize);
@@ -324,6 +325,9 @@ public:
         // A driver that can't count says -1.
         return juce::jmax (0, leader->getXRunCount()) + juce::jmax (0, second->getXRunCount()) + (int) bridged;
     }
+
+    // Virgil's come first; the second device's are the INTERFACE group.
+    int getVirgilChannels (bool inputs) const override { return inputs ? leaderIns : leaderOuts; }
 
     juce::String getDropoutNote() const override
     {
@@ -608,7 +612,7 @@ private:
     juce::StringArray secondInNames, secondOutNames;
     juce::String lastError;
     double rate = 0.0, askedRate = 0.0;
-    int block = 0, askedBlock = 0, numSecondIns = 0, numSecondOuts = 0;
+    int block = 0, askedBlock = 0, numSecondIns = 0, numSecondOuts = 0, leaderIns = 0, leaderOuts = 0;
     bool opened = false, usesSecond = false;
 
     // Watching the second device: its thread stamps, checkParts() (message thread) looks.

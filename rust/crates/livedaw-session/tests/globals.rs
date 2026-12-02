@@ -144,7 +144,7 @@ fn console_level_state_survives_a_show_round_trip() {
 #[test]
 fn old_source_gains_clamp_to_the_groups_range() {
     let old = xml::parse(
-        r#"<Console version="3"><Channels/><Sources factory="wing">
+        r#"<Console version="3" devicePorts="1"><Channels/><Sources factory="wing">
              <Source i="0" gain="60"/><Source i="1" gain="-12"/><Source i="2" gain="6"/>
              <Source i="48" gain="60"/><Source i="49" gain="-12"/><Source i="50" gain="6.2"/>
              <Source i="576" gain="12"/>
@@ -157,6 +157,41 @@ fn old_source_gains_clamp_to_the_groups_range() {
     assert_eq!([gain(0), gain(1), gain(2)], [45.0, -2.5, 5.0], "LOCAL IN: -2.5 .. +45 dB in 2.5 dB steps");
     assert_eq!([gain(48), gain(49), gain(50)], [45.5, -3.0, 6.0], "AES50: -3 .. +45.5 dB in 0.5 dB steps");
     assert_eq!(gain(576), 0.0, "WLIVE PLAY has no gain");
+}
+
+/// A WING show from before the computer's devices had groups: what the audio
+/// interface played on the console's own ports moves to INTERFACE, with the
+/// sources' settings, and sounds as before; saved again, it loads as it is.
+#[test]
+fn old_shows_move_their_ports_to_the_interface() {
+    use livedaw_engine::sources::{source_index, INTERFACE_SOURCE_BASE};
+    let old = xml::parse(
+        r#"<Console version="4" profile="wing"><Channels>
+             <Strip id="1"><Route inL="2" outL="-1"/></Strip>
+           </Channels><Sources factory="wing"><Source i="2" name="Kick" gain="30"/></Sources>
+           <Monitor outL="4" outR="5"/><Patch><Out port="6" src="7"/></Patch></Console>"#,
+    )
+    .unwrap();
+    let engine = Engine::new(0);
+    console::load_console(&engine, &old, &mut NoPlugins, false);
+    let iface = |n: i32| INTERFACE_SOURCE_BASE + n;
+    let ch = engine.channel_at(0).unwrap();
+    assert_eq!(ch.params.input_left.load(Relaxed), iface(2), "LOCAL IN 3 was the interface's input 3");
+    let i = source_index(iface(2)).unwrap();
+    assert_eq!((engine.sources().name(i), engine.sources().params()[i].gain_db.load()), ("Kick".to_owned(), 30.0));
+    assert!(engine.sources().params()[2].is_default() && engine.sources().name(2).is_empty(), "LOCAL IN 3 is left as new");
+    let c = &engine.controls;
+    assert_eq!((c.monitor_output_left.load(Relaxed), c.monitor_output_right.load(Relaxed)), (iface(4), iface(5)));
+    assert_eq!(engine.output_patch().get(iface(6)), iface(7));
+    assert_eq!(engine.output_patch().get(6), -1);
+
+    // Saved now, it says so, and loads as it is (nothing moves twice).
+    let saved = console::save_console(&engine, &mut NoPlugins);
+    assert_eq!(saved.int_or("devicePorts", 0), 1);
+    let again = Engine::new(0);
+    console::load_console(&again, &saved, &mut NoPlugins, false);
+    assert_eq!(again.channel_at(0).unwrap().params.input_left.load(Relaxed), iface(2));
+    assert_eq!(again.sources().params()[i].gain_db.load(), 30.0);
 }
 
 #[test]

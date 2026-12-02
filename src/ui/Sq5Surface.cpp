@@ -1318,6 +1318,22 @@ int Sq5Surface::panelLeds() const
     return leds;
 }
 
+std::vector<Skin::Part> Sq5Surface::surfaceParts() const
+{
+    if (maximiser.isOn())
+        return {};
+    // The touchscreen, the panel either side of it, and the strips in two.
+    std::vector<Part> parts;
+    addPart (parts, "SCREEN", { &display });
+    const auto screen = display.getBounds();
+    addPart (parts, "LEFT PANEL", { 0, 0, screen.getX(), kStripTop }, design);
+    addPart (parts, "RIGHT PANEL", { screen.getRight(), 0, kDesignWidth - screen.getRight(), kStripTop }, design);
+    const int split = stripX (8) - kGroupGap / 2;
+    addPart (parts, "STRIPS 1-8", { 0, kStripTop - 4, split, kDesignHeight - kStripTop + 4 }, design);
+    addPart (parts, "STRIPS 9-16", { split, kStripTop - 4, kDesignWidth - split, kDesignHeight - kStripTop + 4 }, design);
+    return parts;
+}
+
 void Sq5Surface::resized()
 {
     if (getWidth() <= 0 || getHeight() <= 0)

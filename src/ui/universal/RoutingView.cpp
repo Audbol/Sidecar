@@ -1,7 +1,6 @@
 #include "ui/universal/RoutingView.h"
 
 #include "dsp/DspUtils.h"
-#include "ui/InterfacePage.h"
 #include "ui/Knobs.h"
 #include "ui/universal/ScreenTheme.h"
 
@@ -27,7 +26,20 @@ juce::String outputPortName (int port)
 
 std::vector<int> outputPorts (MixerEngine& engine)
 {
-    // The profile's groups of interface outputs, in port order: the local
+    // A console with the computer's devices as groups of their own: Virgil's outputs,
+    // then the interface's (8 n/a ones without a device).
+    if (! engine.consolePortsCarryDevice())
+    {
+        std::vector<int> ports;
+        for (int i = 0; i < engine.getDeviceGroupSize (true, false); ++i)
+            ports.push_back (ld::kVirgilSourceBase + i);
+        const int iface = engine.getDeviceGroupSize (false, false);
+        const int count = ports.empty() && iface == 0 ? 8 : iface;
+        for (int i = 0; i < count; ++i)
+            ports.push_back (ld::kInterfaceSourceBase + i);
+        return ports;
+    }
+    // Otherwise the profile's groups of interface outputs, in port order: the local
     // outputs always, the others when the interface reaches them (the WING's
     // AES50 B and C past 48 and 96; an X32's aux out, AES50, card and P16).
     const int outs = engine.getHardwareOutputNames().size();
@@ -51,18 +63,15 @@ std::vector<int> outputPorts (MixerEngine& engine)
 }
 
 RoutingView::RoutingView (UiContext& c, const Theme& t)
-    : inputsTab ("INPUTS", t.accent, t), outputsTab ("OUTPUTS", t.accent, t), interfaceTab ("INTERFACE", t.accent, t), oneToOneKey ("PATCH 1:1", t.accent, t),
+    : inputsTab ("INPUTS", t.accent, t), outputsTab ("OUTPUTS", t.accent, t), oneToOneKey ("PATCH 1:1", t.accent, t),
       group (t), grid (t), ctx (c), theme (t)
 {
-    for (auto* k : { &inputsTab, &outputsTab, &interfaceTab })
+    for (auto* k : { &inputsTab, &outputsTab })
         k->tab = true;
     inputsTab.isOn = [this] { return page == Page::Inputs; };
     inputsTab.onClick = [this] { showPage (Page::Inputs); };
     outputsTab.isOn = [this] { return page == Page::Outputs; };
     outputsTab.onClick = [this] { showPage (Page::Outputs); };
-    interfaceTab.isOn = [this] { return page == Page::Interface; };
-    interfaceTab.onClick = [this] { showPage (Page::Interface); };
-    addAndMakeVisible (interfaceTab);
     group.caption = "GROUP";
     group.device = devices::shown(); // the WING's port groups
     group.items = [this]
@@ -114,6 +123,19 @@ RoutingView::~RoutingView()
 std::vector<routing::Group> RoutingView::groups() const
 {
     using G = routing::Group;
+    // The computer's audio devices as groups of their own: Virgil's (when there is one)
+    // and the interface's, then (inputs) the console's internal sources.
+    if (! ctx.engine.consolePortsCarryDevice())
+    {
+        std::vector<G> list;
+        if (ctx.engine.getDeviceGroupSize (true, page == Page::Inputs) > 0)
+            list.push_back (G::Virgil);
+        list.push_back (G::Interface);
+        if (page == Page::Inputs)
+            for (auto g : { G::Oscillator, G::WlivePlay, G::UsbPlayer, G::Bus, G::Main, G::Matrix, G::UserSignal })
+                list.push_back (g);
+        return list;
+    }
     if (page == Page::Outputs)
     {
         const int outs = ctx.engine.getHardwareOutputNames().size();
@@ -140,24 +162,9 @@ void RoutingView::showPage (Page p)
     page = p;
     inputsTab.refresh();
     outputsTab.refresh();
-    interfaceTab.refresh();
-    // The interface's page (Sidecar's own device) in place of the group and the grid.
-    if (p == Page::Interface && interfacePage == nullptr)
-    {
-        interfacePage = std::make_unique<InterfacePage> (ctx);
-        // The WING display's page with its own widgets, in this theme's colours (ScreenTheme.h).
-        interfacePage->setLookAndFeel (&juce::LookAndFeel::getDefaultLookAndFeel());
-        drawInTheme (*interfacePage, theme);
-        addChildComponent (*interfacePage);
-    }
-    if (interfacePage != nullptr)
-        interfacePage->setVisible (p == Page::Interface);
-    group.setVisible (p != Page::Interface);
-    grid.setVisible (p != Page::Interface);
     oneToOneKey.setVisible (p == Page::Inputs);
     resized();
-    if (p != Page::Interface)
-        rebuild();
+    rebuild();
 }
 
 void RoutingView::setGroup (routing::Group g)
@@ -228,8 +235,7 @@ void RoutingView::rebuild()
         for (auto kind : { StripKind::Channel, StripKind::Aux })
             for (auto& s : ctx.engine.getStrips (kind))
                 inputStrips.push_back (s.get());
-        const int ins = ctx.engine.getHardwareInputNames().size();
-        for (int i = 0; i < routing::tileCount (inputGroup, ins); ++i)
+        for (int i = 0; i < routing::tileCountOn (inputGroup, ctx.engine, false); ++i)
             if (const int src = routing::sourceAt (inputGroup, i); src >= 0)
                 sources.push_back (src);
 
@@ -274,8 +280,7 @@ void RoutingView::rebuild()
     }
     else
     {
-        const int outs = ctx.engine.getHardwareOutputNames().size();
-        for (int i = 0; i < routing::tileCount (outputGroup, outs); ++i)
+        for (int i = 0; i < routing::tileCountOn (outputGroup, ctx.engine, true); ++i)
             if (const int port = routing::outputAt (outputGroup, i); port >= 0)
                 ports.push_back (port);
         for (auto kind : { StripKind::Bus, StripKind::Main, StripKind::Matrix })
@@ -332,8 +337,7 @@ void RoutingView::refresh()
         rebuild();
     else
         grid.refresh();
-    if (page != Page::Interface)
-        grid.refreshLevels();
+    grid.refreshLevels();
 }
 
 void RoutingView::paint (juce::Graphics& g)
@@ -349,11 +353,7 @@ void RoutingView::resized()
     bar.removeFromLeft (sizes::kGapSmall);
     outputsTab.setBounds (bar.removeFromLeft (140));
     bar.removeFromLeft (sizes::kGapSmall);
-    interfaceTab.setButtonText (interfaceLabel (ctx.engine));
-    interfaceTab.setBounds (bar.removeFromLeft (160));
     bar.removeFromLeft (sizes::kGapLarge);
-    if (interfacePage != nullptr)
-        interfacePage->setBounds (area.reduced (sizes::kGap, 0));
     group.setBounds (bar.removeFromLeft (300));
     bar.removeFromLeft (sizes::kGapSmall);
     oneToOneKey.setBounds (bar.removeFromLeft (130));

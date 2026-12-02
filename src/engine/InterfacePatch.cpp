@@ -28,6 +28,22 @@ std::vector<int> InterfacePatch::portsFedBy (int input) const
     return ports;
 }
 
+void InterfacePatch::toLegacyTables (std::vector<int32_t>& inputs, std::vector<int32_t>& outputs) const
+{
+    inputs.clear();
+    outputs.clear();
+    if (isStraight())
+        return;
+    constexpr int ports = 576; // ld::kNumHwSources: a console's ports
+    inputs.assign ((size_t) ports, -1);
+    outputs.assign ((size_t) ports, -1);
+    for (int p = 0; p < kPorts; ++p)
+        inputs[(size_t) p] = inputFor (p);
+    for (int o = kMaxChannels; --o >= 0;) // the first interface output playing a port wins
+        if (const int port = outputSource (o); juce::isPositiveAndBelow (port, ports))
+            outputs[(size_t) port] = o;
+}
+
 void InterfacePatch::reset() noexcept
 {
     for (int p = 0; p < kPorts; ++p)

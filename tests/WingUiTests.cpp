@@ -11,7 +11,7 @@
 #include "ui/ChainSummary.h"
 #include "ui/CustomControlsPage.h"
 #include "ui/HomePage.h"
-#include "ui/InterfacePage.h"
+#include "engine/InterfacePatch.h"
 #include "ui/RoutingGroups.h"
 #include "ui/HomeScreens.h"
 #include "ui/HomeWidgets.h"
@@ -20,8 +20,10 @@
 #include "ui/MeterBank.h"
 #include "ui/Pages.h"
 #include "ui/SurfaceSections.h"
+#include "ui/TouchGestures.h"
 #include "ui/UiContext.h"
 #include "ui/WingSurface.h"
+#include "ui/SurfaceParts.h"
 #include "ui/MainComponent.h"
 
 #include <functional>
@@ -228,52 +230,103 @@ public:
             }
         }
 
-        beginTest ("The audio interface's patch: straight through by default; its inputs to any console input port, its outputs from any output port");
+        beginTest ("The computer's devices are routing groups of their own (VIRGIL, INTERFACE), apart from the WING's ports");
+        {
+            namespace routing = ui::routing;
+            MixerEngine engine (0);
+            test::unityConsole (engine);
+            // Four inputs and outputs: the first two Virgil's, the other two the interface's.
+            engine.prepareOffline (48000.0, OfflineRig::kBlock, 4, 4, true, 2);
+            expect (! engine.consolePortsCarryDevice(), "the WING's own ports carry nothing from the computer");
+            expectEquals (engine.getDeviceGroupSize (true, true), 2);
+            expectEquals (engine.getDeviceGroupSize (false, false), 2);
+            expectEquals (engine.deviceChannelOf (ld::kInterfaceSourceBase + 1, false), 3);
+            expectEquals (engine.deviceChannelOf (ld::kVirgilSourceBase + 1, true), 1);
+            expectEquals (engine.deviceChannelOf (ld::kVirgilSourceBase + 2, false), -1, "Virgil has two");
+            expectEquals (engine.deviceChannelOf (0, false), -1, "LCL 1: nothing behind it");
+            expectEquals (engine.getPortChannelName (ld::kInterfaceSourceBase, false), juce::String ("In 3"));
+            expectEquals (ui::inputPortName (ld::kVirgilSourceBase + 1), juce::String ("VRG 2"));
+            expectEquals (routing::sourceLabel (ld::kInterfaceSourceBase + 2), juce::String ("IF 3"));
+            expect (routing::groupOfSource (ld::kVirgilSourceBase + 3) == routing::Group::Virgil);
+            expect (routing::groupOfOutput (ld::kInterfaceSourceBase) == routing::Group::Interface);
+            expectEquals (routing::outputNumber (ld::kInterfaceSourceBase + 4), 5);
+            // Tiles: as many as the device has, in rows of 8; LOCAL IN the WING's 24 whatever the device.
+            expectEquals (routing::tileCountOn (routing::Group::Interface, engine, false), 8);
+            expectEquals (routing::tileCountOn (routing::Group::LocalIn, engine, false), 24);
+            // The group menus offer them first, set apart.
+            const auto menu = routing::sourceMenu (true);
+            expect (menu.rows[0][0] == (int) routing::Group::Virgil && menu.rows[0][1] == (int) routing::Group::Interface);
+            expect (routing::outputMenu().rows[0][1] == (int) routing::Group::Interface);
+            expectEquals (juce::String (routing::info (routing::Group::Interface).name), juce::String ("INTERFACE"));
+
+            // Audio: INTERFACE 1 (the device's input 3) straight to VIRGIL OUT 2 (its output 2);
+            // LCL 1 to VIRGIL OUT 1 brings nothing.
+            expect (engine.routeOutputSource (ld::kVirgilSourceBase + 1, ld::kInterfaceSourceBase));
+            expect (engine.routeOutputSource (ld::kVirgilSourceBase, 0));
+            expectEquals (engine.getOutputSource (ld::kVirgilSourceBase + 1), ld::kInterfaceSourceBase);
+            std::vector<std::vector<float>> ins (4, std::vector<float> ((size_t) OfflineRig::kBlock, 0.0f)), outs = ins;
+            std::fill (ins[2].begin(), ins[2].end(), 0.5f);
+            std::fill (ins[0].begin(), ins[0].end(), 0.25f);
+            std::vector<const float*> in;
+            std::vector<float*> out;
+            for (auto& v : ins)
+                in.push_back (v.data());
+            for (auto& v : outs)
+                out.push_back (v.data());
+            for (int b = 0; b < 8; ++b)
+                engine.processDeviceBlock (in.data(), 4, out.data(), 4, OfflineRig::kBlock);
+            expectWithinAbsoluteError (outs[1].back(), 0.5f, 0.001f, "INTERFACE 1 on VIRGIL OUT 2");
+            expectWithinAbsoluteError (outs[0].back(), 0.0f, 0.001f, "LCL 1 carries nothing");
+        }
+
+        beginTest ("ROUTING opens on INTERFACE; the group menu has VIRGIL and INTERFACE first, set apart");
+        {
+            MixerEngine engine (0);
+            engine.prepareOffline (48000.0, OfflineRig::kBlock, 12, 12, true, 4); // Virgil's 4, the interface's 8
+            WingRig wing (engine);
+            ui::setWingScreenHeight (800.0f);
+            ui::RoutingPage page (wing.ctx);
+            page.setSize (1280, 720);
+            page.setVisible (true);
+            const auto save = [] (const juce::Image& picture, const char* name)
+            {
+                if (const auto folder = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_UI_SNAPSHOTS", {}); folder.isNotEmpty())
+                {
+                    juce::FileOutputStream out (juce::File (folder).getChildFile (name));
+                    out.setPosition (0);
+                    out.truncate();
+                    juce::PNGImageFormat().writeImageToStream (picture, out);
+                }
+            };
+            const auto picture = page.createComponentSnapshot (page.getLocalBounds());
+            expect (picture.isValid());
+            save (picture, "wing-routing-interface.png");
+            // The source group's selector (CHANNELS' right side) opens the menu over the page.
+            const int children = page.getNumChildComponents();
+            const juce::Point<int> selector { juce::roundToInt (ui::wingPx (700.0f)), juce::roundToInt (ui::wingPx (40.0f)) };
+            page.mouseDown (mouseAt (page, selector));
+            page.mouseUp (mouseAt (page, selector));
+            expect (page.getNumChildComponents() > children, "the group menu opened");
+            save (page.createComponentSnapshot (page.getLocalBounds()), "wing-routing-groups.png");
+        }
+
+        beginTest ("The old INTERFACE PATCH (kept in the settings) as the engine's legacy cabling, for old shows");
         {
             InterfacePatch patch;
-            expect (patch.isStraight() && patch.inputFor (5) == 5 && patch.outputSource (7) == 7);
+            std::vector<int32_t> inputs, outputs;
+            patch.toLegacyTables (inputs, outputs);
+            expect (inputs.empty() && outputs.empty(), "straight through: no tables");
             patch.setInputFor (0, 2);
             patch.setOutputSource (3, 0);
-            expect (! patch.isStraight());
-            expect (patch.portsFedBy (2) == std::vector<int> ({ 0, 2 }));
-            // Saved and back.
+            patch.setOutputSource (0, -1);
             const auto xml = patch.toXml();
             InterfacePatch again;
             again.fromXml (xml.get());
-            expect (again.inputFor (0) == 2 && again.outputSource (3) == 0 && ! again.isStraight());
-            again.reset();
-            expect (again.isStraight() && again.toXml() == nullptr);
-
-            // Through the engine's device callback: LOCAL OUT 1 plays LCL 1 (a source to an output).
-            MixerEngine engine (0);
-            OfflineRig rig (engine, 4, 4);
-            expect (engine.routeOutputSource (0, 0));
-            const auto runDevice = [&engine, &rig] (int input, float level)
-            {
-                for (auto& v : rig.inputs)
-                    std::fill (v.begin(), v.end(), 0.0f);
-                rig.setInput (input, level);
-                std::vector<const float*> in;
-                std::vector<float*> out;
-                for (auto& v : rig.inputs)
-                    in.push_back (v.data());
-                for (auto& v : rig.outputs)
-                    out.push_back (v.data());
-                for (int b = 0; b < 4; ++b)
-                    engine.processDeviceBlock (in.data(), (int) in.size(), out.data(), (int) out.size(), OfflineRig::kBlock);
-            };
-            runDevice (0, 0.5f);
-            expectWithinAbsoluteError (rig.outputs[0].back(), 0.5f, 0.001f, "straight: input 1 is LCL 1, LOCAL OUT 1 is output 1");
-            // Interface input 3 feeds LCL 1; interface output 4 plays LOCAL OUT 1.
-            auto& p = engine.getInterfacePatch();
-            p.setInputFor (0, 2);
-            p.setOutputSource (3, 0);
-            p.setOutputSource (0, -1);
-            runDevice (2, 0.25f);
-            expectWithinAbsoluteError (rig.outputs[3].back(), 0.25f, 0.001f, "input 3 to output 4");
-            expectWithinAbsoluteError (rig.outputs[0].back(), 0.0f, 0.001f, "output 1 plays nothing now");
-            runDevice (0, 0.5f);
-            expectWithinAbsoluteError (rig.outputs[3].back(), 0.0f, 0.001f, "input 1 feeds nothing now");
+            again.toLegacyTables (inputs, outputs);
+            expect (inputs.size() == (size_t) ld::kNumHwSources && outputs.size() == (size_t) ld::kNumHwSources);
+            expect (inputs[0] == 2 && inputs[1] == 1 && inputs[200] == -1, "LCL 1 was input 3; ports past 144 had none");
+            expect (outputs[0] == 3 && outputs[1] == 1, "LOCAL OUT 1 played on output 4");
+            expect (InterfacePatch::settingsKey ("ASIO", "Fake").startsWith ("interfacePatch."));
         }
 
         beginTest ("Custom controls: SD RECORDER keys are offered and named, GPIO stays unavailable");
@@ -341,37 +394,124 @@ public:
             expectEquals (page.getScrollBar (0).scroll, bar.rows - bar.visible);
         }
 
-        beginTest ("ROUTING's interface page: named by the driver, patches a row and keeps the patch per device in the settings");
+        beginTest ("Touch: a finger swipes a WING list by whole rows (a row is picked only by a tap); a finger held still is a right-click");
+        {
+            struct Fingers
+            {
+                Fingers() { ui::touch::pretendFingers() = true; }
+                ~Fingers() { ui::touch::pretendFingers() = false; }
+            } fingers;
+
+            MixerEngine engine (0);
+            WingRig rig (engine);
+            ui::cc::Assignments assignments (rig.show);
+            ui::CustomControlsPage page (rig.ctx, assignments, 0);
+            page.setSize (1280, 720);
+            page.setVisible (true);
+            const auto bar = page.getScrollBar (0);
+            const auto targetRows = page.getScrollBar (1).rows;
+            const juce::Point<int> row { bar.well.getX() - 100, bar.well.getCentreY() }; // a FUNCTION row
+            page.mouseDown (mouseAt (page, row));
+            page.mouseDrag (dragTo (page, row, row - juce::Point<int> (0, 400)));
+            const int swiped = page.getScrollBar (0).scroll;
+            expect (swiped > 0, "a finger moving up shows later rows");
+            page.mouseDrag (dragTo (page, row, row));
+            expectEquals (page.getScrollBar (0).scroll, 0, "and back");
+            page.mouseDrag (dragTo (page, row, row - juce::Point<int> (0, 400)));
+            page.mouseUp (dragTo (page, row, row - juce::Point<int> (0, 400)));
+            expectEquals (page.getScrollBar (0).scroll, swiped, "the list stays where it was swiped to");
+            expectEquals (page.getScrollBar (1).rows, targetRows, "a swipe picks no function");
+
+            juce::Component box;
+            box.setSize (100, 100);
+            ui::touch::Hold hold;
+            int held = 0;
+            hold.onHold = [&held] (const juce::MouseEvent&) { ++held; };
+            const juce::Point<int> centre { 50, 50 };
+            hold.mouseDown (mouseAt (box, centre));
+            expectEquals (held, 0, "not as the finger lands");
+            hold.fireNow(); // half a second later
+            expectEquals (held, 1, "a finger held still");
+            expect (hold.wasFired(), "the press's own click doesn't follow");
+            hold.mouseUp (mouseAt (box, centre));
+            expect (! hold.wasFired());
+            hold.mouseDown (mouseAt (box, centre));
+            hold.mouseDrag (dragTo (box, centre, centre + juce::Point<int> (0, 30)));
+            hold.fireNow();
+            expectEquals (held, 1, "a finger that moved is a swipe or a drag");
+            hold.mouseUp (mouseAt (box, centre));
+            hold.accepts = [] (const juce::MouseEvent& e) { return e.x < 50; };
+            hold.mouseDown (mouseAt (box, centre));
+            hold.fireNow();
+            expectEquals (held, 1, "only where a hold means something");
+            hold.accepts = nullptr;
+
+            ui::touch::pretendFingers() = false;
+            hold.mouseDown (mouseAt (box, centre));
+            hold.fireNow();
+            expectEquals (held, 1, "a mouse held still is a click");
+            const auto now = juce::Time::getCurrentTime();
+            const juce::MouseEvent right { juce::Desktop::getInstance().getMainMouseSource(), centre.toFloat(), juce::ModifierKeys::rightButtonModifier,
+                                           juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f, &box, &box, now, centre.toFloat(), now, 1, false };
+            hold.mouseDown (right);
+            expectEquals (held, 2, "a right-click at once");
+        }
+
+        beginTest ("Tablet: the WING one part at a time, its screen first, each zoomed to fill the window; WHOLE shows it whole");
         {
             MixerEngine engine (0);
-            OfflineRig rig (engine, 8, 8);
-            WingRig wing (engine);
-            expectEquals (ui::interfaceLabel (engine), juce::String ("OFFLINE"));
-            ui::InterfacePage page (wing.ctx);
-            page.setSize (1200, 600);
-            expectEquals (page.inputText (2), juce::String ("LCL 3"));
-            page.patchInput (2, ui::routing::sourceAt (ui::routing::Group::Aes50B, 0));
-            expectEquals (page.inputText (2), juce::String ("B 1"));
-            expect (engine.getInterfacePatch().inputFor (2) == -1, "LCL 3 lost its input");
-            page.patchOutput (5, 0);
-            expectEquals (page.outputText (5), juce::String ("LCL 1"));
-            bool kept = false;
-            for (const auto& key : wing.settings.getAllProperties().getAllKeys())
-                kept = kept || (key.startsWith ("interfacePatch.") && wing.settings.getValue (key).contains ("InterfacePatch"));
-            expect (kept, "kept in the settings");
-            // Another console starting on this device gets it back.
-            engine.getInterfacePatch().reset();
-            ui::loadInterfacePatch (wing.ctx);
-            expect (engine.getInterfacePatch().inputFor (48) == 2);
-            const auto picture = page.createComponentSnapshot (page.getLocalBounds());
-            expect (picture.isValid());
-            if (const auto folder = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_UI_SNAPSHOTS", {}); folder.isNotEmpty())
+            engine.setNumChannels (40);
+            WingRig rig (engine);
+            rig.ctx.interfaceKind = ui::InterfaceKind::Wing;
+            ui::ConsoleLookAndFeel look;
+            juce::LookAndFeel::setDefaultLookAndFeel (&look);
+            daw::Session recording (engine.getRecorder(), &rig.settings);
+            rig.ctx.recording = &recording;
+            ui::cc::Assignments assignments (rig.show);
+            rig.ctx.customControls = &assignments;
+            rig.selected = engine.getChannels()[0].get();
+            juce::Component window;
+            window.setSize (1280, 800);
+            ui::WingSurface skin (rig.ctx);
+            window.addAndMakeVisible (skin);
+            ui::SurfaceParts parts;
+            window.addChildComponent (parts);
+            parts.attach (&skin);
+            parts.layout (window.getLocalBounds());
+            expect (! parts.isVisible() && skin.getBounds() == window.getLocalBounds() && skin.getTransform().isIdentity(),
+                    "off (a computer): the whole surface");
+            const auto wholeDisplay = window.getLocalArea (&skin.getDisplay(), skin.getDisplay().getLocalBounds()).getWidth();
+
+            parts.setOn (true);
+            expect (parts.isVisible(), "the bar");
+            expect (parts.getParts().size() >= 6, "the screen, the channel strip, the monitoring panel, the fader sections");
+            expect (! parts.getParts().empty() && parts.getParts().front().name == "SCREEN", "the screen first");
+            const auto body = window.getLocalBounds().withTrimmedBottom (ui::SurfaceParts::kBarHeight);
+            for (int i = 0; i < (int) parts.getParts().size(); ++i)
             {
-                juce::FileOutputStream out (juce::File (folder).getChildFile ("interface-page.png"));
-                out.setPosition (0);
-                out.truncate();
-                juce::PNGImageFormat().writeImageToStream (picture, out);
+                parts.show (i);
+                const auto shown = window.getLocalArea (&skin, parts.getParts()[(size_t) i].area);
+                const auto name = parts.getParts()[(size_t) i].name;
+                expect (body.expanded (1).contains (shown), name + " in the window");
+                expect (shown.getWidth() >= body.getWidth() - 2 || shown.getHeight() >= body.getHeight() - 2, name + " fills it");
             }
+            parts.show (0);
+            const auto screen = window.getLocalArea (&skin.getDisplay(), skin.getDisplay().getLocalBounds());
+            expect (screen.getWidth() > wholeDisplay * 3 / 2, "the screen larger than on the whole surface");
+
+            parts.show (ui::SurfaceParts::kWhole);
+            expect (skin.getTransform().isIdentity() && skin.getBounds() == body && parts.isVisible(), "WHOLE: the surface above the bar");
+
+            parts.show (0);
+            rig.ctx.setScreenMaximized (true);
+            parts.layout (window.getLocalBounds());
+            expect (! parts.isVisible() && skin.getBounds() == window.getLocalBounds() && skin.getTransform().isIdentity(),
+                    "the screen alone fills the window without the bar");
+            rig.ctx.setScreenMaximized (false);
+            parts.layout (window.getLocalBounds());
+            expect (parts.isVisible() && parts.shown() == 0, "and back");
+            window.removeAllChildren();
+            juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
         }
 
         beginTest ("SETUP > SIDECAR: Sidecar's own settings, the plugins and the log in one tab; UTILITY opens its LOG");

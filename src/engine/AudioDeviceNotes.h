@@ -26,6 +26,11 @@ public:
     /** Looks at the parts and picks up a lost one again. The device does this itself twice a
         second; tests call it directly. Message thread. */
     virtual void checkParts() {}
+
+    /** How many of the device's channels, from the first, are Virgil's: Sidecar's VIRGIL
+        routing group; the rest are the INTERFACE group (a device without this interface
+        is all INTERFACE). */
+    virtual int getVirgilChannels (bool inputs) const { juce::ignoreUnused (inputs); return 0; }
 };
 
 } // namespace livedaw

@@ -819,7 +819,7 @@ void Session::importFiles (const juce::Array<juce::File>& files, int64 trackId, 
                 {
                     TrackData t;
                     t.name = r.name;
-                    t.source.port = project.getNumTracks(); // IN n for track n
+                    t.source.port = ld::kInterfaceSourceBase + project.getNumTracks(); // INTERFACE n for track n
                     t.stereo = r.numChannels > 1;
                     t.colour = 1 + (project.getNumTracks() % 18);
                     project.addTrack (t);

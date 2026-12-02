@@ -179,6 +179,11 @@ juce::String describeSource (const Recorder::Source& s)
     switch (s.kind)
     {
         case Recorder::Source::Kind::HardwareInput:
+            // The computer's devices (VIRGIL n, INTERFACE n), or a console's own port.
+            if (s.port >= ld::kVirgilSourceBase && s.port < ld::kVirgilSourceBase + ld::kNumVirgilPorts)
+                return "VIRGIL " + juce::String (s.port - ld::kVirgilSourceBase + 1);
+            if (s.port >= ld::kInterfaceSourceBase && s.port < ld::kInterfaceSourceBase + ld::kNumInterfacePorts)
+                return "INTERFACE " + juce::String (s.port - ld::kInterfaceSourceBase + 1);
             return "IN " + juce::String (s.port + 1);
         case Recorder::Source::Kind::StripPreFader:
             return juce::String (label (s.stripKind)) + " " + juce::String (s.stripNumber) + " PRE";
@@ -212,6 +217,7 @@ juce::ValueTree Project::makeEmpty (double sampleRate)
     t.setProperty (ids::loopStart, 0, nullptr);
     t.setProperty (ids::loopEnd, 0, nullptr);
     t.setProperty (ids::loopOn, false, nullptr);
+    t.setProperty (ids::devicePorts, true, nullptr);
     t.appendChild (juce::ValueTree (ids::TRACKS), nullptr);
     t.appendChild (juce::ValueTree (ids::MARKERS), nullptr);
     return t;
@@ -366,6 +372,17 @@ juce::Result Project::load (const juce::File& file, const juce::File& asFile)
         return juce::Result::fail (file.getFileName() + " is not a Sidecar project");
     if ((int) loaded[ids::version] > kFormatVersion)
         return juce::Result::fail (file.getFileName() + " was made by a newer version of Sidecar");
+
+    // From before the computer's devices had groups of their own: a track on input port p
+    // recorded the interface's input p, which is INTERFACE p+1 now (on every console).
+    if (! loaded.hasProperty (ids::devicePorts))
+    {
+        for (auto track : loaded.getChildWithName (ids::TRACKS))
+            if (sourceKindFromName (track[ids::srcKind].toString()) == Recorder::Source::Kind::HardwareInput)
+                if (const int port = (int) track[ids::srcPort]; juce::isPositiveAndBelow (port, ld::kNumInterfacePorts))
+                    track.setProperty (ids::srcPort, ld::kInterfaceSourceBase + port, nullptr);
+        loaded.setProperty (ids::devicePorts, true, nullptr);
+    }
 
     // Fill in what an older or hand-edited file may lack.
     auto fresh = makeEmpty ((double) loaded.getProperty (ids::sampleRate, 48000.0));

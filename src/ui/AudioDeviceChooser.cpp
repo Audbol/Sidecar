@@ -344,7 +344,9 @@ std::unique_ptr<juce::Component> makeUsbReport (std::function<void()> onBack)
 AudioDeviceChooser::AudioDeviceChooser (juce::AudioDeviceManager& deviceManager)
     : selector (deviceManager, 0, 256, 0, 256, false, false, false, false)
 {
-    addAndMakeVisible (selector);
+    view.setViewedComponent (&selector, false);
+    view.setScrollBarsShown (true, false);
+    addAndMakeVisible (view);
    #if JUCE_ANDROID
     usbKey = std::make_unique<juce::TextButton> ("USB INTERFACES");
     usbKey->onClick = [this] { showUsb (true); };
@@ -366,14 +368,16 @@ void AudioDeviceChooser::resized()
         auto row = area.removeFromTop (40);
         usbKey->setBounds (row.removeFromRight (juce::jmin (220, proportionOfWidth (0.6f))).reduced (0, 4).translated (-proportionOfWidth (0.05f), 0));
     }
-    selector.setBounds (area);
+    // The selector takes the view's width and sets its own height; the view scrolls the rest.
+    view.setBounds (area);
+    selector.setSize (juce::jmax (100, area.getWidth() - view.getScrollBarThickness()), juce::jmax (1, selector.getHeight()));
     if (usbReport != nullptr)
         usbReport->setBounds (getLocalBounds());
 }
 
 void AudioDeviceChooser::showUsb (bool shown)
 {
-    selector.setVisible (! shown);
+    view.setVisible (! shown);
     if (usbKey != nullptr)
         usbKey->setVisible (! shown);
     if (usbReport != nullptr)

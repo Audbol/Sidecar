@@ -1818,7 +1818,8 @@ impl Strip {
     }
 }
 
-/// The buffer of input source `index`: hardware input `index`, playback
+/// The buffer of input source `index`: hardware input `index` (a console's
+/// port, or a device channel at `sources::DEVICE_SOURCE_BASE`), playback
 /// channel `index - PLAYBACK_SOURCE_BASE`, USB PLAYER channel `index -
 /// USB_PLAYER_SOURCE_BASE`, oscillator `index - OSC_SOURCE_BASE`, USR
 /// source `index - USR_SOURCE_BASE`, strip source `index -
@@ -1841,7 +1842,8 @@ pub(crate) fn source_ptr(hw: &[*const f32], playback: &[*const f32], index: i32)
     } else if let Some(n) = crate::routing::pafl_channel(index) {
         playback.get(internal::PAFL + n)
     } else {
-        hw.get(usize::try_from(index).ok()?)
+        // A console's port, or a computer device's channel (its slot after them).
+        hw.get(crate::sources::hw_slot(index)?)
     };
     p.copied().filter(|p| !p.is_null())
 }

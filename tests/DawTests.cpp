@@ -1127,7 +1127,7 @@ private:
             td.source.port = 0;
             const auto t = p.addTrack (td);
             p.setTrackProperty (t, ids::arm, true, false);
-            for (auto format : { AudioFileFormat::flac (24), AudioFileFormat::aiff (24), AudioFileFormat::mp3 (256) })
+            for (auto format : { AudioFileFormat::flac (24), AudioFileFormat::flac (16), AudioFileFormat::aiff (24), AudioFileFormat::mp3 (256) })
             {
                 session.setRecordFormat (format);
                 expect (recorder.getRecordFormat() == format);

@@ -186,20 +186,23 @@ void showFxSlotMenu (UiContext& ctx, int slot, juce::Component* target)
             ctx.openPluginEditor (slot);
     });
 
-    if (existing != nullptr)
+    if (kHasPlugins) // (Android: only the outboard insert)
     {
-        // Another plugin after the slot's (a chain of up to 8, in one window).
-        menu.addSubMenu ("Add to chain", pluginTypesMenu (ctx, [&ctx, slot] (const juce::PluginDescription& desc)
-                         {
-                             if (addPluginToChain (ctx, slot, desc) && ctx.openPluginEditor)
-                                 ctx.openPluginEditor (slot);
-                         }),
-                         ! types.isEmpty() && fx.getNumChainMembers (slot) < PluginChain::kMaxMembers);
+        if (existing != nullptr)
+        {
+            // Another plugin after the slot's (a chain of up to 8, in one window).
+            menu.addSubMenu ("Add to chain", pluginTypesMenu (ctx, [&ctx, slot] (const juce::PluginDescription& desc)
+                             {
+                                 if (addPluginToChain (ctx, slot, desc) && ctx.openPluginEditor)
+                                     ctx.openPluginEditor (slot);
+                             }),
+                             ! types.isEmpty() && fx.getNumChainMembers (slot) < PluginChain::kMaxMembers);
+        }
+        menu.addSubMenu (existing != nullptr ? "Replace with" : "Load plugin (EXT)", plugins, ! types.isEmpty());
+        menu.addItem ("Scan for plugins...", [&ctx] { if (ctx.showPluginScanner) ctx.showPluginScanner(); });
+        menu.addSeparator();
     }
-    menu.addSubMenu (existing != nullptr ? "Replace with" : "Load plugin (EXT)", plugins, ! types.isEmpty());
-    menu.addItem ("Scan for plugins...", [&ctx] { if (ctx.showPluginScanner) ctx.showPluginScanner(); });
     // The WING's EXTERNAL: outboard gear through FX SEND outputs and RETURN inputs (manual 11.11 p. 164).
-    menu.addSeparator();
     menu.addItem ("Outboard insert (SEND / RETURN)", true, fx.isOutboard (slot), [&ctx, slot]
     {
         if (ctx.engine.getFx().hasPlugin (slot))

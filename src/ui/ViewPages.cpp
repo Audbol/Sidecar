@@ -1340,9 +1340,9 @@ public:
         groupTiles.clear();
         if (sources)
         {
-            // The group's sources in rows of eight (LOCAL IN: 24, more for a
-            // bigger interface), the groups in rows of four on the right.
-            const int n = juce::jmin (64, routing::tileCount (sourceGroup, ctx.engine.getHardwareInputNames().size()));
+            // The group's sources in rows of eight (LOCAL IN: 24; the computer's devices
+            // as many as they have), the groups in rows of four on the right.
+            const int n = juce::jmin (64, routing::tileCountOn (sourceGroup, ctx.engine, false));
             for (int i = 0; i < n; ++i)
                 sourceTiles.push_back ({ wingRect (83.0f + 88.0f * (float) (i % 8), 79.0f + 76.0f * (float) (i / 8), 80.0f, 68.0f), i });
             frame = wingRect (76.0f, 72.0f, 710.0f, 76.0f * (float) ((n + 7) / 8) + 6.0f);
@@ -1350,8 +1350,12 @@ public:
             for (size_t r = 0; r < menu.rows.size(); ++r)
                 for (size_t c = 0; c < menu.rows[r].size(); ++c)
                     if (menu.rows[r][c] >= 0)
-                        groupTiles.push_back ({ wingRect (c < 3 ? 887.0f + 91.0f * (float) c : 1165.0f, 243.0f + 91.0f * (float) r + (r >= 3 ? 5.0f : 0.0f), 86.0f, 86.0f),
+                    {
+                        // The menu's spaced rows (the computer's devices set apart, the internal groups) a little lower.
+                        const auto gaps = std::count_if (menu.spacedRows.begin(), menu.spacedRows.end(), [r] (int row) { return row <= (int) r; });
+                        groupTiles.push_back ({ wingRect (c < 3 ? 887.0f + 91.0f * (float) c : 1165.0f, 243.0f + 91.0f * (float) r + 5.0f * (float) gaps, 86.0f, 86.0f),
                                                 menu.rows[r][c] });
+                    }
         }
         else
         {
@@ -1586,7 +1590,7 @@ private:
     const Kind kind;
     int group = 0;
     bool sources = false;
-    routing::Group sourceGroup = routing::Group::LocalIn;
+    routing::Group sourceGroup = routing::Group::Interface;
     juce::Rectangle<int> tabs[8], frame, channelTab, sourceTab, closeKey, unassignKey;
     std::vector<MemberCell> tiles;
     std::vector<std::pair<juce::Rectangle<int>, int>> sourceTiles, groupTiles;

@@ -383,6 +383,8 @@ namespace
                 k->offColour = Dark::key;
             fxMinus.setTooltip ("16 fewer FX slots (a slot in use stays)");
             fxPlus.setTooltip ("16 more FX slots (up to " + juce::String (kMaxFx) + "; the WING remote sees FX 1-16)");
+            // Twelve consoles: two rows, so each name shows in full.
+            interfaceKeys.rows = 2;
             const bool sidecar = part == Part::Sidecar;
             for (auto* k : { &editKey, &aboutKey, &dataKey, &showKey })
             {
@@ -508,10 +510,11 @@ namespace
 
         void layoutConfiguration (juce::Rectangle<int> config)
         {
-            // A caption and six rows, no taller than the WING's 52 px rows.
-            config = config.withHeight (juce::jmin (config.getHeight(), 7 * juce::roundToInt (wingPx (56.0f))));
-            configCaption = config.removeFromTop (config.getHeight() / 7);
-            const int h = config.getHeight() / 7;
+            // A caption and six rows, then the consoles' keys in two (their names in full), no
+            // taller than the WING's 56 px rows.
+            config = config.withHeight (juce::jmin (config.getHeight(), 9 * juce::roundToInt (wingPx (56.0f))));
+            configCaption = config.removeFromTop (config.getHeight() / 9);
+            const int h = config.getHeight() / 8;
             for (auto [row, minus, value, plus] : { std::tuple { &chRow, &chMinus, &chValue, &chPlus }, std::tuple { &busRow, &busMinus, &busValue, &busPlus },
                                                     std::tuple { &fxRow, &fxMinus, &fxValue, &fxPlus } })
             {
@@ -532,8 +535,8 @@ namespace
             modelRow = config.removeFromTop (h).reduced (0, 2);
             modelKeys.setBounds (modelRow.withTrimmedLeft (modelRow.getWidth() - juce::jmin (modelRow.getWidth() * 70 / 100, screenCap (260))).reduced (2, 0)); // three keys
             interfaceRow = config.removeFromTop (h).reduced (0, 2);
-            // Its name, then the keys across the panel: each says how finished its mixer is.
-            interfaceKeys.setBounds (config.removeFromTop (h).reduced (2, 2));
+            // Its name, then the keys across the panel in two rows.
+            interfaceKeys.setBounds (config.removeFromTop (2 * h).reduced (2, 2));
         }
 
     private:
@@ -2519,9 +2522,13 @@ namespace
             overview.onClick = [this] { if (ctx.showPluginOverview) ctx.showPluginOverview(); };
             overview.setTooltip ("Every plugin of every FX slot in a separate window (Ctrl+Shift+P)");
             styleIconKey (overview);
-            addAndMakeVisible (overview);
             styleIconKey (scan);
-            addAndMakeVisible (scan);
+            // (Android: no plug-ins; the tab is OPTIONS, with DELAY COMPENSATION and GAIN BYPASS only.)
+            if (kHasPlugins)
+            {
+                addAndMakeVisible (overview);
+                addAndMakeVisible (scan);
+            }
             ctx.host.getKnownPlugins().addChangeListener (this);
 
             // An app setting (MainComponent applies it at start-up).
@@ -2548,7 +2555,8 @@ namespace
                                                           }),
                                  1.3f);
             // Saved by PluginHost; applies to plugins loaded from now on.
-            compensation.addRow ("RUN PLUGINS IN SANDBOX (EXPERIMENTAL)",
+            if (kHasPlugins)
+                compensation.addRow ("RUN PLUGINS IN SANDBOX (EXPERIMENTAL)",
                                  std::make_unique<OnKey> ([this] { return ctx.host.isSandboxEnabled(); },
                                                           [this] (bool on)
                                                           {
@@ -2569,6 +2577,8 @@ namespace
         void paint (juce::Graphics& g) override
         {
             g.fillAll (juce::Colours::black);
+            if (! kHasPlugins)
+                return;
             auto body = drawDarkPanel (g, box, "PLUGINS");
             auto r = body.reduced (12, 10);
             r.removeFromBottom (scan.getHeight() + 6);
@@ -2595,6 +2605,12 @@ namespace
         {
             auto b = getLocalBounds();
             const int w = juce::jmin (b.getWidth(), screenCap (720));
+            if (! kHasPlugins)
+            {
+                compensation.rowHeight = fitRowHeight (b.getHeight() / 2, 3.0f);
+                compensation.setBounds (b.withWidth (w).removeFromTop (juce::jmin (b.getHeight(), compensation.preferredHeight())));
+                return;
+            }
             box = b.removeFromTop (juce::jmin (b.getHeight() * 45 / 100, screenCap (240))).withWidth (w);
             auto keys = darkPanelBody (box, true).reduced (12, 10).removeFromBottom (juce::jmin (44, box.getHeight() / 4));
             scan.setBounds (keys.removeFromLeft (juce::jmin (260, w / 2 - 6)));
@@ -2602,8 +2618,12 @@ namespace
             overview.setBounds (keys.removeFromLeft (juce::jmin (260, w / 2 - 6)));
             b.removeFromTop (8);
             auto lower = b.withWidth (w);
-            compensation.rowHeight = fitRowHeight (lower.getHeight(), 6.0f);
-            compensation.setBounds (lower.removeFromTop (juce::jmin (lower.getHeight() / 3, compensation.preferredHeight())));
+            // Its rows in full (each with its key), at most half of what is left; the latency list under them.
+            const int most = lower.getHeight() / 2;
+            compensation.rowHeight = fitRowHeight (most, 4.0f);
+            while (compensation.rowHeight > 12 && compensation.preferredHeight() > most)
+                --compensation.rowHeight;
+            compensation.setBounds (lower.removeFromTop (juce::jmin (most, compensation.preferredHeight())));
             lower.removeFromTop (4);
             latencyList = lower;
         }
@@ -2822,7 +2842,7 @@ namespace
         SidecarSettings settings;
         PluginsTab plugins;
         UtilityPage log;
-        ChoiceKeys keys { { "SETTINGS", "PLUGINS", "LOG" }, [this] { return page; }, [this] (int i) { showPage (i); } };
+        ChoiceKeys keys { { "SETTINGS", kHasPlugins ? "PLUGINS" : "OPTIONS", "LOG" }, [this] { return page; }, [this] (int i) { showPage (i); } };
     };
 } // namespace
 
