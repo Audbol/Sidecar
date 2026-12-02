@@ -1,14 +1,18 @@
-Sidecar for Linux (x86_64)
-==========================
+Sidecar for Linux (x86_64, and arm64 for a Raspberry Pi)
+========================================================
 
 Running
 -------
 AppImage:  chmod +x Sidecar-*.AppImage && ./Sidecar-*.AppImage
 Tarball:   tar xzf Sidecar-*-Linux-x86_64.tar.gz && ./Sidecar-*-Linux-x86_64/Sidecar
+Pi:        tar xzf Sidecar-*-Linux-aarch64.tar.gz && ./Sidecar-*-Linux-aarch64/Sidecar
 
-Built on Ubuntu 24.04, so it needs glibc 2.38 or newer (Ubuntu 24.04+, Debian 13+,
-Fedora 39+ and similar). The AppImage needs FUSE (fusermount3, package "fuse3"), or run
-it with --appimage-extract-and-run.
+The x86_64 build is built on Ubuntu 24.04, so it needs glibc 2.38 or newer (Ubuntu 24.04+,
+Debian 13+, Fedora 39+ and similar). The AppImage needs FUSE (fusermount3, package "fuse3"),
+or run it with --appimage-extract-and-run.
+
+The arm64 tarball (a Raspberry Pi 4 or 5) is built on Debian Bookworm: it runs on 64-bit
+Raspberry Pi OS Bookworm and newer (Trixie), with the desktop.
 
 Runtime libraries
 -----------------
@@ -18,7 +22,8 @@ desktop. If it doesn't start, install them (Debian/Ubuntu package names):
   sudo apt install libasound2t64 libfreetype6 libfontconfig1 libx11-6 libxext6 \
                    libxrandr2 libxinerama1 libxcursor1 libxrender1 libxcomposite1
 
-  (libasound2 instead of libasound2t64 before Ubuntu 24.04 / Debian 13.)
+  (libasound2 instead of libasound2t64 before Ubuntu 24.04 / Debian 13, and on
+  Raspberry Pi OS Bookworm.)
 
 Audio
 -----

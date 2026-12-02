@@ -1,6 +1,7 @@
 #include "engine/AudioDeviceNotes.h"
 #include "engine/VirgilAudioDevice.h"
 #include "engine/VirgilPlusDevice.h"
+#include "Sanitized.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -593,8 +594,10 @@ public:
             expectWithinAbsoluteError (bigWorld.lastOut[69].load(), PairRecorder::outValue (69), 0.01f);
             expectWithinAbsoluteError (bigWorld.lastOut[64].load(), PairRecorder::outValue (64), 0.01f);
             expect (bigMixer.compared.load() > 10000, "compared: " + juce::String (bigMixer.compared.load()));
-            expectEquals (bigMixer.mismatched.load(), 0);
-            expectEquals (bigPair->getXRunCount(), 0);
+            expectEquals (bigMixer.mismatched.load(), 0, "frames where the groups of 64 are out of step");
+           #if ! LIVEDAW_TESTS_SANITIZED // a sanitizer build is too slow to keep 70 channels' bridges fed
+            expectEquals (bigPair->getXRunCount(), 0, "xruns");
+           #endif
             bigPair->stop();
             bigPair->close();
         }

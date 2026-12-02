@@ -8338,7 +8338,7 @@ private:
                 expect (skin.getLocalBounds().expanded (2).contains (part.area), what + ": on the surface");
                 const auto shown = window.getLocalArea (&skin, part.area);
                 expect (body.expanded (1).contains (shown) && (shown.getWidth() >= body.getWidth() - 2 || shown.getHeight() >= body.getHeight() - 2),
-                        what + ": fills the window");
+                        what + ": fills the window (" + shown.toString() + " in " + body.toString() + ")");
                 if (whole[i].name == part.name)
                     expect (shown.getWidth() * 10 >= whole[i].area.getWidth() * 13,
                             what + ": " + juce::String (shown.getWidth()) + " px wide, " + juce::String (whole[i].area.getWidth()) + " on the whole surface");
