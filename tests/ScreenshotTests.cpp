@@ -8241,6 +8241,12 @@ private:
     {
         beginTest ("Each surface's top bar is the window's title bar: the window keys at its right end, its empty parts move the window");
         using Kind = juce::Component::WindowControlKind;
+        // The app's fonts, as in the app: without them Linux puts a system font in their place,
+        // which in a bare Debian container draws nothing and moves the parts' edges. JUCE keeps
+        // the typeface it found for a name, so the cache is cleared for an earlier test's.
+        ui::ConsoleLookAndFeel look;
+        juce::LookAndFeel::setDefaultLookAndFeel (&look);
+        juce::Typeface::clearTypefaceCache();
         ui::windowchrome::drawnByApp() = true;
         const auto check = [this] (ui::Skin& skin, const juce::String& name)
         {
@@ -8379,6 +8385,8 @@ private:
         onProfile (ld::kProfilePluginHost, [] (ui::UiContext& c) { return std::make_unique<ui::PluginHostSurface> (c); }, "PLUGIN HOST");
         ui::windowchrome::drawnByApp() = false;
         setShownProfile (ld::kProfileWing);
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+        juce::Typeface::clearTypefaceCache();
     }
 };
 

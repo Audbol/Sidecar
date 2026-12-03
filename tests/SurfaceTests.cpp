@@ -64,7 +64,12 @@ public:
 
     void runTest() override
     {
-        ui::ConsoleLookAndFeel look; // the screen fonts
+        // The screen fonts, as in the app: without them Linux puts a system font in their
+        // place, which in a bare Debian container draws nothing. JUCE keeps the typeface
+        // it found for a name, so the cache is cleared for an earlier test's.
+        ui::ConsoleLookAndFeel look;
+        juce::LookAndFeel::setDefaultLookAndFeel (&look);
+        juce::Typeface::clearTypefaceCache();
 
         // What a channel without a source shows: "5" | "OFF", its name, a key's state.
         ui::ScribbleInfo channel;
@@ -130,6 +135,7 @@ public:
         ui::ScribbleInfo named;
         named.name = "HHH";
         const int capHeight = inkedRows (drawLcd (named, 144, 104)).getLength();
+        expectGreaterThan (capHeight, 20, "the name's capitals are drawn");
         for (const auto& [caps, round, descending] : { std::tuple<const char*, const char*, const char*> { "HHH", "ooo", "ggg" },
                                                        { "HHHHH HHHHH", "ooooo ooooo", "ggggg ggggg" } })
         {
@@ -153,6 +159,8 @@ public:
                         + ", o " + juce::String (oRows.getLength()));
             expectGreaterOrEqual (gRows.getLength() - oRows.getLength(), capHeight / 5 - slack, descending);
         }
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+        juce::Typeface::clearTypefaceCache();
     }
 };
 

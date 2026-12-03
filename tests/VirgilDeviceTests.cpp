@@ -589,6 +589,15 @@ public:
             PairRecorder bigMixer;
             bigPair->start (&bigMixer);
             watch (*bigPair, 1500);
+            // A sanitizer build is too slow to keep 70 channels' bridges fed all the time: it
+            // waits (up to 10 s) for a moment when the second group's outputs carry their values.
+            const auto outputsCarried = [&]
+            {
+                return std::abs (bigWorld.lastOut[69].load() - PairRecorder::outValue (69)) < 0.01f
+                    && std::abs (bigWorld.lastOut[64].load() - PairRecorder::outValue (64)) < 0.01f;
+            };
+            for (int t = 0; LIVEDAW_TESTS_SANITIZED && t < 100 && ! outputsCarried(); ++t)
+                watch (*bigPair, 100);
             expectWithinAbsoluteError (bigMixer.lastIn[(size_t) PairRecorder::kSecond].load(), 0.5f, 0.01f);
             expectWithinAbsoluteError (bigMixer.lastIn[(size_t) PairRecorder::kSecond + 69].load(), FakeInterface::inputValue (69), 0.01f);
             expectWithinAbsoluteError (bigWorld.lastOut[69].load(), PairRecorder::outValue (69), 0.01f);
