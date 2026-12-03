@@ -9,7 +9,8 @@ use common::{set_channels, unity_console};
 use livedaw_engine::params::StripKind;
 use livedaw_engine::routing::{matrix_direct, strip_source_input, DirectSource, DirectTap, DIRECT_SOURCE_BASE};
 use livedaw_engine::sources::{
-    source_mode, user_side, DEVICE_SOURCE_BASE, NUM_USER_SIGNALS, NUM_VIRGIL_PORTS, OSC_SOURCE_BASE, USR_SOURCE_BASE, USR_SOURCE_INDEX,
+    source_mode, user_side, DEVICE_SOURCE_BASE, NUM_USER_SIGNALS, NUM_VIRGIL_PORTS, OSC_SOURCE_BASE, USR_SOURCE_BASE,
+    USR_SOURCE_INDEX,
 };
 use livedaw_engine::{Engine, Strip};
 use std::cell::Cell;

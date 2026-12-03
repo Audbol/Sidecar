@@ -12,10 +12,10 @@
 //! the interface's channels.
 
 use crate::xml::{Element, Node};
+use livedaw_engine::fx::{ext_return_input, EXT_RETURN_GROUPS};
 use livedaw_engine::sources::{
     DEVICE_SOURCE_INDEX, INTERFACE_SOURCE_BASE, NUM_HW_SOURCES, NUM_INTERFACE_PORTS, NUM_VIRGIL_PORTS,
 };
-use livedaw_engine::fx::{ext_return_input, EXT_RETURN_GROUPS};
 use livedaw_engine::{Engine, LegacyCabling};
 
 /// The attribute that marks a state numbered with the devices' groups.
@@ -136,7 +136,8 @@ fn map_ext_return(slot: &mut Element, map: &Map) {
         Some(crate::xml::parse_double_prefix(p.attr("v")?).round() as i32)
     };
     let (Some(group), Some(n)) = (value("egrp"), value("ein")) else { return };
-    let Some(port) = usize::try_from(group).ok().and_then(|g| EXT_RETURN_GROUPS.get(g)).and_then(|g| ext_return_input(g, n)) else {
+    let Some(port) = usize::try_from(group).ok().and_then(|g| EXT_RETURN_GROUPS.get(g)).and_then(|g| ext_return_input(g, n))
+    else {
         return;
     };
     if usize::try_from(port).map_or(true, |p| p >= NUM_HW_SOURCES) {
@@ -250,7 +251,11 @@ mod tests {
         let m = e.child("Monitor").unwrap();
         assert_eq!((m.int_or("outL", 0), m.child("Phones").unwrap().int_or("outR", 0)), (iface(6), iface(9)));
         let slot = e.child("Fx").unwrap().child("Slot").unwrap();
-        assert_eq!(["sendL", "sendR", "srcL", "key"].map(|a| slot.int_or(a, 0)), [iface(10), iface(11), 262144, 3], "a key on CH.4 stays");
+        assert_eq!(
+            ["sendL", "sendR", "srcL", "key"].map(|a| slot.int_or(a, 0)),
+            [iface(10), iface(11), 262144, 3],
+            "a key on CH.4 stays"
+        );
         let ext = |i: usize| {
             let slot = e.child("Fx").unwrap().children_named("Slot").nth(i).unwrap();
             ["egrp", "ein"].map(|n| slot.children_named("P").find(|p| p.str_or("n", "") == n).unwrap().int_or("v", -1))
