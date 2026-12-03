@@ -444,11 +444,17 @@ public:
 
         beginTest ("Runs on Virgil's clock: every input frame in order, outputs where Virgil takes them");
         Recorder recorder;
+        const double startedMs = juce::Time::getMillisecondCounterHiRes();
         device->start (&recorder);
         juce::Thread::sleep (400);
         const int blocks = recorder.blocks.load();
-        // 400 ms of 64-frame blocks at 48 kHz is 300; a busy test machine may lose a few.
-        expect (blocks > 150 && blocks < 330, "blocks: " + juce::String (blocks));
+        // 64-frame blocks at 48 kHz: 0.75 a millisecond, 300 in 400 ms. Against the time that
+        // passed, not the 400 asked for: a busy machine's sleep lasts longer (GitHub's macOS VMs
+        // by a quarter), and it may lose a few blocks.
+        const double elapsedMs = juce::Time::getMillisecondCounterHiRes() - startedMs;
+        const double expected = elapsedMs * 48.0 / 64.0;
+        expect (blocks > expected * 0.5 && blocks < expected * 1.1,
+                "blocks: " + juce::String (blocks) + " in " + juce::String (elapsedMs, 1) + " ms");
         expectEquals (recorder.brokenInside.load(), 0);
         expect (recorder.joined.load() >= recorder.seams.load() * 9 / 10,
                 juce::String (recorder.joined.load()) + " of " + juce::String (recorder.seams.load()) + " blocks follow on");
