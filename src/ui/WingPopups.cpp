@@ -881,6 +881,9 @@ namespace
         void mouseDown (const juce::MouseEvent& e) override
         {
             const auto p = e.getPosition();
+            // Every press starts a gesture of its own: a tap on the scroll bar after a swipe
+            // must not carry on (and so undo) that swipe.
+            const bool pickNow = swipe.press (e);
             if (! list.contains (p))
             {
                 cancel();
@@ -892,7 +895,7 @@ namespace
                 return;
             }
             // A finger picks when it lifts without swiping the list.
-            if (swipe.press (e))
+            if (pickNow)
                 pick (p);
         }
 

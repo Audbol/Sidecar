@@ -71,7 +71,7 @@ namespace dm2k
         Key (const juce::String& name, juce::Colour face, juce::Colour led, Shape);
 
         std::function<bool()> isOn;
-        void setGlyph (const juce::String& text) { glyph = text; }
+        void setGlyph (const juce::String& newGlyph) { glyph = newGlyph; }
         void refresh();
         void paintButton (juce::Graphics&, bool highlighted, bool down) override;
 
@@ -310,7 +310,7 @@ namespace dm2k
         int lastLibraryMemory (Library) const;
         /** A memory's title: empty for an empty user memory or a preset Sidecar doesn't have. */
         juce::String libraryTitle (Library, int memory) const;
-        bool isLibraryPreset (Library l, int memory) const { return memory < firstUserMemory (l); }
+        bool isLibraryPreset (Library l, int index) const { return index < firstUserMemory (l); }
         /** STORE the selected channel's (the effects processor's, the patch's) settings; false for a preset. */
         bool storeLibrary (Library, int memory, const juce::String& title);
         bool recallLibrary (Library, int memory);

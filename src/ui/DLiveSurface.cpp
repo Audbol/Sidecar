@@ -1673,11 +1673,11 @@ DLiveSurface::DLiveSurface (UiContext& c)
         softKey (17 + i, { 1812, 900 + i * 50, 76, 40 });
 
     // Centre the upper panel's cluster: everything laid out above the strips and left of Phones.
-    for (auto* c : getChildren())
+    for (auto* child : getChildren())
     {
-        const auto b = c->getBounds();
-        if (c != &screenHost && b.getY() >= kTopBar && b.getBottom() <= kStripsY && b.getRight() < kTopClusterRight)
-            c->setTopLeftPosition (b.getX() + kTopShift, b.getY());
+        const auto b = child->getBounds();
+        if (child != &screenHost && b.getY() >= kTopBar && b.getBottom() <= kStripsY && b.getRight() < kTopClusterRight)
+            child->setTopLeftPosition (b.getX() + kTopShift, b.getY());
     }
     for (auto& s : silks)
         if (s.area.getY() >= (float) kTopBar && s.area.getBottom() <= (float) kStripsY && s.area.getRight() < (float) kTopClusterRight)

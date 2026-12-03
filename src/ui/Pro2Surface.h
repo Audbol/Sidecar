@@ -108,7 +108,7 @@ namespace pro2
         }
         /** For the tests: the next takeHeld() answers `h`. */
         void setHeld (bool h) noexcept { held = h; }
-        void setGlyph (const juce::String& text) { glyph = text; }
+        void setGlyph (const juce::String& newGlyph) { glyph = newGlyph; }
         void refresh();
         void paintButton (juce::Graphics&, bool highlighted, bool down) override;
         void mouseDown (const juce::MouseEvent&) override;

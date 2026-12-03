@@ -1,4 +1,5 @@
 #include "engine/VirgilPlusDevice.h"
+#include "engine/RealtimeThread.h"
 
 #if LIVEDAW_VIRGIL
  JUCE_BEGIN_IGNORE_WARNINGS_MSVC (4324) // Virgil's bridge pads its counters to cache lines on purpose
@@ -175,14 +176,14 @@ public:
     juce::StringArray getOutputChannelNames() override
     {
         auto names = leader->getOutputChannelNames();
-        names.addArray (opened ? secondOutNames : second->getOutputChannelNames());
+        names.addArray (opened || second == nullptr ? secondOutNames : second->getOutputChannelNames());
         return names;
     }
 
     juce::StringArray getInputChannelNames() override
     {
         auto names = leader->getInputChannelNames();
-        names.addArray (opened ? secondInNames : second->getInputChannelNames());
+        names.addArray (opened || second == nullptr ? secondInNames : second->getInputChannelNames());
         return names;
     }
 
@@ -193,6 +194,11 @@ public:
     juce::String open (const juce::BigInteger& inputChannels, const juce::BigInteger& outputChannels, double sampleRate, int bufferSize) override
     {
         close();
+        // The second device went while running and couldn't be made again then: try now.
+        if (second == nullptr && remake != nullptr)
+            second = remake();
+        if (second == nullptr)
+            return lastError = secondName + ": not found";
         leaderIns = leader->getInputChannelNames().size();
         leaderOuts = leader->getOutputChannelNames().size();
         secondInNames = second->getInputChannelNames();
@@ -266,7 +272,8 @@ public:
     void close() override
     {
         stop();
-        second->close();
+        if (second != nullptr)
+            second->close();
         leader->close();
         install (nullptr);
         opened = false;
@@ -285,9 +292,14 @@ public:
         {
             secondDown = false;
             attempts = 0;
+            everRan = false;
             setReason ({});
             startedWatching();
-            second->start (&secondSide); // its audioDeviceAboutToStart makes the bridges
+            secondRaised = false;
+            if (second != nullptr)
+                second->start (&secondSide); // its audioDeviceAboutToStart makes the bridges
+            else
+                everRan = true; // it went while running and isn't back: keep trying to make it again
             startTimer (500);
         }
         leader->start (&leaderSide);
@@ -297,7 +309,8 @@ public:
     {
         stopTimer();
         leader->stop();
-        second->stop();
+        if (second != nullptr)
+            second->stop();
         secondDown = false;
         if (auto* previous = engine.exchange (nullptr))
             previous->audioDeviceStopped();
@@ -315,15 +328,15 @@ public:
     int getInputLatencyInSamples() override { return leader->getInputLatencyInSamples(); }
 
     // The second device's driver settings (an ASIO panel); a change restarts it, and the bridges follow.
-    bool hasControlPanel() const override { return second->hasControlPanel(); }
-    bool showControlPanel() override { return second->showControlPanel(); }
+    bool hasControlPanel() const override { return second != nullptr && second->hasControlPanel(); }
+    bool showControlPanel() override { return second != nullptr && second->showControlPanel(); }
 
     // Message thread (the bridges are swapped there).
     int getXRunCount() const noexcept override
     {
         const uint64_t bridged = retired.load() + (link != nullptr ? link->problems() : 0);
         // A driver that can't count says -1.
-        return juce::jmax (0, leader->getXRunCount()) + juce::jmax (0, second->getXRunCount()) + (int) bridged;
+        return juce::jmax (0, leader->getXRunCount()) + (second != nullptr ? juce::jmax (0, second->getXRunCount()) : 0) + (int) bridged;
     }
 
     // Virgil's come first; the second device's are the INTERFACE group.
@@ -346,8 +359,13 @@ public:
 
     juce::String getBridgeNote() const override
     {
-        if (link == nullptr || secondDown.load())
+        if (secondDown.load())
             return {};
+        if (link == nullptr) // running without bridges: why (secondStarting), if it is
+        {
+            const juce::ScopedLock sl (reasonLock);
+            return reason.isNotEmpty() ? secondName + ": " + reason : juce::String();
+        }
         const auto& l = *link;
         const auto& lead = l.in.getChannels() > 0 ? l.in : l.out;
         if (! lead.isRunning())
@@ -378,6 +396,7 @@ public:
         {
             seenBlocks = blocks;
             quietSinceNs = 0;
+            everRan = true;
             if (secondDown.exchange (false))
             {
                 attempts = 0;
@@ -385,7 +404,8 @@ public:
             }
             return;
         }
-        const bool everRan = blocks != blocksAtStart;
+        // Since start(), not since a reopen: a reopen that opens but stays silent (a driver
+        // without its hardware) must not end the retries.
         if (quietSinceNs == 0)
             quietSinceNs = now;
         if (now - quietSinceNs < (everRan ? 1 : 6) * kSecondNs)
@@ -420,29 +440,37 @@ private:
     /** Opens the second device again, or a new one for it if that fails (it was unplugged). */
     void reopenSecond()
     {
-        second->stop();
-        second->close();
-        auto error = second->open (wantIns, wantOuts, askedRate, askedBlock);
+        juce::String error = "not found";
+        if (second != nullptr)
+        {
+            second->stop();
+            second->close();
+            error = second->open (wantIns, wantOuts, askedRate, askedBlock);
+        }
         if (error.isNotEmpty() && remake != nullptr)
-            if (auto fresh = remake())
-            {
-                second = std::move (fresh); // the old one is closed: nothing calls it any more
-                error = second->open (wantIns, wantOuts, askedRate, askedBlock);
-            }
+        {
+            // The old device goes first: a driver (ASIO's) is loaded once per program, and
+            // making a device loads it, so the old one must have let go of it.
+            second.reset();
+            second = remake();
+            error = second != nullptr ? second->open (wantIns, wantOuts, askedRate, askedBlock) : juce::String ("not found");
+        }
         if (error.isNotEmpty())
         {
-            second->close();
+            if (second != nullptr)
+                second->close();
             setReason (error);
             return;
         }
         startedWatching();
+        secondRaised = false; // a new thread, perhaps
         second->start (&secondSide);
     }
 
     /** The second device (re)starts: its first block is still to come. */
     void startedWatching()
     {
-        blocksAtStart = seenBlocks = secondBlocks.load();
+        seenBlocks = secondBlocks.load();
         quietSinceNs = virgil::mono_ns();
     }
 
@@ -476,6 +504,9 @@ private:
             const int outs = juce::jmin (numSecondOuts, d.getActiveOutputChannels().countNumberOfSetBits());
             ok = fresh->in.init (ins, secondRate, rate, inConfig) && fresh->out.init (outs, rate, secondRate, outConfig);
         }
+        if (! ok) // it calls back, so no dropout shows: say why its channels are silent
+            setReason ("its rate (" + juce::String (juce::roundToInt (secondRate)) + " Hz) can't be bridged to Virgil's ("
+                       + juce::String (juce::roundToInt (rate)) + " Hz); its channels are silent");
         install (ok ? std::move (fresh) : nullptr);
     }
 
@@ -535,6 +566,12 @@ private:
         const int64_t now = virgil::mono_ns();
         lastSecondNs.store (now);
         secondBlocks.fetch_add (1);
+       #if JUCE_LINUX || JUCE_BSD
+        // JUCE's ALSA thread runs at normal priority; the engine raises only Virgil's (the
+        // thread that calls it). Once per start.
+        if (! secondRaised.exchange (true, std::memory_order_relaxed))
+            raiseAudioThread();
+       #endif
 
         const juce::SpinLock::ScopedTryLockType use (secondUse);
         Link* l = use.isLocked() ? link.get() : nullptr;
@@ -618,8 +655,10 @@ private:
     // Watching the second device: its thread stamps, checkParts() (message thread) looks.
     std::atomic<int64_t> lastSecondNs { 0 };
     std::atomic<uint64_t> secondBlocks { 0 };
+    std::atomic<bool> secondRaised { false }; // the second device's thread made realtime (Linux)
     std::atomic<bool> secondDown { false };
-    uint64_t seenBlocks = 0, blocksAtStart = 0;
+    uint64_t seenBlocks = 0;
+    bool everRan = false; // the second device has called back since start()
     int64_t quietSinceNs = 0, nextTryNs = 0;
     int attempts = 0;
     juce::CriticalSection reasonLock;

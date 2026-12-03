@@ -140,7 +140,7 @@ void ResponseGraph::updateRta()
         for (float level : rta.levels)
             sum += std::pow (10.0, (double) level / 10.0);
         const float average = (float) (10.0 * std::log10 (sum / ld::kRtaBands + 1.0e-15));
-        if (average > -110.0f)
+        if (average > Analysis::eqRtaThresholdDb)
             autoGainDb += (average - autoGainDb) * 0.12f;
         // A new frame that changes nothing (silence) needs no repaint: the
         // graph can be big (a maximized screen).
@@ -178,7 +178,11 @@ void ResponseGraph::paintRta (juce::Graphics& g, juce::Rectangle<float> area, co
     const float top = (s.autogain.load() ? autoGainDb + range * 0.5f : 0.0f) - gain;
     const auto colour = rtaColour (s.colour.load());
     const auto hold = colour.withAlpha (juce::jmin (1.0f, colour.getFloatAlpha() + 0.35f));
-    auto heightOf = [&] (float db) { return juce::jlimit (0.0f, 1.0f, (db - (top - range)) / range) * area.getHeight(); };
+    // A band under the threshold isn't drawn, whatever FIXED GAIN shows.
+    auto heightOf = [&] (float db)
+    {
+        return db < Analysis::eqRtaThresholdDb ? 0.0f : juce::jlimit (0.0f, 1.0f, (db - (top - range)) / range) * area.getHeight();
+    };
 
     g.saveState();
     g.reduceClipRegion (area.toNearestInt());

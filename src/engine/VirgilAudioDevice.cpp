@@ -327,17 +327,19 @@ private:
             // Inputs: the block that ended Virgil's receive latency ago.
             const bool reading = live && client.is_open();
             const uint64_t inStart = t - B - rxLatency;
-            for (int i = 0; i < numIns; ++i)
+            if (! reading)
+                ins.clear();
+            else
+                // Frame by frame: the ring is interleaved, so each frame is read in one pass
+                // (a channel at a time touched a new cache line per sample).
             {
-                auto* dst = ins.getWritePointer (i);
-                if (! reading)
-                {
-                    juce::FloatVectorOperations::clear (dst, (int) B);
-                    continue;
-                }
-                const auto channel = (size_t) inMap[(size_t) i];
+                auto* const* dst = ins.getArrayOfWritePointers();
                 for (uint32_t f = 0; f < B; ++f)
-                    dst[f] = client.rx_frame (inStart + f)[channel];
+                {
+                    const float* frame = client.rx_frame (inStart + f);
+                    for (int i = 0; i < numIns; ++i)
+                        dst[i][f] = frame[inMap[(size_t) i]];
+                }
             }
 
             hostTimeNs = (uint64_t) deadline;

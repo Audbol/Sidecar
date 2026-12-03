@@ -1,5 +1,6 @@
 #include "engine/MixerEngine.h"
 #include "engine/AudioDeviceNotes.h"
+#include "engine/RealtimeThread.h"
 
 #if JUCE_LINUX || JUCE_BSD
  #include <pthread.h>
@@ -39,24 +40,6 @@ private:
     int index;
 };
 
-#if JUCE_LINUX || JUCE_BSD
-/** JUCE runs its ALSA thread at normal priority, where the screen's redraws (meters,
-    faders) delay its wake-ups and the audio drops out. The callback thread raises
-    itself to realtime once, just above the DSP workers (RealtimeOptions priority 9).
-    Returns MixerEngine::callbackPriority's codes. */
-static int raiseCallbackThread() noexcept
-{
-    int policy = 0;
-    sched_param param {};
-    if (pthread_getschedparam (pthread_self(), &policy, &param) != 0)
-        return 3;
-    if (policy == SCHED_FIFO || policy == SCHED_RR)
-        return 1; // JACK's thread, or one already raised
-    const int lo = juce::jmax (0, sched_get_priority_min (SCHED_RR)), hi = juce::jmax (1, sched_get_priority_max (SCHED_RR));
-    param.sched_priority = juce::jmin (hi, juce::jmap (9, 0, 10, lo, hi) + 1);
-    return pthread_setschedparam (pthread_self(), SCHED_RR, &param) == 0 ? 2 : 3;
-}
-#endif
 
 //==============================================================================
 static ld::Engine* createEngine (int numWorkerThreads)
@@ -627,7 +610,7 @@ void MixerEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
 {
 #if JUCE_LINUX || JUCE_BSD
     if (callbackPriority.load (std::memory_order_relaxed) == 0)
-        callbackPriority.store (raiseCallbackThread(), std::memory_order_relaxed); // once per device start
+        callbackPriority.store (raiseAudioThread(), std::memory_order_relaxed); // once per device start
 #endif
     processDeviceBlock (inputChannelData, numInputChannels, outputChannelData, numOutputChannels, numSamples);
 }

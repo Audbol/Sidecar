@@ -3578,6 +3578,12 @@ public:
             expect (view.createComponentSnapshot (view.getLocalBounds(), true, 1.0f).getPixelAt (150, 170) != before, "the bars are drawn");
             view.setRta (nullptr);
             expect (! view.hasRta());
+            // Under the threshold (an input at rest): nothing drawn.
+            bands.levels.fill (Analysis::eqRtaThresholdDb - 10.0f);
+            view.setRta (&bands);
+            expect (view.hasRta());
+            expect (view.createComponentSnapshot (view.getLocalBounds(), true, 1.0f).getPixelAt (150, 170) == before, "quiet bands aren't drawn");
+            view.setRta (nullptr);
         }
 
         beginTest ("SCENES: a scene's recall scope, per scene, said in a line and marked in the list");

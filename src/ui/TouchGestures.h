@@ -85,6 +85,13 @@ public:
 
     bool wasFired() const noexcept { return fired; }
 
+    /** Stops a hold under way: the component took the gesture (a drag that started within the slop). */
+    void cancel()
+    {
+        stopTimer();
+        last.reset();
+    }
+
     void mouseDown (const juce::MouseEvent& e) override
     {
         stopTimer();

@@ -562,10 +562,10 @@ void BenchmarkPanel::paint (juce::Graphics& g)
     {
         g.setColour (theme.mute);
         g.drawHorizontalLine ((int) yOf (budget), plot.getX(), plot.getRight());
-        g.drawText ("budget " + juce::String (budget, 2) + " ms (100%)", plot.getX() + 4, (int) yOf (budget) - 14, 220, 12, juce::Justification::centredLeft);
+        g.drawText ("budget " + juce::String (budget, 2) + " ms (100%)", (int) plot.getX() + 4, (int) yOf (budget) - 14, 220, 12, juce::Justification::centredLeft);
         g.setColour (theme.meterMid);
         g.drawHorizontalLine ((int) yOf (budget * 0.7), plot.getX(), plot.getRight());
-        g.drawText ("70%", plot.getX() + 4, (int) yOf (budget * 0.7) - 14, 60, 12, juce::Justification::centredLeft);
+        g.drawText ("70%", (int) plot.getX() + 4, (int) yOf (budget * 0.7) - 14, 60, 12, juce::Justification::centredLeft);
     }
     if (graph.size() > 1)
     {

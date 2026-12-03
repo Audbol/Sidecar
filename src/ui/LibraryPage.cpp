@@ -566,7 +566,7 @@ private:
     /** SAVE / SAVE +SCOPE at INT / USB: a snap file in the folder shown; no show needed. */
     void saveFile (bool withScope)
     {
-        auto save = [this] (std::optional<state::Scope> scope)
+        auto saveAs = [this] (std::optional<state::Scope> scope)
         {
             const auto folder = page.list->getFolder();
             const int n = folder.getNumberOfChildFiles (juce::File::findFiles, juce::String ("*") + Show::sceneFileExtension);
@@ -579,12 +579,12 @@ private:
         };
         if (! withScope)
         {
-            save (std::nullopt);
+            saveAs (std::nullopt);
             return;
         }
         // A new snap's scope starts as a scene's default (what a file that can't be read gives).
         page.openScope ((int) ScopeWindow::Mode::SceneScope, "SAVE +SCOPE", Show::getSceneFileScope (juce::File()),
-                        [save] (const state::Scope& chosen, bool) { save (chosen); });
+                        [saveAs] (const state::Scope& chosen, bool) { saveAs (chosen); });
     }
 
     static juce::String withScopeTitle (bool scope) { return scope ? "SAVE SNAP +SCOPE" : "SAVE SNAP"; }

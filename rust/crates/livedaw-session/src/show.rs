@@ -1881,10 +1881,13 @@ impl Show {
         let is_legacy = converter.is_some();
         let mut state_of = |e: &Element| -> Option<Element> {
             let st = e.child("State")?;
-            Some(match converter.as_mut() {
+            let st = match converter.as_mut() {
                 Some(c) if legacy::is_legacy(st) => c.convert_state(st),
                 _ => st.clone(),
-            })
+            };
+            // From before the devices' groups: moved to INTERFACE once, now, through the
+            // cabling the show loads with (not again at each recall, with whatever device).
+            Some(crate::device_ports::migrated(engine, &st).unwrap_or(st))
         };
         let refs_of = |s: &str| if is_legacy { refs_from_string(&legacy::convert_refs(s)) } else { refs_from_string(s) };
 

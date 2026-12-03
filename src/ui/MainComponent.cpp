@@ -170,12 +170,8 @@ MainComponent::MainComponent (juce::AudioDeviceManager& dm, MixerEngine& e, Plug
     // patches to INTERFACE through the INTERFACE PATCH this device had then (the settings').
     const auto legacyCabling = [this]
     {
-        InterfacePatch patch;
-        const auto key = InterfacePatch::settingsKey (engine.getDeviceTypeName(), engine.getDeviceName());
-        if (const auto xml = juce::parseXML (settings.getValue (key)))
-            patch.fromXml (xml.get());
         std::vector<int32_t> inputs, outputs;
-        patch.toLegacyTables (inputs, outputs);
+        InterfacePatch::legacyTablesFor (settings, engine.getDeviceTypeName(), engine.getDeviceName(), inputs, outputs);
         engine.setLegacyCabling (inputs, outputs);
     };
     engine.onDeviceChanged = legacyCabling;

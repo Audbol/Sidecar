@@ -1415,11 +1415,11 @@ void Screen::detailArea (juce::Rectangle<float> r)
             title ("channel safes");
             {
                 static const char* const shortNames[kNumSafes] = { "EQ", "DYN", "MIC", "AUT", "MTE", "FDR" };
-                auto row = top (20.0f);
-                const float w = row.getWidth() / (float) kNumSafes;
+                auto safes = top (20.0f);
+                const float w = safes.getWidth() / (float) kNumSafes;
                 for (int i = 0; i < kNumSafes; ++i)
                 {
-                    const auto cell = row.removeFromLeft (w).reduced (1.0f, 0.0f);
+                    const auto cell = safes.removeFromLeft (w).reduced (1.0f, 0.0f);
                     if (hasSafe (*s, i))
                         button (cell, juce::String ("SAFE ") + safeName (i), shortNames[i], isSafe (*s, i), kYellow, [strip, i] { toggleSafe (*strip, i); });
                 }

@@ -2321,11 +2321,11 @@ void Dm2000Surface::paintArtwork (juce::Graphics& g)
     {
         g.setColour (juce::Colour (0xff0d0e11));
         g.fillRoundedRectangle (r, 2.5f);
-        auto body = r.reduced (1.5f);
-        g.setGradientFill (juce::ColourGradient (kKeyDark.brighter (0.2f), 0.0f, body.getY(), kKeyDark.darker (0.4f), 0.0f, body.getBottom(), false));
-        g.fillRoundedRectangle (body, 2.0f);
+        auto face = r.reduced (1.5f);
+        g.setGradientFill (juce::ColourGradient (kKeyDark.brighter (0.2f), 0.0f, face.getY(), kKeyDark.darker (0.4f), 0.0f, face.getBottom(), false));
+        g.fillRoundedRectangle (face, 2.0f);
         g.setColour (kKeyDark.darker (0.6f));
-        g.fillRoundedRectangle (juce::Rectangle<float> (body.getCentreX() - 5.0f, body.getY() + 3.0f, 10.0f, 2.5f), 1.0f);
+        g.fillRoundedRectangle (juce::Rectangle<float> (face.getCentreX() - 5.0f, face.getY() + 3.0f, 10.0f, 2.5f), 1.0f);
     }
 
     // The fluorescent name windows and the white write-on strips.

@@ -3044,8 +3044,8 @@ void Display::buildGeq (int)
     auto lim = bindModelParam (eq->values[0], m.params[0]);
     auto& limit = add (Cell::Text, { 262, 44, 52, 12 }, std::move (lim), "LIMIT");
     limit.boxed = true;
-    for (int band = 1; band <= 31; ++band)
-        add (Cell::Slide, { 22 + (band - 1) * 9, 118, 8, 88 }, bindModelParam (eq->values[band], m.params[(size_t) band]), m.params[(size_t) band].label);
+    for (int k = 1; k <= 31; ++k)
+        add (Cell::Slide, { 22 + (k - 1) * 9, 118, 8, 88 }, bindModelParam (eq->values[k], m.params[(size_t) k]), m.params[(size_t) k].label);
     button ({ 6, 62, 40, 12 }, "FLAT", [eq, count = (int) m.params.size()]
     {
         for (int i = 1; i < count; ++i)
@@ -3075,7 +3075,7 @@ void Display::drawGeq (int)
         {
             if (shown < 0)
                 shown = i;
-            const int band = i - shown, x = r.getX() + 4 + band * 9;
+            const int column = i - shown, x = r.getX() + 4 + column * 9;
             const float db = juce::jmap (cells[(size_t) i].binding.get(), 0.0f, 1.0f, -24.0f, 15.0f);
             const int y = r.getCentreY() - juce::roundToInt (juce::jlimit (-15.0f, 15.0f, db) / 15.0f * 15.0f);
             vLine (x, juce::jmin (y, r.getCentreY()), juce::jmax (y, r.getCentreY()));
@@ -3284,9 +3284,9 @@ void Display::drawMonitor (int)
     else if (studioSource == MixerEngine::monitorSourceIndex (StripKind::Main, 0))
         studio = "STEREO";
     else
-        for (int aux = 11; aux <= 12; ++aux)
-            if (studioSource == MixerEngine::monitorSourceIndex (StripKind::Bus, kAuxSlot + aux - 1))
-                studio = "AUX " + juce::String (aux);
+        for (int auxBus = 11; auxBus <= 12; ++auxBus)
+            if (studioSource == MixerEngine::monitorSourceIndex (StripKind::Bus, kAuxSlot + auxBus - 1))
+                studio = "AUX " + juce::String (auxBus);
     text (100, 90, "STUDIO " + studio, true);
     frame ({ 120, 118, 190, 54 }, "CONTROL ROOM ASSIGN");
     for (int k = 0; k < 2; ++k)

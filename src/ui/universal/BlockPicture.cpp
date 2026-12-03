@@ -254,13 +254,13 @@ bool BlockPicture::update (UiContext& ctx, const BlockTarget& t, const std::vect
         case BlockTarget::Kind::Dynamics:
             if (t.dynamics != nullptr)
             {
-                std::vector<float> values ((size_t) ld::kMaxDynParams), in ((size_t) kTransferPoints);
+                std::vector<float> params ((size_t) ld::kMaxDynParams), in ((size_t) kTransferPoints);
                 for (int i = 0; i < ld::kMaxDynParams; ++i)
-                    values[(size_t) i] = t.dynamics->values[i].load();
+                    params[(size_t) i] = t.dynamics->values[i].load();
                 for (int i = 0; i < kTransferPoints; ++i)
                     in[(size_t) i] = (float) (i - 60);
                 newTransfer.assign ((size_t) kTransferPoints, 0.0f);
-                if (! models::dynStaticCurve (t.dynamics->model.load(), values.data(), (int) values.size(), in.data(), newTransfer.data(), kTransferPoints))
+                if (! models::dynStaticCurve (t.dynamics->model.load(), params.data(), (int) params.size(), in.data(), newTransfer.data(), kTransferPoints))
                 {
                     newTransfer.clear();
                     newCurve = response (t); // no level curve: its key filter

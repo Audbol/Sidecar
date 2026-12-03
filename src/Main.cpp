@@ -1,6 +1,7 @@
 #include "engine/EventLog.h"
 #include "engine/AppPaths.h"
 #include "engine/AudioWatch.h"
+#include "engine/InterfacePatch.h"
 #include "engine/MixerEngine.h"
 #include "engine/PluginHost.h"
 #include "engine/PluginScanner.h"
@@ -298,6 +299,17 @@ public:
         // plugins (safe mode) so a bad plugin can't crash the app again.
         safeMode = crashedLastTime;
         bool restored = false;
+        // A show from before the devices had routing groups of their own moves its patches to
+        // INTERFACE through the INTERFACE PATCH its device had then: the saved device's, as the
+        // device opens only later.
+        if (const auto saved = properties.getUserSettings()->getXmlValue ("audioDevice"))
+        {
+            const auto output = saved->getStringAttribute ("audioOutputDeviceName");
+            std::vector<int32_t> inputs, outputs;
+            InterfacePatch::legacyTablesFor (*properties.getUserSettings(), saved->getStringAttribute ("deviceType"),
+                                             output.isNotEmpty() ? output : saved->getStringAttribute ("audioInputDeviceName"), inputs, outputs);
+            engine->setLegacyCabling (inputs, outputs);
+        }
         if (getAutosaveFile().existsAsFile())
         {
             const auto result = show->loadFromFile (getAutosaveFile(), ! safeMode);

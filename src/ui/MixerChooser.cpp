@@ -138,17 +138,17 @@ namespace
             g.setColour (fill);
             g.fillRect (getLocalBounds());
             auto r = getLocalBounds().reduced (juce::roundToInt (cap * 0.4f));
-            auto text = r.removeFromBottom (juce::roundToInt (cap * 4.2f));
+            auto caption = r.removeFromBottom (juce::roundToInt (cap * 4.2f));
             g.setColour (juce::Colours::black);
             g.fillRect (r);
             if (picture.isValid())
                 g.drawImage (picture, r.toFloat(), juce::RectanglePlacement::centred);
             g.setColour (Colours::caption);
             g.setFont (wingFontPx (cap * 1.0f, WingWeight::SemiBold));
-            g.drawFittedText (name, text.removeFromTop (text.getHeight() * 11 / 20), juce::Justification::bottomLeft, 1, 0.8f);
+            g.drawFittedText (name, caption.removeFromTop (caption.getHeight() * 11 / 20), juce::Justification::bottomLeft, 1, 0.8f);
             g.setFont (wingFontPx (cap));
             g.setColour (Colours::caption.withAlpha (0.7f));
-            g.drawFittedText (note, text, juce::Justification::topLeft, 1, 0.7f);
+            g.drawFittedText (note, caption, juce::Justification::topLeft, 1, 0.7f);
             if (selected)
             {
                 g.setColour (Colours::gold);

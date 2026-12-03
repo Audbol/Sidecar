@@ -15,6 +15,7 @@ use crate::xml::{Element, Node};
 use livedaw_engine::sources::{
     DEVICE_SOURCE_INDEX, INTERFACE_SOURCE_BASE, NUM_HW_SOURCES, NUM_INTERFACE_PORTS, NUM_VIRGIL_PORTS,
 };
+use livedaw_engine::fx::{ext_return_input, EXT_RETURN_GROUPS};
 use livedaw_engine::{Engine, LegacyCabling};
 
 /// The attribute that marks a state numbered with the devices' groups.
@@ -127,6 +128,37 @@ fn map_ranges(text: &str, f: impl Fn(usize) -> usize) -> String {
     out.join(",")
 }
 
+/// An outboard insert's RETURN (EXT's `egrp` and `ein`, model parameters) on a
+/// console's port: the interface input that fed it, as USB n (`ein` reaches 64).
+fn map_ext_return(slot: &mut Element, map: &Map) {
+    let value = |id: &str| {
+        let p = slot.children_named("P").find(|p| p.str_or("n", "") == id)?;
+        Some(crate::xml::parse_double_prefix(p.attr("v")?).round() as i32)
+    };
+    let (Some(group), Some(n)) = (value("egrp"), value("ein")) else { return };
+    let Some(port) = usize::try_from(group).ok().and_then(|g| EXT_RETURN_GROUPS.get(g)).and_then(|g| ext_return_input(g, n)) else {
+        return;
+    };
+    if usize::try_from(port).map_or(true, |p| p >= NUM_HW_SOURCES) {
+        return; // USB, MOD, CRD, PLAY: not a console's port
+    }
+    let Some(channel) = map.input(port).checked_sub(INTERFACE_SOURCE_BASE).filter(|c| (0..64).contains(c)) else { return };
+    let Some(usb) = EXT_RETURN_GROUPS.iter().position(|&g| g == "USB") else { return };
+    for child in &mut slot.children {
+        if let Node::Element(p) = child {
+            match p.str_or("n", "") {
+                "egrp" => {
+                    p.set("v", usb);
+                }
+                "ein" => {
+                    p.set("v", channel + 1);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 fn walk(e: &mut Element, parent: &str, map: &Map) {
     match e.name.as_str() {
         // A strip's patch: its inputs (and ALT inputs), its own output.
@@ -146,15 +178,14 @@ fn walk(e: &mut Element, parent: &str, map: &Map) {
                 map_int(e, a, |v| map.output(v));
             }
         }
-        // An FX slot: FX SEND (the outboard insert's outputs), a send effect's
-        // sources and its key.
+        // An FX slot: FX SEND (the outboard insert's outputs). A send effect's
+        // sources are strip signals and its key a strip (`KeySource::code`, CH.4
+        // is 3): not ports, so they stay.
         "Slot" if parent == "Fx" => {
             for a in ["sendL", "sendR"] {
                 map_int(e, a, |v| map.output(v));
             }
-            for a in ["srcL", "srcR", "key"] {
-                map_int(e, a, |v| map.input(v));
-            }
+            map_ext_return(e, map);
         }
         // ROUTING > OUTPUTS: a source on an output port; a user patch's source.
         "Out" if parent == "Patch" => {
@@ -199,7 +230,7 @@ mod tests {
             r#"<State version="4"><Strip><Route inL="2" inR="3" outL="0" outR="1" altL="-1" mon="4"/></Strip>"#,
             r#"<Strip><Route inL="262144" outL="-1"/><MixInput source="5"/></Strip>"#,
             r#"<Monitor outL="6" outR="7"><Phones outL="8" outR="9"/></Monitor>"#,
-            r#"<Fx><Slot i="0" sendL="10" sendR="11" srcL="12" key="-1"/></Fx>"#,
+            r#"<Fx><Slot i="0" sendL="10" sendR="11" srcL="262144" key="3"/><Slot i="1"><P n="egrp" v="1"/><P n="ein" v="5"/></Slot><Slot i="2"><P n="egrp" v="7"/><P n="ein" v="2"/></Slot></Fx>"#,
             r#"<Patch><Out port="12" src="13"/><Out port="14" src="327680"/><UPatch i="0" src="15"/></Patch>"#,
             r#"<Sources><Source i="2" name="Kick"/><Source i="640" name="Play 1"/></Sources>"#,
             r#"<DLive><Selector i="0"><Source i="1" kind="0"/></Selector></DLive>"#,
@@ -219,7 +250,13 @@ mod tests {
         let m = e.child("Monitor").unwrap();
         assert_eq!((m.int_or("outL", 0), m.child("Phones").unwrap().int_or("outR", 0)), (iface(6), iface(9)));
         let slot = e.child("Fx").unwrap().child("Slot").unwrap();
-        assert_eq!(["sendL", "sendR", "srcL", "key"].map(|a| slot.int_or(a, 0)), [iface(10), iface(11), iface(12), -1]);
+        assert_eq!(["sendL", "sendR", "srcL", "key"].map(|a| slot.int_or(a, 0)), [iface(10), iface(11), 262144, 3], "a key on CH.4 stays");
+        let ext = |i: usize| {
+            let slot = e.child("Fx").unwrap().children_named("Slot").nth(i).unwrap();
+            ["egrp", "ein"].map(|n| slot.children_named("P").find(|p| p.str_or("n", "") == n).unwrap().int_or("v", -1))
+        };
+        assert_eq!(ext(1), [7, 5], "an outboard RETURN on LCL 5 comes from USB 5");
+        assert_eq!(ext(2), [7, 2], "one on USB stays");
         let patch = e.child("Patch").unwrap();
         let outs: Vec<(i32, i32)> = patch.children_named("Out").map(|o| (o.int_or("port", 0), o.int_or("src", 0))).collect();
         assert_eq!(outs, vec![(iface(12), iface(13)), (iface(14), 327680)]);

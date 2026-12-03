@@ -87,8 +87,8 @@ bool stepOn (const Strip& strip, const ChainStep& s)
                 return insertOn (*i);
             if (auto* d = b.delay())
                 return d->on.load();
-            if (auto* p = b.plugin())
-                return p->load();
+            if (auto* pl = b.plugin())
+                return pl->load();
             return false;
         }
         case ld::kStepInput:

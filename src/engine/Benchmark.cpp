@@ -882,13 +882,15 @@ void Runner::recordingTests()
             break;
         setTest ("Recording " + juce::String (tracks) + " tracks");
         std::vector<std::unique_ptr<juce::AudioFormatWriter>> writers;
+        const auto options = juce::AudioFormatWriterOptions().withSampleRate (settings.sampleRate).withNumChannels (1).withBitsPerSample (24);
         for (int t = 0; t < tracks; ++t)
-            if (auto stream = folder.getChildFile ("t" + juce::String (t) + ".wav").createOutputStream())
-                if (auto w = std::unique_ptr<juce::AudioFormatWriter> (wav.createWriterFor (stream.get(), settings.sampleRate, 1, 24, {}, 0)))
-                {
-                    stream.release();
+        {
+            // The writer takes the stream over when it is made.
+            std::unique_ptr<juce::OutputStream> stream (folder.getChildFile ("t" + juce::String (t) + ".wav").createOutputStream());
+            if (stream != nullptr)
+                if (auto w = wav.createWriterFor (stream, options))
                     writers.push_back (std::move (w));
-                }
+        }
         std::vector<float> times;
         const auto start = nowSeconds();
         graphBudget = budgetMs (blockSize);

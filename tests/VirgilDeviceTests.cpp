@@ -72,6 +72,8 @@ public:
         pause();
         running = true;
         ticker = std::thread ([this] {
+            // Virgil's service ticks on a real-time thread (on macOS a 1 ms sleep can last many).
+            virgil::set_realtime_priority (0, 1000000);
             while (running)
             {
                 virgil::ClockAnchor a;
@@ -292,6 +294,9 @@ private:
             juce::FloatVectorOperations::fill (ins.getWritePointer (c), inputValue (c), n);
         const bool ramp = numIns > 64;
         const double blockNs = n / (spec.rate * (1.0 + spec.ppm * 1e-6)) * 1e9;
+        // A real interface calls back on a real-time thread: without one, macOS (GitHub's
+        // VMs above all) wakes this loop late and the bridges run dry.
+        virgil::set_realtime_priority (0, (int64_t) blockNs);
         const int64_t origin = virgil::mono_ns();
         juce::AudioIODeviceCallbackContext context;
         uint64_t frame = 0;

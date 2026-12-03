@@ -8,7 +8,9 @@ mod common;
 use common::{set_channels, unity_console};
 use livedaw_engine::params::StripKind;
 use livedaw_engine::routing::{matrix_direct, strip_source_input, DirectSource, DirectTap, DIRECT_SOURCE_BASE};
-use livedaw_engine::sources::{source_mode, user_side, NUM_USER_SIGNALS, OSC_SOURCE_BASE, USR_SOURCE_BASE, USR_SOURCE_INDEX};
+use livedaw_engine::sources::{
+    source_mode, user_side, DEVICE_SOURCE_BASE, NUM_USER_SIGNALS, NUM_VIRGIL_PORTS, OSC_SOURCE_BASE, USR_SOURCE_BASE, USR_SOURCE_INDEX,
+};
 use livedaw_engine::{Engine, Strip};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -556,6 +558,33 @@ fn user_patches_pair_any_two_ports() {
     rig.run(3);
     assert!(rig.last_block_matches(6, |t| -input(0, t), 1e-5));
     assert!(rig.last_block_matches(7, |t| -input(0, t), 1e-5));
+}
+
+/// On a console with the devices' own groups (the WING), a user patch copies
+/// an INTERFACE (or VIRGIL) channel too: it played silence before.
+#[test]
+fn user_patches_copy_interface_channels() {
+    let mut rig = Rig::new(0, 4, 8);
+    let in_map: Vec<i32> = (0..4).collect();
+    let out_map: Vec<i32> = (0..8).collect();
+    unsafe { rig.engine.prepare_devices(48000.0, BLOCK, &in_map, &out_map, 0, 0) };
+    assert!(!rig.engine.board_ports(), "the WING's own ports carry nothing from the interface");
+    set_channels(&rig.engine, 1);
+    let e = rig.engine.clone();
+    let ch = rig.ch(0);
+    quiet(&ch);
+    let interface = |n: i32| DEVICE_SOURCE_BASE + NUM_VIRGIL_PORTS as i32 + n;
+    e.sources().set_user_patch(0, interface(3)); // USR 25 = INTERFACE 4
+    e.sources().set_user_patch(1, interface(0)); // USR 26 = INTERFACE 1
+    assert_eq!(e.sources().user_patches()[0].source.load(Relaxed), interface(3));
+    ch.params.stereo.store(true, Relaxed);
+    ch.params.input_left.store(USR_SOURCE_BASE + 24, Relaxed);
+    ch.params.input_right.store(USR_SOURCE_BASE + 25, Relaxed);
+    ch.params.output_left.store(interface(5), Relaxed);
+    ch.params.output_right.store(interface(6), Relaxed);
+    rig.run(4);
+    assert!(rig.last_block_matches(5, |t| input(3, t), 1e-5));
+    assert!(rig.last_block_matches(6, |t| input(0, t), 1e-5));
 }
 
 // ---- 15: bus to bus ---------------------------------------------------------------------

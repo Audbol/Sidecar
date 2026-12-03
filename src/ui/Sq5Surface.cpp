@@ -1386,12 +1386,12 @@ void Sq5Surface::paint (juce::Graphics& g)
     if (windowControls.isVisible())
     {
         // The slim title bar (windowchrome): what this is, as the other surfaces' bars say it.
-        const auto& theme = Theme::dark();
+        const auto& dark = Theme::dark();
         auto bar = getLocalBounds().withHeight (windowControls.getHeight()).withTrimmedRight (windowControls.getWidth() + 170).reduced (sizes::kGapLarge, 0);
-        g.setColour (theme.text);
+        g.setColour (dark.text);
         g.setFont (type::font (type::kLabel, true));
         g.drawText ("SQ-5", bar.removeFromLeft (70), juce::Justification::centredLeft);
-        g.setColour (theme.textDim);
+        g.setColour (dark.textDim);
         g.setFont (type::font (type::kCaption));
         g.drawText ("Not affiliated with or endorsed by any console maker; product names are their owners' trademarks.", bar, juce::Justification::centredLeft);
     }

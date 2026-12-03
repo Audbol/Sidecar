@@ -735,6 +735,7 @@ void PluginChainView::Chip::mouseDrag (const juce::MouseEvent& e)
     if (! dragging && std::abs (e.getDistanceFromDragStartX()) > 5)
     {
         dragging = true;
+        menuHold.cancel(); // a drag, not a held finger: no menu in the middle of it
         toFront (false);
     }
     if (dragging)

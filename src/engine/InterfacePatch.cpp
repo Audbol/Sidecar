@@ -78,6 +78,15 @@ std::unique_ptr<juce::XmlElement> InterfacePatch::toXml() const
     return xml;
 }
 
+void InterfacePatch::legacyTablesFor (const juce::PropertySet& settings, const juce::String& deviceType, const juce::String& deviceName,
+                                      std::vector<int32_t>& inputs, std::vector<int32_t>& outputs)
+{
+    InterfacePatch patch;
+    if (const auto xml = juce::parseXML (settings.getValue (settingsKey (deviceType, deviceName))))
+        patch.fromXml (xml.get());
+    patch.toLegacyTables (inputs, outputs);
+}
+
 void InterfacePatch::fromXml (const juce::XmlElement* xml)
 {
     reset();

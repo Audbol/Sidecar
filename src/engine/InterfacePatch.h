@@ -56,6 +56,9 @@ public:
     {
         return "interfacePatch." + juce::File::createLegalFileName (deviceType + "." + deviceName);
     }
+    /** toLegacyTables of the patch the settings keep for a device (straight when none). */
+    static void legacyTablesFor (const juce::PropertySet& settings, const juce::String& deviceType, const juce::String& deviceName,
+                                 std::vector<int32_t>& inputs, std::vector<int32_t>& outputs);
 
     /** Saved in the settings (nothing when straight). */
     std::unique_ptr<juce::XmlElement> toXml() const;

@@ -9,6 +9,16 @@ namespace livedaw::ui
 
 namespace
 {
+    /** The skin's parts, each clipped to the surface: a part laid out a pixel or two past its
+        edge (a label a little wider in another font) would be zoomed past the window's. */
+    std::vector<Skin::Part> partsOf (const Skin& skin)
+    {
+        auto parts = skin.surfaceParts();
+        for (auto& p : parts)
+            p.area = p.area.getIntersection (skin.getLocalBounds());
+        return parts;
+    }
+
     bool sameParts (const std::vector<Skin::Part>& a, const std::vector<Skin::Part>& b)
     {
         if (a.size() != b.size())
@@ -83,7 +93,7 @@ void SurfaceParts::apply()
         const int vw = juce::roundToInt ((float) body.getWidth() * zoom), vh = juce::roundToInt ((float) body.getHeight() * zoom);
         skin->setTransform ({});
         skin->setBounds (0, 0, vw, vh);
-        parts = skin->surfaceParts();
+        parts = partsOf (*skin);
         if (! parts.empty())
         {
             current = juce::jlimit (0, (int) parts.size() - 1, current);
@@ -112,7 +122,7 @@ void SurfaceParts::apply()
     if (parted)
     {
         skin->setBounds (body);
-        parts = skin->surfaceParts();
+        parts = partsOf (*skin);
         if (! parts.empty())
         {
             setBounds (window.withTop (body.getBottom()));
@@ -122,7 +132,7 @@ void SurfaceParts::apply()
         }
     }
     skin->setBounds (window);
-    parts = skin->surfaceParts();
+    parts = partsOf (*skin);
     setVisible (false);
 }
 
@@ -132,7 +142,7 @@ void SurfaceParts::timerCallback()
     // WING's screen-only mode, the multitrack editor over it): follow it.
     if (skin == nullptr || applying)
         return;
-    if (skin->isCovered() != wasCovered || ! sameParts (skin->surfaceParts(), parts))
+    if (skin->isCovered() != wasCovered || ! sameParts (partsOf (*skin), parts))
         apply();
 }
 

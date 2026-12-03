@@ -4284,10 +4284,10 @@ void SceneScreen::paint (juce::Graphics& g)
         juce::String line = "All the scenes are shown: choose a cue list", idLine;
         if (cueMode())
         {
-            const auto list = shownList();
-            if (juce::isPositiveAndBelow (selCue, (int) list.cues.size()))
+            const auto shown = shownList();
+            if (juce::isPositiveAndBelow (selCue, (int) shown.cues.size()))
             {
-                const auto& cue = list.cues[(size_t) selCue];
+                const auto& cue = shown.cues[(size_t) selCue];
                 line = "Cue " + (cue.number > 0 ? juce::String (cue.number) : juce::String (selCue + 1)) + ": " + rowName (cue.scene);
                 idLine = cue.recallId >= 0 ? "Surface Recall ID " + juce::String (cue.recallId) : juce::String ("No Surface Recall ID");
             }

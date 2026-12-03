@@ -103,7 +103,18 @@ private:
         std::string clockError;
     };
 
-    void timerCallback() override { refresh(); }
+    void timerCallback() override
+    {
+        // A page change hides the chooser, not this report (JUCE tells only the component
+        // hidden): no polling, permission requests or tone on another page.
+        if (! isShowing())
+        {
+            stopTimer();
+            closeAll();
+            return;
+        }
+        refresh();
+    }
 
     /** Step 2 of the driver: a 1 kHz tone at -20 dB through the first interface that has a
         playback setting Sidecar can use, at 48 kHz where it runs. */

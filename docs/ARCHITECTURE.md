@@ -1661,7 +1661,9 @@ README's *Known limitations*; keep the three in step.
   any configuration, and the remotes' settings; custom controls are on the WING
   surface, which addresses the WING's ranges.
 
-- Hardware: the audio interface's ports stand in for the WING's. No StageConnect,
+- Hardware: on the WING and the Universal the computer's audio devices are routing
+  groups of their own (VIRGIL, INTERFACE; `ProfileSpec::device_ports`); on the other
+  consoles the audio interface's ports stand in for the console's. No StageConnect,
   AES50 or Dante; source GAIN is digital and +48V is only stored.
 - The MP3 encoder is basic: constant bit rate, no bit reservoir, a simple masking
   model.

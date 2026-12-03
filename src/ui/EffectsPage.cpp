@@ -96,7 +96,7 @@ public:
     {
         startTimerHz (10);
         // A right-click, or a finger held still off the knob: the slot's menu.
-        menuHold.accepts = [this] (const juce::MouseEvent& e) { return ! knobArea.contains (e.position); };
+        menuHold.accepts = [this] (const juce::MouseEvent& e) { return e.mods.isPopupMenu() || ! knobArea.contains (e.position); };
         menuHold.onHold = [this] (const juce::MouseEvent&) { showFxSlotMenu (ctx, slot, this); };
         addMouseListener (&menuHold, false);
     }

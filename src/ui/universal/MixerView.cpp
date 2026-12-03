@@ -385,10 +385,10 @@ StripColumn::StripColumn (UiContext& c, Strip& s, const Theme& t)
         if (onResizeBlock)
             onResizeBlock (key, height);
     };
-    for (int s = 0; s < StripLayout::kNumSections; ++s)
+    for (int section = 0; section < StripLayout::kNumSections; ++section)
     {
-        dividers[(size_t) s] = std::make_unique<Divider> (*this, s);
-        addAndMakeVisible (*dividers[(size_t) s]);
+        dividers[(size_t) section] = std::make_unique<Divider> (*this, section);
+        addAndMakeVisible (*dividers[(size_t) section]);
     }
     sendKey.isOn = [this] { return sendOn != nullptr && sendOn->load(); };
     sendKey.onClick = [this]
@@ -2020,7 +2020,7 @@ std::vector<juce::Component*> MixerView::getHeaderParts()
 
 void MixerView::layoutHeader (juce::Rectangle<int> area, bool visible)
 {
-    const bool banks = isBankBarShown();
+    const bool barShown = isBankBarShown();
     const auto fromRight = [&area] (juce::Component& key, int w)
     {
         auto r = area.removeFromRight (w);
@@ -2036,7 +2036,7 @@ void MixerView::layoutHeader (juce::Rectangle<int> area, bool visible)
     const int groupGap = area.getWidth() >= 600 ? sizes::kGapLarge : sizes::kGapSmall; // a narrow window keeps its room for keys
     area.removeFromRight (groupGap);
     headerDivider = visible ? sofKey.getX() - (sizes::kGapSmall + groupGap) / 2 : -1;
-    if (banks)
+    if (barShown)
         fromRight (bankKey, 124);
     // The layers' keys next to BANK: a key each while there are few and there is room for them
     // (the filter keys keep at least 200 px), else one menu key.
@@ -2062,7 +2062,7 @@ void MixerView::layoutHeader (juce::Rectangle<int> area, bool visible)
     filterMenuKey.setBounds (area.withWidth (juce::jmin (area.getWidth(), 190)));
     filterMenuKey.setButtonText (filter == kSpill ? "SPILL DCA " + juce::String (spillDca + 1) : "FILTER: " + juce::String (filterName (filter)));
     filterMenuKey.setVisible (visible && ! inline_);
-    bankKey.setVisible (visible && banks);
+    bankKey.setVisible (visible && barShown);
     layerMenuKey.setVisible (visible && (layersInMenu || layersFolded));
     for (auto& k : layerKeys)
         k->setVisible (visible && ! layersFolded);

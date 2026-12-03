@@ -571,7 +571,11 @@ void ResponseView::paint (juce::Graphics& g)
         for (int k = 0; k < kRtaBins; ++k)
         {
             const float x0 = xAt (20.0 * std::pow (2.0, ((double) k - 0.5) / 6.0)), x1 = xAt (20.0 * std::pow (2.0, ((double) k + 0.5) / 6.0));
-            const float top = area.getBottom() - area.getHeight() * 0.8f * juce::jlimit (0.0f, 1.0f, (rtaLevels[(size_t) k] + 80.0f) / 80.0f);
+            // From the threshold (nothing drawn) to 0 dB at 80 % of the height.
+            constexpr float floorDb = Analysis::eqRtaThresholdDb;
+            const float top = area.getBottom() - area.getHeight() * 0.8f * juce::jlimit (0.0f, 1.0f, (rtaLevels[(size_t) k] - floorDb) / -floorDb);
+            if (top >= area.getBottom())
+                continue;
             g.fillRect (x0 + 0.5f, top, juce::jmax (1.0f, x1 - x0 - 1.0f), area.getBottom() - top);
         }
     }

@@ -21,6 +21,11 @@ public:
     explicit Analysis (const Strip& s) : Analysis (s.getEngineHandle()) {}
 
     static constexpr int numBands = ld::kRtaBands;
+    /** The EQ screens' RTA threshold, a band's level in dB: quieter bands aren't drawn and
+        AUTOGAIN doesn't lift them to mid-scale, so an input at rest (its noise, a hum) leaves
+        the EQ clear. A sine of amplitude 1 reads 0 dB; pink noise at -20 dBFS about -41 dB a
+        band, so this is pink noise at about -50 dBFS. */
+    static constexpr float eqRtaThresholdDb = -70.0f;
     /** Centre frequency of an RTA band: a piano key, E0 (20.6 Hz) .. D#10. */
     static float bandHz (int band) noexcept { return ld::ld_rta_band_hz (band); }
     /** The band's edges: half a semitone either side of its centre. */

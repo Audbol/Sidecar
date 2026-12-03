@@ -1160,20 +1160,24 @@ private:
     std::vector<HardwarePage> hardwarePages() const
     {
         std::vector<HardwarePage> pages;
-        const auto add = [&pages] (const char* prefix, int base, int channels)
+        // A page stops at the end of its group (`size` ports): VIRGIL's last never shows INTERFACE's first.
+        const auto add = [&pages] (const char* prefix, int base, int channels, int size)
         {
-            for (int k = 0; k < juce::jmax (1, channels); k += kGroupSize)
-                pages.push_back ({ juce::String (prefix) + juce::String (k + 1) + "-" + juce::String (k + kGroupSize), base + k, kGroupSize });
+            for (int k = 0; k < juce::jmax (1, channels) && k < size; k += kGroupSize)
+            {
+                const int count = juce::jmin (kGroupSize, size - k);
+                pages.push_back ({ juce::String (prefix) + juce::String (k + 1) + "-" + juce::String (k + count), base + k, count });
+            }
         };
         auto& engine = ctx.engine;
         if (engine.consolePortsCarryDevice())
-            add ("AUDIO IN ", 0, engine.getHardwareInputNames().size());
+            add ("AUDIO IN ", 0, engine.getHardwareInputNames().size(), ld::kNumHwSources);
         else
         {
             if (const int virgil = engine.getDeviceGroupSize (true, true); virgil > 0)
-                add ("VIRGIL ", ld::kVirgilSourceBase, virgil);
+                add ("VIRGIL ", ld::kVirgilSourceBase, virgil, ld::kNumVirgilPorts);
             if (const int iface = engine.getDeviceGroupSize (false, true); iface > 0 || pages.empty())
-                add ("INTERFACE ", ld::kInterfaceSourceBase, iface);
+                add ("INTERFACE ", ld::kInterfaceSourceBase, iface, ld::kNumInterfacePorts);
         }
         return pages;
     }

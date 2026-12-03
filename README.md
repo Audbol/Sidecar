@@ -26,7 +26,7 @@ matrices, and anything can be sent to any hardware output. It runs on Windows, m
 > completion figure for each console. Don't rely on Sidecar for a critical live show without
 > testing it thoroughly first.
 
-**Status: v0.3.2 beta.** Choose a console under SETUP > SIDECAR > INTERFACE. Expect rough edges,
+**Status: v0.4.0 beta.** Choose a console under SETUP > SIDECAR > INTERFACE. Expect rough edges,
 and please [report what you find](#reporting-problems).
 
 | Console | How it appears in Sidecar |
@@ -306,7 +306,9 @@ This list matches the notice Sidecar shows at start-up.
 - **Sound:** the channel processing and FX models recreate each unit's controls and
   character from each console's published parameters, not the makers' exact algorithms.
 - **Hardware:** your audio interface's inputs and outputs take the place of the
-  console's. There is no StageConnect, AES50 or Dante, and no remote preamp control
+  console's: on the WING and the Universal Mixer as routing groups of their own
+  (INTERFACE, and VIRGIL for Virgil's network soundcard), on the other consoles on the
+  console's own ports. There is no StageConnect, AES50 or Dante, and no remote preamp control
   (HA REMOTE): source GAIN is digital and +48V is only stored.
 - **Recording:** instead of a console's own recorder (SD cards or USB), a multitrack recorder writes to a
   folder on disk (with an editor); the USB recorder uses a folder of your choice

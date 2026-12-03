@@ -1011,7 +1011,7 @@ impl SourceDsp {
         } else if let Some(n) = usb_player_channel(input) {
             self.playback_out.get(internal::USB + n)
         } else {
-            self.hw_out.get(usize::try_from(input).ok()?)
+            self.hw_out.get(hw_slot(input)?)
         };
         p.copied().filter(|p| !p.is_null())
     }
@@ -1043,6 +1043,12 @@ impl SourceDsp {
         n: usize,
         mute_groups: &GroupSet,
     ) -> [*const f32; 2] {
+        // No signal on either side (a port no device has: most of the 1344 hardware slots,
+        // a playback channel at rest): nothing to work out. Its gains are when it has one,
+        // ramping from the last ones it had, as a port does at a device's start.
+        if raw[0].is_null() && raw[1].is_null() {
+            return raw;
+        }
         let p = &table.params[index..index + 2];
         let mode = p[0].mode.load(Relaxed);
         // A pair shares the first source's settings.

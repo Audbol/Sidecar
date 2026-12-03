@@ -65,12 +65,12 @@ namespace pro2
     void Key::refresh()
     {
         const bool on = isOn && isOn();
-        const auto text = legend ? legend() : juce::String();
+        const auto legendNow = legend ? legend() : juce::String();
         const auto light = backlight ? backlight() : juce::Colour();
-        if (on != shownOn || text != shownLegend || light != shownLight)
+        if (on != shownOn || legendNow != shownLegend || light != shownLight)
         {
             shownOn = on;
-            shownLegend = text;
+            shownLegend = legendNow;
             shownLight = light;
             repaint();
         }

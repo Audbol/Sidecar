@@ -1507,7 +1507,7 @@ void Display::paintPreamps (juce::Graphics& g, juce::Rectangle<float> r)
             g.setFont (type::font (10.0f, true));
             g.drawText (juce::String (bus) + ": none", d, juce::Justification::centredLeft);
         }
-        const int flags = x32Bits (x32Value ("/-prefs/haflags"));
+        const int haFlags = x32Bits (x32Value ("/-prefs/haflags"));
         const float rowH = juce::jmin (14.0f, devices.getHeight() / 4.0f);
         for (int k = 0; k < 4; ++k)
         {
@@ -1518,7 +1518,7 @@ void Display::paintPreamps (juce::Graphics& g, juce::Rectangle<float> r)
                 g.drawRect (row, 1.0f);
             }
             g.setColour (kNavy);
-            checkBox (g, row.reduced (1.0f), haOptions()[k], (flags & (1 << k)) != 0);
+            checkBox (g, row.reduced (1.0f), haOptions()[k], (haFlags & (1 << k)) != 0);
         }
     }
 
@@ -2398,9 +2398,9 @@ void Display::assignEncoders()
         option.set = [this] (float v) { haOption = juce::roundToInt (v * 3.0f); repaint(); };
         option.text = [this] { return haOptions()[haOption]; };
         option.steps = 4.0f;
-        const auto flags = [this] { return x32Bits (x32Value ("/-prefs/haflags")); };
-        encoders[5] = encoder (option, "SET", [this, flags] { x32Run ("/-prefs/haflags " + juce::String (flags() ^ (1 << haOption))); },
-                               [this, flags] { return (flags() & (1 << haOption)) != 0; });
+        const auto haFlags = [this] { return x32Bits (x32Value ("/-prefs/haflags")); };
+        encoders[5] = encoder (option, "SET", [this, haFlags] { x32Run ("/-prefs/haflags " + juce::String (haFlags() ^ (1 << haOption))); },
+                               [this, haFlags] { return (haFlags() & (1 << haOption)) != 0; });
     }
     else if (screen == Screen::Usb && tab == 0)
     {
