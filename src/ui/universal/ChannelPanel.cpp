@@ -141,8 +141,10 @@ ChannelPanel::ChannelPanel (UiContext& c, const Theme& t)
 ChannelPanel::~ChannelPanel()
 {
     stopTimer();
-    if (rtaRunning && strip != nullptr)
-        Analysis (*strip).hideRta();
+    // Through the engine, never the strip: a console switch configures the engine anew (its
+    // strips freed) before this surface goes, so the strip may be gone.
+    if (rtaRunning)
+        Analysis (ctx.engine.getHandle()).hideRta();
 }
 
 void ChannelPanel::visibilityChanged()

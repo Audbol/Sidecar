@@ -3586,6 +3586,23 @@ public:
             view.setRta (nullptr);
         }
 
+        beginTest ("A console switch with the EQ card's RTA running: the panel goes after the engine's strips, and doesn't touch them");
+        {
+            // Picking another console configures the engine anew (its strips freed), then
+            // deletes the Universal surface: a Mac crashed in ~ChannelPanel reading the old strip.
+            MixerEngine engine (0);
+            engine.configure (nullptr);
+            UiRig rig (engine);
+            auto panel = std::make_unique<ChannelPanel> (rig.ctx, Theme::charcoal());
+            panel->setSize (1600, 300);
+            panel->setVisible (true);
+            panel->setStrip (engine.getChannels()[0].get());
+            expect (panel->isRtaRunning() && Analysis (engine.getHandle()).controls.rtaOn.load());
+            engine.configureProfile (ld::kProfileX32); // the strips are freed here
+            panel.reset();                             // (an address sanitizer build stops on a read of one)
+            expect (! Analysis (engine.getHandle()).controls.rtaOn.load(), "the RTA is off");
+        }
+
         beginTest ("SCENES: a scene's recall scope, per scene, said in a line and marked in the list");
         {
             MixerEngine engine (0);
