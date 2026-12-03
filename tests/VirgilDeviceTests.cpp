@@ -595,11 +595,13 @@ public:
             bigPair->start (&bigMixer);
             watch (*bigPair, 1500);
             // A sanitizer build is too slow to keep 70 channels' bridges fed all the time: it
-            // waits (up to 10 s) for a moment when the second group's outputs carry their values.
+            // waits (up to 10 s) for a moment when the second group's outputs carry their values
+            // and enough frames have been compared (the bridges may link late).
             const auto outputsCarried = [&]
             {
                 return std::abs (bigWorld.lastOut[69].load() - PairRecorder::outValue (69)) < 0.01f
-                    && std::abs (bigWorld.lastOut[64].load() - PairRecorder::outValue (64)) < 0.01f;
+                    && std::abs (bigWorld.lastOut[64].load() - PairRecorder::outValue (64)) < 0.01f
+                    && bigMixer.compared.load() > 10000;
             };
             for (int t = 0; LIVEDAW_TESTS_SANITIZED && t < 100 && ! outputsCarried(); ++t)
                 watch (*bigPair, 100);
