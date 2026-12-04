@@ -393,6 +393,7 @@ set(LIVEDAW_UI_SOURCES
     src/ui/DLiveSetupPages.cpp
     src/ui/Pro2Surface.cpp
     src/ui/Pro2Screen.cpp
+    src/ui/PaintSignature.cpp
     src/ui/Dm2000Surface.cpp
     src/ui/AnalogSurface.cpp
     src/ui/Xenyx1202Surface.cpp

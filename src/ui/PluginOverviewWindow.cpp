@@ -303,30 +303,57 @@ private:
             now.push_back (std::move (s));
         }
 
+        // The load readouts (the DSP chip, each slot's CPU) are read four times a second, as a
+        // number can be read: they move a digit up and down at almost every poll.
+        const bool readLoads = (++polls % (kPollHz / 4)) == 0;
+        if (const int dsp = juce::roundToInt (ctx.engine.getDspLoad() * 100.0f); readLoads && dsp != shownDsp)
+        {
+            shownDsp = dsp;
+            repaint (summaryArea); // only the chip's row of the header
+        }
+
+        // What the slots are (their plugins, users, state): a change repaints the whole overview.
         juce::String sig;
-        sig << juce::roundToInt (ctx.engine.getDspLoad() * 100.0f) << '|' << ctx.engine.getTotalCompensation() << '|'
+        sig << ctx.engine.getTotalCompensation() << '|'
             << (int) ctx.engine.isLatencyCompensationOn() << '|' << (ctx.pluginPictures != nullptr ? ctx.pluginPictures->getGeneration() : 0) << '|'
             << (int) (juce::Time::getCurrentTime().toMilliseconds() / 10000); // the pictures' ages
         for (auto& s : now)
         {
-            sig << '#' << s.slot << '|' << (int) s.state << '|' << (int) s.sandboxed << '|' << juce::roundToInt (s.load * 1000.0f) << '|' << s.latency;
+            sig << '#' << s.slot << '|' << (int) s.state << '|' << (int) s.sandboxed << '|' << s.latency;
             for (auto& m : s.members)
                 sig << '|' << (juce::pointer_sized_int) m.plugin << m.name << (int) m.bypassed << (int) m.faulted;
             for (auto& u : s.users)
                 sig << '|' << u.label << (int) u.colour.getARGB();
-            for (float l : s.levels)
-                sig << '|' << juce::roundToInt (toDb (l));
         }
-        if (sig == shown)
+        if (sig != shown)
+        {
+            shown = sig;
+            const bool relayout = now.size() != slots.size();
+            slots = std::move (now);
+            if (relayout)
+                layoutBody();
+            repaint (header);
+            repaint (status);
+            body.repaint();
             return;
-        shown = sig;
-        const bool relayout = now.size() != slots.size();
-        slots = std::move (now);
-        if (relayout)
-            layoutBody();
-        repaint (header);
-        repaint (status);
-        body.repaint();
+        }
+
+        // The same slots: a card is repainted when its meters (to the dB) or its CPU (to the 0.1 %) changed.
+        for (size_t i = 0; i < slots.size(); ++i)
+        {
+            auto& was = slots[i];
+            const auto& is = now[i];
+            bool changed = readLoads && juce::roundToInt (is.load * 1000.0f) != juce::roundToInt (was.load * 1000.0f);
+            if (readLoads)
+                was.load = is.load;
+            for (size_t k = 0; k < (size_t) ld::kFxLevels; ++k)
+            {
+                changed = changed || juce::roundToInt (toDb (is.levels[k])) != juce::roundToInt (toDb (was.levels[k]));
+                was.levels[k] = is.levels[k];
+            }
+            if (changed)
+                body.repaint (areaOf ((int) i));
+        }
     }
 
     //==============================================================================
@@ -798,6 +825,7 @@ private:
     bool capturing = false;
     int captureDone = 0, captureTotal = 0;
     juce::Rectangle<int> header, status, summaryArea;
+    int shownDsp = -1, polls = 0;
     WingKey capture { "CAPTURE ALL" }, cardsKey { "CARDS" }, listKey { "LIST" }, onTop { "ON TOP" }, smaller { "-" }, larger { "+" };
     Body body { *this };
     juce::Viewport view;

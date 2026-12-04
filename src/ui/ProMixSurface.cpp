@@ -2232,7 +2232,12 @@ namespace promix
             now << (flashOn() ? "|F" : "|f"); // a choice waiting for ENTER flashes
         if (function == Function::Meter || function == Function::Send1 || function == Function::Send2 || function == Function::Send3
             || function == Function::Send4 || function == Function::Comp)
-            now << juce::String (juce::Time::getMillisecondCounter() / 100); // meters move
+        {
+            // The meters move: the page on the dots 10 times a second, repainted when a dot changed
+            // (it was repainted 10 times a second whether one did or not).
+            if (meterTick++ % 3 == 0 && renderDots())
+                repaint();
+        }
         if (now != shown)
         {
             shown = now;
@@ -2969,6 +2974,13 @@ namespace promix
     {
         if (getWidth() <= 0 || getHeight() <= 0)
             return;
+        renderDots();
+        screen.setImageResamplingQuality (juce::Graphics::lowResamplingQuality); // whole dots at the design size
+        screen.drawImage (dotsImage, getLocalBounds().toFloat());
+    }
+
+    bool Display::renderDots()
+    {
         if (! lowRes.isValid())
             lowRes = juce::Image (juce::Image::RGB, kLcdDotsW, kLcdDotsH, false);
         {
@@ -2986,7 +2998,8 @@ namespace promix
                 for (int x = 0; x < kLcdDotsW; ++x)
                     now[(size_t) (y * kLcdDotsW + x)] = source.getPixelColour (x, y).getPerceivedBrightness() < limit ? 1 : 0;
         }
-        if (now != shownDots || ! dotsImage.isValid())
+        if (now == shownDots && dotsImage.isValid())
+            return false;
         {
             shownDots = std::move (now);
             if (! dotsImage.isValid())
@@ -3003,8 +3016,7 @@ namespace promix
                     out.setPixelColour (x, y, on ? (gap ? (pale ? paleEdge : inkEdge) : pale ? kDotInkPale : kDotInk) : gap ? grid : kDotBack);
                 }
         }
-        screen.setImageResamplingQuality (juce::Graphics::lowResamplingQuality); // whole dots at the design size
-        screen.drawImage (dotsImage, getLocalBounds().toFloat());
+        return true;
     }
 
     bool Display::paintExactPage (juce::Graphics& g)
@@ -4487,9 +4499,32 @@ void ProMixSurface::timerCallback()
             pm.setCueView (strip, view);
         }
     }
+    // The display repaints itself when it changes (the scene number too); the meter, when its LEDs do.
     display.refresh();
-    repaintDesign (meterArea());
-    repaintDesign (memoryArea());
+    if (const auto lit = meterLit(); lit != shownMeter)
+    {
+        shownMeter = lit;
+        repaintDesign (meterArea());
+    }
+}
+
+namespace
+{
+    // The stereo meter's LEDs, top down: CLIP, 15 ... 0 ... -40 (the panel's scale, in dBFS).
+    constexpr float kMeterDbfs[] = { -0.1f, -5.0f, -8.0f, -11.0f, -14.0f, -17.0f, -20.0f, -26.0f, -32.0f, -38.0f, -44.0f, -60.0f };
+}
+
+std::array<int, 2> ProMixSurface::meterLit() const
+{
+    std::array<int, 2> lit {};
+    auto* st = ctx.engine.getMains().empty() ? nullptr : ctx.engine.getMains()[0].get();
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        const float level = st != nullptr ? juce::Decibels::gainToDecibels (ctx.meters.get (st, MeterPoint::Output, ch), -100.0f) : -100.0f;
+        for (const float db : kMeterDbfs)
+            lit[(size_t) ch] += level >= db ? 1 : 0;
+    }
+    return lit;
 }
 
 juce::Rectangle<int> ProMixSurface::meterArea() const
@@ -4760,8 +4795,6 @@ void ProMixSurface::paint (juce::Graphics& g)
         hw::silk (g, juce::Rectangle<float> (16.0f, 12.0f).withCentre ({ rx, lr.getY() + 11.0f }), "R", look(), 10.0f);
     }
     const char* labels[] = { "CLIP", "15", "12", "9", "6", "3", "0", "-6", "-12", "-18", "-24", "-40" };
-    const float dbfs[] = { -0.1f, -5.0f, -8.0f, -11.0f, -14.0f, -17.0f, -20.0f, -26.0f, -32.0f, -38.0f, -44.0f, -60.0f };
-    auto* st = ctx.engine.getMains().empty() ? nullptr : ctx.engine.getMains()[0].get();
     const float segH = m.getHeight() / 12.0f;
     for (int ch = 0; ch < 2; ++ch)
     {
@@ -4780,12 +4813,11 @@ void ProMixSurface::paint (juce::Graphics& g)
         hw::silk (g, row.reduced (14.0f, 0.0f), labels[s], look(), 8.5f, juce::Justification::centred, true);
         for (int ch = 0; ch < 2; ++ch)
         {
-            const float level = st != nullptr ? juce::Decibels::gainToDecibels (ctx.meters.get (st, MeterPoint::Output, ch), -100.0f) : -100.0f;
             const float x = ch == 0 ? m.getX() + 7.0f : m.getRight() - 7.0f;
             const auto led = juce::Rectangle<float> (7.0f, 7.0f).withCentre ({ x, row.getCentreY() });
             // CLIP red, 15 ... 3 orange, 0 ... -40 green; dark domes when unlit (the photos).
             const auto colour = s == 0 ? juce::Colour (0xffff4040) : s < 6 ? juce::Colour (0xffe89030) : juce::Colour (0xff30c060);
-            g.setColour (level >= dbfs[s] ? colour : colour.withBrightness (colour.getBrightness() * 0.45f));
+            g.setColour (s >= 12 - shownMeter[(size_t) ch] ? colour : colour.withBrightness (colour.getBrightness() * 0.45f)); // as the timer read them
             g.fillEllipse (led);
         }
     }

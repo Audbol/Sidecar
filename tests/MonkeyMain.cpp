@@ -21,6 +21,8 @@
 // key whose text it gives two seconds in (a user's report replayed: the X32 surface's
 // UNIVERSAL MIXER key).
 // --interface universal starts on the Universal Mixer instead of the WING surface.
+// --paints S (with --idle) lists every component painted in S seconds from 10 s in, the most
+// paint time first, in paints.txt in the home folder: what a console redraws while nobody touches it.
 // --cpus runs it on the processors in the hex mask (Windows): a machine whose own cores
 // stall (the test server's second socket pauses for up to 4 ms) would fail it on those.
 //
@@ -762,6 +764,105 @@ private:
 #include "MonkeySoak.h"
 
 //==============================================================================
+/** --paints S: every component painted in S seconds, from 10 s in, written to paints.txt in the
+    home folder (and printed), the most paint time first. Run with --idle, it is what a console
+    redraws with nobody touching it: on a computer that draws in software, each one costs CPU. */
+class PaintCensus final : private juce::ComponentListener
+{
+public:
+    /** Listens to every component in every window now on screen. */
+    void start()
+    {
+        startedMs = juce::Time::getMillisecondCounterHiRes();
+        auto& desktop = juce::Desktop::getInstance();
+        for (int i = 0; i < desktop.getNumComponents(); ++i)
+            if (auto* c = desktop.getComponent (i))
+                watch (*c);
+    }
+
+    juce::String report()
+    {
+        stop();
+        const double seconds = (juce::Time::getMillisecondCounterHiRes() - startedMs) / 1000.0;
+        std::vector<const Count*> order;
+        double totalMs = 0.0;
+        juce::int64 totalPaints = 0;
+        for (auto& [c, n] : counts)
+        {
+            order.push_back (&n);
+            totalMs += n.ms;
+            totalPaints += n.times;
+        }
+        std::sort (order.begin(), order.end(), [] (const Count* a, const Count* b) { return a->ms != b->ms ? a->ms > b->ms : a->times > b->times; });
+        juce::String r;
+        r << "Painted in " << juce::String (seconds, 1) << " s: " << (int) counts.size() << " of " << (int) watched.size() << " components, "
+          << totalPaints << " paints, " << juce::String (totalMs, 1) << " ms in their paint methods\n"
+          << "paints/s  ms/s    size        component\n";
+        for (const auto* n : order)
+            r << juce::String ((double) n->times / seconds, 1).paddedRight (' ', 10) << juce::String (n->ms / seconds, 2).paddedRight (' ', 8)
+              << (juce::String (n->size.x) + "x" + juce::String (n->size.y)).paddedRight (' ', 12) << n->what << "\n";
+        return r;
+    }
+
+private:
+    struct Count
+    {
+        juce::String what;
+        juce::Point<int> size;
+        juce::int64 times = 0;
+        double ms = 0.0;
+    };
+
+    static juce::String describe (juce::Component& c)
+    {
+        const auto name = [] (juce::Component& x)
+        {
+            juce::String s (typeid (x).name());
+            s = s.fromLastOccurrenceOf ("::", false, false).fromLastOccurrenceOf (" ", false, false);
+            if (x.getComponentID().isNotEmpty())
+                s << " \"" << x.getComponentID() << "\"";
+            else if (x.getName().isNotEmpty())
+                s << " '" << x.getName().substring (0, 30) << "'";
+            return s;
+        };
+        auto s = name (c);
+        if (auto* p = c.getParentComponent())
+            s << "  in " << name (*p);
+        return s;
+    }
+
+    void watch (juce::Component& c)
+    {
+        c.addComponentListener (this);
+        watched.emplace_back (&c);
+        for (auto* child : c.getChildren())
+            watch (*child);
+    }
+
+    void stop()
+    {
+        for (auto& w : watched)
+            if (w != nullptr)
+                w->removeComponentListener (this);
+    }
+
+    void componentPainted (juce::Component& c, const juce::ComponentPaintDiagnostics& d) override
+    {
+        auto& n = counts[&c];
+        if (n.times++ == 0)
+        {
+            n.what = describe (c);
+            n.size = { c.getWidth(), c.getHeight() };
+        }
+        n.ms += (double) (d.paintDuration + d.paintOverChildrenDuration).get<std::chrono::microseconds>() / 1000.0;
+    }
+
+    std::vector<juce::Component::SafePointer<juce::Component>> watched;
+    std::map<juce::Component*, Count> counts;
+    double startedMs = 0.0;
+};
+
+//==============================================================================
 class MonkeyApplication final : public juce::JUCEApplication
 {
 public:
@@ -913,6 +1014,20 @@ public:
                 };
             soakRun = std::make_unique<Soak> (*engine, *show, *main, *callback, *soakSignals, home, seed, (double) seconds, soakOptions);
         }
+        if (const int paintSeconds = option ("--paints", "0").getIntValue(); paintSeconds > 0)
+        {
+            juce::Timer::callAfterDelay (10000, [this] { paintCensus = std::make_unique<PaintCensus>(); paintCensus->start(); });
+            juce::Timer::callAfterDelay (10000 + 1000 * paintSeconds, [this]
+            {
+                if (paintCensus == nullptr)
+                    return;
+                const auto report = paintCensus->report();
+                paintCensus.reset();
+                home.getChildFile ("paints.txt").replaceWithText (report);
+                std::printf ("%s", report.toRawUTF8());
+                std::fflush (stdout);
+            });
+        }
         if (const auto key = option ("--press", {}); key.isNotEmpty())
             juce::Timer::callAfterDelay (2000, [this, key]
             {
@@ -953,6 +1068,7 @@ public:
             return;
         soakRun.reset();
         monkey.reset();
+        paintCensus.reset();
         window.reset();
         deviceManager.removeAudioCallback (callback.get());
         deviceManager.closeAudioDevice();
@@ -987,6 +1103,7 @@ private:
     std::unique_ptr<juce::DocumentWindow> window;
     std::unique_ptr<Monkey> monkey;
     std::unique_ptr<Soak> soakRun;
+    std::unique_ptr<PaintCensus> paintCensus;
 };
 
 START_JUCE_APPLICATION (MonkeyApplication)

@@ -367,8 +367,12 @@ void ChannelPanel::refresh()
         return;
     for (auto* bar : { &trim, &balance, &delay })
         bar->refresh();
-    for (auto* key : { &invert, &delayOn, &lowCut, &highCut, &gateOn, &eqOn, &dynOn })
-        key->repaint();
+    // Repainted only when they would look different (they were repainted at every refresh).
+    {
+        size_t i = 0;
+        for (auto* key : { &invert, &delayOn, &lowCut, &highCut, &gateOn, &eqOn, &dynOn })
+            keyChange[i++].check (*key);
+    }
     auto* source = copied.has_value() ? state::findStrip (ctx.engine, *copied) : nullptr;
     pasteKey.setEnabled (source != nullptr && source != strip);
     pasteKey.setButtonText (source != nullptr ? "PASTE " + source->getLabel() : juce::String ("PASTE"));
@@ -385,10 +389,10 @@ void ChannelPanel::refresh()
         if (x->dynView != nullptr)
             x->dynView->refresh();
         if (x->onKey != nullptr)
-            x->onKey->repaint();
+            x->onKeyChange.check (*x->onKey);
     }
     updateThumbs();
-    repaint (areas[ChainSection]);
+    chainChange.check (*this, areas[ChainSection]);
 }
 
 void ChannelPanel::resized()

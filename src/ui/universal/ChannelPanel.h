@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/PaintSignature.h"
 #include "ui/UiContext.h"
 #include "ui/universal/BlockEditor.h"
 #include "ui/universal/BlockPicture.h"
@@ -115,6 +116,7 @@ private:
         BlockTarget target;
         juce::String name;
         std::unique_ptr<ToggleKey> onKey;
+        RepaintOnChange onKeyChange;
         std::unique_ptr<ResponseView> eqView;
         std::unique_ptr<TransferView> dynView;
         std::unique_ptr<PluginBlockCard> plugin; // a plug-in block's card (no ON key or curve)
@@ -146,6 +148,8 @@ private:
 
     ValueBar trim, balance, delay;
     ToggleKey invert, delayOn, lowCut, highCut, gateOn, eqOn, dynOn;
+    std::array<RepaintOnChange, 7> keyChange; // the keys above, repainted when they would look different
+    RepaintOnChange chainChange;              // the chain list's area, the same
     ResponseView filterView, eqView;
     TransferView gateView, dynView;
     SendsPanel sends;

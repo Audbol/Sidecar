@@ -1919,6 +1919,7 @@ void DLiveSurface::refreshAll()
     processing->refreshAll();
     bindStrips();
     bindPeq();
+    repaintLamps(); // reads them now (a picture taken next shows them)
     repaint();
 }
 
@@ -1963,12 +1964,56 @@ void DLiveSurface::timerCallback()
     trackingPopup->refresh (page == Page::Scenes && scenes->getSub() == 1);
     if ((ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr) != boundStrip)
         selectionChanged();
-    // PAFL's meters, the Assigned light, the banks' peak lights.
-    const auto shifted = [] (float x, float y, float w, float h) { return juce::Rectangle<float> (x + (float) kTopShift, y, w, h); };
-    repaint (shifted (796.0f, 72.0f, 76.0f, 230.0f).transformedBy (design).getSmallestIntegerContainer());
-    repaint (shifted (50.0f, 140.0f, 24.0f, 14.0f).transformedBy (design).getSmallestIntegerContainer());
-    repaint (shifted (826.0f, 398.0f, 16.0f, 16.0f).transformedBy (design).getSmallestIntegerContainer());
-    repaint (juce::Rectangle<float> (1744.0f, 650.0f, 16.0f, 320.0f).transformedBy (design).getSmallestIntegerContainer());
+    repaintLamps();
+}
+
+namespace
+{
+    // PAFL's meters' LEDs, top down, in dB over -18 (the panel's scale).
+    constexpr float kPaflMarks[] = { 12.0f, 6.0f, 3.0f, 0.0f, -3.0f, -6.0f, -9.0f, -12.0f, -16.0f, -20.0f, -40.0f };
+}
+
+DLiveSurface::Lamps DLiveSurface::readLamps() const
+{
+    Lamps l;
+    const auto levelAt = [this] (int side) { return juce::Decibels::gainToDecibels (ctx.engine.phones.peak[side].load(), -100.0f); };
+    for (int m = 0; m < 3; ++m)
+    {
+        const float db = (m == 2 ? juce::jmax (levelAt (0), levelAt (1)) : levelAt (m)) + 18.0f;
+        l.pafl[(size_t) m] = 0;
+        for (const float mark : kPaflMarks)
+            l.pafl[(size_t) m] += db >= mark ? 1 : 0;
+    }
+    auto* s = ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr;
+    l.assigned = s != nullptr && (s->params.preInsert().fx.load() >= 0 || (s->getKind() != StripKind::Aux && s->params.postInsert().fx.load() >= 0));
+    l.talk = ctx.engine.isTalkOn (0);
+    for (int b = 0; b < kBanks; ++b)
+    {
+        bool peak = false;
+        for (int i = 0; i < kStrips && ! peak; ++i)
+        {
+            auto* st = dl::stripOf (ctx.engine, assignments.getShownSlot (0, b, i, (int) ctx.engine.getMains().size()));
+            peak = st != nullptr && juce::Decibels::gainToDecibels (ctx.meters.get (st, st->isInput() ? MeterPoint::Trim : MeterPoint::Output, 0), -100.0f) > -5.0f;
+        }
+        l.peaks |= peak ? 1 << b : 0;
+    }
+    return l;
+}
+
+/** The live parts, each only when what it shows changed (they were repainted 30 times a second). */
+void DLiveSurface::repaintLamps()
+{
+    const auto shifted = [this] (float x, float y, float w, float h) { repaint (juce::Rectangle<float> (x + (float) kTopShift, y, w, h).transformedBy (design).getSmallestIntegerContainer().expanded (1)); };
+    const auto now = readLamps();
+    if (now.pafl != shown.pafl)
+        shifted (796.0f, 72.0f, 76.0f, 230.0f);
+    if (now.assigned != shown.assigned)
+        shifted (50.0f, 140.0f, 24.0f, 14.0f);
+    if (now.talk != shown.talk)
+        shifted (826.0f, 398.0f, 16.0f, 16.0f);
+    if (now.peaks != shown.peaks)
+        repaint (juce::Rectangle<float> (1744.0f, 650.0f, 16.0f, 320.0f).transformedBy (design).getSmallestIntegerContainer().expanded (1));
+    shown = now;
 }
 
 void DLiveSurface::paint (juce::Graphics& g)
@@ -2028,7 +2073,7 @@ void DLiveSurface::paint (juce::Graphics& g)
     // PAFL's three meters.
     {
         const float x[] = { 801.0f, 826.0f, 851.0f };
-        const float marks[] = { 12.0f, 6.0f, 3.0f, 0.0f, -3.0f, -6.0f, -9.0f, -12.0f, -16.0f, -20.0f, -40.0f };
+        const int marks = (int) std::size (kPaflMarks);
         for (int m = 0; m < 3; ++m)
         {
             const juce::Rectangle<float> r (x[m], 76.0f, 15.0f, 220.0f);
@@ -2036,13 +2081,11 @@ void DLiveSurface::paint (juce::Graphics& g)
             g.fillRoundedRectangle (r.expanded (2.0f), 3.0f);
             g.setColour (juce::Colour (0xff111214));
             g.fillRoundedRectangle (r, 2.0f);
-            const auto levelAt = [this] (int side) { return juce::Decibels::gainToDecibels (ctx.engine.phones.peak[side].load(), -100.0f); };
-            const float db = (m == 2 ? juce::jmax (levelAt (0), levelAt (1)) : levelAt (m)) + 18.0f;
-            const float seg = r.getHeight() / (float) std::size (marks);
-            for (int i = 0; i < (int) std::size (marks); ++i)
+            const float seg = r.getHeight() / (float) marks;
+            for (int i = 0; i < marks; ++i)
             {
                 const auto colour = i == 0 ? juce::Colour (0xffff3030) : i < 3 ? juce::Colour (0xfff0c030) : juce::Colour (0xff40d070);
-                g.setColour (db >= marks[i] ? colour : colour.withAlpha (0.14f));
+                g.setColour (i >= marks - shown.pafl[(size_t) m] ? colour : colour.withAlpha (0.14f)); // as the timer last read them
                 g.fillRect (r.getX() + 2.5f, r.getY() + (float) i * seg + 2.0f, r.getWidth() - 5.0f, seg - 4.0f);
             }
         }
@@ -2050,12 +2093,10 @@ void DLiveSurface::paint (juce::Graphics& g)
 
     // The Assigned light.
     {
-        auto* s = ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr;
-        const bool assigned = s != nullptr && (s->params.preInsert().fx.load() >= 0 || (s->getKind() != StripKind::Aux && s->params.postInsert().fx.load() >= 0));
-        g.setColour (assigned ? juce::Colour (0xffff4040) : juce::Colour (0xff3a2020));
+        g.setColour (shown.assigned ? juce::Colour (0xffff4040) : juce::Colour (0xff3a2020));
         g.fillEllipse (57.0f, 143.0f, 8.0f, 8.0f);
     }
-    g.setColour (ctx.engine.isTalkOn (0) ? juce::Colour (0xffff4040) : juce::Colour (0xff3a2020));
+    g.setColour (shown.talk ? juce::Colour (0xffff4040) : juce::Colour (0xff3a2020));
     g.fillEllipse (830.0f, 402.0f, 8.0f, 8.0f); // Talk Active
     g.restoreState();
 
@@ -2074,12 +2115,7 @@ void DLiveSurface::paint (juce::Graphics& g)
     // The banks' peak lights.
     for (int b = 0; b < kBanks; ++b)
     {
-        bool peak = false;
-        for (int s = 0; s < kStrips && ! peak; ++s)
-        {
-            auto* st = dl::stripOf (ctx.engine, assignments.getShownSlot (0, b, s, (int) ctx.engine.getMains().size()));
-            peak = st != nullptr && juce::Decibels::gainToDecibels (ctx.meters.get (st, st->isInput() ? MeterPoint::Trim : MeterPoint::Output, 0), -100.0f) > -5.0f;
-        }
+        const bool peak = (shown.peaks & (1 << b)) != 0;
         g.setColour (peak ? juce::Colour (0xffff3030) : juce::Colour (0xff3a2020));
         g.fillEllipse (1749.0f, 708.0f + (float) b * 50.0f, 7.0f, 7.0f);
     }

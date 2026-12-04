@@ -108,6 +108,16 @@ public:
 private:
     void timerCallback() override;
     void paintUnder (juce::Graphics&);
+    /** What the live parts show: PAFL's three meters (LEDs lit), the Assigned light, each bank's peak
+        lights (a bit a layer), the Talk Active light. The timer repaints each part only when it changes. */
+    struct Lamps
+    {
+        std::array<int, 3> pafl { -1, -1, -1 };
+        bool assigned = false, talk = false;
+        std::array<int, 2> peaks {};
+    };
+    Lamps readLamps() const;
+    void repaintLamps();
     void paintLive (juce::Graphics&);
     void paintOver (juce::Graphics&);
     PaintCache under, over;
@@ -136,6 +146,7 @@ private:
     universal::ToggleKey universalKey, c1500Key;
     dl::SurfaceSetup assignments;
     int linkTick = 0;
+    Lamps shown;
     juce::Component leftHost, rightHost;
     dl::ProcessingScreen processing;
     dl::SceneScreen scenes;

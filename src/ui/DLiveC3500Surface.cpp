@@ -704,6 +704,7 @@ void DLiveC3500Surface::refreshAll()
     processing.refreshAll();
     bindStrips();
     bindPeq();
+    repaintLamps(); // reads them now (a picture taken next shows them)
     repaint();
 }
 
@@ -752,11 +753,56 @@ void DLiveC3500Surface::timerCallback()
     trackingPopup->refresh (page == Page::Scenes && scenes.getSub() == 1);
     if ((ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr) != boundStrip)
         selectionChanged();
-    // PAFL's meters, the Assigned light, the banks' peak lights.
-    repaint (juce::Rectangle<float> (1712.0f, 60.0f, 76.0f, 170.0f).transformedBy (design).getSmallestIntegerContainer());
-    repaint (juce::Rectangle<float> (60.0f, 280.0f, 70.0f, 14.0f).transformedBy (design).getSmallestIntegerContainer());
-    repaint (juce::Rectangle<float> (970.0f, 796.0f, 12.0f, 170.0f).transformedBy (design).getSmallestIntegerContainer());
-    repaint (juce::Rectangle<float> (1878.0f, 796.0f, 12.0f, 170.0f).transformedBy (design).getSmallestIntegerContainer());
+    repaintLamps();
+}
+
+namespace
+{
+    // PAFL's meters' LEDs, top down, in dB over -18 (the panel's scale).
+    constexpr float kPaflMarks[] = { 12.0f, 6.0f, 3.0f, 0.0f, -3.0f, -6.0f, -9.0f, -12.0f, -16.0f, -20.0f, -40.0f };
+}
+
+DLiveC3500Surface::Lamps DLiveC3500Surface::readLamps() const
+{
+    Lamps l;
+    const auto levelAt = [this] (int side) { return juce::Decibels::gainToDecibels (ctx.engine.phones.peak[side].load(), -100.0f); };
+    for (int m = 0; m < 3; ++m)
+    {
+        const float db = (m == 2 ? juce::jmax (levelAt (0), levelAt (1)) : levelAt (m)) + 18.0f;
+        l.pafl[(size_t) m] = 0;
+        for (const float mark : kPaflMarks)
+            l.pafl[(size_t) m] += db >= mark ? 1 : 0;
+    }
+    auto* s = ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr;
+    l.assigned = s != nullptr && (s->params.preInsert().fx.load() >= 0 || (s->getKind() != StripKind::Aux && s->params.postInsert().fx.load() >= 0));
+    for (int b = 0; b < kBanks; ++b)
+        for (int layer = 0; layer < kLayers; ++layer)
+        {
+            bool peak = false;
+            for (int st = 0; st < kBankStrips && ! peak; ++st)
+                peak = peakDb (ctx, assignments.getShownSlot (b, layer, st, (int) ctx.engine.getMains().size())) > -5.0f;
+            l.peaks[(size_t) b] |= peak ? 1 << layer : 0;
+        }
+    l.talk = ctx.engine.isTalkOn (0);
+    return l;
+}
+
+/** The live parts, each only when what it shows changed (they were repainted 30 times a second). */
+void DLiveC3500Surface::repaintLamps()
+{
+    const auto area = [this] (float x, float y, float w, float h) { repaint (juce::Rectangle<float> (x, y, w, h).transformedBy (design).getSmallestIntegerContainer().expanded (1)); };
+    const auto now = readLamps();
+    if (now.pafl != shown.pafl)
+        area (1712.0f, 60.0f, 76.0f, 170.0f);
+    if (now.assigned != shown.assigned)
+        area (60.0f, 280.0f, 70.0f, 14.0f);
+    if (now.peaks[0] != shown.peaks[0])
+        area (970.0f, 796.0f, 12.0f, 170.0f);
+    if (now.peaks[1] != shown.peaks[1])
+        area (1878.0f, 796.0f, 12.0f, 170.0f);
+    if (now.talk != shown.talk)
+        area (1744.0f, 315.0f, 12.0f, 12.0f);
+    shown = now;
 }
 
 void DLiveC3500Surface::paint (juce::Graphics& g)
@@ -856,7 +902,7 @@ void DLiveC3500Surface::paintLive (juce::Graphics& g)
     // PAFL's three meters.
     {
         const float x[] = { 1720.0f, 1742.0f, 1764.0f };
-        const float marks[] = { 12.0f, 6.0f, 3.0f, 0.0f, -3.0f, -6.0f, -9.0f, -12.0f, -16.0f, -20.0f, -40.0f };
+        const int marks = (int) std::size (kPaflMarks);
         for (int m = 0; m < 3; ++m)
         {
             const juce::Rectangle<float> r (x[m], 68.0f, 14.0f, 154.0f);
@@ -864,13 +910,11 @@ void DLiveC3500Surface::paintLive (juce::Graphics& g)
             g.fillRoundedRectangle (r.expanded (1.6f), 3.0f);
             g.setColour (juce::Colour (0xff111214));
             g.fillRoundedRectangle (r, 2.0f);
-            const auto levelAt = [this] (int side) { return juce::Decibels::gainToDecibels (ctx.engine.phones.peak[side].load(), -100.0f); };
-            const float db = (m == 2 ? juce::jmax (levelAt (0), levelAt (1)) : levelAt (m)) + 18.0f;
-            const float seg = r.getHeight() / (float) std::size (marks);
-            for (int i = 0; i < (int) std::size (marks); ++i)
+            const float seg = r.getHeight() / (float) marks;
+            for (int i = 0; i < marks; ++i)
             {
                 const auto colour = i == 0 ? juce::Colour (0xffff3030) : i < 3 ? juce::Colour (0xfff0c030) : juce::Colour (0xff40d070);
-                g.setColour (db >= marks[i] ? colour : colour.withAlpha (0.14f));
+                g.setColour (i >= marks - shown.pafl[(size_t) m] ? colour : colour.withAlpha (0.14f)); // lit from the bottom
                 g.fillRect (r.getX() + 2.0f, r.getY() + (float) i * seg + 1.5f, r.getWidth() - 4.0f, seg - 3.0f);
             }
         }
@@ -878,9 +922,7 @@ void DLiveC3500Surface::paintLive (juce::Graphics& g)
 
     // The Assigned light.
     {
-        auto* s = ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr;
-        const bool assigned = s != nullptr && (s->params.preInsert().fx.load() >= 0 || (s->getKind() != StripKind::Aux && s->params.postInsert().fx.load() >= 0));
-        g.setColour (assigned ? juce::Colour (0xffff4040) : juce::Colour (0xff3a2020));
+        g.setColour (shown.assigned ? juce::Colour (0xffff4040) : juce::Colour (0xff3a2020));
         g.fillEllipse (89.0f, 284.0f, 8.0f, 8.0f);
     }
 
@@ -888,15 +930,13 @@ void DLiveC3500Surface::paintLive (juce::Graphics& g)
     for (int b = 0; b < kBanks; ++b)
         for (int layer = 0; layer < kLayers; ++layer)
         {
-            bool peak = false;
-            for (int s = 0; s < kBankStrips && ! peak; ++s)
-                peak = peakDb (ctx, assignments.getShownSlot (b, layer, s, (int) ctx.engine.getMains().size())) > -5.0f;
+            const bool peak = (shown.peaks[(size_t) b] & (1 << layer)) != 0;
             g.setColour (peak ? juce::Colour (0xffff3030) : juce::Colour (0xff3a2020));
             g.fillEllipse ((b == 0 ? 971.0f : 1879.0f), 804.0f + (float) layer * 28.0f, 7.0f, 7.0f);
         }
 
     // The Talk Active light.
-    g.setColour (ctx.engine.isTalkOn (0) ? juce::Colour (0xffff4040) : juce::Colour (0xff3a2020));
+    g.setColour (shown.talk ? juce::Colour (0xffff4040) : juce::Colour (0xff3a2020));
     g.fillEllipse (1746.0f, 317.0f, 8.0f, 8.0f);
 
 }

@@ -432,14 +432,33 @@ void SoftWidget::resized()
 
 void SoftWidget::refresh()
 {
-    bool values = false;
     for (auto& k : knobs)
-    {
         k->refresh();
-        values = values || k->isVisible();
+    // What the paint shows that moves: the values, the thumbnails' meters and curves. Repainted only
+    // when one changes (it was 30 times a second, values or not).
+    juce::String now;
+    for (const auto& b : blocks)
+    {
+        now << (b.in != nullptr && b.in->load() ? '1' : '0');
+        if (b.thumb != 0 && b.levelDb)
+            now << juce::roundToInt (juce::jlimit (0.0f, 1.0f, (b.levelDb() + 60.0f) / 60.0f) * 100.0f) << ',';
+        if (b.thumb != 0 && b.reductionDb)
+            now << juce::roundToInt (juce::jlimit (0.0f, 1.0f, -b.reductionDb() / 24.0f) * 100.0f) << ',';
+        if (b.thumb != 0 && b.dyn != nullptr)
+        {
+            now << (int) b.dyn->on.load() << b.dyn->model.load() << ',' << b.dyn->mix.load() << ',' << b.dyn->gain.load();
+            for (const auto& v : b.dyn->values)
+                now << ',' << v.load();
+        }
+        for (const auto& c : b.controls)
+            if (c.binding.isValid() && c.binding.text)
+                now << '|' << c.binding.text();
     }
-    if (values)
+    if (now != shown)
+    {
+        shown = now;
         repaint();
+    }
 }
 
 void SoftWidget::paint (juce::Graphics& g)
@@ -684,7 +703,23 @@ bool EqGraph::bandIsCut (int b) const
 
 void EqGraph::setRta (const Analysis::Bands* b)
 {
+    // Repainted only when what it draws moved (a quarter dB; all under -72 dB lies on the floor):
+    // silence repainted the graph at every analysis frame.
+    std::vector<int> now;
+    if (b != nullptr)
+    {
+        const auto step = [] (float db) { return juce::roundToInt (juce::jlimit (-72.0f, 0.0f, db) * 4.0f); };
+        now.reserve (2 * b->levels.size());
+        for (size_t i = 0; i < b->levels.size(); ++i)
+        {
+            now.push_back (step (b->levels[i]));
+            now.push_back (step (b->peaks[i]));
+        }
+    }
+    if (b == rta && now == rtaShown)
+        return;
     rta = b;
+    rtaShown = std::move (now);
     repaint();
 }
 

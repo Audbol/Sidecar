@@ -209,6 +209,7 @@ private:
     void changeQ (Handle&, float factor);
     int focus = -1;
     std::array<float, kRtaBins> rtaLevels {};
+    std::array<int, kRtaBins> rtaHeights {}; // as last drawn, to repaint only when one changes
     bool rtaShown = false;
     juce::Rectangle<float> plotArea() const;
     float xAt (double hz) const;

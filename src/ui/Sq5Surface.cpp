@@ -1253,6 +1253,7 @@ void Sq5Surface::refreshAll()
     master->refresh();
     for (auto& k : keys)
         k->refresh();
+    shownPafl = paflLit(); // read now (a picture taken next shows them)
     repaint();
 }
 
@@ -1287,7 +1288,29 @@ void Sq5Surface::timerCallback()
         shownLeds = leds;
         repaintDesign ({ 100.0f, 14.0f, 1644.0f, 400.0f });
     }
-    repaintDesign (kPaflMeter);
+    if (const auto lit = paflLit(); lit != shownPafl) // (it was repainted 20 times a second)
+    {
+        shownPafl = lit;
+        repaintDesign (kPaflMeter);
+    }
+}
+
+namespace
+{
+    // PAFL's 12 LEDs, top down: Pk, +12 ... 0 ... -40.
+    constexpr float kPaflMarks[] = { 17.0f, 12.0f, 6.0f, 3.0f, 0.0f, -3.0f, -6.0f, -9.0f, -12.0f, -16.0f, -20.0f, -40.0f };
+}
+
+std::array<int, 2> Sq5Surface::paflLit() const
+{
+    std::array<int, 2> lit {};
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        const float db = juce::Decibels::gainToDecibels (ctx.meters.getPhones (ch), -60.0f);
+        for (const float mark : kPaflMarks)
+            lit[(size_t) ch] += db >= mark ? 1 : 0;
+    }
+    return lit;
 }
 
 int Sq5Surface::panelLeds() const
@@ -1610,7 +1633,6 @@ void Sq5Surface::paint (juce::Graphics& g)
         g.drawVerticalLine (stripX (i * 4) - kGroupGap / 2, (float) kStripTop, (float) kStripBottom);
 
     // The PAFL meter, beside the screen.
-    const auto pafl = [this] (int ch) { return juce::Decibels::gainToDecibels (ctx.meters.getPhones (ch), -60.0f); };
     const juce::Rectangle<float> meter = kPaflMeter;
     g.setColour (juce::Colours::black);
     g.fillRoundedRectangle (meter, 3.0f);
@@ -1618,14 +1640,13 @@ void Sq5Surface::paint (juce::Graphics& g)
     hw::silk (g, { meter.getRight() - 15.0f, meter.getY() + 3.0f, 14.0f, 12.0f }, "R", l, 9.0f);
     // The 12 segments, the peak row on top (p.52): red, three amber, the rest green.
     const char* const scale[] = { "Pk", "+12", "+6", "+3", "0", "-3", "-6", "-9", "-12", "-16", "-20", "-40" };
-    const float marks[] = { 17.0f, 12.0f, 6.0f, 3.0f, 0.0f, -3.0f, -6.0f, -9.0f, -12.0f, -16.0f, -20.0f, -40.0f };
     const float rowH = (meter.getHeight() - 20.0f) / 12.0f;
     for (int i = 0; i < 12; ++i)
     {
         const float y = meter.getY() + 17.0f + (float) i * rowH;
         for (int ch = 0; ch < 2; ++ch)
         {
-            const bool on = pafl (ch) >= marks[(size_t) i];
+            const bool on = i >= 12 - shownPafl[(size_t) ch]; // as the timer read them
             const auto c = i == 0 ? juce::Colours::red : i <= 3 ? kLedOrange : kLedGreen;
             g.setColour (on ? c : c.withMultipliedBrightness (0.18f));
             g.fillEllipse (ch == 0 ? meter.getX() + 4.0f : meter.getRight() - 12.0f, y, 8.0f, 8.0f);

@@ -486,6 +486,16 @@ public:
 
 private:
     void timerCallback() override;
+    /** What the live parts show: PAFL's three meters (LEDs lit), the Assigned light, the Talk Active
+        light, the banks' peak lights (a bit a bank). The timer repaints each only when it changes. */
+    struct Lamps
+    {
+        std::array<int, 3> pafl { -1, -1, -1 };
+        bool assigned = false, talk = false;
+        int peaks = 0;
+    };
+    Lamps readLamps() const;
+    void repaintLamps();
     void bindStrips();
     void bindPeq();
     void softKeyPressed (int index);
@@ -510,6 +520,7 @@ private:
     universal::ToggleKey universalKey, c3500Key;
     dl::SurfaceSetup assignments;
     int linkTick = 0;
+    Lamps shown;
     juce::Component screenHost;
     std::unique_ptr<dl::ProcessingScreen> processing;
     std::unique_ptr<dl::SceneScreen> scenes;

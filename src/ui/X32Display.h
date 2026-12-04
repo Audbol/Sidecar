@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui/Knobs.h"
+#include "ui/PaintSignature.h"
 #include "ui/UiContext.h"
 #include "ui/X32SceneFiles.h"
 #include "ui/universal/ValueControls.h"
@@ -450,6 +451,7 @@ private:
     juce::String shownStatus;
     // What the status bar, the encoder row and the bezel meters last showed (repainted on a change).
     juce::String shownStatusBar, shownEncoderRow, shownBezel;
+    RepaintOnChange contentChange, effectsChange; // the page's live parts, the Effects page
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Display)
 };

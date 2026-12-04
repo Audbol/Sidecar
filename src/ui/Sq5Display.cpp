@@ -1300,7 +1300,7 @@ void Display::timerCallback()
             historyAt = (historyAt + 1) % kHistory;
         }
     if (isShowing() && ((++timerTick % 2) == 0 || selected >= 0))
-        repaint();
+        onChange.check (*this); // only when it would look different (it was repainted each time)
 }
 
 void Display::paintField (juce::Graphics& g, const Field& f, bool isSelected)

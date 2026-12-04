@@ -6503,7 +6503,7 @@ void Display::timerCallback()
         auto& fx = ctx.engine.getFx();
         for (int i = 0; i < juce::jmin (8, fx.getNumSlots()); ++i)
             now << "|fx" << fx.getModel (i);
-        repaint(); // values set elsewhere
+        effectsChange.check (*this); // values set elsewhere (it was repainted at every tick)
     }
     if (now != shownStatus)
     {
@@ -6564,7 +6564,14 @@ void Display::timerCallback()
     const auto page = screen == Screen::MuteGroups ? underScreen : screen;
     const int pageTab = shownTab();
     if (page == Screen::Meters || (page == Screen::Home && (pageTab == 0 || pageTab == 5)) || page == Screen::Monitor || page == Screen::Usb)
-        repaint (contentArea);
+    {
+        // Only when it looks different (at every tick before); the spectrograph is a new picture
+        // at each paint, which a look's number can't follow: with the RTA up, every tick as before.
+        if (rtaShown)
+            repaint (contentArea);
+        else
+            contentChange.check (*this, contentArea);
+    }
 }
 
 //==============================================================================

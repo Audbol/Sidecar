@@ -2500,7 +2500,11 @@ namespace y02r
                 digit = keepDigit;
             }
         }
-        repaint();
+        // Repainted only when a dot changed: the picture is the dots alone, and scaling the
+        // whole LCD onto the panel every tick is costly where Direct2D draws in software.
+        draw();
+        if (lcd.on != shownDots)
+            repaint();
     }
 
     //==============================================================================
@@ -5907,8 +5911,42 @@ void Y02RSurface::timerCallback()
         e->refresh();
     eqQ->hi = display.band == 1 || display.band == 2 ? 40 : 42;
     display.refresh();
-    repaintDesign (meterArea());
-    repaintDesign (memoryArea());
+    // The meter and the readouts, only when they change: each repaint runs the whole panel's paint.
+    if (const auto lit = meterLit(); lit != shownMeter)
+    {
+        shownMeter = lit;
+        repaintDesign (meterArea());
+    }
+    if (const auto shown = readoutState(); shown != shownReadout)
+    {
+        shownReadout = shown;
+        repaintDesign (memoryArea());
+    }
+}
+
+namespace
+{
+    // The stereo meter's LEDs, top down, as the panel's scale prints them (the photos): CLIP, -2, -4, -6, -12, -18, -24, -36, -48, -60, -72.
+    constexpr float kMeterSteps[] = { -0.1f, -1.0f, -2.0f, -3.0f, -4.0f, -5.0f, -6.0f, -8.0f, -10.0f, -12.0f, -15.0f,
+                                      -18.0f, -21.0f, -24.0f, -30.0f, -36.0f, -42.0f, -48.0f, -54.0f, -60.0f, -72.0f };
+}
+
+std::array<int, 2> Y02RSurface::meterLit() const
+{
+    std::array<int, 2> lit {};
+    auto* st = ctx.engine.getMains().empty() ? nullptr : ctx.engine.getMains()[0].get();
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        const float level = st != nullptr ? juce::Decibels::gainToDecibels (ctx.meters.get (st, MeterPoint::Output, ch), -100.0f) : -100.0f;
+        for (const float db : kMeterSteps)
+            lit[(size_t) ch] += level >= db ? 1 : 0;
+    }
+    return lit;
+}
+
+juce::int64 Y02RSurface::readoutState() const
+{
+    return ((juce::int64) memory << 40) | ((juce::int64) (auxShown() + 1) << 32) | (juce::int64) (juce::uint32) display.getStrip();
 }
 
 juce::Rectangle<int> Y02RSurface::meterArea() const
@@ -5976,6 +6014,8 @@ void Y02RSurface::paint (juce::Graphics& g)
     // and A/B switches, on 1-16 the 20dB pad, then GAIN, PEAK and SIGNAL, the
     // number; LINE 17/18-23/24 one GAIN each. Drawn, not Sidecar's controls.
     if (! analogArea.isEmpty())
+    // Each block only where the repaint reaches (the meter and the readouts repaint on their own).
+    if (g.clipRegionIntersects (juce::Rectangle<int> (0, analogArea.getY(), kDesignWidth, analogArea.getHeight()).expanded (0, 24))) // the outputs at its right too
     {
         const auto row = analogArea.toFloat();
         const auto slide = [&g] (juce::Rectangle<float> r, bool right)
@@ -6045,6 +6085,7 @@ void Y02RSurface::paint (juce::Graphics& g)
     }
 
     // DISPLAY ACCESS: its banner, three boxes, each named in a dark bar under it.
+    if (g.clipRegionIntersects (accessBoxes[0].getUnion (accessBoxes[2]).expanded (24)))
     {
         const char* names[] = { "CONFIGURATION", "MIXING", "AUX" };
         {
@@ -6096,6 +6137,7 @@ void Y02RSurface::paint (juce::Graphics& g)
     }
     // SCENE MEMORY (its decimal point the edit indicator), FADER STATUS, SELECTED
     // CHANNEL with what kind of strip it is (MAN p.6).
+    if (g.clipRegionIntersects (readoutArea.expanded (8)))
     {
         auto r = readoutArea.toFloat();
         // Each area's name on a grey band above it (the photos).
@@ -6146,31 +6188,29 @@ void Y02RSurface::paint (juce::Graphics& g)
     }
 
     // The stereo meter (MAN p.6): 21 LEDs a side, the scale between them, L STEREO R under.
+    if (g.clipRegionIntersects (meterArea().getUnion (contrastKnob).expanded (24)))
     {
         auto m = meterArea().toFloat();
         auto names = m.removeFromBottom (14.0f);
         g.setColour (juce::Colour (0xff46484b));
         g.fillRect (names);
         hw::silk (g, names, "L  STEREO  R", look(), 8.5f);
-        // As the panel's scale prints them (the photos): CLIP, -2, -4, -6, -12, -18, -24, -36, -48, -60, -72.
-        static constexpr float steps[] = { -0.1f, -1.0f, -2.0f, -3.0f, -4.0f, -5.0f, -6.0f, -8.0f, -10.0f, -12.0f, -15.0f,
-                                           -18.0f, -21.0f, -24.0f, -30.0f, -36.0f, -42.0f, -48.0f, -54.0f, -60.0f, -72.0f };
-        auto* st = ctx.engine.getMains().empty() ? nullptr : ctx.engine.getMains()[0].get();
         const float segH = m.getHeight() / 21.0f;
         for (int k = 0; k < 21; ++k)
         {
             auto row = juce::Rectangle<float> (m.getX(), m.getY() + segH * (float) k, m.getWidth(), segH);
-            const float db = steps[k];
+            const float db = kMeterSteps[k];
             const bool labelled = k == 0 || db == -2.0f || db == -4.0f || db == -6.0f || db == -12.0f || db == -18.0f || db == -24.0f || db == -36.0f
                                   || db == -48.0f || db == -60.0f || db == -72.0f;
             if (labelled)
                 hw::silk (g, row.reduced (12.0f, -2.0f), k == 0 ? juce::String ("CLIP") : juce::String ((int) db), look(), 7.0f, juce::Justification::centred, true);
             for (int ch = 0; ch < 2; ++ch)
             {
-                const float level = st != nullptr ? juce::Decibels::gainToDecibels (ctx.meters.get (st, MeterPoint::Output, ch), -100.0f) : -100.0f;
+                // As the timer last read them (what it repainted for).
+                const bool on = k >= 21 - shownMeter[(size_t) ch];
                 const auto seg = juce::Rectangle<float> (9.0f, juce::jmax (2.0f, segH - 3.0f)).withCentre ({ ch == 0 ? m.getX() + 5.0f : m.getRight() - 5.0f, row.getCentreY() });
                 const auto colour = k == 0 ? juce::Colour (0xffff4040) : k < 7 ? amber : green;
-                g.setColour (level >= db ? colour : colour.withAlpha (0.15f));
+                g.setColour (on ? colour : colour.withAlpha (0.15f));
                 g.fillRect (seg);
             }
         }
@@ -6181,6 +6221,7 @@ void Y02RSurface::paint (juce::Graphics& g)
     }
 
     // SELECTED CHANNEL: its four boxes.
+    if (g.clipRegionIntersects (routingBox.getUnion (eqBox).getUnion (auxBox).getUnion (panBox).expanded (24)))
     {
         const auto all = routingBox.getUnion (eqBox).getUnion (auxBox).getUnion (panBox).toFloat().expanded (8.0f, 8.0f).withTrimmedTop (-10.0f);
         g.setColour (plate().section);

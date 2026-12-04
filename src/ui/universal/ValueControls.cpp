@@ -386,6 +386,7 @@ void ResponseView::setRta (const Analysis::Bands* bands)
         }
         return;
     }
+    bool changed = false;
     for (int k = 0; k < kRtaBins; ++k)
     {
         const float lo = 20.0f * std::pow (2.0f, ((float) k - 0.5f) / 6.0f), hi = 20.0f * std::pow (2.0f, ((float) k + 0.5f) / 6.0f);
@@ -400,9 +401,17 @@ void ResponseView::setRta (const Analysis::Bands* bands)
         if (! rtaShown)
             shown = level;
         shown += (level - shown) * (level > shown ? 0.55f : 0.12f);
+        // Repainted when a bar's height changes (in steps far finer than a pixel), not every time:
+        // a quiet channel's bars stay under the threshold, where nothing is drawn.
+        constexpr float floorDb = Analysis::eqRtaThresholdDb;
+        const int height = (int) std::round (juce::jlimit (0.0f, 1.0f, (shown - floorDb) / -floorDb) * 4000.0f);
+        changed = changed || height != rtaHeights[(size_t) k];
+        rtaHeights[(size_t) k] = height;
     }
+    changed = changed || ! rtaShown;
     rtaShown = true;
-    repaint();
+    if (changed)
+        repaint();
 }
 
 juce::Rectangle<float> ResponseView::plotArea() const { return getLocalBounds().toFloat().reduced (1.0f); }

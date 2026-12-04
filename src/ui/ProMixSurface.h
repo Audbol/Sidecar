@@ -260,6 +260,8 @@ namespace promix
         bool paintExactPage (juce::Graphics&);
         juce::Image lowRes, dotsImage;
         std::vector<uint8_t> shownDots;
+        /** Draws the page on the LCD's dots: true when a dot changed (the dots' image then follows). */
+        bool renderDots();
         void paintEditHeader (juce::Graphics&, juce::Rectangle<float> area, const juce::String& name, float width) const;
         void paintGainCurve (juce::Graphics&, juce::Rectangle<float>) const;
         Field listField (const juce::String& label, int library, int count, int param, juce::Rectangle<float> box);
@@ -342,6 +344,7 @@ namespace promix
         Field storeField (int library, int first, int count, int target, juce::Rectangle<float> box);
         std::vector<Field> fields;
         juce::String shown;
+        int meterTick = 0; // a meter page's dots, drawn every third refresh (10 times a second)
         float dragY = 0.0f;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Display)
@@ -410,6 +413,8 @@ private:
     Strip* stripOf (int fader) const;
     juce::Rectangle<int> meterArea() const;
     juce::Rectangle<int> memoryArea() const;
+    /** How many of the stereo meter's LEDs are lit, left and right: the timer repaints it when this changes. */
+    std::array<int, 2> meterLit() const;
     /** The panel is laid out at 1920 x 1080 and scaled to the window, in
         proportion and centred: it looks the same on any screen. */
     static constexpr int kDesignWidth = 1920, kDesignHeight = 1080;
@@ -435,6 +440,7 @@ private:
     int rtnSend = 0, memory = 1, lastBound = -1;
     /** CUE as last given to the console: SEL CH (0-21) and the function shown (0 another, 1 CUE, 2 GROUP). */
     int cueShown = -1, cueViewShown = -1;
+    std::array<int, 2> shownMeter { -1, -1 };
     /** The Edit Buffer as the scene last recalled or stored left it (the LCD's EDIT). */
     std::vector<uint8_t> recalledBytes;
     int recalledIndex = -2;

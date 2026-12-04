@@ -237,7 +237,7 @@ void Screen::rebuild()
     repaint();
 }
 
-void Screen::refresh() { repaint(); }
+void Screen::refresh() { onChange.check (*this); } // it was repainted whole 10 times a second
 
 void Screen::setFxUnit (int u)
 {

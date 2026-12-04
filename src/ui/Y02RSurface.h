@@ -617,6 +617,10 @@ private:
     Strip* engineStrip (int strip) const;
     juce::Rectangle<int> meterArea() const;
     juce::Rectangle<int> memoryArea() const;
+    /** How many of the stereo meter's LEDs are lit, left and right; what the readouts show. The timer
+        repaints each only when it changes (the surface's paint draws the whole panel). */
+    std::array<int, 2> meterLit() const;
+    juce::int64 readoutState() const;
     /** The panel is laid out at 1920 x 1080 and scaled to the window, in
         proportion and centred: it looks the same on any screen. */
     static constexpr int kDesignWidth = 1920, kDesignHeight = 1080;
@@ -657,6 +661,8 @@ private:
     juce::Rectangle<int> routingBox, auxBox, panBox, eqBox, auxBar, panBar;
     std::array<juce::Rectangle<int>, 3> eqReadouts;
     int memory = 1, selAux = 0;
+    std::array<int, 2> shownMeter { -1, -1 };
+    juce::int64 shownReadout = -1;
     juce::uint32 lastEnter = 0;
     bool flip = false;
     /** The faders bound to the masters (MIDI 5/5's BUS/AUX MASTER). */

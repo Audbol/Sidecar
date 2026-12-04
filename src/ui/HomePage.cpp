@@ -8,6 +8,7 @@
 #include "ui/Icons.h"
 #include "ui/MeterBallistics.h"
 #include "ui/MeterComponent.h"
+#include "ui/PaintSignature.h"
 #include "ui/ResponseGraph.h"
 #include "ui/TouchGestures.h"
 #include "ui/WingPopups.h"
@@ -210,13 +211,14 @@ namespace
                 shown = now;
                 layoutItems();
             }
-            repaint();
+            onChange.check (*this); // only when the thumbnails would look different
         }
 
         UiContext& ctx;
         Strip& strip;
         std::vector<Item> items;
         std::tuple<std::vector<HomeTab>, int, int, int, int> shown;
+        RepaintOnChange onChange;
     };
 
     /** The MAIN panel's column of mains 1-4: lit blue while the strip feeds that
@@ -267,8 +269,9 @@ namespace
         }
 
     private:
-        void timerCallback() override { repaint(); }
+        void timerCallback() override { onChange.check (*this); }
         Strip& strip;
+        RepaintOnChange onChange;
     };
 } // namespace
 
@@ -559,11 +562,11 @@ private:
     {
         showSoloMode();
         // Without a source there is nothing to mute or power; ROUTING can change both.
-        for (auto* k : { sourceMute, phantom })
-            if (k != nullptr)
+        for (size_t i = 0; i < 2; ++i)
+            if (auto* k = i == 0 ? sourceMute : phantom)
             {
                 k->setEnabled (sourceOf (strip) != nullptr);
-                k->repaint();
+                keyChange[i].check (*k); // lit from the source, which can change elsewhere
             }
         if (gain != nullptr)
             gain->setEnabled (sourceOf (strip) != nullptr);
@@ -584,6 +587,7 @@ private:
     SourceTile* source = nullptr;
     FeedGrid* feed = nullptr;
     IconKey *sourceMute = nullptr, *phantom = nullptr, *loCut = nullptr, *hiCut = nullptr, *tool = nullptr;
+    std::array<RepaintOnChange, 2> keyChange;
     IconKey *soloA = nullptr, *soloB = nullptr, *safeOff = nullptr, *safeOn = nullptr;
     juce::Label* phantomLabel = nullptr;
     juce::Label* safeLabel = nullptr;
@@ -2156,7 +2160,7 @@ private:
         ld::ld_strip_response (strip->getHandle(), 1, freqs.data(), db.data(), 24, 48000.0);
         eqCurve.resize (db.size());
         std::transform (db.begin(), db.end(), eqCurve.begin(), [] (double v) { return (float) v; });
-        repaint();
+        onChange.check (*this); // only when the column would look different
     }
 
     void showOrderMenu()
@@ -2220,6 +2224,7 @@ private:
     int builtOrder = -1, thumbWidth = 0, dragY = 0;
     bool keys = true, editing = false, draggingTap = false;
     std::optional<HomeTab> dragTab;
+    RepaintOnChange onChange;
 };
 
 //==============================================================================

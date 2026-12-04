@@ -77,6 +77,15 @@ private:
     universal::ToggleKey lowCutOn, invert, phantom, mode, gateOn, dynOn, eqOn, lrOn, mcOn;
     /** Where the drawn meters and the EQ's type LEDs are (set by resized()). */
     juce::Rectangle<int> levelMeter, grMeter, typeLeds, usbPort;
+    /** What the meters and LEDs show (LEDs lit, COMP and GATE, ACCESS, the EQ type): the timer repaints
+        each only when it changes, and the paint draws what it read. */
+    struct Lamps
+    {
+        int level = 0, gr = 0, type = -1;
+        bool comp = false, gate = false, access = false;
+    };
+    Lamps readLamps() const;
+    Lamps shown;
     std::vector<std::unique_ptr<universal::ToggleKey>> bandKeys, bankKeys, viewKeys;
     /** CONFIG / PREAMP, GATE, DYNAMICS, EQUALIZER, BUS SENDS, MAIN BUS, and
         USB RECORDER above MAIN BUS (its VIEW: the display's USB screen, the app's USB recorder). */

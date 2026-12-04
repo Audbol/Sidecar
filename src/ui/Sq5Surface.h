@@ -156,6 +156,8 @@ private:
     void runAssign (const sq5::soft::Assign&, bool down);
     /** The panel's small LEDs now (Pk, GR, Pan, Insert Active, GEQ, PAFL), one bit each. */
     int panelLeds() const;
+    /** How many of PAFL's LEDs are lit, left and right: the timer repaints the meter when this changes. */
+    std::array<int, 2> paflLit() const;
     DisplayKnob& panelKnob (const juce::String& name, juce::Rectangle<int>);
     sq5::Slot selectedSlot() const;
     /** With Copy, Paste or Reset latched: does it to `strip`; false: not in that mode. */
@@ -197,6 +199,7 @@ private:
     sq5::Slot clipboard;
     Strip* boundStrip = nullptr;
     int shownLeds = 0;
+    std::array<int, 2> shownPafl { -1, -1 };
     bool talkHeld = false, spillOnSel = false;
     int spill = -1;
     /** The mixes PAFL'd before an input overrode them (p.94's Input Override Mix). */

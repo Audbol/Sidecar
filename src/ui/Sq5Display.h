@@ -2,6 +2,7 @@
 
 #include "engine/Analysis.h"
 #include "ui/Knobs.h"
+#include "ui/PaintSignature.h"
 #include "ui/UiContext.h"
 #include "ui/universal/Theme.h"
 
@@ -548,6 +549,7 @@ private:
     std::array<float, kHistory> historyDb {}, historyGr {};
     int historyAt = 0;
     int timerTick = 0;
+    RepaintOnChange onChange; // the screen, repainted when its look changed
     // Where each screen was left.
     static constexpr int kIoRows = 12, kIoCols = 14;
     int meterTab = 0, sceneTab = 0, safesTab = 0, setupTab = 1, surfaceTab = 0, utilityTab = 0, generalTab = 0, ioTab = 0, fxSlot = 0;

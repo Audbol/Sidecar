@@ -167,6 +167,7 @@ private:
     std::array<std::unique_ptr<TouchKnob>, 6> knobs;
     juce::Rectangle<int> knobArea (int block, int control) const;
     int layer = 0, numLayers = 3;
+    juce::String shown; // what refresh() last saw (it repaints on a change)
     bool zigzag = true;
 };
 
@@ -213,6 +214,7 @@ private:
     UiContext& ctx;
     Strip* strip = nullptr;
     std::array<float, kPoints> freqs {}, sum {}, filter {};
+    std::vector<int> rtaShown; // the RTA as last drawn (setRta repaints when it moves)
     std::array<std::array<float, kPoints>, 4> bands {};
     std::vector<float> lastValues;
     const Analysis::Bands* rta = nullptr;

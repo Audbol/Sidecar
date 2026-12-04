@@ -2,6 +2,7 @@
 
 #include "engine/FaderLaw.h"
 #include "ui/Knobs.h"
+#include "ui/PaintSignature.h"
 #include "ui/Skin.h"
 #include "ui/ScreenMaximiser.h"
 #include "ui/UiContext.h"
@@ -229,7 +230,7 @@ namespace pro2
         juce::String getTitle() const;
         /** The structure, the selection or the page changed: the page's controls again. */
         void rebuild();
-        /** Moving things (meters, values) drawn again. */
+        /** Moving things (meters, values) drawn again: only when the screen would look different. */
         void refresh();
 
         // The Effects screen's unit, the cue list's highlighted scene, the Patching screen's first row.
@@ -332,6 +333,7 @@ namespace pro2
         bool isCursorDown() const noexcept { return cursorHeld; }
 
     private:
+        RepaintOnChange onChange;
         void pointerDown (juce::Point<float>);
         void pointerSecondary (juce::Point<float>);
         void pointerDrag (juce::Point<float>, float distanceY);

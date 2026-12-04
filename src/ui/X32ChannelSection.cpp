@@ -238,11 +238,41 @@ void ChannelSection::timerCallback()
     for (auto* keys : { &bandKeys, &bankKeys })
         for (auto& k : *keys)
             k->refresh();
-    // The meters and the type LEDs.
-    repaint (levelMeter);
-    repaint (grMeter);
-    repaint (typeLeds);
-    repaint (usbPort.expanded (30, 4)); // ACCESS
+    // The meters and the type LEDs, each when it changed (they were repainted 20 times a second).
+    const auto now = readLamps();
+    if (now.level != shown.level)
+        repaint (levelMeter);
+    if (now.gr != shown.gr || now.comp != shown.comp || now.gate != shown.gate)
+        repaint (grMeter);
+    if (now.type != shown.type)
+        repaint (typeLeds);
+    if (now.access != shown.access)
+        repaint (usbPort.expanded (30, 4)); // ACCESS
+    shown = now;
+}
+
+namespace
+{
+    constexpr float kLevelSteps[] = { -60.0f, -30.0f, -18.0f, -12.0f, -9.0f, -6.0f, -3.0f, 0.0f };
+    constexpr float kGrSteps[] = { 2.0f, 4.0f, 6.0f, 10.0f, 18.0f, 30.0f };
+}
+
+ChannelSection::Lamps ChannelSection::readLamps() const
+{
+    Lamps l;
+    const float db = strip != nullptr ? juce::Decibels::gainToDecibels (ctx.meters.get (strip, MeterPoint::Trim, 0), -144.0f) : -144.0f;
+    for (float step : kLevelSteps)
+        l.level += db >= step ? 1 : 0;
+    const float dynGr = strip != nullptr ? std::abs (strip->meters.dynReductionDb.load()) : 0.0f;
+    const float gateGr = strip != nullptr ? std::abs (strip->meters.gateReductionDb.load()) : 0.0f;
+    for (float step : kGrSteps)
+        l.gr += dynGr >= step ? 1 : 0;
+    l.comp = dynGr >= 0.5f;
+    l.gate = gateGr >= 0.5f;
+    auto& usb = ctx.engine.getUsbRecorder();
+    l.access = usb.isRecording() || usb.getPlayState() == UsbRecorder::PlayState::Playing;
+    l.type = typeIndex();
+    return l;
 }
 
 ld::SourceParams* ChannelSection::source() const
@@ -352,11 +382,7 @@ void ChannelSection::paint (juce::Graphics& g)
     // CONFIG / PREAMP's LEVEL: the input after the trim.
     if (! levelMeter.isEmpty())
     {
-        const float db = strip != nullptr ? juce::Decibels::gainToDecibels (ctx.meters.get (strip, MeterPoint::Trim, 0), -144.0f) : -144.0f;
-        static constexpr float steps[] = { -60.0f, -30.0f, -18.0f, -12.0f, -9.0f, -6.0f, -3.0f, 0.0f };
-        int lit = 0;
-        for (float s : steps)
-            lit += db >= s ? 1 : 0;
+        const int lit = shown.level; // as the timer read it
         auto r = levelMeter.toFloat();
         hw::silk (g, r.removeFromBottom (12.0f), "LEVEL / dB", look, 8.5f);
         ledColumn (r, { "CLIP", "-3", "-6", "-9", "-12", "-18", "-30", "SIG" }, lit, false,
@@ -365,12 +391,7 @@ void ChannelSection::paint (juce::Graphics& g)
     // The GR meter between GATE and DYNAMICS: the compressor's from the top, the gate's below.
     if (! grMeter.isEmpty())
     {
-        const float dynGr = strip != nullptr ? std::abs (strip->meters.dynReductionDb.load()) : 0.0f;
-        const float gateGr = strip != nullptr ? std::abs (strip->meters.gateReductionDb.load()) : 0.0f;
-        static constexpr float steps[] = { 2.0f, 4.0f, 6.0f, 10.0f, 18.0f, 30.0f };
-        int lit = 0;
-        for (float s : steps)
-            lit += dynGr >= s ? 1 : 0;
+        const int lit = shown.gr;
         auto r = grMeter.toFloat();
         hw::silk (g, r.removeFromBottom (12.0f), "GR / dB", look, 8.5f);
         ledColumn (r, { "COMP", "2", "4", "6", "10", "18", "30", "GATE" }, 0, true, [=] (int) { return orange; });
@@ -379,7 +400,7 @@ void ChannelSection::paint (juce::Graphics& g)
         const float ledH = juce::jmin (5.0f, rowH * 0.5f);
         for (int k = 0; k < 8; ++k)
         {
-            const bool on = k == 0 ? dynGr >= 0.5f : k == 7 ? gateGr >= 0.5f : k <= lit;
+            const bool on = k == 0 ? shown.comp : k == 7 ? shown.gate : k <= lit;
             if (! on)
                 continue;
             g.setColour (k == 7 ? green : orange);
@@ -399,8 +420,7 @@ void ChannelSection::paint (juce::Graphics& g)
         hw::silk (g, port.withY (port.getBottom() + 2.0f).withHeight (11.0f).expanded (24.0f, 0.0f), "DATA / AUDIO", look, 8.0f);
         const auto led = juce::Rectangle<float> (7.0f, 4.0f).withCentre ({ port.getRight() + 18.0f, port.getCentreY() - 6.0f });
         // ACCESS: lit while Sidecar's USB recorder records or plays.
-        auto& usb = ctx.engine.getUsbRecorder();
-        const bool access = usb.isRecording() || usb.getPlayState() == UsbRecorder::PlayState::Playing;
+        const bool access = shown.access;
         g.setColour (juce::Colour (0xff59f08a).withAlpha (access ? 1.0f : 0.14f));
         g.fillRoundedRectangle (led, 1.0f);
         hw::silk (g, led.withY (led.getBottom() + 1.0f).withHeight (10.0f).expanded (16.0f, 0.0f), "ACCESS", look, 7.5f);
@@ -410,7 +430,7 @@ void ChannelSection::paint (juce::Graphics& g)
     // MODE joined to them; HIGH 2 and LOW 2 bracketing their keys.
     if (! typeLeds.isEmpty())
     {
-        const int type = typeIndex();
+        const int type = shown.type;
         ledColumn (typeLeds.toFloat(), { "HCUT", "HSHV", "VEQ", "PEQ", "LSHV", "LCUT" }, 0, true, [=] (int) { return red; });
         const float rowH = (float) typeLeds.getHeight() / 6.0f;
         const float ledH = juce::jmin (5.0f, rowH * 0.5f);

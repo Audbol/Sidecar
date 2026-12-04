@@ -54,6 +54,14 @@ seed (`--seed`) replays a run. On Windows a crash's entry names the exception, o
 an abort, an uncaught exception or another C runtime fail-fast, the stack (the
 monkey is built with symbols).
 
+**What a console redraws.** A surface should repaint only what changed: a timer that
+repaints every tick costs a lot of a computer that draws in software (no graphics card,
+a remote desktop). `--idle --interface x32 --paints 15` leaves a console alone and lists
+every component painted in 15 seconds, the most paint time first, in `paints.txt` in its
+home folder. At rest only a clock and the plugin overview's readouts should show; for a
+screen too involved to track by hand, `RepaintOnChange` (`src/ui/PaintSignature.h`)
+repaints it only when its paint would draw something else.
+
 **Soak test.** Before a release, run Sidecar through a long show (overnight is best):
 
 ```powershell
