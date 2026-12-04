@@ -924,6 +924,7 @@ void RecorderPage::locateFromTimeline (int x)
 void RecorderPage::recordAllChannels()
 {
     std::vector<daw::Session::ChannelInfo> channels;
+    juce::StringArray fromStrip; // patched to an input the recorder can't take (an FX return, a port the interface lacks)
     for (auto& s : ctx.engine.getChannels())
     {
         daw::Session::ChannelInfo ch;
@@ -932,11 +933,20 @@ void RecorderPage::recordAllChannels()
         ch.colour = s->getColourIndex();
         ch.stereo = s->params.stereo.load();
         ch.inputPort = s->params.inputLeft.load();
+        if (ch.inputPort >= 0 && ! ctx.engine.canRecordInput (ch.inputPort, ch.stereo))
+        {
+            ch.inputPort = -1; // its pre-fader signal
+            if ((int) channels.size() < Recorder::kMaxRecordTracks)
+                fromStrip.add ("CH " + juce::String (ch.number));
+        }
         channels.push_back (ch);
     }
-    auto apply = [this, channels]
+    auto apply = [this, channels, fromStrip]
     {
         session.setupRecordAllChannels (channels);
+        if (! fromStrip.isEmpty())
+            ctx.log.info ("Record all channels: " + fromStrip.joinIntoString (", ")
+                          + " record their pre-fader signals (their inputs aren't ones the recorder can take)");
         resized();
         repaint();
     };

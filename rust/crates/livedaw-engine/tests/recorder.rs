@@ -172,6 +172,14 @@ fn tracks_record_usb_player_and_oscillator_sources() {
         rig.engine.record(&[RecordTrackSpec { track: 0, source, num_channels: 2, file }]).unwrap();
         rig.engine.recorder().stop();
     }
+    // RECORD ALL CHANNELS asks first, and records a channel on any other port from its strip
+    // (a DM2000's slot 4-6 channels on a 64-input interface).
+    for port in [0, 1, PLAYBACK_SOURCE_BASE, USB_PLAYER_SOURCE_BASE, OSC_SOURCE_BASE] {
+        assert!(rig.engine.can_record_input(port), "input {port}");
+    }
+    for port in [-1, 2, 72] {
+        assert!(!rig.engine.can_record_input(port), "input {port}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 

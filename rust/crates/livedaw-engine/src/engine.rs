@@ -212,6 +212,16 @@ fn board_ports(st: &Structure) -> bool {
     st.board_override.unwrap_or(!st.profile.spec().device_ports)
 }
 
+/// The recorder can record input `port`: playback channels, the USB PLAYER and the
+/// oscillators always exist; a hardware port when the device has it (`present`:
+/// `Structure::device_inputs`).
+fn recordable_input(port: i32, present: &[bool]) -> bool {
+    playback_channel(port).is_some()
+        || usb_player_channel(port).is_some()
+        || crate::sources::osc_channel(port).is_some()
+        || crate::sources::hw_slot(port).is_some_and(|slot| present.get(slot) == Some(&true))
+}
+
 /// The device map by hardware slot (`sources::hw_slot`): channel `c` of the
 /// device (`map[c]`: its index in the callback's buffers, -1 inactive) is
 /// VIRGIL c+1 for the first `virgil`, INTERFACE n after them, and also the
@@ -1688,12 +1698,7 @@ impl Engine {
             let src = &t.source;
             if src.kind == SourceKind::HardwareInput {
                 for port in src.port..src.port + t.num_channels.clamp(1, 2) as i32 {
-                    // Playback channels, the USB PLAYER and the oscillators always exist.
-                    let internal = playback_channel(port).is_some()
-                        || usb_player_channel(port).is_some()
-                        || crate::sources::osc_channel(port).is_some();
-                    let wired = crate::sources::hw_slot(port).is_some_and(|slot| present.get(slot) == Some(&true));
-                    if !internal && !wired {
+                    if !recordable_input(port, &present) {
                         return Err(format!("Input {} doesn't exist", port + 1));
                     }
                 }
@@ -1705,6 +1710,13 @@ impl Engine {
             }
         }
         self.recorder.record(tracks)
+    }
+
+    /// Message thread: [`Self::record`] takes input `port` as a source: one the audio
+    /// device has, or one that always exists (RECORD ALL CHANNELS records a channel
+    /// patched elsewhere, such as an FX return or a slot the device lacks, from its strip).
+    pub fn can_record_input(&self, port: i32) -> bool {
+        recordable_input(port, &self.lock().device_inputs)
     }
 
     /// Main 1 (the default monitor source).

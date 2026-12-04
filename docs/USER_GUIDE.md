@@ -2401,7 +2401,9 @@ a WING with a WING-LIVE card, and edits them in a DAW-style editor.
   NAME renames, DELETE moves a session to the trash), the MARKERS (click to jump;
   UPDATE moves the selected one to the position), the tracks (click to arm), and:
   - **RECORD ALL CHANNELS**: a track per input channel, named and coloured like it,
-    recording its input port, armed, each on its own playback channels;
+    recording its input port, armed, each on its own playback channels (a channel with no
+    input, or one the recorder can't take, such as an FX return or a port the audio
+    interface doesn't have, records its pre-fader signal; the event log names them);
   - **VIRTUAL SOUNDCHECK**: each channel's ALT input becomes its track's playback
     channel and those channels go to ALT and into GLOBAL INPUT SELECT ENABLE, so the
     band's recording plays through the console and AUTO INPUT SELECT switches them;

@@ -17,7 +17,7 @@
 //                 [--press "KEY TEXT"] [--cpus MASK]
 //
 // --idle sends no input: a baseline of what the audio does with the app just running.
-// --interface x32 / promix / 02r / sq5 / 01v / dlive starts on that console and its surface; --press clicks the
+// --interface x32 / promix / 02r / sq5 / 01v / dlive / dm2000 / pro2 / xenyx1202 starts on that console and its surface; --press clicks the
 // key whose text it gives two seconds in (a user's report replayed: the X32 surface's
 // UNIVERSAL MIXER key).
 // --interface universal starts on the Universal Mixer instead of the WING surface.
@@ -31,7 +31,26 @@
 // Exit code 0: no problem found; 1: a dropout, the audio stopped or went non-finite, or the
 // message thread stalled; 3: a crash (Windows: the log has the exception, or for an abort
 // or an uncaught exception, its stack; the monkey's build has symbols).
+//
+// The soak test (tests/MonkeySoak.h) is the same program running a show for hours:
+//
+//   SidecarMonkey --soak [--hours H] [--reference-minutes M] [--sample-seconds S] [--soak-ui ACTIONS_PER_MINUTE]
+//                 [--soak-pace X] [--soak-selftest] [--soak-no-switch] [--soak-no-record] [--soak-no-playback]
+//                 [--soak-no-fx] [--soak-no-routing] [--soak-no-device] [--seed N] [--home DIR]
+//                 [--buffer SAMPLES] [--interface ...]
+//
+// It plays signals into every input, adjusts the mix as an engineer would (effects, plug-ins,
+// inserts and patching too), switches to other consoles, records every channel and plays it back
+// through virtual soundcheck, and changes the buffer size and sample rate now and then
+// (--soak-no-switch, -record, -playback, -fx, -routing, -device: not),
+// checks every --reference-minutes (20) that the reference show still sounds as it did at the
+// start, and watches memory, handles and block times for growth. Exit code 1 also for a fault it finds;
+// soak-report.txt in the home folder says what. tools/soak.ps1 runs it. --soak-pace 10 does
+// the scene, save and input-event work ten times as often (to try it in minutes);
+// --soak-selftest turns one input's reference tone down after the baseline, which every
+// reference check must then report (the check checked).
 
+#include "SoakSignals.h"
 #include "engine/AppPaths.h"
 #include "engine/EventLog.h"
 #include "engine/MixerEngine.h"
@@ -193,6 +212,12 @@ namespace
         void audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* out, int numOut, int n,
                                                const juce::AudioIODeviceCallbackContext& context) override
         {
+            // The soak test plays its show into the inputs (the virtual device's are silent).
+            if (signals != nullptr && n <= soak::Signals::kMaxBlock)
+            {
+                in = signals->fill (n);
+                numIn = juce::jmin (numIn, soak::Signals::kInputs);
+            }
             const auto start = juce::Time::getHighResolutionTicks();
             engine.audioDeviceIOCallbackWithContext (in, numIn, out, numOut, n, context);
             const auto end = juce::Time::getHighResolutionTicks();
@@ -222,6 +247,11 @@ namespace
                 if (gapMs > 2.0 * budgetMs)
                     ++lateCallbacks;
             }
+            if (signals != nullptr)
+            {
+                signals->analyse (out, numOut, n);
+                signals->noteLoad (tookMs / budgetMs);
+            }
             ++blocks;
         }
         void audioDeviceAboutToStart (juce::AudioIODevice* d) override
@@ -230,12 +260,15 @@ namespace
             bufferSize = d->getCurrentBufferSizeSamples();
             device = d;
             lastStart = 0;
+            if (signals != nullptr)
+                signals->prepare (d->getCurrentSampleRate());
             engine.audioDeviceAboutToStart (d);
         }
         void audioDeviceStopped() override { engine.audioDeviceStopped(); }
         void audioDeviceError (const juce::String& e) override { engine.audioDeviceError (e); }
 
         MixerEngine& engine;
+        soak::Signals* signals = nullptr; // the soak test's: set before the device starts
         static constexpr juce::int64 kWarmUpBlocks = 200; // about half a second
         std::atomic<juce::int64> blocks { 0 }, overruns { 0 }, warmUpOverruns { 0 }, lateCallbacks { 0 }, lastStart { 0 };
         std::atomic<double> maxLoad { 0.0 }, worstOverrunMs { 0.0 }, maxGapMs { 0.0 }, sampleRate { 48000.0 };
@@ -281,7 +314,7 @@ public:
     Monkey (juce::int64 seedToUse, int secondsToRun, juce::DocumentWindow& main, CheckedCallback& audio)
         : seed (seedToUse), rng (seedToUse), seconds (secondsToRun), mainWindow (main), callback (audio)
     {
-        endAt = juce::Time::getMillisecondCounter() + (juce::uint32) seconds * 1000u;
+        endAt = juce::Time::getMillisecondCounterHiRes() + seconds * 1000.0; // (a soak's days don't fit a 32-bit counter's wrap)
         lastTick = juce::Time::getMillisecondCounterHiRes();
         lastBlocks = 0;
         lastHealth = juce::Time::getMillisecondCounter();
@@ -294,6 +327,8 @@ public:
     bool isRunning() const noexcept { return isTimerRunning(); }
     /** --idle: no input, only the checks (what the audio does with the app just running). */
     bool idle = false;
+    /** The soak's --soak-ui: an action every so many milliseconds (0: as fast as the timer runs). */
+    double actionEveryMs = 0.0;
     std::function<void()> onFinished;
 
     juce::String summary() const
@@ -302,7 +337,12 @@ public:
         s << "seed " << seed << ", " << actions << " actions in " << seconds << " s (";
         for (auto& [kind, n] : counts)
             s << kind << " " << n << ", ";
-        s << "blocked " << blockedCount << ", dialogs cancelled " << dialogsClosed << ", windows seen " << (int) windowNames.size() << "); audio "
+        s << "blocked " << blockedCount << ", dialogs cancelled " << dialogsClosed << ", windows seen " << (int) windowNames.size();
+        if (restoredWindows > 0)
+            s << ", main window restored " << restoredWindows << " time(s)";
+        if (nothingToClick > 0)
+            s << ", NOTHING TO CLICK " << nothingToClick << " time(s)";
+        s << "); audio "
           << callback.blocks.load() << " blocks of " << callback.bufferSize.load() << " at " << juce::roundToInt (callback.sampleRate.load()) << " Hz"
           << (callback.notFinite.load() ? ", NON-FINITE OUTPUT" : "") << (audioStopped ? ", AUDIO STOPPED" : "") << "; dropouts: "
           << callback.overruns.load() << " overrun(s)" << (callback.overruns.load() > 0 ? " (worst " + juce::String (callback.worstOverrunMs.load(), 2) + " ms)" : juce::String())
@@ -313,11 +353,12 @@ public:
         return s;
     }
 
-    /** Dropouts count as failures: an overrun, a block the engine silenced or a device xrun. */
-    bool failed() const
+    /** Dropouts count as failures: an overrun, a block the engine silenced or a device xrun.
+        `excusedOverruns`: overruns the soak expects (a console switch rebuilds the console). */
+    bool failed (juce::int64 excusedOverruns = 0) const
     {
-        return callback.notFinite.load() || audioStopped || longestStallMs > kStallMs || callback.overruns.load() > 0 || engineFaults() > 0
-               || deviceXruns() > 0;
+        return callback.notFinite.load() || audioStopped || longestStallMs > kStallMs || callback.overruns.load() > excusedOverruns
+               || engineFaults() > 0 || deviceXruns() > 0;
     }
 
 private:
@@ -341,7 +382,7 @@ private:
             finishPress();
             return;
         }
-        if (juce::Time::getMillisecondCounter() >= endAt)
+        if (juce::Time::getMillisecondCounterHiRes() >= endAt)
         {
             stopTimer();
             actionLog.write ("DONE: " + summary());
@@ -349,6 +390,7 @@ private:
                 onFinished();
             return;
         }
+        restoreIfMinimised();
         act();
     }
 
@@ -436,15 +478,41 @@ private:
 
     void act()
     {
-        if (! idle)
-            actRandomly();
+        if (idle)
+            return;
+        if (actionEveryMs > 0.0)
+        {
+            const auto t = juce::Time::getMillisecondCounterHiRes();
+            if (t < nextActionAt)
+                return;
+            nextActionAt = t + actionEveryMs;
+        }
+        actRandomly();
+    }
+
+    /** A minimised main window has nothing to click and paints nothing, so the run would test far
+        less than it seems (a soak's screen actions stopped after its first minute, and its memory
+        and threads told nothing about the screens): it is put back, and the log says so. */
+    void restoreIfMinimised()
+    {
+        auto* peer = mainWindow.getPeer();
+        if (peer == nullptr || ! peer->isMinimised())
+            return;
+        mainWindow.setMinimised (false);
+        ++restoredWindows;
+        actionLog.write ("RESTORED: the main window had been minimised");
     }
 
     void actRandomly()
     {
         auto list = windows();
         if (list.empty())
+        {
+            // Not silent: a run that can't click anything isn't testing the screens.
+            if (nothingToClick++ == 0)
+                actionLog.write ("NOTHING TO CLICK: no window on screen takes the mouse");
             return;
+        }
         // The main window most of the time; a pop-up or another window otherwise
         // (the newest first: menus and dialogs sit on top).
         juce::Component* window = &mainWindow;
@@ -678,10 +746,10 @@ private:
     CheckedCallback& callback;
     const juce::MouseInputSource::InputSourceType mouse = juce::MouseInputSource::InputSourceType::mouse;
 
-    juce::uint32 endAt = 0, lastHealth = 0, pendingUpAt = 0;
-    double lastTick = 0.0, longestStallMs = 0.0;
+    juce::uint32 lastHealth = 0, pendingUpAt = 0;
+    double endAt = 0.0, nextActionAt = 0.0, lastTick = 0.0, longestStallMs = 0.0;
     juce::int64 lastBlocks = 0;
-    int actions = 0, blockedCount = 0, dialogsClosed = 0, lockedActions = 0;
+    int actions = 0, blockedCount = 0, dialogsClosed = 0, lockedActions = 0, restoredWindows = 0, nothingToClick = 0;
     juce::int64 lastOverruns = 0, lastLate = 0;
     int lastFaults = 0, lastXruns = 0, faultsAtStart = 0, xrunsAtStart = 0;
     bool audioStopped = false, reportedNonFinite = false, pendingUp = false;
@@ -690,6 +758,8 @@ private:
     std::map<juce::String, int> counts;
     std::set<juce::String> windowNames;
 };
+
+#include "MonkeySoak.h"
 
 //==============================================================================
 class MonkeyApplication final : public juce::JUCEApplication
@@ -713,7 +783,10 @@ public:
             return i >= 0 && i + 1 < args.size() ? args[i + 1].unquoted() : fallback;
         };
         const juce::int64 seed = option ("--seed", juce::String (juce::Time::currentTimeMillis() % 1000000)).getLargeIntValue();
-        const int seconds = juce::jlimit (1, 24 * 3600, option ("--seconds", "120").getIntValue());
+        const bool soakTest = args.contains ("--soak");
+        const auto hoursOption = option ("--hours", {});
+        const int seconds = juce::jlimit (1, 7 * 24 * 3600, hoursOption.isNotEmpty() ? juce::roundToInt (hoursOption.getDoubleValue() * 3600.0)
+                                                            : option ("--seconds", soakTest ? "28800" : "120").getIntValue());
        #if JUCE_WINDOWS
         if (const auto cpus = option ("--cpus", {}); cpus.isNotEmpty())
             SetProcessAffinityMask (GetCurrentProcess(), (DWORD_PTR) cpus.getHexValue64());
@@ -766,8 +839,13 @@ public:
         engine->getChannels()[0]->params.preInsert().fx = 0;
         engine->getChannels()[1]->params.postInsert().on = true;
         engine->getChannels()[1]->params.postInsert().fx = 20;
-        if (startOn == "x32" || startOn == "promix" || startOn == "02r" || startOn == "sq5" || startOn == "01v" || startOn == "dlive")
-            engine->configureProfile (startOn == "x32" ? ld::kProfileX32 : startOn == "promix" ? ld::kProfileProMix01 : startOn == "sq5" ? ld::kProfileSq5 : startOn == "01v" ? ld::kProfileYamaha01V : startOn == "dlive" ? ld::kProfileDLive : ld::kProfileYamaha02R);
+        static const std::map<juce::String, ld::ProfileId> profiles { { "x32", ld::kProfileX32 },          { "promix", ld::kProfileProMix01 },
+                                                            { "02r", ld::kProfileYamaha02R },    { "sq5", ld::kProfileSq5 },
+                                                            { "01v", ld::kProfileYamaha01V },    { "dlive", ld::kProfileDLive },
+                                                            { "dm2000", ld::kProfileDm2000 },    { "pro2", ld::kProfileMidasPro2 },
+                                                            { "xenyx1202", ld::kProfileXenyx1202 } };
+        if (const auto p = profiles.find (startOn); p != profiles.end())
+            engine->configureProfile (p->second);
         show = std::make_unique<Show> (*engine, *pluginHost);
         log.info ("Monkey test");
 
@@ -786,6 +864,11 @@ public:
             actionLog.write ("audio device: " + device->getName() + ", " + juce::String (device->getCurrentBufferSizeSamples()) + " samples at "
                              + juce::String (device->getCurrentSampleRate()) + " Hz");
         callback = std::make_unique<CheckedCallback> (*engine);
+        if (soakTest)
+        {
+            soakSignals = std::make_unique<soak::Signals>();
+            callback->signals = soakSignals.get();
+        }
         deviceManager.addAudioCallback (callback.get());
 
         auto* main = new ui::MainComponent (deviceManager, *engine, *pluginHost, *show, log, *settings);
@@ -796,10 +879,40 @@ public:
         window->setResizable (true, false);
         window->centreWithSize (1600, 900);
         window->setVisible (true);
-        main->showMixerChooser (true, nullptr, nullptr);
+        if (! soakTest) // (the soak runs the console it starts on)
+            main->showMixerChooser (true, nullptr, nullptr);
 
         monkey = std::make_unique<Monkey> (seed, seconds, *window, *callback);
         monkey->idle = args.contains ("--idle");
+        if (soakTest)
+        {
+            // The monkey keeps its watch; it clicks only with --soak-ui (actions a minute).
+            const double uiPerMinute = option ("--soak-ui", "0").getDoubleValue();
+            monkey->idle = uiPerMinute <= 0.0;
+            monkey->actionEveryMs = uiPerMinute > 0.0 ? 60000.0 / uiPerMinute : 0.0;
+            Soak::Options soakOptions;
+            soakOptions.referenceMinutes = juce::jlimit (1.0, 24.0 * 60.0, option ("--reference-minutes", "20").getDoubleValue());
+            soakOptions.sampleSeconds = juce::jlimit (5, 3600, option ("--sample-seconds", "30").getIntValue());
+            soakOptions.uiActions = uiPerMinute > 0.0;
+            soakOptions.pace = juce::jlimit (1.0, 100.0, option ("--soak-pace", "1").getDoubleValue());
+            soakOptions.selfTest = args.contains ("--soak-selftest");
+            soakOptions.boards = ! args.contains ("--soak-no-switch");
+            soakOptions.recording = ! args.contains ("--soak-no-record");
+            soakOptions.playback = ! args.contains ("--soak-no-playback");
+            soakOptions.effects = ! args.contains ("--soak-no-fx");
+            soakOptions.routing = ! args.contains ("--soak-no-routing");
+            soakOptions.deviceRate = deviceManager.getAudioDeviceSetup().sampleRate;
+            soakOptions.deviceBuffer = deviceManager.getAudioDeviceSetup().bufferSize;
+            if (! args.contains ("--soak-no-device"))
+                soakOptions.changeDevice = [this] (double rate, int buffer)
+                {
+                    auto s = deviceManager.getAudioDeviceSetup();
+                    s.sampleRate = rate;
+                    s.bufferSize = buffer;
+                    return deviceManager.setAudioDeviceSetup (s, true);
+                };
+            soakRun = std::make_unique<Soak> (*engine, *show, *main, *callback, *soakSignals, home, seed, (double) seconds, soakOptions);
+        }
         if (const auto key = option ("--press", {}); key.isNotEmpty())
             juce::Timer::callAfterDelay (2000, [this, key]
             {
@@ -820,9 +933,16 @@ public:
         monkey->onFinished = [this]
         {
             const auto summary = monkey->summary();
-            std::printf ("%s\n%s\n", summary.toRawUTF8(), monkey->failed() ? "FAILED" : "PASSED");
+            bool failed = monkey->failed();
+            juce::String report;
+            if (soakRun != nullptr)
+            {
+                report = soakRun->finish (summary) + "\n";
+                failed = monkey->failed (soakRun->switchDropouts()) || soakRun->failed();
+            }
+            std::printf ("%s\n%s%s\n", summary.toRawUTF8(), report.toRawUTF8(), failed ? "FAILED" : "PASSED");
             std::fflush (stdout);
-            setApplicationReturnValue (monkey->failed() ? 1 : 0);
+            setApplicationReturnValue (failed ? 1 : 0);
             juce::MessageManager::callAsync ([] { quit(); });
         };
     }
@@ -831,6 +951,7 @@ public:
     {
         if (scannerWorker != nullptr)
             return;
+        soakRun.reset();
         monkey.reset();
         window.reset();
         deviceManager.removeAudioCallback (callback.get());
@@ -861,9 +982,11 @@ private:
     std::unique_ptr<Show> show;
     EventLog log;
     juce::AudioDeviceManager deviceManager;
+    std::unique_ptr<soak::Signals> soakSignals;
     std::unique_ptr<CheckedCallback> callback;
     std::unique_ptr<juce::DocumentWindow> window;
     std::unique_ptr<Monkey> monkey;
+    std::unique_ptr<Soak> soakRun;
 };
 
 START_JUCE_APPLICATION (MonkeyApplication)

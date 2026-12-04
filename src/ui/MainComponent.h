@@ -75,6 +75,10 @@ public:
     void keepConsole();
     /** Keeps the running console and brings back `kind`'s kept setup, its surface shown. */
     void pickUpConsole (InterfaceKind kind, bool save);
+    /** The recorder's session (the soak test records through it, as the recorder screen does). */
+    daw::Session& getRecordingSession() noexcept { return *recording; }
+    /** What the pages and the plug-in menus act through (the soak test loads plug-ins with it). */
+    UiContext& getUiContext() noexcept { return ctx; }
 
     /** Full screen (F11): the window covers the screen without its title bar
         (kiosk mode). Works together with the screen-only mode (F10). */

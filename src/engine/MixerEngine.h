@@ -508,6 +508,12 @@ public:
     /** `source` (an input index; a bus, main or matrix signal moves that strip's
         output there) to output `port`, replacing whatever fed it. */
     bool routeOutputSource (int port, int source) const noexcept { return ld::ld_engine_route_output_source (engine, port, source); }
+    /** The recorder can record input `port`: the audio device has it, or it always exists
+        (playback channels, the USB PLAYER, the oscillators). A stereo source needs `port + 1` too. */
+    bool canRecordInput (int port, bool stereo = false) const noexcept
+    {
+        return ld::ld_engine_can_record_input (engine, port) && (! stereo || ld::ld_engine_can_record_input (engine, port + 1));
+    }
     /** Nothing feeds output `port` any more (strips, monitor paths, sources). */
     void clearOutput (int port) const noexcept { ld::ld_engine_clear_output (engine, port); }
 

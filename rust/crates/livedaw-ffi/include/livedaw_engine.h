@@ -2993,6 +2993,9 @@ extern "C"
     bool ld_engine_route_output_source (const Engine*, int32_t port, int32_t source);
     /** Message thread: nothing feeds output `port` (strips, monitor paths and sources are cleared). */
     void ld_engine_clear_output (const Engine*, int32_t port);
+    /** Message thread: the recorder can record input `port` (the audio device has it, or it
+        always exists: playback channels, the USB PLAYER, the oscillators). */
+    bool ld_engine_can_record_input (const Engine*, int32_t port);
     /** The input index of a bus, main or matrix signal (StripKind, 0-based number (a bus's slot),
         side 0 L / 1 R); -1 for none (a bus past the WING's 16, a channel). */
     int32_t ld_strip_source_input (int32_t kind, int32_t number, int32_t side);

@@ -178,7 +178,7 @@ public:
         juce::String name;       // empty: "CH n"
         int colour = 1;
         bool stereo = false;
-        int inputPort = -1;      // the channel's input port (-1: none patched)
+        int inputPort = -1;      // the channel's input port (-1: none, or one the recorder can't take (MixerEngine::canRecordInput))
     };
 
     /** RECORD ALL CHANNELS: a track per channel (the first tracks are reused,

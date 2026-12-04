@@ -54,6 +54,60 @@ seed (`--seed`) replays a run. On Windows a crash's entry names the exception, o
 an abort, an uncaught exception or another C runtime fail-fast, the stack (the
 monkey is built with symbols).
 
+**Soak test.** Before a release, run Sidecar through a long show (overnight is best):
+
+```powershell
+powershell -File tools\soak.ps1 -Hours 8
+```
+
+It is the whole-program monkey with `--soak` (`tests/MonkeySoak.h`). It plays signals
+into all 64 inputs: tones, noise, a kick, a voice that pauses, bursts, and now and then a
+clipped input, a DC offset, input values too small for a normal float, or a long
+silence. Meanwhile an engineer rides faders, pans and sends, mutes, solos, changes EQ,
+dynamics, gates, filters and their models, changes FX slots (any console's effects, Sidecar's
+test plug-in, or nothing) and inserts, patches inputs and direct outs, recalls and stores
+scenes and saves the show.
+Every 8 to 18 minutes it switches to another console (any of the eleven, picked up where it
+was left or fresh the first time), gives it every strip up and scenes of its own, and goes
+back to the first console for each reference check. Every 10 to 20 minutes it records every
+channel (up to 64 tracks) for 20 to 60 s into a new project, in WAV 32F, WAV 24, FLAC 24 or
+AIFF 24 in turn: every take must be there, readable, as long as the recording and not
+silent, with no disk buffer dropouts. Six times in ten it then plays the takes back through
+virtual soundcheck, in PLAY (with a jump), LOOP or A->B: the position must move, stay in the
+loop, and A->B must stop at B. The project is then deleted. Every 30 to 60 minutes it changes
+the buffer size and now and then the sample rate (44.1 to 96 kHz), never to shorter blocks
+than the run's own, and goes back to them for each reference check. `-Without` leaves parts
+out (`switch`, `record`, `playback`, `fx`, `routing`, `device`). Dropouts in the 3 s after a
+console switch or a device change are counted on their own and don't fail the run (both
+rebuild the audio, as a show load does).
+The monkey keeps its watch for crashes, dropouts and stalls; with `-UiActionsPerMinute`
+it also clicks now and then. The soak adds four checks:
+
+- **Reference show:** every 20 minutes it reloads the show it started with and plays a
+  test tone on each input. Every output must measure what it did at the start.
+- **Outputs:** none may go silent for 30 s or rise past +80 dBFS.
+- **Growth:** memory, handles, GDI/USER objects and threads must not keep growing. It
+  judges each by its low points (the lowest value in each twelfth of the run), since memory
+  rises and falls by a few hundred MB as shows are saved and screens drawn. A leak lifts
+  the low points, and keeps lifting them in the second half of the run.
+- **Slowdown:** block times must not creep up over the run.
+
+`soak-report.txt` lists every fault found; `soak.csv` has the resources and block times
+every 30 s; `monkey.log` has every event. The script prints the folder.
+
+Leave the window open; if it is minimised, the monkey puts it back (and logs it), since a
+minimised window paints nothing and has nothing to click. The run keeps the PC awake and
+its display on: a server left idle with its display off held the message threads of three
+runs for 17 minutes. Several runs can share a machine (each has its own folder), and on a
+remote PC a scheduled task set to run only when the user is logged on opens the window in
+that user's desktop, which an SSH session can't do.
+
+`tools\soak-loop.ps1` runs soak tests back to back, all day: four at a time for 8 hours,
+rotating through all eleven consoles (the last of each round clicks too), with a line per run in
+`%TEMP%\SidecarSoak\soak-history.txt`. With `-Update` it pulls and builds before each
+round; results older than two weeks are deleted. Create `%TEMP%\SidecarSoak\STOP` to stop
+it after the round that is running.
+
 A dropout's cause: set `LIVEDAW_TRACE_SLOW` to a file and every block that takes
 longer than it lasts appends a line there, with each stage's time and the audio
 thread's CPU cycles, and for the parallel stages the longest task (its time, cycles,

@@ -692,6 +692,13 @@ pub unsafe extern "C" fn ld_engine_route_output_source(e: *const Engine, port: i
     engine(e).is_some_and(|e| guard(false, || e.route_output_source(port, source)))
 }
 
+/// Message thread: the recorder can record input `port` (the audio device has it,
+/// or it always exists: playback channels, the USB PLAYER, the oscillators).
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_can_record_input(e: *const Engine, port: i32) -> bool {
+    engine(e).is_some_and(|e| guard(false, || e.can_record_input(port)))
+}
+
 /// Message thread: nothing feeds hardware output `port` (strips, monitor
 /// paths and sources routed there are cleared).
 #[no_mangle]
