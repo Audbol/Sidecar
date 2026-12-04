@@ -37,12 +37,24 @@ public:
 
     /** The panel's drawing. The controls are found by component ID: "CH1 GAIN", "CH3 FX", "CH5 LEVEL", "MAIN FADER", "USB TO MAIN"... */
     void paintPanel (juce::Graphics&) override;
+    /** The LEDs and the meter, as `repaintLive` last read them. */
+    void paintPanelLive (juce::Graphics&) override;
+    juce::int64 panelArtKey() const override;
 
 private:
+    /** What the LEDs show: each channel's CLIP and COMP, PHANTOM, and how many of each meter's steps are lit. */
+    struct Lamps
+    {
+        std::array<bool, 4> clip {}, comp {};
+        bool phantom = false;
+        std::array<int, 2> lit {};
+    };
+
     const hw::Look& panelLook() const override;
     void bindControls() override;
     AnalogRoutingSpec routingSpec() override;
     void repaintLive() override;
+    Lamps readLamps() const;
     void build();
     void ensureRouting();
     /** Where a channel sits on the panel: its row, and whether it is the right-hand one of a stereo pair. */
@@ -51,6 +63,7 @@ private:
 
     std::array<xy::Hotspot, 4> micJacks, lineJacks;
     bool phantom = false;
+    Lamps shown;
 };
 
 } // namespace livedaw::ui

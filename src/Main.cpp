@@ -63,6 +63,7 @@ private:
         if (auto* device = deviceManager.getCurrentAudioDevice())
         {
             lastGoodSetup = deviceManager.getAudioDeviceSetup();
+            lastGoodType = device->getTypeName();
             haveGoodSetup = true;
 
             const auto description = device->getTypeName() + " / " + device->getName() + " @ "
@@ -138,7 +139,8 @@ private:
         }
         else
         {
-            error = deviceManager.setAudioDeviceSetup (lastGoodSetup, true);
+            // Lost, or a device chosen that wouldn't open: the last one that worked, of its type.
+            error = audiowatch::reopen (deviceManager, lastGoodType, lastGoodSetup);
         }
         marker.deleteFile();
 
@@ -164,7 +166,7 @@ private:
     bool haveGoodSetup = false, restartPending = false, silentReported = false;
     int attempts = 0;
     juce::uint32 nextAttemptMs = 0;
-    juce::String lastDescription, lastNote;
+    juce::String lastDescription, lastNote, lastGoodType;
 };
 
 //==============================================================================
@@ -536,7 +538,7 @@ private:
         void moveToPointersDisplay()
         {
             auto& displays = juce::Desktop::getInstance().getDisplays();
-            const auto* to = displays.getDisplayForPoint (juce::Desktop::getMousePosition());
+            const auto* to = displays.getDisplayForPoint (juce::Desktop::getInstance().getMainMouseSource().getScreenPosition());
             const auto* from = displays.getDisplayForRect (getScreenBounds());
             if (to == nullptr || from == nullptr || to == from)
                 return;
@@ -746,10 +748,20 @@ private:
         {
             if (systemType.isNotEmpty())
                 deviceManager.setCurrentAudioDeviceType (systemType, true);
-            error = deviceManager.initialise (kMaxDeviceChannels, kMaxDeviceChannels, savedDevice.get(), true);
+            error = audiowatch::openSaved (deviceManager, kMaxDeviceChannels, kMaxDeviceChannels, savedDevice.get());
         });
         if (error.isNotEmpty())
             log.error ("Audio device: " + error);
+        // The last run's device isn't there (unplugged, its driver or service not running):
+        // say which opened instead. The next start tries the last one again.
+        if (savedDevice != nullptr && ! audiowatch::isOpen (deviceManager, *savedDevice))
+        {
+            const auto* opened = deviceManager.getCurrentAudioDevice();
+            log.warning ("The last audio device, " + describeSetup (savedDevice.get()) + ", didn't open: "
+                         + (opened != nullptr ? "using " + opened->getTypeName() + " / " + opened->getName() + " instead"
+                                              : juce::String ("no audio device is open"))
+                         + ". Sidecar tries it again on the next start, or choose it in the audio settings.");
+        }
     }
 
     void openVirtualDevice()

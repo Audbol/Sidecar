@@ -1,6 +1,6 @@
 #pragma once
 
-#include <juce_core/juce_core.h>
+#include <juce_audio_devices/juce_audio_devices.h>
 
 namespace livedaw::audiowatch
 {
@@ -59,6 +59,43 @@ inline int firstStartDevice (const juce::StringArray& names)
         if (! isStandInDriver (names[i]))
             return i;
     return -1;
+}
+
+/** Opens the device of the last run (`saved`, as AudioDeviceManager::createStateXml()
+    writes it; nullptr: the current type's default), or a default device when it won't open
+    (the saved one stays the manager's choice, so the next save keeps it). JUCE scans its
+    device types once, before the app adds its own (Virgil's): the saved device's type is
+    scanned again first, or a device of one of those isn't found and another device opens. */
+inline juce::String openSaved (juce::AudioDeviceManager& manager, int inputs, int outputs, const juce::XmlElement* saved)
+{
+    if (saved != nullptr)
+        for (auto* type : manager.getAvailableDeviceTypes())
+            if (type->getTypeName() == saved->getStringAttribute ("deviceType"))
+                type->scanForDevices();
+    return manager.initialise (inputs, outputs, saved, true);
+}
+
+/** Opens the last device that worked again, of its driver type `type`, as the chosen one (the
+    next start's): a device lost, or one chosen that wouldn't open (the manager is then on that
+    one's type, where the last device's names mean nothing). */
+inline juce::String reopen (juce::AudioDeviceManager& manager, const juce::String& type,
+                            const juce::AudioDeviceManager::AudioDeviceSetup& setup)
+{
+    if (type.isNotEmpty() && manager.getCurrentAudioDeviceType() != type)
+        manager.setCurrentAudioDeviceType (type, true); // opens the type's last device, as chosen
+    return manager.setAudioDeviceSetup (setup, true);
+}
+
+/** The device `saved` names (createStateXml's format) is the one open. */
+inline bool isOpen (const juce::AudioDeviceManager& manager, const juce::XmlElement& saved)
+{
+    const auto* device = manager.getCurrentAudioDevice();
+    if (device == nullptr || device->getTypeName() != saved.getStringAttribute ("deviceType"))
+        return false;
+    for (const auto* attribute : { "audioOutputDeviceName", "audioDeviceName", "audioInputDeviceName" })
+        if (const auto name = saved.getStringAttribute (attribute); name.isNotEmpty())
+            return device->getName() == name;
+    return true;
 }
 
 } // namespace livedaw::audiowatch

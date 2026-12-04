@@ -352,17 +352,46 @@ void Xenyx1202Surface::ensureRouting()
     }
 }
 
-/** The LEDs and meters move on their own. */
+Xenyx1202Surface::Lamps Xenyx1202Surface::readLamps() const
+{
+    Lamps l;
+    for (int i = 0; i < 4; ++i)
+        if (auto* s = channel (i))
+        {
+            l.clip[(size_t) i] = ctx.meters.get (s, MeterPoint::Trim, 0) >= 0.89f;
+            l.comp[(size_t) i] = s->meters.dynReductionDb.load() > 0.5f;
+        }
+    l.phantom = phantom;
+    for (int side = 0; side < 2; ++side)
+    {
+        const float level = main() != nullptr ? ctx.meters.get (main(), MeterPoint::Output, side) : 0.0f;
+        const float db = level > 1.0e-6f ? 20.0f * std::log10 (level) : -200.0f;
+        for (const float step : kMeterDb)
+            l.lit[(size_t) side] += db >= step ? 1 : 0;
+    }
+    return l;
+}
+
+/** The LEDs and meters move on their own: only one that changed is drawn again (the panel under it is an image). */
 void Xenyx1202Surface::repaintLive()
 {
+    // A rectangle in the photograph's coordinates, in the panel's.
     const auto area = [] (int px, int py, int w, int hh) { return juce::Rectangle<int> (py - kOy, kTop - (px + w), hh, w); };
-    getPanel().repaint (area (640, 1480, 170, 110));
+    const auto now = readLamps();
     for (int i = 0; i < 4; ++i)
     {
         const int cy = rowCy (i);
-        getPanel().repaint (area (320, cy + 70, 40, 24));
-        getPanel().repaint (area (873, cy + 70, 40, 24));
+        if (now.clip[(size_t) i] != shown.clip[(size_t) i])
+            getPanel().repaint (area (320, cy + 70, 40, 24));
+        if (now.comp[(size_t) i] != shown.comp[(size_t) i])
+            getPanel().repaint (area (873, cy + 70, 40, 24));
     }
+    if (now.phantom != shown.phantom)
+        getPanel().repaint (area (800, 1544, 36, 36));
+    for (int side = 0; side < 2; ++side)
+        if (now.lit[(size_t) side] != shown.lit[(size_t) side])
+            getPanel().repaint (area (640, 1490 + 54 * side, 120, 36));
+    shown = now;
 }
 
 
@@ -422,11 +451,14 @@ namespace
         g.setColour (juce::Colours::black.withAlpha (0.5f));
         g.drawEllipse (cx - r, cy - r, 2 * r, 2 * r, 1.0f);
     }
+
+    /** The photograph turned upright: its coordinates to the panel's. */
+    juce::AffineTransform upright() noexcept { return juce::AffineTransform (0.0f, 1.0f, (float) -kOy, -1.0f, 0.0f, (float) kTop); }
 } // namespace
 
 void Xenyx1202Surface::paintPanel (juce::Graphics& g)
 {
-    g.addTransform (juce::AffineTransform (0.0f, 1.0f, (float) -kOy, -1.0f, 0.0f, (float) kTop)); // the photograph turned upright
+    g.addTransform (upright());
     const auto& lk = xy::look();
     auto darkLook = lk;
     darkLook.silk = kInk;
@@ -527,9 +559,6 @@ void Xenyx1202Surface::paintPanel (juce::Graphics& g)
             g.drawRect (166.0f, top + 6.0f, 26.0f, h - 12.0f, 1.2f);
             text (juce::String (i + 1), 179.0f, cy + 44.0f, 22.0f, 17.0f, true);
             text ("PAN", 342.0f, cy + 48.0f, 36.0f, 11.0f);
-            auto* s = channel (i);
-            const bool clip = s != nullptr && ctx.meters.get (s, MeterPoint::Trim, 0) >= 0.89f;
-            led (g, 340.0f, cy + 82.0f, 5.0f, juce::Colour (0xffe5352c), clip);
             text ("FX", 450.0f, cy + 54.0f, 30.0f, 12.0f);
             text ("LOW", 581.0f, cy + 50.0f, 40.0f, 10.0f);
             text ("MID", 701.0f, cy + 50.0f, 40.0f, 10.0f);
@@ -540,8 +569,6 @@ void Xenyx1202Surface::paintPanel (juce::Graphics& g)
             text ("LOW CUT\n75 Hz", 515.0f, cy + 50.0f, 44.0f, 8.0f);
             text ("EQ", 831.0f, cy + 50.0f, 24.0f, 11.0f); // over HIGH (the owner's photo)
             text ("COMP", 893.0f, cy + 48.0f, 40.0f, 11.0f);
-            const bool reducing = s != nullptr && s->meters.dynReductionDb.load() > 0.5f;
-            led (g, 893.0f, cy + 82.0f, 5.0f, juce::Colour (0xffe5352c), reducing);
         }
         else
         {
@@ -592,7 +619,6 @@ void Xenyx1202Surface::paintPanel (juce::Graphics& g)
     text ("+48 V", 774.0f, 1562.0f, 40.0f, 9.0f, true);
     text ("POWER", 774.0f, 1508.0f, 40.0f, 9.0f, true);
     led (g, 818.0f, 1508.0f, 7.0f, juce::Colour (0xfff08a2e), true);
-    led (g, 818.0f, 1562.0f, 7.0f, juce::Colour (0xffe5352c), phantom);
     box ({ 855.0f, 1380.0f, 100.0f, 250.0f }, kBand, 4.0f);
     text ("USB INTERFACE", 905.0f, 1520.0f, 160.0f, 13.0f, false, -90.0f);
 
@@ -610,21 +636,43 @@ void Xenyx1202Surface::paintPanel (juce::Graphics& g)
         }
     }
 
-    // The meter: L above R, each four steps (-20, 0, 6, CLIP), the two halves of the main mix.
+    // The meter's labels: L above R, each four steps (-20, 0, 6, CLIP), the two halves of the main mix.
     for (int side = 0; side < 2; ++side)
     {
         const float y = kMeterY0 + kMeterDy * (float) side;
-        const float level = main() != nullptr ? ctx.meters.get (main(), MeterPoint::Output, side) : 0.0f;
-        const float db = level > 1.0e-6f ? 20.0f * std::log10 (level) : -200.0f;
         text (side == 0 ? "L" : "R", 634.0f, y, 14.0f, 13.0f, true);
-        for (int step = 0; step < 4; ++step)
-        {
-            const float x = kMeterX0 + kMeterDx * (float) step;
-            led (g, x, y, 7.0f, kMeterColour[step], db >= kMeterDb[step]);
-            if (side == 0)
-                text (kMeterText[step], x, y + 27.0f, 34.0f, 8.0f, true);
-        }
+        if (side == 0)
+            for (int step = 0; step < 4; ++step)
+                text (kMeterText[step], kMeterX0 + kMeterDx * (float) step, y + 27.0f, 34.0f, 8.0f, true);
     }
+}
+
+void Xenyx1202Surface::paintPanelLive (juce::Graphics& g)
+{
+    g.addTransform (upright());
+    const auto red = juce::Colour (0xffe5352c);
+    for (int i = 0; i < 4; ++i)
+    {
+        const float cy = (float) rowCy (i);
+        led (g, 340.0f, cy + 82.0f, 5.0f, red, shown.clip[(size_t) i]);
+        // The next row's COMP band (the last's, the band under it) covers this LED's lower half, as it always has.
+        juce::Graphics::ScopedSaveState save (g);
+        g.reduceClipRegion (juce::Rectangle<int> (820, 0, 160, i < 3 ? rowTop (i + 1) : 1020));
+        led (g, 893.0f, cy + 82.0f, 5.0f, red, shown.comp[(size_t) i]);
+    }
+    led (g, 818.0f, 1562.0f, 7.0f, red, shown.phantom);
+    for (int side = 0; side < 2; ++side)
+        for (int step = 0; step < 4; ++step)
+            led (g, kMeterX0 + kMeterDx * (float) step, kMeterY0 + kMeterDy * (float) side, 7.0f, kMeterColour[step], step < shown.lit[(size_t) side]);
+}
+
+juce::int64 Xenyx1202Surface::panelArtKey() const
+{
+    juce::int64 key = 0; // the jacks' rings: the plug in MIC or LINE
+    for (int i = 0; i < 4; ++i)
+        if (auto* s = channel (i); s != nullptr && lineOf (*s))
+            key |= juce::int64 (1) << i;
+    return key;
 }
 
 } // namespace livedaw::ui

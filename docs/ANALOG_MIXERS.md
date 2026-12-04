@@ -50,6 +50,8 @@ private:
     void bindControls() override;                 // what each control does in the engine
     AnalogRoutingSpec routingSpec() override;     // the routing page's rows and columns
     void repaintLive() override;                  // optional: LEDs and meters
+    void paintPanelLive (juce::Graphics&) override; // optional: draws them
+    juce::int64 panelArtKey() const override;     // optional: what paintPanel shows
 };
 ```
 
@@ -57,6 +59,14 @@ private:
   (the size you pass to the base constructor; the Q1202USB's is the
   photograph's). The base scales it to fit under the bar. Draw from the owner's
   photographs, in shapes and colours, with no maker's name, artwork or logo.
+  `paintPanel` draws only what stays put: the base draws it once into an image
+  at the screen's pixels and shows that image after. What moves on its own
+  (LEDs, meters) goes in `paintPanelLive`, drawn over the image at each
+  repaint; `repaintLive` (30 times a second) reads those LEDs, keeps what it
+  read for `paintPanelLive`, and repaints only the ones that changed. Drawing
+  the whole panel for each LED made the Q1202USB take 40 % of a core. If
+  `paintPanel` shows some state (a jack's plug), return it from `panelArtKey`:
+  a change draws the image again.
 - **Control layout** (the constructor): `addKnob`, `addKey` and `addFader` make a
   control at a rectangle of the panel and give it a component ID (`"CH1 GAIN"`);
   `addTape (channel, seed, id, bounds)` puts console tape under a channel. The

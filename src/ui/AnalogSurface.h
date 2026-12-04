@@ -149,8 +149,13 @@ public:
     void refreshAll() override;
     void showChanged() override;
 
-    /** The panel's drawing (the panel component calls it), in the panel's own pixels. */
+    /** The panel's drawing that stays put, in the panel's own pixels: drawn once into an image (at the
+        screen's pixels), again when the scale or `panelArtKey` changes. */
     virtual void paintPanel (juce::Graphics&) = 0;
+    /** What moves on its own (the LEDs, the meters), drawn over the panel's image at every repaint. */
+    virtual void paintPanelLive (juce::Graphics&) {}
+    /** The state `paintPanel` shows (a jack plugged, say): a change draws the panel's image again. */
+    virtual juce::int64 panelArtKey() const { return 0; }
 
     /** The panel holding every control (tests find controls by component ID). */
     juce::Component& getPanel() noexcept;
@@ -184,7 +189,8 @@ protected:
     virtual void bindControls() {}
     /** The routing page's rows and columns; read each time the page is shown. */
     virtual AnalogRoutingSpec routingSpec() = 0;
-    /** Called on every refresh of the panel (30 times a second): repaint what moves on its own, the LEDs and meters. */
+    /** Called on every refresh of the panel (30 times a second): repaint what moved on its own since the last
+        time, the LEDs and meters (only that: each repaint draws the panel's image and `paintPanelLive` there). */
     virtual void repaintLive() {}
 
     /** Makes a control, bounds in the panel's pixels, and parents it to the panel. The surface owns it. */
@@ -219,6 +225,7 @@ private:
     juce::ComboBox sceneBox;
     juce::Label sceneTitle { {}, "SCENES" };
     int shownScenes = -1;
+    juce::int64 shownArtKey = 0;
 };
 
 } // namespace livedaw::ui

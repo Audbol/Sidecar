@@ -70,6 +70,90 @@ public:
             expect (! audiowatch::isStandInDriver ("system"), "JACK's own device");
         }
 
+        beginTest ("The last run's device opens at start, also one of a type added after JUCE's scan (Virgil's)");
+        {
+            // Lists its device only once scanned, as Virgil's types do (a virtual device behind it).
+            struct ListedAfterScan final : juce::AudioIODeviceType
+            {
+                ListedAfterScan() : juce::AudioIODeviceType (VirtualAudioIODeviceType::kTypeName) {}
+                void scanForDevices() override { scanned = true; }
+                juce::StringArray getDeviceNames (bool in = false) const override { return scanned ? inner.getDeviceNames (in) : juce::StringArray(); }
+                int getDefaultDeviceIndex (bool in) const override { return scanned ? inner.getDefaultDeviceIndex (in) : -1; }
+                int getIndexOfDevice (juce::AudioIODevice* d, bool in) const override { return scanned ? inner.getIndexOfDevice (d, in) : -1; }
+                bool hasSeparateInputsAndOutputs() const override { return false; }
+                juce::AudioIODevice* createDevice (const juce::String& out, const juce::String& in) override
+                {
+                    return scanned ? inner.createDevice (out, in) : nullptr;
+                }
+                VirtualAudioIODeviceType inner;
+                bool scanned = false;
+            };
+            juce::XmlElement saved ("DEVICESETUP");
+            saved.setAttribute ("deviceType", VirtualAudioIODeviceType::kTypeName);
+            saved.setAttribute ("audioOutputDeviceName", VirtualAudioIODeviceType::kDeviceName);
+            saved.setAttribute ("audioInputDeviceName", VirtualAudioIODeviceType::kDeviceName);
+
+            // Only this type (no platform types: nothing real opens), its scan undone as if
+            // it had been added after JUCE's one scan.
+            juce::AudioDeviceManager devices;
+            auto type = std::make_unique<ListedAfterScan>();
+            auto* late = type.get();
+            devices.addAudioDeviceType (std::move (type));
+            devices.getAvailableDeviceTypes();
+            late->scanned = false;
+            expect (devices.initialise (2, 2, &saved, false).isNotEmpty() && ! audiowatch::isOpen (devices, saved),
+                    "JUCE alone doesn't find it");
+
+            late->scanned = false;
+            expectEquals (audiowatch::openSaved (devices, 2, 2, &saved), juce::String());
+            expect (audiowatch::isOpen (devices, saved));
+            const auto again = devices.createStateXml();
+            expect (again != nullptr && again->getStringAttribute ("deviceType") == VirtualAudioIODeviceType::kTypeName,
+                    "the next save keeps it");
+            juce::XmlElement other (saved);
+            other.setAttribute ("audioOutputDeviceName", "Another device");
+            expect (! audiowatch::isOpen (devices, other));
+            devices.closeAudioDevice();
+        }
+
+        beginTest ("After a device chosen won't open, the watchdog's restart opens the last one again, of its type");
+        {
+            // Lists a device that never opens.
+            struct WontOpen final : juce::AudioIODeviceType
+            {
+                WontOpen() : juce::AudioIODeviceType ("Won't open") {}
+                void scanForDevices() override {}
+                juce::StringArray getDeviceNames (bool) const override { return { "Broken" }; }
+                int getDefaultDeviceIndex (bool) const override { return 0; }
+                int getIndexOfDevice (juce::AudioIODevice*, bool) const override { return -1; }
+                bool hasSeparateInputsAndOutputs() const override { return false; }
+                juce::AudioIODevice* createDevice (const juce::String&, const juce::String&) override { return nullptr; }
+            };
+            // Only these two types (no platform types: nothing real opens).
+            juce::AudioDeviceManager devices;
+            devices.addAudioDeviceType (std::make_unique<VirtualAudioIODeviceType>());
+            devices.addAudioDeviceType (std::make_unique<WontOpen>());
+            juce::XmlElement saved ("DEVICESETUP");
+            saved.setAttribute ("deviceType", VirtualAudioIODeviceType::kTypeName);
+            saved.setAttribute ("audioOutputDeviceName", VirtualAudioIODeviceType::kDeviceName);
+            saved.setAttribute ("audioInputDeviceName", VirtualAudioIODeviceType::kDeviceName);
+            expectEquals (devices.initialise (2, 2, &saved, false), juce::String());
+            const auto good = devices.getAudioDeviceSetup();
+            const auto goodType = devices.getCurrentAudioDeviceType();
+
+            devices.setCurrentAudioDeviceType ("Won't open", true); // chosen in the audio settings
+            expect (devices.getCurrentAudioDevice() == nullptr);
+            expect (devices.setAudioDeviceSetup (good, true).isNotEmpty() && devices.getCurrentAudioDevice() == nullptr,
+                    "the last device's names on the new type (the restart before) open nothing");
+
+            expectEquals (audiowatch::reopen (devices, goodType, good), juce::String());
+            expect (audiowatch::isOpen (devices, saved));
+            const auto chosen = devices.createStateXml();
+            expect (chosen != nullptr && chosen->getStringAttribute ("deviceType") == VirtualAudioIODeviceType::kTypeName,
+                    "and it's the next start's");
+            devices.closeAudioDevice();
+        }
+
         beginTest ("The engine knows whether a device has sent a block since it started");
         {
             VirtualAudioIODeviceType type;

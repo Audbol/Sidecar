@@ -139,10 +139,32 @@ class AnalogSurface::Panel final : public juce::Component
 {
 public:
     explicit Panel (AnalogSurface& s) : owner (s) {}
-    void paint (juce::Graphics& g) override { owner.paintPanel (g); }
+
+    void paint (juce::Graphics& g) override
+    {
+        // The panel's art is drawn once, at the screen's pixels, and again only when its scale or state
+        // changes. Drawing all of it for each LED repaint cost the Xenyx 40% of a core.
+        const float scale = juce::jmax (0.05f, g.getInternalContext().getPhysicalPixelScaleFactor());
+        const auto key = owner.panelArtKey();
+        if (! art.isValid() || scale != artScale || key != artKey)
+        {
+            art = juce::Image (juce::Image::ARGB, juce::jmax (1, juce::roundToInt ((float) getWidth() * scale)),
+                               juce::jmax (1, juce::roundToInt ((float) getHeight() * scale)), true);
+            juce::Graphics ag (art);
+            ag.addTransform (juce::AffineTransform::scale (scale));
+            owner.paintPanel (ag);
+            artScale = scale;
+            artKey = key;
+        }
+        g.drawImageTransformed (art, juce::AffineTransform::scale (1.0f / scale));
+        owner.paintPanelLive (g);
+    }
 
 private:
     AnalogSurface& owner;
+    juce::Image art;
+    float artScale = 0.0f;
+    juce::int64 artKey = 0;
 };
 
 AnalogSurface::AnalogSurface (UiContext& c, int w, int h)
@@ -446,6 +468,7 @@ void AnalogSurface::refreshAll()
     for (auto& t : tapes)
         if (t != nullptr)
             t->refresh();
+    repaintLive(); // reads the LEDs and meters now (a picture taken next shows them)
     repaint();
 }
 
@@ -499,6 +522,11 @@ void AnalogSurface::timerCallback()
     for (auto& t : tapes)
         if (t != nullptr)
             t->refresh();
+    if (const auto key = panelArtKey(); key != shownArtKey)
+    {
+        shownArtKey = key; // a jack plugged: the panel's image is drawn again
+        panel->repaint();
+    }
     repaintLive();
 }
 
@@ -525,8 +553,9 @@ void AnalogSurface::resized()
     const auto area = getLocalBounds().withTrimmedTop (kBarHeight).reduced (8).toFloat();
     const float s = juce::jmin (area.getWidth() / (float) panelWidth, area.getHeight() / (float) panelHeight);
     panel->setBounds (0, 0, panelWidth, panelHeight);
-    panel->setTransform (juce::AffineTransform::scale (s).translated (area.getCentreX() - (float) panelWidth * s * 0.5f,
-                                                                      area.getCentreY() - (float) panelHeight * s * 0.5f));
+    // On whole pixels, so the panel's image lands on the screen's pixels.
+    panel->setTransform (juce::AffineTransform::scale (s).translated (std::round (area.getCentreX() - (float) panelWidth * s * 0.5f),
+                                                                      std::round (area.getCentreY() - (float) panelHeight * s * 0.5f)));
 }
 
 void AnalogSurface::paint (juce::Graphics& g)

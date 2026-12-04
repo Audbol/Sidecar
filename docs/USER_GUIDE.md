@@ -22,6 +22,12 @@ The window doesn't open in safe mode, or when files in the LIBRARY's STARTUP fol
 chose the show. Audio runs while it is open. SETUP > SIDECAR > INTERFACE changes the
 mixer later.
 
+Sidecar opens the audio device you used last (the very first start: the first ASIO
+driver of an audio interface on Windows, JACK on Linux). If that device isn't there
+(unplugged, or its driver or Virgil's service not running), it opens the system's
+default device, and the event log (SETUP > LOG) says which; the next start tries yours
+again.
+
 ### Getting a session back
 
 Started a new mixer by mistake? The session you left is in `autosave-previous.lshow`,
