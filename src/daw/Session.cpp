@@ -520,6 +520,14 @@ void Session::locate (int64 position)
     recorder.locate (juce::jmax<int64> (0, position));
 }
 
+bool Session::locateUnlessRecording (int64 position)
+{
+    if (isRecording())
+        return false;
+    locate (position);
+    return true;
+}
+
 void Session::jumpToMarker (bool forward)
 {
     const auto pos = getPosition();

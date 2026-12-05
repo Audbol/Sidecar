@@ -127,10 +127,11 @@ namespace
         juce::String report ("CRASH: exception 0x" + juce::String::toHexString ((juce::int64) info->ExceptionRecord->ExceptionCode) + " at 0x"
                              + juce::String::toHexString ((juce::pointer_sized_int) info->ExceptionRecord->ExceptionAddress)
                              + ". Stack:\n" + juce::SystemStats::getStackBacktrace() + "The last actions:");
+        const auto last = actionLog.recent; // a copy: writing adds to the list
         actionLog.write (report);
-        for (auto& line : actionLog.recent)
+        for (auto& line : last)
             actionLog.write ("  " + line);
-        std::fputs ((report + "\n" + actionLog.recent.joinIntoString ("\n") + "\n").toRawUTF8(), stderr);
+        std::fputs ((report + "\n" + last.joinIntoString ("\n") + "\n").toRawUTF8(), stderr);
         std::fflush (stderr);
         TerminateProcess (GetCurrentProcess(), 3);
         return EXCEPTION_EXECUTE_HANDLER;
@@ -142,8 +143,9 @@ namespace
         the stack and the last actions instead, and ends with the crash code. */
     [[noreturn]] void onAbortWith (const juce::String& why)
     {
+        const auto last = actionLog.recent; // a copy: writing adds to the list
         actionLog.write ("CRASH: " + why + ". Stack:\n" + juce::SystemStats::getStackBacktrace() + "The last actions:");
-        for (auto& line : actionLog.recent)
+        for (auto& line : last)
             actionLog.write ("  " + line);
         std::fputs (("CRASH: " + why + "\n").toRawUTF8(), stderr);
         std::fflush (stderr);
@@ -900,6 +902,11 @@ public:
         home.createDirectory();
        #if JUCE_WINDOWS
         SetEnvironmentVariableW (L"SIDECAR_HOME", home.getFullPathName().toWideCharPointer());
+        // A crash's stack names Sidecar's frames from the symbol file beside the monkey, also on a
+        // computer other than the one it was built on (where the path it was built with doesn't exist).
+        if (juce::SystemStats::getEnvironmentVariable ("_NT_SYMBOL_PATH", {}).isEmpty())
+            SetEnvironmentVariableW (L"_NT_SYMBOL_PATH",
+                                     juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory().getFullPathName().toWideCharPointer());
         SetUnhandledExceptionFilter (onCrash);
         // The runtime's own fail-fasts are crashes the log names too.
         std::set_terminate (onTerminate);

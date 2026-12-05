@@ -243,15 +243,16 @@ void DawRuler::mouseUp (const juce::MouseEvent& e)
         if (drag == Drag::LoopNew || drag == Drag::LoopStart || drag == Drag::LoopEnd)
             state.session.pushPlaylistNow();
     }
+    // A click on the ruler or a marker moves the playhead, but doesn't end a recording.
     else if (drag == Drag::Locate)
     {
-        state.session.locate (state.snapToGrid (state.sampleAt ((float) e.x), e.mods.isShiftDown()));
+        state.session.locateUnlessRecording (state.snapToGrid (state.sampleAt ((float) e.x), e.mods.isShiftDown()));
     }
     else if (drag == Drag::Marker)
     {
         for (auto& m : state.project.getMarkers())
             if (m.id == dragMarker)
-                state.session.locate (m.position);
+                state.session.locateUnlessRecording (m.position);
     }
     drag = Drag::None;
     dragged = false;

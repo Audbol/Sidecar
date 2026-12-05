@@ -642,7 +642,7 @@ DawEditor::DawEditor (UiContext& c, daw::Session& s)
         sb->setColour (juce::ScrollBar::backgroundColourId, DawColours::bar);
         addAndMakeVisible (*sb);
     }
-    lanes.onLocate = [this] (int64 pos) { session.locate (pos); };
+    lanes.onLocate = [this] (int64 pos) { session.locateUnlessRecording (pos); }; // a click doesn't end a recording
 
     session.getProject().addListener (this);
     setWantsKeyboardFocus (true);

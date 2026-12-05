@@ -103,6 +103,10 @@ public:
     /** Records the armed tracks from the current position. */
     juce::Result record();
     void locate (int64 position);
+    /** A click on a timeline (the lanes, the ruler, the recorder page's bar): moves the playhead,
+        unless a recording runs. A locate ends a recording, and a stray click mustn't end a show's
+        recording; the transport keys still do. False when it didn't move. */
+    bool locateUnlessRecording (int64 position);
     /** Jumps to the previous / next marker (or the start / end). */
     void jumpToMarker (bool forward);
     void setLoopEnabled (bool);

@@ -918,7 +918,7 @@ void RecorderPage::mouseDrag (const juce::MouseEvent& e)
 void RecorderPage::locateFromTimeline (int x)
 {
     const double frac = juce::jlimit (0.0, 1.0, (double) (x - timeline.getX()) / (double) juce::jmax (1, timeline.getWidth()));
-    session.locate ((int64) (frac * (double) timelineLength()));
+    session.locateUnlessRecording ((int64) (frac * (double) timelineLength())); // a click doesn't end a recording
 }
 
 void RecorderPage::recordAllChannels()

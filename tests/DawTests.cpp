@@ -672,6 +672,56 @@ private:
             }
         }
 
+        beginTest ("Session: a click on a timeline doesn't end a recording; the transport's locate does");
+        {
+            TempFolder temp;
+            MixerEngine engine (0);
+            engine.setNumChannels (2);
+            constexpr int kBlock = 128;
+            engine.prepareOffline (48000.0, kBlock, 2, 2);
+            auto& recorder = engine.getRecorder();
+            Session session (recorder, nullptr);
+            session.setDefaultFolder (temp.folder);
+            auto& p = session.getProject();
+            std::vector<float> in0 (kBlock), in1 (kBlock), out0 (kBlock), out1 (kBlock);
+            auto run = [&] (int blocks)
+            {
+                for (int b = 0; b < blocks; ++b)
+                {
+                    recorder.waitForDisk();
+                    const float* ins[] = { in0.data(), in1.data() };
+                    float* outs[] = { out0.data(), out1.data() };
+                    engine.processBlock (ins, 2, outs, 2, kBlock);
+                }
+            };
+            TrackData td;
+            td.arm = true;
+            td.source.kind = Recorder::Source::Kind::HardwareInput;
+            td.source.port = 0;
+            p.addTrack (td);
+            const auto result = session.record();
+            expect (result.wasOk(), result.getErrorMessage());
+            run (40);
+            expect (session.isRecording());
+
+            // The lanes, the ruler, the recorder page's bar: the playhead stays, the recording goes on.
+            expect (! session.locateUnlessRecording (48000));
+            run (40);
+            expect (session.isRecording(), "a click on a timeline ended the recording");
+
+            // The transport's own locate (START, the markers' keys) still ends it.
+            session.locate (0);
+            run (40);
+            expect (! session.isRecording());
+
+            // Stopped, a click moves the playhead.
+            session.stop();
+            run (8);
+            expect (session.locateUnlessRecording (48000));
+            run (8);
+            expectEquals (session.getPosition(), (int64) 48000);
+        }
+
         beginTest ("Session: a take never goes into a project at another rate than the console's");
         {
             TempFolder temp;
