@@ -284,6 +284,11 @@ public:
     std::function<void()> onProjectReplaced;
     /** A clip's file went offline or came back (repaint the clips). */
     std::function<void()> onOfflineChanged;
+    /** The source port of the computer's input n (0-based; MixerEngine::computerInputPort):
+        VIRGIL n+1 on Virgil, INTERFACE n+1 on another device. Unset: INTERFACE n+1. */
+    std::function<int (int)> computerInputPort;
+    /** The input a new track `n` (0-based) records: the computer's input n+1. */
+    Recorder::Source defaultTrackSource (int n) const;
 
     /** Pushes the playlist and loop to the recorder now (tests). */
     void pushPlaylistNow();

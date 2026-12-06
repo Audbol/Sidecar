@@ -603,6 +603,10 @@ public:
     static constexpr bool isDevicePort (int port) noexcept { return isVirgilPort (port) || isInterfacePort (port); }
     /** The device's channels in the VIRGIL or the INTERFACE group (inputs or outputs). */
     int getDeviceGroupSize (bool virgil, bool inputs) const noexcept;
+    /** The source port of the computer's input `n` (0-based, in the device's numbering): VIRGIL n+1
+        while Virgil has it, INTERFACE after them; INTERFACE n+1 without a device. What a new
+        recorder track records, so track 1 records input 1 on Virgil as on any other device. */
+    int computerInputPort (int n) const noexcept;
     /** Whether the console's own ports carry the device's channels, in order: a console whose
         routing has no VIRGIL and INTERFACE groups yet. Otherwise they carry nothing. */
     bool consolePortsCarryDevice() const noexcept { return ld::ld_engine_console_ports_carry_device (engine); }

@@ -441,6 +441,7 @@ void DawEditorState::paste (daw::int64 position)
         {
             daw::TrackData t;
             t.colour = 1 + project.getNumTracks() % 18;
+            t.source = session.defaultTrackSource (project.getNumTracks());
             project.addTrack (t);
         }
         const auto track = project.getTrackData (row).id;
@@ -520,8 +521,7 @@ void DawEditorState::addTrack()
     daw::TrackData t;
     const int n = project.getNumTracks();
     t.colour = 1 + n % 18;
-    t.source.kind = Recorder::Source::Kind::HardwareInput;
-    t.source.port = ld::kInterfaceSourceBase + n; // the interface's input n (INTERFACE n)
+    t.source = session.defaultTrackSource (n); // the computer's input n (VIRGIL n on Virgil)
     const int row = rowOf (session.selectedTrack);
     selectTrack (project.addTrack (t, row >= 0 ? row + 1 : -1));
 }

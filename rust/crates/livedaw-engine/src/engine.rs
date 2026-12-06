@@ -1699,7 +1699,11 @@ impl Engine {
             if src.kind == SourceKind::HardwareInput {
                 for port in src.port..src.port + t.num_channels.clamp(1, 2) as i32 {
                     if !recordable_input(port, &present) {
-                        return Err(format!("Input {} doesn't exist", port + 1));
+                        return Err(format!(
+                            "Track {} records {}, which the audio device doesn't have: choose the track's input",
+                            t.track + 1,
+                            crate::sources::port_label(port)
+                        ));
                     }
                 }
             } else {

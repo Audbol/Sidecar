@@ -636,6 +636,14 @@ int MixerEngine::getDeviceGroupSize (bool virgil, bool inputs) const noexcept
     return virgil ? juce::jmin (first, ld::kNumVirgilPorts) : juce::jlimit (0, ld::kNumInterfacePorts, total - first);
 }
 
+int MixerEngine::computerInputPort (int n) const noexcept
+{
+    const int virgil = getDeviceGroupSize (true, true);
+    n = juce::jmax (0, n);
+    return n < virgil ? ld::kVirgilSourceBase + n
+                      : ld::kInterfaceSourceBase + juce::jmin (n - virgil, ld::kNumInterfacePorts - 1);
+}
+
 int MixerEngine::deviceChannelOf (int port, bool output) const noexcept
 {
     const int total = (output ? outputNames : inputNames).size(), first = output ? virgilOuts : virgilIns;

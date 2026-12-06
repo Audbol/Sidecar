@@ -515,6 +515,14 @@ juce::Result Session::record()
     return result;
 }
 
+Recorder::Source Session::defaultTrackSource (int n) const
+{
+    Recorder::Source s;
+    s.kind = Recorder::Source::Kind::HardwareInput;
+    s.port = computerInputPort != nullptr ? computerInputPort (n) : ld::kInterfaceSourceBase + juce::jlimit (0, ld::kNumInterfacePorts - 1, n);
+    return s;
+}
+
 void Session::locate (int64 position)
 {
     recorder.locate (juce::jmax<int64> (0, position));
@@ -827,7 +835,7 @@ void Session::importFiles (const juce::Array<juce::File>& files, int64 trackId, 
                 {
                     TrackData t;
                     t.name = r.name;
-                    t.source.port = ld::kInterfaceSourceBase + project.getNumTracks(); // INTERFACE n for track n
+                    t.source = defaultTrackSource (project.getNumTracks()); // the computer's input n for track n
                     t.stereo = r.numChannels > 1;
                     t.colour = 1 + (project.getNumTracks() % 18);
                     project.addTrack (t);

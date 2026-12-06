@@ -100,6 +100,16 @@ pub fn device_channel(port: i32) -> Option<usize> {
     usize::try_from(n).ok().filter(|&n| n < NUM_DEVICE_PORTS)
 }
 
+/// A hardware port as the recorder's track names it: VIRGIL n, INTERFACE n, or IN n (a console's port).
+pub fn port_label(port: i32) -> String {
+    match device_channel(port) {
+        Some(n) if n < NUM_VIRGIL_PORTS => format!("VIRGIL {}", n + 1),
+        Some(n) => format!("INTERFACE {}", n - NUM_VIRGIL_PORTS + 1),
+        None if hw_slot(port).is_some() => format!("IN {}", port + 1),
+        None => format!("source {port}"),
+    }
+}
+
 /// The hardware slot of a source or output port: a console's port is its own
 /// slot, a device channel comes after them. None for anything else.
 pub fn hw_slot(port: i32) -> Option<usize> {

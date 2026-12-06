@@ -8,7 +8,7 @@ use livedaw_engine::recorder::wav::{WavReader, WavWriter};
 use livedaw_engine::recorder::{
     Clip, PlaybackTrack, Playlist, RecordSource, RecordTrackSpec, SourceKind, Take, TransportState, DECLICK_SAMPLES,
 };
-use livedaw_engine::sources::OSC_SOURCE_BASE;
+use livedaw_engine::sources::{INTERFACE_SOURCE_BASE, OSC_SOURCE_BASE, VIRGIL_SOURCE_BASE};
 use livedaw_engine::{Engine, PLAYBACK_SOURCE_BASE, USB_PLAYER_SOURCE_BASE};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
@@ -179,6 +179,12 @@ fn tracks_record_usb_player_and_oscillator_sources() {
     }
     for port in [-1, 2, 72] {
         assert!(!rig.engine.can_record_input(port), "input {port}");
+    }
+    // A track on a device input the computer hasn't got says which, by name (not "Input 459265").
+    for (port, says) in [(INTERFACE_SOURCE_BASE + 5, "Track 3 records INTERFACE 6,"), (VIRGIL_SOURCE_BASE, "Track 3 records VIRGIL 1,")] {
+        let file = dir.join("missing.wav");
+        let err = rig.engine.record(&[RecordTrackSpec { track: 2, source: input_source(port), num_channels: 1, file }]).unwrap_err();
+        assert!(err.starts_with(says), "{err}");
     }
     let _ = std::fs::remove_dir_all(dir);
 }

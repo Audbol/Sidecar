@@ -722,6 +722,60 @@ private:
             expectEquals (session.getPosition(), (int64) 48000);
         }
 
+        beginTest ("Session: a new track records the computer's input n, on Virgil too; a missing input is named");
+        {
+            // A tester on Virgil alone: every new track was on INTERFACE n, which Virgil hasn't got,
+            // and recording said "input 459265 does not exist".
+            TempFolder temp;
+            MixerEngine engine (0);
+            engine.setNumChannels (2);
+            constexpr int kBlock = 128;
+            engine.prepareOffline (48000.0, kBlock, 4, 2, true, 4); // Virgil, 4 inputs
+            expectEquals (engine.computerInputPort (0), ld::kVirgilSourceBase);
+            expectEquals (engine.computerInputPort (3), ld::kVirgilSourceBase + 3);
+            expectEquals (engine.computerInputPort (4), ld::kInterfaceSourceBase); // past Virgil's: the next device's
+
+            auto& recorder = engine.getRecorder();
+            Session session (recorder, nullptr);
+            session.setDefaultFolder (temp.folder);
+            expectEquals (session.defaultTrackSource (1).port, ld::kInterfaceSourceBase + 1); // no device known: INTERFACE 2
+            session.computerInputPort = [&engine] (int n) { return engine.computerInputPort (n); };
+            expectEquals (session.defaultTrackSource (1).port, ld::kVirgilSourceBase + 1);
+
+            auto& p = session.getProject();
+            TrackData td;
+            td.arm = true;
+            td.source = session.defaultTrackSource (0);
+            p.addTrack (td);
+            std::vector<float> in0 (kBlock), out0 (kBlock), out1 (kBlock);
+            auto run = [&] (int blocks)
+            {
+                for (int b = 0; b < blocks; ++b)
+                {
+                    recorder.waitForDisk();
+                    const float* ins[] = { in0.data(), in0.data(), in0.data(), in0.data() };
+                    float* outs[] = { out0.data(), out1.data() };
+                    engine.processBlock (ins, 4, outs, 2, kBlock);
+                }
+            };
+            const auto ok = session.record();
+            expect (ok.wasOk(), ok.getErrorMessage());
+            run (8);
+            session.stop();
+            run (8);
+            expect (! session.isRecording());
+
+            // A track still on INTERFACE 1 (made before, or on another computer): the message says which.
+            p.setTrackSource (p.getTrackData (0).id, [] { Recorder::Source s; s.port = ld::kInterfaceSourceBase; return s; }());
+            const auto missing = session.record();
+            expect (missing.failed());
+            expect (missing.getErrorMessage().startsWith ("Track 1 records INTERFACE 1,"), missing.getErrorMessage());
+
+            MixerEngine plain (0);
+            plain.prepareOffline (48000.0, kBlock, 2, 2, true); // another device
+            expectEquals (plain.computerInputPort (1), ld::kInterfaceSourceBase + 1);
+        }
+
         beginTest ("Session: a take never goes into a project at another rate than the console's");
         {
             TempFolder temp;

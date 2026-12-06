@@ -245,6 +245,7 @@ MainComponent::MainComponent (juce::AudioDeviceManager& dm, MixerEngine& e, Plug
 
     // The recording session (the recorder screen, the editor and MULTI TRANSP share it).
     recording = std::make_unique<daw::Session> (engine.getRecorder(), &settings);
+    recording->computerInputPort = [this] (int n) { return engine.computerInputPort (n); };
     recording->onMessage = [this] (const juce::String& text, bool error)
     {
         if (error)
