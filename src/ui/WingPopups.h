@@ -191,6 +191,10 @@ struct NoticeOptions
     /** Called when the window closes (OK, Esc or a key of the surface), with
         the tick key's state. */
     std::function<void (bool checked)> onClose;
+    /** A gold key left of OK (empty text: none; OK is then a plain key): it closes the
+        window and calls `onAction` (with the tick key's state) instead of `onClose`. */
+    juce::String actionText;
+    std::function<void (bool checked)> onAction;
     /** Cover `host` itself rather than the main display's pop-up layer or the
         window (the start-up notice covers the whole surface). */
     bool coverHost = false;
@@ -202,6 +206,22 @@ struct NoticeOptions
     separates paragraphs. Its type follows the window's size, so it stays
     readable over a small screen and over a whole window. */
 void notice (juce::Component& host, const juce::String& title, const juce::String& text, NoticeOptions = {});
+
+/** What a progress window shows: a line of text, how far the task is (0 to 1,
+    negative while unknown), and whether it is over. */
+struct ProgressState
+{
+    juce::String text;
+    float progress = -1.0f;
+    bool finished = false;
+};
+
+/** A small window over `host` (the whole of it with `coverHost`) for a task that takes a
+    while (the updater's download): a title, a line of text, a bar and CANCEL. `poll` is
+    asked ten times a second; once it says the task is over the window closes and
+    `onFinished` runs. CANCEL (or Esc) closes it and runs `onCancel`. */
+void progress (juce::Component& host, const juce::String& title, std::function<ProgressState()> poll, std::function<void()> onCancel,
+               std::function<void()> onFinished, bool coverHost = false);
 
 /** Where pop-ups for `host` open: the main display registers its pop-up layer
     here (return nullptr for hosts it doesn't contain). */

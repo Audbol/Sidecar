@@ -26,6 +26,11 @@ class MidiRemote;
 class MidiProtocol;
 }
 
+namespace livedaw::updates
+{
+class Updater;
+}
+
 namespace livedaw::ui
 {
 
@@ -134,6 +139,9 @@ struct UiContext
     juce::AudioDeviceManager& deviceManager;
     juce::PropertiesFile& settings;
     MeterBank& meters;
+    /** The updater (engine/Updater.h; the window owns it): SETUP > SIDECAR > UPDATES and the
+        Universal Mixer's PREFERENCES. Null where there is none (the tests). */
+    updates::Updater* updater = nullptr;
 
     // Selection (one SELECT at a time). The strip may disappear: resolve every time.
     std::function<void (Strip*)> selectStrip;
@@ -231,10 +239,11 @@ struct UiContext
 
     // Set by the SETUP page while it exists.
     /** Opens SETUP on a tab (0 GENERAL, 1 AUDIO, 2 SURFACE, 3 REMOTE, 4 DAW,
-        5 SIDECAR; setupLogTab: SIDECAR's LOG): the status bar's chips tile opens AUDIO. */
+        5 SIDECAR; setupLogTab: SIDECAR's LOG, setupUpdatesTab: its UPDATES): the status
+        bar's chips tile opens AUDIO. */
     std::function<void (int tab)> showSetupTab;
-    /** showSetupTab's number for SIDECAR's LOG (past the tabs: 0 GENERAL ... 5 SIDECAR). */
-    static constexpr int setupLogTab = 6;
+    /** showSetupTab's numbers for SIDECAR's LOG and UPDATES (past the tabs: 0 GENERAL ... 5 SIDECAR). */
+    static constexpr int setupLogTab = 6, setupUpdatesTab = 7;
     /** Opens CUSTOM CONTROLS (CC EDIT) on SETUP, at a layer when >= 0 (SETUP
         pressed twice, the CC section's VIEW key). */
     std::function<void (int layer)> showCustomControls;

@@ -231,6 +231,12 @@ for the files of each version.
   scheduling (`/etc/security/limits.d/audio.conf`: `@audio - rtprio 95` and
   `@audio - memlock unlimited`), then log in again.
 
+**Updates:** Sidecar looks for a newer release about once a day and offers it the next
+time it starts. A Windows copy put there by the installer downloads the new installer,
+checks it against the release's checksums and runs it when you say so; the others open
+the release page. SETUP > SIDECAR > UPDATES (the Universal Mixer: SETUP > PREFERENCES)
+checks now, or turns the check off.
+
 ## First steps
 
 Pick a console in the start-up tile picker. The steps below use the WING's keys; every

@@ -2,7 +2,9 @@
 #include "engine/AppPaths.h"
 #include "engine/ConsoleState.h"
 #include "engine/Show.h"
+#include "engine/Updater.h"
 #include "ui/MixerChooser.h"
+#include "ui/UpdateFlow.h"
 #include "ui/universal/Widgets.h"
 
 namespace livedaw::ui::universal
@@ -109,6 +111,8 @@ SetupView::SetupView (UiContext& c, const Theme& t)
     : consoleTab ("CONSOLE", t.accent, t), audioTab ("AUDIO", t.accent, t), remoteTab ("REMOTE", t.accent, t), prefsTab ("PREFERENCES", t.accent, t), benchmarkTab ("BENCHMARK", t.accent, t),
       applyKey ("APPLY", t.accent, t), revertKey ("REVERT", t.accent, t), interfaceChoice (t), compensationKey ("DELAY COMPENSATION", t.accent, t),
       protectionKey ("OUTPUT PROTECTION", t.accent, t), gainBypassKey ("GAIN BYPASS (INPUTS ALREADY PREAMPED)", t.accent, t),
+      updateCheckKey ("CHECK FOR UPDATES AT START-UP", t.accent, t), preReleaseKey ("OFFER PRE-RELEASES", t.accent, t),
+      updateNowKey ("CHECK FOR UPDATES", t.accent, t), updateActionKey ("INSTALL", t.accent, t),
       copyFromKey ("COPY FROM ANOTHER CONSOLE...", t.accent, t), remote (c, t), benchmark (c, t), mixerConfig (c, t), ctx (c), theme (t)
 {
     for (auto* k : { &consoleTab, &audioTab, &remoteTab, &prefsTab, &benchmarkTab })
@@ -194,11 +198,30 @@ SetupView::SetupView (UiContext& c, const Theme& t)
     };
     gainBypassKey.setTooltip ("For inputs already through a real preamp (an interface, a console's recording): "
                               "the GAIN counts as 0 dB, TRIM still works. Applies to every console.");
+    // The updater (engine/Updater.h), as SETUP > SIDECAR > UPDATES has it on the WING.
+    updateCheckKey.isOn = [this] { return ctx.settings.getBoolValue (updates::prefs::checkAtStartup, true); };
+    updateCheckKey.onClick = [this] { ctx.settings.setValue (updates::prefs::checkAtStartup, ! ctx.settings.getBoolValue (updates::prefs::checkAtStartup, true)); };
+    updateCheckKey.setTooltip ("About once a day, in the background; a newer release is offered when Sidecar next starts");
+    preReleaseKey.isOn = [this] { return ctx.settings.getBoolValue (updates::prefs::preReleases, false); };
+    preReleaseKey.onClick = [this] { ctx.settings.setValue (updates::prefs::preReleases, ! ctx.settings.getBoolValue (updates::prefs::preReleases, false)); };
+    preReleaseKey.setTooltip ("Offer releases for testing too (test builds are private and never offered)");
+    updateNowKey.onClick = [this]
+    {
+        if (ctx.updater != nullptr)
+            ctx.updater->checkNow();
+    };
+    updateActionKey.onClick = [this]
+    {
+        if (ctx.updater != nullptr)
+            updateFlow::act (*ctx.updater, *this);
+    };
     copyFromKey.onClick = [this] { chooseCopySource(); };
     copyFromKey.setTooltip ("Copy another console's names, preamp, EQ, dynamics, sends and faders into this one "
                             "(a console Sidecar ran before, or a show file)");
-    for (auto* child : std::initializer_list<juce::Component*> { &interfaceChoice, &copyFromKey, &compensationKey, &protectionKey, &gainBypassKey })
+    for (auto* child : std::initializer_list<juce::Component*> { &interfaceChoice, &copyFromKey, &compensationKey, &protectionKey, &gainBypassKey,
+                                                                     &updateCheckKey, &preReleaseKey, &updateNowKey })
         addChildComponent (child);
+    addChildComponent (updateActionKey);
 
     // REMOTE scrolls in a window too short for its MIDI column.
     remoteScroll.setViewedComponent (&remote, false);
@@ -232,7 +255,9 @@ void SetupView::showPage (Page p)
         device->setVisible (p == Page::Audio);
     remoteScroll.setVisible (p == Page::Remote);
     benchmark.setVisible (p == Page::Benchmark);
-    for (auto* c : std::initializer_list<juce::Component*> { &interfaceChoice, &copyFromKey, &compensationKey, &protectionKey, &gainBypassKey })
+    updateActionKey.setVisible (false); // (refresh: once a newer release is known)
+    for (auto* c : std::initializer_list<juce::Component*> { &interfaceChoice, &copyFromKey, &compensationKey, &protectionKey, &gainBypassKey,
+                                                                     &updateCheckKey, &preReleaseKey, &updateNowKey })
         c->setVisible (p == Page::Preferences);
     refresh();
     repaint();
@@ -324,8 +349,10 @@ void SetupView::revert()
 
 void SetupView::refresh()
 {
-    for (auto* k : { &consoleTab, &audioTab, &remoteTab, &prefsTab, &benchmarkTab, &compensationKey, &protectionKey, &gainBypassKey })
+    for (auto* k : { &consoleTab, &audioTab, &remoteTab, &prefsTab, &benchmarkTab, &compensationKey, &protectionKey, &gainBypassKey,
+                     &updateCheckKey, &preReleaseKey, &updateNowKey, &updateActionKey })
         k->refresh();
+    refreshUpdates();
     interfaceChoice.refresh();
     showConsolePage(); // the console may have become a dLive, or stopped being one
     if (mixerConfig.isVisible())
@@ -340,9 +367,35 @@ void SetupView::refresh()
         r->repaint();
 }
 
+void SetupView::refreshUpdates()
+{
+    const bool prefs = page == Page::Preferences;
+    auto* u = ctx.updater;
+    updateNowKey.setVisible (prefs && u != nullptr);
+    const auto stage = u != nullptr ? u->getStage() : updates::Updater::Stage::Idle;
+    updateNowKey.setEnabled (stage != updates::Updater::Stage::Checking && stage != updates::Updater::Stage::Downloading);
+    const auto act = u != nullptr ? updateFlow::actionText (*u) : juce::String();
+    if (act.isNotEmpty() && updateActionKey.getButtonText() != act)
+        updateActionKey.setButtonText (act);
+    updateActionKey.setVisible (prefs && act.isNotEmpty());
+    updateActionKey.setEnabled (stage != updates::Updater::Stage::Downloading);
+    const auto text = prefs && u != nullptr ? u->describe() : juce::String();
+    if (text != updateStatus)
+    {
+        updateStatus = text;
+        repaint (updateStatusArea);
+    }
+}
+
 void SetupView::paint (juce::Graphics& g)
 {
     g.fillAll (theme.background);
+    if (page == Page::Preferences && updateStatus.isNotEmpty())
+    {
+        g.setColour (ctx.updater != nullptr && ctx.updater->getFound() ? theme.accent : theme.textDim);
+        g.setFont (type::font (type::kLabel));
+        g.drawFittedText (updateStatus, updateStatusArea, juce::Justification::centredLeft, 2, 0.8f);
+    }
     if (page == Page::Console && status.isNotEmpty())
     {
         g.setColour (theme.textDim);
@@ -384,7 +437,16 @@ void SetupView::resized()
     remote.setSize (area.getWidth() - (scrolls ? remoteScroll.getScrollBarThickness() : 0), juce::jmax (area.getHeight(), remote.getMinimumHeight()));
     benchmark.setBounds (area);
     auto prefs = area.withWidth (juce::jmin (area.getWidth(), 600));
-    layoutRows (prefs, { { &interfaceChoice, 40 }, { &copyFromKey, sizes::kTouch }, { &compensationKey, sizes::kTouch }, { &protectionKey, sizes::kTouch }, { &gainBypassKey, sizes::kTouch } }, sizes::kGapSmall);
+    prefs.removeFromTop (layoutRows (prefs, { { &interfaceChoice, 40 }, { &copyFromKey, sizes::kTouch }, { &compensationKey, sizes::kTouch }, { &protectionKey, sizes::kTouch }, { &gainBypassKey, sizes::kTouch } }, sizes::kGapSmall));
+    // The updater's keys, a little apart: its two settings, then CHECK FOR UPDATES and INSTALL side by side, its status under them.
+    prefs.removeFromTop (sizes::kGap);
+    prefs.removeFromTop (layoutRows (prefs, { { &updateCheckKey, sizes::kTouch }, { &preReleaseKey, sizes::kTouch } }, sizes::kGapSmall));
+    auto updateKeys = prefs.removeFromTop (sizes::kTouch);
+    updateNowKey.setBounds (updateKeys.removeFromLeft ((updateKeys.getWidth() - sizes::kGapSmall) / 2));
+    updateKeys.removeFromLeft (sizes::kGapSmall);
+    updateActionKey.setBounds (updateKeys);
+    prefs.removeFromTop (sizes::kGapSmall);
+    updateStatusArea = prefs.removeFromTop (sizes::kTouch);
 }
 
 //==============================================================================

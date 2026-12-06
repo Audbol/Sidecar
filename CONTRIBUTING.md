@@ -134,6 +134,17 @@ repository's folder:
 ```bash
 LIVEDAW_SCREENSHOTS=docs/images build/LiveDAWTests_artefacts/Release/LiveDAWTests Screenshots
 ```
+
+**Releases and the updater.** Sidecar's updater (`src/engine/Updater.h`) reads the
+public release list, so a release's files are what it installs. It expects tags
+`vMAJOR.MINOR.PATCH[-pre]`, the Windows installer named
+`Sidecar-<version>-Windows-x64-Setup.exe`, and a `SHA256SUMS.txt` that lists it (CI's
+*Publish release* job writes one). When a release's files are replaced by hand, upload
+a fresh `SHA256SUMS.txt` with them (`sha256sum -- * > SHA256SUMS.txt`): an installer it
+doesn't list, or whose checksum differs, is not installed. A release marked as a
+pre-release is offered only with OFFER PRE-RELEASES on, and drafts (test builds) never.
+Keep the installer's `AppId` (`packaging/windows/sidecar.iss`): the new installer
+finds the copy it updates by it.
 CI builds and tests Windows, macOS and Linux, and runs the tests under
 AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer.
 

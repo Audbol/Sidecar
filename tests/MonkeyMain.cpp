@@ -286,7 +286,8 @@ namespace
         "outsideKey" property (its bounds, as a notice's link to the browser). */
     bool isBlocked (juce::Component* c, juce::Point<int> screen)
     {
-        static const char* const blocked[] = { "SHUTDOWN", "DATA FOLDER", "SHOW FOLDER", "SCAN", "OPTIONS..." };
+        // (The updater's keys: CHECK FOR UPDATES, INSTALL SIDECAR x, DOWNLOAD PAGE, WHAT'S NEW.)
+        static const char* const blocked[] = { "SHUTDOWN", "DATA FOLDER", "SHOW FOLDER", "SCAN", "OPTIONS...", "FOR UPDATES", "INSTALL SIDECAR", "DOWNLOAD PAGE", "WHAT'S NEW" };
         for (; c != nullptr; c = c->getParentComponent())
         {
             if (auto* b = dynamic_cast<juce::Button*> (c))

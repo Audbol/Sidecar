@@ -8,6 +8,7 @@
 #include "engine/MixerEngine.h"
 #include "engine/PluginHost.h"
 #include "engine/Show.h"
+#include "engine/Updater.h"
 #include "ui/ChainSummary.h"
 #include "ui/CustomControlsPage.h"
 #include "ui/HomePage.h"
@@ -514,11 +515,16 @@ public:
             juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
         }
 
-        beginTest ("SETUP > SIDECAR: Sidecar's own settings, the plugins and the log in one tab; UTILITY opens its LOG");
+        beginTest ("SETUP > SIDECAR: Sidecar's own settings, the plugins, the updates and the log in one tab; UTILITY opens its LOG");
         {
             MixerEngine engine (0);
             OfflineRig rig (engine, 8, 8);
             WingRig wing (engine);
+            // An updater that knows of a newer release, with no installer (no check: none is due).
+            wing.settings.setValue (updates::prefs::checkAtStartup, false);
+            wing.settings.setValue (updates::prefs::found, R"({ "tag_name": "v99.0.0", "html_url": "https://example.invalid/r", "assets": [] })");
+            updates::Updater updater (wing.settings, wing.log, "0.4.0");
+            wing.ctx.updater = &updater;
             ui::SetupPage page (wing.ctx);
             ui::setWingScreenHeight (800.0f);
             page.setSize (1280, 800);
@@ -551,6 +557,26 @@ public:
             if (const auto folder = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_UI_SNAPSHOTS", {}); folder.isNotEmpty())
             {
                 juce::FileOutputStream out (juce::File (folder).getChildFile ("setup-general.png"));
+                out.setPosition (0);
+                out.truncate();
+                juce::PNGImageFormat().writeImageToStream (page.createComponentSnapshot (page.getLocalBounds()), out);
+            }
+            // SIDECAR > UPDATES: CHECK FOR UPDATES, the found release's key and WHAT'S NEW.
+            wing.ctx.showSetupTab (ui::UiContext::setupUpdatesTab);
+            expectEquals (visibleLogs(), 0);
+            const auto shown = [&page] (juce::Component* c)
+            {
+                bool on = c != nullptr;
+                for (; c != nullptr && c != &page; c = c->getParentComponent())
+                    on = on && c->isVisible() && ! c->getBounds().isEmpty();
+                return on;
+            };
+            expect (shown (findButton (page, "CHECK FOR UPDATES")), "CHECK FOR UPDATES");
+            expect (shown (findButton (page, "DOWNLOAD PAGE: SIDECAR 99.0.0")), "the found release's key (no installer: its page)");
+            expect (shown (findButton (page, "WHAT'S NEW")), "WHAT'S NEW");
+            if (const auto folder = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_UI_SNAPSHOTS", {}); folder.isNotEmpty())
+            {
+                juce::FileOutputStream out (juce::File (folder).getChildFile ("setup-updates.png"));
                 out.setPosition (0);
                 out.truncate();
                 juce::PNGImageFormat().writeImageToStream (page.createComponentSnapshot (page.getLocalBounds()), out);

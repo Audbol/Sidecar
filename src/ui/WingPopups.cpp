@@ -2043,11 +2043,14 @@ namespace
             const int keyW = juce::roundToInt (cap * 9.0f);
             okKey = keys.removeFromRight (keyW);
             keys.removeFromRight (juce::roundToInt (cap));
+            actionKey = options.actionText.isEmpty() ? juce::Rectangle<int>() : keys.removeFromRight (juce::roundToInt (cap * 11.0f));
+            if (! actionKey.isEmpty())
+                keys.removeFromRight (juce::roundToInt (cap));
             linkKey = options.linkText.isEmpty() ? juce::Rectangle<int>() : keys.removeFromLeft (juce::roundToInt (cap * 11.0f));
             if (! linkKey.isEmpty())
                 keys.removeFromLeft (juce::roundToInt (cap));
-            // Where a press leaves the app (the browser): the monkey test presses elsewhere.
-            getProperties().set ("outsideKey", linkKey.toString());
+            // Where a press leaves the app (the browser, the updater's INSTALL): the monkey test presses elsewhere.
+            getProperties().set ("outsideKey", linkKey.getUnion (actionKey).toString());
             checkKey = options.checkText.isEmpty() ? juce::Rectangle<int>()
                                                    : keys.removeFromRight (juce::jmin (keys.getWidth(), juce::roundToInt (cap * 30.0f)));
             const int side = juce::roundToInt (cap * 1.6f);
@@ -2101,8 +2104,18 @@ namespace
                 g.setFont (wingFontPx (cap * 1.05f, WingWeight::SemiBold));
                 g.drawFittedText (options.linkText, linkKey.reduced (juce::roundToInt (cap * 0.5f), 0), juce::Justification::centred, 1, 0.8f);
             }
-            paintKey (g, okKey.toFloat(), pressed == 2 ? Colours::gold.brighter (0.15f) : Colours::gold, juce::Colours::black);
-            g.setColour (juce::Colours::black);
+            // With an action key, it is the gold one and OK a plain key.
+            const bool action = ! actionKey.isEmpty();
+            if (action)
+            {
+                paintKey (g, actionKey.toFloat(), pressed == 4 ? Colours::gold.brighter (0.15f) : Colours::gold, juce::Colours::black);
+                g.setColour (juce::Colours::black);
+                g.setFont (wingFontPx (cap * 1.05f, WingWeight::SemiBold));
+                g.drawFittedText (options.actionText, actionKey.reduced (juce::roundToInt (cap * 0.5f), 0), juce::Justification::centred, 1, 0.8f);
+            }
+            const auto okFill = action ? Colours::screenKey : Colours::gold;
+            paintKey (g, okKey.toFloat(), pressed == 2 ? okFill.brighter (0.15f) : okFill, juce::Colours::black);
+            g.setColour (action ? Colours::text : juce::Colours::black);
             g.setFont (wingFontPx (cap * 1.05f, WingWeight::SemiBold));
             g.drawFittedText (options.okText, okKey, juce::Justification::centred, 1, 0.8f);
         }
@@ -2110,7 +2123,7 @@ namespace
         void mouseDown (const juce::MouseEvent& e) override
         {
             const auto p = e.getPosition();
-            pressed = okKey.contains (p) ? 2 : (checkKey.contains (p) ? 1 : (linkKey.contains (p) ? 3 : 0));
+            pressed = okKey.contains (p) ? 2 : (checkKey.contains (p) ? 1 : (linkKey.contains (p) ? 3 : (actionKey.contains (p) ? 4 : 0)));
             repaint();
         }
 
@@ -2126,6 +2139,11 @@ namespace
             repaint();
             if (was == 2 && okKey.contains (p))
                 closeThen ({});
+            if (was == 4 && actionKey.contains (p))
+            {
+                actioned = true;
+                closeThen ([action = options.onAction, ticked = checked] { if (action != nullptr) action (ticked); });
+            }
         }
 
         void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
@@ -2167,7 +2185,7 @@ namespace
     private:
         void onClosing() override
         {
-            if (options.onClose != nullptr)
+            if (! actioned && options.onClose != nullptr)
                 options.onClose (checked);
         }
 
@@ -2175,10 +2193,125 @@ namespace
         NoticeOptions options;
         NoticeText body;
         juce::Viewport viewport;
-        bool checked;
+        bool checked, actioned = false;
         float cap = 12.0f;
-        juce::Rectangle<int> window, titleBar, panel, okKey, checkKey, linkKey;
+        juce::Rectangle<int> window, titleBar, panel, okKey, checkKey, linkKey, actionKey;
         int pressed = 0;
+    };
+
+    //==========================================================================
+    /** popups::progress: a title, a line of text, a bar and CANCEL, polled ten times a
+        second. Not closed by the surface's keys (a download goes on while the console is
+        played); CANCEL or Esc stop it. */
+    class ProgressWindow final : public Popup, private juce::Timer
+    {
+    public:
+        ProgressWindow (juce::String titleText, std::function<ProgressState()> p, std::function<void()> cancelled, std::function<void()> finished)
+            : title (std::move (titleText)), poll (std::move (p)), onCancel (std::move (cancelled)), onFinished (std::move (finished))
+        {
+            TransientPopups::remove (this);
+            state = poll();
+            startTimerHz (10);
+        }
+
+        void resized() override
+        {
+            const auto b = getLocalBounds();
+            cap = juce::jlimit (9.0f, screenCap (30.0f), juce::jmin ((float) b.getHeight() * 0.018f, (float) b.getWidth() * 0.013f));
+            window = b.withSizeKeepingCentre (juce::jmin (b.getWidth() - 16, juce::roundToInt (cap * 48.0f)), juce::roundToInt (cap * 15.0f));
+            auto r = window;
+            titleBar = r.removeFromTop (juce::roundToInt (cap * 3.2f));
+            r.removeFromTop (4);
+            panel = r;
+            auto keys = r.removeFromBottom (juce::roundToInt (cap * 4.4f)).reduced (juce::roundToInt (cap), juce::roundToInt (cap * 0.7f));
+            cancelKey = keys.removeFromRight (juce::roundToInt (cap * 9.0f));
+            r = r.reduced (juce::roundToInt (cap * 1.6f), juce::roundToInt (cap * 0.8f));
+            textArea = r.removeFromTop (r.getHeight() / 2);
+            bar = r.withSizeKeepingCentre (r.getWidth(), juce::roundToInt (cap * 1.4f));
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.setColour (Colours::scrim);
+            g.fillRect (getLocalBounds());
+            g.setColour (juce::Colours::black);
+            g.fillRect (window.expanded (2));
+            g.setColour (Colours::screenHeader);
+            g.fillRect (titleBar);
+            g.setColour (Colours::caption);
+            g.setFont (wingFontPx (cap * 1.15f, WingWeight::SemiBold));
+            g.drawFittedText (title, titleBar.reduced (juce::roundToInt (cap)), juce::Justification::centred, 1, 0.8f);
+            g.setColour (Colours::screenPanel);
+            g.fillRect (panel);
+            g.setColour (Colours::text);
+            g.setFont (wingFontPx (cap * 1.05f));
+            g.drawFittedText (state.text, textArea, juce::Justification::centredLeft, 2, 0.8f);
+            g.setColour (juce::Colours::black);
+            g.fillRect (bar);
+            g.setColour (Colours::gold);
+            if (state.progress >= 0.0f)
+                g.fillRect (bar.reduced (2).withWidth (juce::roundToInt ((float) (bar.getWidth() - 4) * juce::jmin (1.0f, state.progress))));
+            else // unknown: a block sweeping across
+                g.fillRect (bar.reduced (2).withWidth (bar.getWidth() / 5).withX (bar.getX() + 2 + (sweep % 100) * (bar.getWidth() * 4 / 5) / 100));
+            g.setColour (Colours::caption);
+            g.drawRect (bar, 1);
+            paintKey (g, cancelKey.toFloat(), pressed ? Colours::screenKey.brighter (0.15f) : Colours::screenKey, juce::Colours::black);
+            g.setColour (Colours::text);
+            g.setFont (wingFontPx (cap * 1.05f, WingWeight::SemiBold));
+            g.drawFittedText ("CANCEL", cancelKey, juce::Justification::centred, 1, 0.8f);
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            pressed = cancelKey.contains (e.getPosition());
+            repaint (cancelKey);
+        }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            const bool was = pressed;
+            pressed = false;
+            repaint (cancelKey);
+            if (was && cancelKey.contains (e.getPosition()))
+                cancel();
+        }
+
+    private:
+        void timerCallback() override
+        {
+            if (closing)
+                return;
+            const auto next = poll();
+            if (next.finished)
+            {
+                finished = true;
+                stopTimer();
+                closeThen (onFinished);
+                return;
+            }
+            sweep += 4;
+            if (next.text != state.text || next.progress != state.progress || next.progress < 0.0f)
+            {
+                state = next;
+                repaint (window);
+            }
+        }
+
+        void onClosing() override
+        {
+            stopTimer();
+            if (! finished && onCancel != nullptr)
+                onCancel();
+        }
+
+        juce::String title;
+        std::function<ProgressState()> poll;
+        std::function<void()> onCancel, onFinished;
+        ProgressState state;
+        bool finished = false, pressed = false;
+        int sweep = 0;
+        float cap = 12.0f;
+        juce::Rectangle<int> window, titleBar, panel, textArea, bar, cancelKey;
     };
 } // namespace
 
@@ -2254,6 +2387,15 @@ void notice (juce::Component& host, const juce::String& title, const juce::Strin
     if (layer == nullptr)
         return;
     (new NoticeWindow (title, text, std::move (options)))->open (*layer);
+}
+
+void progress (juce::Component& host, const juce::String& title, std::function<ProgressState()> poll, std::function<void()> onCancel,
+               std::function<void()> onFinished, bool coverHost)
+{
+    auto* layer = coverHost ? &host : layerFor (host);
+    if (layer == nullptr || poll == nullptr)
+        return;
+    (new ProgressWindow (title, std::move (poll), std::move (onCancel), std::move (onFinished)))->open (*layer);
 }
 
 void warn (juce::Component& host, const juce::String& title, const juce::String& text)

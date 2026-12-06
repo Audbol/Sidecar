@@ -2,6 +2,7 @@
 
 #include "daw/Session.h"
 #include "engine/MidiRemote.h"
+#include "engine/Updater.h"
 #include "ui/LookAndFeel.h"
 #include "ui/MeterBank.h"
 #include "ui/PluginPictures.h"
@@ -52,9 +53,14 @@ public:
 
     /** The start-up notice (about the project and how it differs from a
         WING), unless it was turned off for this version. */
-    /** The start-up notice (unless turned off for this version); `then` runs once it
-        is closed, or straight away if it isn't shown. */
+    /** The start-up notice (unless turned off for this version), then the offer of a
+        newer release an earlier check found (ui/UpdateFlow.h); `then` runs once both are
+        answered, or straight away if neither is shown. */
     void showStartupNotice (std::function<void()> then = {});
+
+    /** The start-up check for a newer release, if it is due (engine/Updater.h): in the
+        background; what it finds is offered at the next start. */
+    void checkForUpdatesIfDue();
 
     /** The window Sidecar opens with (ui/MixerChooser.h). `canContinue`: the
         autosave restored a console. `beforeFresh` runs before a chosen mixer
@@ -157,6 +163,8 @@ private:
     juce::PropertiesFile& settings;
     MeterBank meterBank;
     UiContext ctx;
+    /** Before the skins, whose SETUP pages listen to it (ctx.updater). */
+    std::unique_ptr<updates::Updater> updater;
     std::unique_ptr<daw::Session> recording;
     std::unique_ptr<cc::Assignments> customControlAssignments;
     std::unique_ptr<MidiProtocol> midi; // the console's MIDI protocol (the WING's: MIDI and DAW remote control)

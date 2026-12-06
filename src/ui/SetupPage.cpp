@@ -1,6 +1,7 @@
 #include "engine/Models.h"
 #include "engine/AppPaths.h"
 #include "engine/Recorder.h"
+#include "engine/Updater.h"
 #include "engine/UsbRecorder.h"
 #include "ui/AudioDeviceChooser.h"
 #include "ui/CustomControlsPage.h"
@@ -13,6 +14,7 @@
 #include "ui/ScreenWidgets.h"
 #include "ui/StartupNotice.h"
 #include "ui/SurfaceLayout.h"
+#include "ui/UpdateFlow.h"
 #include "ui/WebMirror.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -2710,6 +2712,128 @@ namespace
     };
 
     //==============================================================================
+    /** UPDATES (app-specific, engine/Updater.h): CHECK FOR UPDATES AT START-UP and OFFER
+        PRE-RELEASES, what the last check found, and CHECK FOR UPDATES, INSTALL (or the
+        release page) and WHAT'S NEW. */
+    class UpdatesTab final : public juce::Component, private juce::ChangeListener
+    {
+    public:
+        explicit UpdatesTab (UiContext& c) : ctx (c)
+        {
+            options.addRow ("CHECK FOR UPDATES AT START-UP (ABOUT ONCE A DAY)",
+                            OnKey::forSetting (ctx.settings, updates::prefs::checkAtStartup, true), 1.3f);
+            options.addRow ("OFFER PRE-RELEASES",
+                            std::make_unique<OnKey> ([this] { return ctx.settings.getBoolValue (updates::prefs::preReleases, false); },
+                                                     [this] (bool on)
+                                                     {
+                                                         // (A check keeps the newest release and pre-release: no new one needed.)
+                                                         ctx.settings.setValue (updates::prefs::preReleases, on);
+                                                         update();
+                                                     }),
+                            1.3f);
+            addAndMakeVisible (options);
+
+            check.onClick = [this]
+            {
+                if (ctx.updater != nullptr)
+                    ctx.updater->checkNow();
+            };
+            action.onClick = [this]
+            {
+                if (ctx.updater != nullptr)
+                    updateFlow::act (*ctx.updater, *this);
+            };
+            notes.onClick = [this]
+            {
+                if (ctx.updater != nullptr)
+                    if (const auto found = ctx.updater->getFound())
+                        updateFlow::offer (*ctx.updater, *this, *found);
+            };
+            check.setTooltip ("Look for a newer release now");
+            notes.setTooltip ("The newer release's notes, with INSTALL (or its release page) and SKIP THIS VERSION");
+            for (auto* k : { &check, &action, &notes })
+            {
+                styleIconKey (*k);
+                addChildComponent (*k);
+            }
+            if (ctx.updater != nullptr)
+                ctx.updater->addChangeListener (this);
+            update();
+        }
+
+        ~UpdatesTab() override
+        {
+            if (ctx.updater != nullptr)
+                ctx.updater->removeChangeListener (this);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (juce::Colours::black);
+            auto body = drawDarkPanel (g, box, "SIDECAR " + updates::currentVersion());
+            auto r = body.reduced (12, 10);
+            r.removeFromBottom (check.getHeight() + 6);
+            auto title = r.removeFromTop (juce::jmin (r.getHeight() / 3, screenCap (34)));
+            const auto status = ctx.updater != nullptr ? ctx.updater->describe() : juce::String ("NO UPDATER IN THIS BUILD");
+            g.setColour (ctx.updater != nullptr && ctx.updater->getFound() ? Dark::gold : Dark::text);
+            g.setFont (fontFittingWidth (wingFontFit (TypeScale::statusTitle, (float) title.getHeight(), WingWeight::SemiBold), status, (float) title.getWidth(), 1.0f));
+            g.drawFittedText (status, title, juce::Justification::centredLeft, 1, 0.7f);
+            g.setColour (Dark::textDim);
+            g.setFont (wingFont (TypeScale::body));
+            const auto text = updates::mode() == updates::Mode::Install
+                                ? juce::String ("Sidecar looks for a newer release on its release page. INSTALL downloads its installer, checks it "
+                                                "against the release's SHA-256 checksums (SHA256SUMS.txt) and, when you say so, closes Sidecar "
+                                                "and runs it. A newer release found at start-up is offered when Sidecar next starts, never during a show.")
+                                : juce::String ("Sidecar looks for a newer release on its release page; DOWNLOAD PAGE opens that page in the browser "
+                                                "(this copy can't install one itself: only a Windows copy the installer put there can). A newer "
+                                                "release found at start-up is offered when Sidecar next starts, never during a show.");
+            g.drawFittedText (text + " Test builds are private and never offered.", r, juce::Justification::topLeft,
+                              juce::jmax (1, r.getHeight() / juce::jmax (1, (int) g.getCurrentFont().getHeight())), 0.85f);
+        }
+
+        void resized() override
+        {
+            auto b = getLocalBounds();
+            const int w = juce::jmin (b.getWidth(), screenCap (720));
+            box = b.removeFromTop (juce::jmin (b.getHeight() * 45 / 100, screenCap (240))).withWidth (w);
+            auto keys = darkPanelBody (box, true).reduced (12, 10).removeFromBottom (juce::jmin (44, box.getHeight() / 4));
+            // The action key is wider: it carries the version (DOWNLOAD PAGE: SIDECAR 0.4.1).
+            const int keyW = juce::jmin (screenCap (200), (keys.getWidth() - 24) * 10 / 36);
+            check.setBounds (keys.removeFromLeft (keyW));
+            keys.removeFromLeft (12);
+            action.setBounds (keys.removeFromLeft (keyW * 16 / 10));
+            keys.removeFromLeft (12);
+            notes.setBounds (keys.removeFromLeft (keyW));
+            b.removeFromTop (8);
+            options.rowHeight = fitRowHeight (b.getHeight() / 2, 3.0f);
+            options.setBounds (b.withWidth (w).removeFromTop (juce::jmin (b.getHeight(), options.preferredHeight())));
+        }
+
+    private:
+        void changeListenerCallback (juce::ChangeBroadcaster*) override { update(); }
+
+        /** The keys as what the updater knows (CHECK FOR UPDATES is dim while it checks or downloads). */
+        void update()
+        {
+            auto* u = ctx.updater;
+            const auto stage = u != nullptr ? u->getStage() : updates::Updater::Stage::Idle;
+            check.setVisible (u != nullptr);
+            check.setEnabled (stage != updates::Updater::Stage::Checking && stage != updates::Updater::Stage::Downloading);
+            const auto act = u != nullptr ? updateFlow::actionText (*u) : juce::String();
+            action.setButtonText (act.isNotEmpty() ? act : juce::String ("INSTALL"));
+            action.setVisible (act.isNotEmpty());
+            action.setEnabled (stage != updates::Updater::Stage::Downloading);
+            notes.setVisible (act.isNotEmpty());
+            repaint();
+        }
+
+        UiContext& ctx;
+        SettingsPanel options { "UPDATES" };
+        WingKey check { "CHECK FOR UPDATES", Icon::Reset }, action { "INSTALL", Icon::Check }, notes { "WHAT'S NEW", Icon::Info };
+        juce::Rectangle<int> box;
+    };
+
+    //==============================================================================
     /** SIDECAR's SETTINGS: what a WING doesn't have. The console's configuration, its
         finish, model and the interface (ConsolePanel's Sidecar part), the audio device,
         and the outputs' protection. */
@@ -2795,7 +2919,7 @@ namespace
 
     //==============================================================================
     /** SIDECAR (Sidecar's own tab, gold): SETTINGS (what a WING doesn't have),
-        PLUGINS and the LOG (system health and the event log), behind keys of its own. */
+        PLUGINS, UPDATES and the LOG (system health and the event log), behind keys of its own. */
     class SidecarTab final : public juce::Component
     {
     public:
@@ -2803,11 +2927,12 @@ namespace
         {
             Settings,
             Plugins,
+            Updates,
             Log
         };
 
         SidecarTab (UiContext& c, std::function<void (const juce::String&, std::unique_ptr<juce::Component>, OverlayPlacement)> overlay)
-            : settings (c, std::move (overlay)), plugins (c), log (c, true)
+            : settings (c, std::move (overlay)), plugins (c), updates (c), log (c, true)
         {
             addAndMakeVisible (keys);
             for (auto* p : pages())
@@ -2817,8 +2942,8 @@ namespace
 
         void showPage (int p)
         {
-            page = juce::jlimit (0, 2, p);
-            for (int i = 0; i < 3; ++i)
+            page = juce::jlimit (0, (int) Log, p);
+            for (int i = 0; i <= Log; ++i)
                 pages()[(size_t) i]->setVisible (i == page);
             keys.repaint();
             if (page == Settings)
@@ -2829,20 +2954,21 @@ namespace
         void resized() override
         {
             auto b = getLocalBounds();
-            keys.setBounds (b.removeFromTop (juce::roundToInt (wingPx (52.0f))).withWidth (juce::jmin (b.getWidth(), juce::roundToInt (wingPx (540.0f)))));
+            keys.setBounds (b.removeFromTop (juce::roundToInt (wingPx (52.0f))).withWidth (juce::jmin (b.getWidth(), juce::roundToInt (wingPx (720.0f)))));
             b.removeFromTop (setupGap());
             for (auto* p : pages())
                 p->setBounds (b);
         }
 
     private:
-        std::array<juce::Component*, 3> pages() { return { &settings, &plugins, &log }; }
+        std::array<juce::Component*, 4> pages() { return { &settings, &plugins, &updates, &log }; }
 
         int page = Settings;
         SidecarSettings settings;
         PluginsTab plugins;
+        UpdatesTab updates;
         UtilityPage log;
-        ChoiceKeys keys { { "SETTINGS", kHasPlugins ? "PLUGINS" : "OPTIONS", "LOG" }, [this] { return page; }, [this] (int i) { showPage (i); } };
+        ChoiceKeys keys { { "SETTINGS", kHasPlugins ? "PLUGINS" : "OPTIONS", "UPDATES", "LOG" }, [this] { return page; }, [this] (int i) { showPage (i); } };
     };
 } // namespace
 
@@ -2860,7 +2986,7 @@ SetupPage::SetupPage (UiContext& c) : ctx (c)
     pages.push_back (ownedPages.add (new SurfaceTab (ctx)));
     pages.push_back (ownedPages.add (new RemoteTab (ctx)));
     pages.push_back (ownedPages.add (new DawTab (ctx)));
-    // SIDECAR: Sidecar's own settings, PLUGINS and the LOG (system health and the event
+    // SIDECAR: Sidecar's own settings, PLUGINS, UPDATES and the LOG (system health and the event
     // log: the UTILITY screen's content; the WING's UTILITY key has no screen of its own).
     sidecarTab = ownedPages.add (new SidecarTab (ctx, overlay));
     pages.push_back (sidecarTab);
@@ -2889,11 +3015,13 @@ SetupPage::SetupPage (UiContext& c) : ctx (c)
         if (ctx.showScreen)
             ctx.showScreen (Screen::Setup);
         closeSubScreen();
-        // Past the tabs: SIDECAR's pages (UiContext::setupLogTab: its LOG).
+        // Past the tabs: SIDECAR's pages (UiContext::setupLogTab: its LOG, setupUpdatesTab: its UPDATES).
         if (tab >= (int) pages.size())
         {
             if (auto* sidecar = dynamic_cast<SidecarTab*> (sidecarTab))
-                sidecar->showPage (tab == UiContext::setupLogTab ? SidecarTab::Log : SidecarTab::Settings);
+                sidecar->showPage (tab == UiContext::setupLogTab       ? SidecarTab::Log
+                                   : tab == UiContext::setupUpdatesTab ? SidecarTab::Updates
+                                                                       : SidecarTab::Settings);
             tab = (int) pages.size() - 1;
         }
         tabRow.setCurrent (juce::jlimit (0, (int) pages.size() - 1, tab));

@@ -23,7 +23,7 @@ namespace livedaw::ui::universal
     something feeds, a DCA or mute group with members, or an FX slot in use
     (those stay, and it says so). AUDIO: the audio device. REMOTE: the WING,
     web and MIDI remotes' settings (RemotePanel). PREFERENCES: the interface,
-    delay compensation and output protection. On a dLive CONSOLE is its Mixer Config
+    delay compensation, output protection and the updater's settings and keys. On a dLive CONSOLE is its Mixer Config
     (MixerConfigPanel) instead: its counts follow from how its busses are laid out. */
 class SetupView final : public juce::Component, private juce::Timer
 {
@@ -71,6 +71,9 @@ public:
     ToggleKey consoleTab, audioTab, remoteTab, prefsTab, benchmarkTab, applyKey, revertKey;
     ChoiceBar interfaceChoice;
     ToggleKey compensationKey, protectionKey, gainBypassKey;
+    /** UPDATES (engine/Updater.h): CHECK FOR UPDATES AT START-UP, OFFER PRE-RELEASES, CHECK
+        FOR UPDATES, and INSTALL (or the release page) once a newer release is known. */
+    ToggleKey updateCheckKey, preReleaseKey, updateNowKey, updateActionKey;
     /** COPY FROM (docs/COPY_BETWEEN_CONSOLES.md): another console's settings into this one. */
     ToggleKey copyFromKey;
     /** COPY FROM's steps: the source (a kept console or a show file), what to copy, the copy and its report. */
@@ -90,6 +93,8 @@ private:
     class Row;
     /** Which of the two CONSOLE pages shows. */
     void showConsolePage();
+    /** The updater's keys and status line as the updater is (PREFERENCES). */
+    void refreshUpdates();
     void timerCallback() override
     {
         if (isVisible())
@@ -104,6 +109,9 @@ private:
     std::unique_ptr<AudioDeviceChooser> device;
     std::unique_ptr<juce::FileChooser> copyChooser;
     juce::String status;
+    /** The updater's status line (PREFERENCES), under its keys. */
+    juce::Rectangle<int> updateStatusArea;
+    juce::String updateStatus;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SetupView)
 };

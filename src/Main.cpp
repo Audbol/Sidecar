@@ -433,6 +433,14 @@ public:
 
         startAutosave();
         signalQuitter = std::make_unique<SignalQuitter>();
+
+        // The update check (about once a day, unless turned off), in the background once
+        // start-up is over; what it finds is offered at the next start (engine/Updater.h).
+        juce::Timer::callAfterDelay (5000, [safe = juce::Component::SafePointer<ui::MainComponent> (main)]
+        {
+            if (safe != nullptr)
+                safe->checkForUpdatesIfDue();
+        });
     }
 
     void shutdown() override

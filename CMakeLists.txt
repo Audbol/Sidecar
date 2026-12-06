@@ -153,7 +153,8 @@ set(LIVEDAW_ENGINE_SOURCES
     src/engine/VirgilAudioDevice.cpp
     src/engine/VirgilPlusDevice.cpp
     src/engine/WingRemote.cpp
-    src/engine/WebRemote.cpp)
+    src/engine/WebRemote.cpp
+    src/engine/Updater.cpp)
 
 # MIDI remote control and DAW remote control (MCU / HUI).
 list(APPEND LIVEDAW_ENGINE_SOURCES
@@ -264,6 +265,7 @@ function(livedaw_configure_juce_target target)
             juce::juce_audio_devices
             juce::juce_audio_processors
             juce::juce_dsp
+            juce::juce_cryptography     # the updater's SHA-256 check of a download (src/engine/Updater.cpp)
         PUBLIC
             juce::juce_recommended_config_flags
             $<$<BOOL:${LIVEDAW_LTO}>:juce::juce_recommended_lto_flags>
@@ -367,6 +369,7 @@ set(LIVEDAW_UI_SOURCES
     src/ui/WingPopups.cpp
     src/ui/SurfaceParts.cpp
     src/ui/StartupNotice.cpp
+    src/ui/UpdateFlow.cpp
     src/ui/MixerChooser.cpp
     src/ui/CustomControlsPage.cpp
     src/ui/MonitorsPage.cpp
@@ -587,6 +590,7 @@ if(LIVEDAW_BUILD_TESTS)
         tests/SandboxTests.cpp
         tests/RealPluginTests.cpp
         tests/WindowTests.cpp
+        tests/UpdaterTests.cpp
         src/sandbox/TestPlugins.cpp
         ${LIVEDAW_ENGINE_SOURCES}
         ${LIVEDAW_DAW_SOURCES}

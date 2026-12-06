@@ -18,6 +18,7 @@
 #include "ui/PluginOverviewWindow.h"
 #include "ui/MixerChooser.h"
 #include "ui/StartupNotice.h"
+#include "ui/UpdateFlow.h"
 #include "ui/UniversalSkin.h"
 #include "ui/universal/Groups.h"
 #include "ui/WebMirror.h"
@@ -151,6 +152,9 @@ MainComponent::MainComponent (juce::AudioDeviceManager& dm, MixerEngine& e, Plug
 {
     juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
     setLookAndFeel (&lookAndFeel);
+    // The updater checks only when asked (checkForUpdatesIfDue, SETUP's UPDATES).
+    updater = std::make_unique<updates::Updater> (props, l);
+    ctx.updater = updater.get();
     // The surface's finish and the console model (SETUP > SIDECAR)
     // are app settings; the COMPACT is black.
     const auto look = ConsoleLook::load (settings);
@@ -1129,7 +1133,18 @@ void MainComponent::setFullScreen (bool shouldBe)
 
 void MainComponent::showStartupNotice (std::function<void()> then)
 {
-    startupNotice::show (settings, *this, true, std::move (then));
+    startupNotice::show (settings, *this, true, [safe = juce::Component::SafePointer<MainComponent> (this), then]
+    {
+        if (safe == nullptr)
+            return;
+        updateFlow::offerAtStartup (safe->updater.get(), *safe, then);
+    });
+}
+
+void MainComponent::checkForUpdatesIfDue()
+{
+    if (updater != nullptr)
+        updater->checkIfDue();
 }
 
 void MainComponent::showMixerChooser (bool canContinue, std::function<void()> beforeFresh, std::function<void()> done)

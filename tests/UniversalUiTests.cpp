@@ -3,6 +3,7 @@
 #include <set>
 #include "TestHelpers.h"
 #include "engine/EventLog.h"
+#include "engine/Updater.h"
 #include "engine/PluginHost.h"
 #include "engine/Show.h"
 #include "engine/Recorder.h"
@@ -1369,6 +1370,40 @@ public:
             view.remove();
             expectEquals (view.getNumRows(), 1);
             expect (keepPicture (view.createComponentSnapshot (view.getLocalBounds(), true, 1.0f), "universal-scenes.png"));
+        }
+
+        beginTest ("SETUP > PREFERENCES: the updater's settings and keys");
+        {
+            MixerEngine engine (0);
+            UiRig rig (engine);
+            // An updater that knows of a newer release, with no installer (no check: none is due).
+            rig.settings.setValue (updates::prefs::checkAtStartup, false);
+            rig.settings.setValue (updates::prefs::found, R"({ "tag_name": "v99.0.0", "html_url": "https://example.invalid/r", "assets": [] })");
+            updates::Updater updater (rig.settings, rig.log, "0.4.0");
+            rig.ctx.updater = &updater;
+            auto viewOwner = std::make_unique<SetupView> (rig.ctx, Theme::charcoal());
+            auto& view = *viewOwner;
+            view.setSize (1200, 800);
+            view.showPage (SetupView::Page::Preferences);
+            for (auto* key : { &view.updateCheckKey, &view.preReleaseKey, &view.updateNowKey, &view.updateActionKey })
+            {
+                expect (key->isVisible() && ! key->getBounds().isEmpty(), key->getButtonText());
+                expect (view.getLocalBounds().contains (key->getBounds()), key->getButtonText() + " on the page");
+            }
+            expectEquals (view.updateActionKey.getButtonText(), juce::String ("DOWNLOAD PAGE: SIDECAR 99.0.0"));
+            expect (! view.updateCheckKey.isOn() && ! view.preReleaseKey.isOn());
+            view.updateCheckKey.onClick();
+            expect (view.updateCheckKey.isOn() && rig.settings.getBoolValue (updates::prefs::checkAtStartup, false));
+            view.preReleaseKey.onClick();
+            expect (rig.settings.getBoolValue (updates::prefs::preReleases, false));
+            view.preReleaseKey.onClick();
+            expect (! rig.settings.getBoolValue (updates::prefs::preReleases, true));
+            expect (keepPicture (view.createComponentSnapshot (view.getLocalBounds(), true, 1.0f), "universal-setup-preferences.png"));
+            // Another page: the updater's keys go.
+            view.showPage (SetupView::Page::Console);
+            expect (! view.updateNowKey.isVisible() && ! view.updateActionKey.isVisible() && ! view.updateCheckKey.isVisible());
+            viewOwner.reset();
+            rig.ctx.updater = nullptr;
         }
 
         beginTest ("A dLive's Mixer Config, in SETUP");
