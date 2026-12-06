@@ -108,8 +108,9 @@ void offer (Updater& updater, juce::Component& host, const updates::Release& rel
         text << "DOWNLOAD PAGE opens its release page in the browser, with the files for every system.";
     text << " SKIP THIS VERSION: it isn't offered again when Sidecar starts (a newer one is). The check at start-up "
             "can be turned off under SETUP > SIDECAR > UPDATES (the Universal Mixer: SETUP > PREFERENCES).";
-    if (const auto notes = updates::notesAsNotice (release.notes); notes.isNotEmpty())
-        text << "\n\n## What's new\n" << notes;
+    // Release notes start with a heading of their own (# Sidecar 0.3.2 (beta)): "What's new" only for notes without one.
+    if (const auto notes = updates::notesAsNotice (release.notes).trimStart(); notes.isNotEmpty())
+        text << (notes.startsWith ("## ") ? "\n\n" : "\n\n## What's new\n") << notes;
 
     popups::NoticeOptions options;
     options.okText = "LATER";
