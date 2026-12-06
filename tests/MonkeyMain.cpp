@@ -959,7 +959,9 @@ public:
         log.info ("Monkey test");
 
         // Only the virtual device: no hardware is opened.
-        deviceManager.addAudioDeviceType (std::make_unique<VirtualAudioIODeviceType>());
+        auto virtualType = std::make_unique<VirtualAudioIODeviceType>();
+        auto* virtualDevices = virtualType.get(); // the device manager owns it
+        deviceManager.addAudioDeviceType (std::move (virtualType));
         deviceManager.setCurrentAudioDeviceType (VirtualAudioIODeviceType::kTypeName, true);
         if (const auto error = deviceManager.initialise (64, 64, nullptr, true); error.isNotEmpty())
             actionLog.write ("audio device: " + error);
@@ -1019,6 +1021,18 @@ public:
                     s.sampleRate = rate;
                     s.bufferSize = buffer;
                     return deviceManager.setAudioDeviceSetup (s, true);
+                };
+            if (! args.contains ("--soak-no-device"))
+                soakOptions.changeDeviceShape = [this, virtualDevices] (int virgil)
+                {
+                    // Another device, as when SETUP > AUDIO picks Virgil: closed and opened again.
+                    virtualDevices->setVirgilChannels (virgil);
+                    const auto s = deviceManager.getAudioDeviceSetup();
+                    deviceManager.closeAudioDevice();
+                    auto error = deviceManager.setAudioDeviceSetup (s, true);
+                    if (error.isEmpty() && deviceManager.getCurrentAudioDevice() == nullptr)
+                        error = "no device after reopening it";
+                    return error;
                 };
             soakRun = std::make_unique<Soak> (*engine, *show, *main, *callback, *soakSignals, home, seed, (double) seconds, soakOptions);
         }

@@ -523,6 +523,15 @@ Recorder::Source Session::defaultTrackSource (int n) const
     return s;
 }
 
+int64 Session::addNewTrack (int index)
+{
+    TrackData t;
+    const int n = project.getNumTracks();
+    t.colour = 1 + n % 18;
+    t.source = defaultTrackSource (n); // the computer's input n (VIRGIL n on Virgil)
+    return project.addTrack (t, index);
+}
+
 void Session::locate (int64 position)
 {
     recorder.locate (juce::jmax<int64> (0, position));

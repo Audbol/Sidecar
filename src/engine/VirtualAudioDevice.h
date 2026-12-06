@@ -34,7 +34,15 @@ public:
     bool hasSeparateInputsAndOutputs() const override { return false; }
     juce::AudioIODevice* createDevice (const juce::String& outputDeviceName, const juce::String& inputDeviceName) override;
 
+    /** How many of the channels, from the first, are Virgil's (the VIRGIL routing group; the
+        rest are INTERFACE), as "Virgil" or "Virgil + another device" has them. 0 (the default):
+        an ordinary interface. A device made after the call has it: the soak test closes and
+        reopens the device to change it. */
+    void setVirgilChannels (int n) noexcept;
+
 private:
+    std::atomic<int> virgilChannels { 0 };
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VirtualAudioIODeviceType)
 };
 

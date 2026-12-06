@@ -1,5 +1,7 @@
 #include "engine/VirtualAudioDevice.h"
 
+#include "engine/AudioDeviceNotes.h"
+
 #include <chrono>
 #include <thread>
 
@@ -18,14 +20,20 @@ juce::StringArray channelNames (const char* prefix)
 
 /** The device: a thread that calls the callback once per block, on time. */
 class VirtualAudioIODevice final : public juce::AudioIODevice,
+                                   public AudioDeviceNotes,
                                    private juce::Thread
 {
 public:
-    VirtualAudioIODevice()
+    explicit VirtualAudioIODevice (int virgilChannels)
         : juce::AudioIODevice (VirtualAudioIODeviceType::kDeviceName, VirtualAudioIODeviceType::kTypeName),
-          juce::Thread ("LiveDAW virtual audio device")
+          juce::Thread ("LiveDAW virtual audio device"),
+          virgil (juce::jlimit (0, VirtualAudioIODeviceType::kNumChannels, virgilChannels))
     {
     }
+
+    // As Virgil, or "Virgil + another device", would have its channels (VirtualAudioIODeviceType::setVirgilChannels).
+    juce::String getDropoutNote() const override { return {}; }
+    int getVirgilChannels (bool) const override { return virgil; }
 
     ~VirtualAudioIODevice() override { close(); }
 
@@ -158,6 +166,7 @@ private:
     int bufferSize = 256;
     bool opened = false;
     std::atomic<int> xruns { 0 };
+    const int virgil;
 };
 } // namespace
 
@@ -166,6 +175,11 @@ VirtualAudioIODeviceType::VirtualAudioIODeviceType() : juce::AudioIODeviceType (
 juce::StringArray VirtualAudioIODeviceType::getDeviceNames (bool) const
 {
     return { kDeviceName };
+}
+
+void VirtualAudioIODeviceType::setVirgilChannels (int n) noexcept
+{
+    virgilChannels = juce::jlimit (0, kNumChannels, n);
 }
 
 int VirtualAudioIODeviceType::getDefaultDeviceIndex (bool) const
@@ -184,7 +198,7 @@ juce::AudioIODevice* VirtualAudioIODeviceType::createDevice (const juce::String&
     const auto name = outputDeviceName.isNotEmpty() ? outputDeviceName : inputDeviceName;
     if (name.isNotEmpty() && name != kDeviceName)
         return nullptr;
-    return new VirtualAudioIODevice();
+    return new VirtualAudioIODevice (virgilChannels.load());
 }
 
 } // namespace livedaw

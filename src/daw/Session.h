@@ -289,6 +289,9 @@ public:
     std::function<int (int)> computerInputPort;
     /** The input a new track `n` (0-based) records: the computer's input n+1. */
     Recorder::Source defaultTrackSource (int n) const;
+    /** A new empty track at `index` (-1: last), as the recorder's ADD TRACK makes it: the next
+        colour and the computer's input of its number (within the caller's edit). Its id. */
+    int64 addNewTrack (int index = -1);
 
     /** Pushes the playlist and loop to the recorder now (tests). */
     void pushPlaylistNow();

@@ -156,6 +156,10 @@ public:
         std::function<juce::String (double sampleRate, int bufferSize)> changeDevice;
         double deviceRate = 48000.0;
         int deviceBuffer = 128;
+        /** Reopens the audio device with its first `virgil` channels Virgil's (the VIRGIL group,
+            the rest INTERFACE): Virgil alone, "Virgil + another device", or (0) an interface.
+            Returns an error, or nothing. Empty: the device stays an interface. */
+        std::function<juce::String (int virgil)> changeDeviceShape;
     };
 
     Soak (MixerEngine& e, Show& s, ui::MainComponent& m, CheckedCallback& cb, livedaw::soak::Signals& sig, const juce::File& homeFolder,
@@ -771,6 +775,11 @@ private:
     // Recording: RECORD ALL CHANNELS into a new project, 20 to 60 s, in a different format
     // each time. Each take must be there, readable, as long as the recording and not silent;
     // the project folder is deleted once checked (64 channels of 32-bit float: 12 MB a second).
+    // Every third recording is instead on the recorder's own tracks, 4 to 64 of them made as
+    // ADD TRACK makes them (each records the computer's input of its number), with the audio
+    // device in turn Virgil alone, "Virgil + another device" and an interface: a track's input
+    // the device hasn't got, or one that records the wrong input or nothing, is a fault. (Each
+    // new track took INTERFACE n, which Virgil alone hasn't got: nothing could be recorded.)
 
     static AudioFileFormat recordFormat (int n)
     {
@@ -800,30 +809,85 @@ private:
         return channels;
     }
 
+    static juce::String shapeName (int virgil)
+    {
+        return virgil <= 0 ? juce::String ("an interface")
+             : virgil >= livedaw::soak::Signals::kInputs ? juce::String ("Virgil alone")
+                                                         : "Virgil + another device (" + juce::String (virgil) + " + "
+                                                               + juce::String (livedaw::soak::Signals::kInputs - virgil) + ")";
+    }
+
+    /** Reopens the audio device with its first `virgil` channels Virgil's. False after a fault. */
+    bool setDeviceShape (double t, int virgil)
+    {
+        if (options.changeDeviceShape == nullptr || virgil == deviceVirgil)
+            return true;
+        rides.clear();
+        openSettleWindow (t);
+        const double t0 = now();
+        const auto error = options.changeDeviceShape (virgil);
+        const double took = now() - t0;
+        deviceMsMax = juce::jmax (deviceMsMax, took);
+        if (error.isNotEmpty())
+        {
+            fault ("DEVICE", shapeName (virgil) + ": " + error);
+            return false;
+        }
+        deviceVirgil = virgil;
+        ++deviceChanges;
+        deviceSettings.insert (shapeName (virgil));
+        count ("device change");
+        actionLog.write ("SOAK: audio device now " + shapeName (virgil) + " (" + soaktest::fmt (took, 0) + " ms)");
+        quietUntil = t + 10000.0;
+        return true;
+    }
+
     void startRecording (double t)
     {
         auto& session = main.getRecordingSession();
         session.newProject();
-        const auto channels = channelInfos();
-        if (channels.empty())
-            return;
-        session.setupRecordAllChannels (channels);
+        ownTracks = recordings % 3 == 1;
+        if (ownTracks)
+        {
+            static constexpr int shapes[] = { livedaw::soak::Signals::kInputs, livedaw::soak::Signals::kInputs / 2, 0 };
+            const int virgil = shapes[ownTrackRecordings % (int) std::size (shapes)];
+            if (! setDeviceShape (t, virgil))
+                return;
+            // On Virgil + another device, more tracks than Virgil has: the last are the other device's.
+            const int least = virgil > 0 && virgil < livedaw::soak::Signals::kInputs ? virgil + 1 : 4;
+            const int n = least + rng.nextInt (Recorder::kMaxRecordTracks - least + 1);
+            for (int i = 0; i < n; ++i)
+                session.addNewTrack();
+            session.armAll (true);
+        }
+        else
+        {
+            const auto channels = channelInfos();
+            if (channels.empty())
+                return;
+            session.setupRecordAllChannels (channels);
+        }
         recFormat = recordFormat (recordings);
         session.setRecordFormat (recFormat);
         recorderDropoutsBefore = session.getRecorder().getDropouts();
         if (const auto r = session.record(); r.failed())
         {
-            fault ("RECORDING", "it could not start (" + recFormat.shortName() + "): " + r.getErrorMessage());
+            fault ("RECORDING", "it could not start (" + recFormat.shortName() + (ownTracks ? ", the recorder's own tracks on " + shapeName (deviceVirgil) : juce::String())
+                                    + "): " + r.getErrorMessage());
+            ++recordings; // the next one is another kind
+            finishRecording (t);
             return;
         }
         ++recordings;
+        if (ownTracks)
+            ++ownTrackRecordings;
         recState = Rec::rolling;
         recArmed = juce::jmin (session.getNumArmed(), Recorder::kMaxRecordTracks);
         recordUntil = t + 1000.0 * (20.0 + 40.0 * rng.nextDouble());
         recCheckDeadline = 0.0;
-        count ("recording");
-        actionLog.write ("SOAK: recording " + juce::String (recArmed) + " tracks as " + recFormat.shortName() + " on the "
-                         + ui::mixerChooser::label (main.runningConsole()));
+        count (ownTracks ? "recording, the recorder's own tracks" : "recording");
+        actionLog.write ("SOAK: recording " + juce::String (recArmed) + (ownTracks ? " of the recorder's own tracks on " + shapeName (deviceVirgil) : juce::String (" tracks"))
+                         + " as " + recFormat.shortName() + " on the " + ui::mixerChooser::label (main.runningConsole()));
     }
 
     void recordStep (double t)
@@ -854,7 +918,7 @@ private:
         // The takes arrive as clips on the armed tracks.
         if (countTakes() < recArmed && t < recCheckDeadline)
             return;
-        if (checkRecording() && options.playback && rng.nextInt (10) < 6)
+        if (checkRecording() && options.playback && ! ownTracks && rng.nextInt (10) < 6)
             startPlayback (t);
         else
             finishRecording (t);
@@ -998,12 +1062,14 @@ private:
         auto& project = session.getProject();
         const double rate = juce::jmax (1.0, session.getRecorder().getSampleRate());
         juce::StringArray problems;
-        int takes = 0, quietTakes = 0;
+        int takes = 0, quietTakes = 0, armed = -1;
+        juce::StringArray silent;
         juce::int64 bytes = 0;
         for (auto& track : project.getTracks())
         {
             if (! track.arm)
                 continue;
+            ++armed;
             const auto clips = project.getClips (track.id);
             if (clips.empty())
                 continue;
@@ -1019,17 +1085,24 @@ private:
             const double seconds = (double) reader->lengthInSamples / rate;
             if (std::abs (seconds - recSeconds) > 0.5)
                 problems.add (file.getFileName() + " is " + soaktest::fmt (seconds, 1) + " s long, the recording " + soaktest::fmt (recSeconds, 1) + " s");
-            if (takes <= 8) // the first few: every input carries a signal
+            // The first few: every input carries a signal. On the recorder's own tracks also the
+            // last few (the second device's, on Virgil + another device), and each must.
+            if (ownTracks ? armed < 4 || armed >= recArmed - 4 : takes <= 8)
             {
                 juce::Range<float> levels[2];
                 reader->readMaxLevels (0, reader->lengthInSamples, levels, (int) juce::jmin (2u, reader->numChannels));
                 if (juce::jmax (std::abs (levels[0].getStart()), std::abs (levels[0].getEnd())) < 1.0e-5f)
+                {
                     ++quietTakes;
+                    silent.add ("track " + juce::String (armed + 1) + " (" + daw::describeSource (track.source) + ")");
+                }
             }
         }
         if (takes < recArmed)
             problems.insert (0, juce::String (recArmed - takes) + " of " + juce::String (recArmed) + " takes missing");
-        if (quietTakes > 4)
+        if (ownTracks && quietTakes > 0)
+            problems.add ("silent on " + shapeName (deviceVirgil) + ": " + silent.joinIntoString (", "));
+        else if (! ownTracks && quietTakes > 4)
             problems.add (juce::String (quietTakes) + " of the first 8 takes silent");
         const int dropouts = session.getRecorder().getDropouts() - recorderDropoutsBefore;
         if (dropouts > 0)
@@ -1038,7 +1111,8 @@ private:
         recordedBytes += bytes;
         if (! problems.isEmpty())
         {
-            fault ("RECORDING", recFormat.shortName() + ", " + juce::String (recArmed) + " tracks: " + problems.joinIntoString ("; "));
+            fault ("RECORDING", recFormat.shortName() + ", " + juce::String (recArmed) + (ownTracks ? " of the recorder's own tracks" : " tracks") + ": "
+                                    + problems.joinIntoString ("; "));
             return false;
         }
         actionLog.write ("SOAK: recorded " + juce::String (takes) + " takes of " + soaktest::fmt (recSeconds, 1) + " s as " + recFormat.shortName()
@@ -1059,6 +1133,7 @@ private:
         if (folder.isDirectory())
             folder.deleteRecursively();
         recState = Rec::idle;
+        setDeviceShape (t, 0); // the run's own device again
         // A reference check that came due meanwhile waits a little longer.
         nextReferenceAt = juce::jmax (nextReferenceAt, t + 1000.0);
     }
@@ -1525,7 +1600,8 @@ private:
             dropoutsWhileSwitching += callback.overruns.load() - overrunsBeforeSwitch;
         }
         const float peak = signals.takePeak();
-        if (! noReference && phase == Phase::running && t > quietUntil)
+        // On Virgil alone the console's patches to INTERFACE carry nothing: the outputs may be quiet.
+        if (! noReference && phase == Phase::running && t > quietUntil && deviceVirgil == 0)
         {
             if (peak < 1.0e-5f) // -100 dBFS
             {
@@ -1740,7 +1816,8 @@ private:
                    + names.joinIntoString (", "));
         }
         if (options.recording)
-            r.add ("Recordings: " + juce::String (recordings) + " (" + soaktest::fmt (recordedSeconds / 60.0, 1) + " minutes, "
+            r.add ("Recordings: " + juce::String (recordings) + ", " + juce::String (ownTrackRecordings) + " of them on the recorder's own tracks ("
+                   + soaktest::fmt (recordedSeconds / 60.0, 1) + " minutes, "
                    + soaktest::fmt ((double) recordedBytes / 1073741824.0, 1) + " GB written, then deleted)");
         if (options.recording && options.playback)
             r.add ("Playbacks (virtual soundcheck): " + juce::String (playbacks) + " (" + soaktest::fmt (playedSeconds / 60.0, 1) + " minutes)");
@@ -1749,7 +1826,7 @@ private:
             juce::StringArray used;
             for (auto& s : deviceSettings)
                 used.add (s);
-            r.add ("Device changes: " + juce::String (deviceChanges) + ", the longest " + soaktest::fmt (deviceMsMax, 0) + " ms; buffers and rates: "
+            r.add ("Device changes: " + juce::String (deviceChanges) + ", the longest " + soaktest::fmt (deviceMsMax, 0) + " ms; buffers, rates and devices: "
                    + (used.isEmpty() ? juce::String ("none") : used.joinIntoString (", ")));
         }
         if (noReference)
@@ -1854,6 +1931,9 @@ private:
     AudioFileFormat recFormat = AudioFileFormat::wav (32);
     double nextRecordAt = 0.0, recordUntil = 0.0, recCheckDeadline = 0.0, recSeconds = 0.0, recordedSeconds = 0.0;
     int recordings = 0, recArmed = 0, recorderDropoutsBefore = 0;
+    bool ownTracks = false;           // this recording is on the recorder's own tracks (ADD TRACK's)
+    int ownTrackRecordings = 0;       // recordings on them so far (each on the next device shape)
+    int deviceVirgil = 0;             // the audio device's Virgil channels now (0: an interface, the run's own)
     juce::int64 recordedBytes = 0;
     Measurement firstBaseline;
     std::array<double, kLevels> baseline {}, tolerance {};

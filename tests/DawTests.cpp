@@ -743,10 +743,9 @@ private:
             expectEquals (session.defaultTrackSource (1).port, ld::kVirgilSourceBase + 1);
 
             auto& p = session.getProject();
-            TrackData td;
-            td.arm = true;
-            td.source = session.defaultTrackSource (0);
-            p.addTrack (td);
+            const auto id = session.addNewTrack(); // as ADD TRACK makes it
+            expectEquals (p.getTrackData (0).source.port, ld::kVirgilSourceBase);
+            p.setTrackProperty (id, ids::arm, true, false);
             std::vector<float> in0 (kBlock), out0 (kBlock), out1 (kBlock);
             auto run = [&] (int blocks)
             {

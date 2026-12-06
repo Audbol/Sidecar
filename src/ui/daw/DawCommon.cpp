@@ -438,12 +438,7 @@ void DawEditorState::paste (daw::int64 position)
     {
         const int row = base + item.trackOffset;
         while (project.getNumTracks() <= row)
-        {
-            daw::TrackData t;
-            t.colour = 1 + project.getNumTracks() % 18;
-            t.source = session.defaultTrackSource (project.getNumTracks());
-            project.addTrack (t);
-        }
+            session.addNewTrack();
         const auto track = project.getTrackData (row).id;
         made.insert (project.addClip (track, daw::clipmath::moveTo (item.clip, position + item.clip.start)));
         touched.insert (track);
@@ -518,12 +513,8 @@ void DawEditorState::toggleMuteSelection()
 void DawEditorState::addTrack()
 {
     project.beginEdit ("Add track");
-    daw::TrackData t;
-    const int n = project.getNumTracks();
-    t.colour = 1 + n % 18;
-    t.source = session.defaultTrackSource (n); // the computer's input n (VIRGIL n on Virgil)
     const int row = rowOf (session.selectedTrack);
-    selectTrack (project.addTrack (t, row >= 0 ? row + 1 : -1));
+    selectTrack (session.addNewTrack (row >= 0 ? row + 1 : -1));
 }
 
 void DawEditorState::deleteTrack (daw::int64 trackId)

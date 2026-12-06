@@ -82,7 +82,12 @@ channel (up to 64 tracks) for 20 to 60 s into a new project, in WAV 32F, WAV 24,
 AIFF 24 in turn: every take must be there, readable, as long as the recording and not
 silent, with no disk buffer dropouts. Six times in ten it then plays the takes back through
 virtual soundcheck, in PLAY (with a jump), LOOP or A->B: the position must move, stay in the
-loop, and A->B must stop at B. The project is then deleted. Every 30 to 60 minutes it changes
+loop, and A->B must stop at B. The project is then deleted. Every third recording is instead
+on the recorder's own tracks, 4 to 64 of them made as ADD TRACK makes them (each records the
+computer's input of its number), with the audio device in turn Virgil alone, "Virgil + another
+device" (32 + 32, with more than 32 tracks) and an interface: each must start, and the first and last four takes must
+carry their input's signal. The device is an interface again afterwards; on Virgil alone the
+outputs may be silent, as the console's patches are to INTERFACE. Every 30 to 60 minutes it changes
 the buffer size and now and then the sample rate (44.1 to 96 kHz), never to shorter blocks
 than the run's own, and goes back to them for each reference check. `-Without` leaves parts
 out (`switch`, `record`, `playback`, `fx`, `routing`, `device`). Dropouts in the 3 s after a
