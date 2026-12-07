@@ -71,6 +71,7 @@ public:
         usbMeters();
         showNames();
         patchLibrary();
+        confirmScenes();
     }
 
 private:
@@ -597,6 +598,43 @@ private:
         touch (d, "IO Mix Ext In");
         expect (! d.hasLibrary());
         folder.deleteRecursively();
+        rig.surface = nullptr;
+    }
+
+    void confirmScenes()
+    {
+        beginTest ("Confirm Scene Operations: Go, Store and Delete ask a second touch; off, one does");
+        using namespace ui::sq5;
+        Sq5Rig rig;
+        ui::Sq5Surface skin (rig.ctx);
+        rig.surface = &skin;
+        skin.setSize (1920, 1080);
+        auto& d = skin.getDisplay();
+        auto* ip1 = rig.engine.getChannels()[0].get();
+        ip1->params.faderDb = -10.0f;
+        rig.show.addScene ("A");
+        rig.show.addScene ("B");
+        d.showScreen (ui::sq5::Screen::Scenes);
+        touch (d, "Scene Row 1");
+        ip1->params.faderDb = -20.0f;
+        touch (d, "Go");
+        expectWithinAbsoluteError (ip1->params.faderDb.load(), -20.0f, 0.01f, "asked first");
+        expectEquals (d.getFields()[(size_t) d.findField ("Go")].caption, juce::String ("Confirm"));
+        touch (d, "Scene Row 2"); // choosing takes the question back
+        touch (d, "Scene Row 1");
+        touch (d, "Go");
+        touch (d, "Go");
+        expectWithinAbsoluteError (ip1->params.faderDb.load(), -10.0f, 0.01f, "confirmed");
+        touch (d, "Scene Row 2");
+        touch (d, "Delete");
+        expectEquals (rig.show.getNumScenes(), 2, "Delete asks first");
+        touch (d, "Delete");
+        expectEquals (rig.show.getNumScenes(), 1);
+        prefs::set (rig.settings, prefs::confirmScene, false);
+        d.showScreen (ui::sq5::Screen::Scenes);
+        touch (d, "Scene Row 1");
+        touch (d, "Delete");
+        expectEquals (rig.show.getNumScenes(), 0, "off: at once");
         rig.surface = nullptr;
     }
 };

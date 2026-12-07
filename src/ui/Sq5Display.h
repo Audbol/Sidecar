@@ -223,6 +223,8 @@ namespace prefs
     constexpr const char* overrideMix = "sq5.pafl.overrideMix";
     constexpr const char* preampOnSurface = "sq5.prefs.preampOnSurface";
     constexpr const char* fxFollowSel = "sq5.prefs.fxFollowSel";
+    /** Confirm Scene Operations (p.92): the Scene Manager's Go, Store and Delete ask again. */
+    constexpr const char* confirmScene = "sq5.prefs.confirmScene";
     /** Safe I/O Patching (p.92): the I/O screen's Patch switch; off, no switch and patching on. */
     constexpr const char* safePatch = "sq5.prefs.safePatch";
     /** Master Fader Mode: Listen Level, not Mix Master (p.103). */
@@ -665,6 +667,9 @@ private:
     /** The channel library's list, its Name and Colour recall option and an armed Delete. */
     int channelLibraryFirst = 0, channelLibraryPicked = 0;
     int patchLibraryFirst = 0, patchLibraryPicked = 0;
+    /** The Scene Manager's key waiting for its second touch (Confirm Scene Operations): 0 none,
+        1 Go, 2 Store, 3 Delete. */
+    int sceneArmed = 0;
     bool patchLibraryDeleteArmed = false;
     bool channelLibraryNames = true, channelLibraryDeleteArmed = false;
     /** The RTAs: the PEQ's overlay on, the Meters RTA's source (0 PAFL, else 1 + an

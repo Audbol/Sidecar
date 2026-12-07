@@ -5038,7 +5038,10 @@ public:
             rig.ctx.openShowFile = [&opened] (const juce::File& f) { opened = f; };
             display.touchField (display.findField ("Data"));
             expect (display.findField ("Recall") >= 0 && ! field ("Recall").enabled, "no shows yet");
+            // Store New asks for the show's name on the keyboard (p.80).
             display.touchField (display.findField ("Store New"));
+            expect (display.isNaming(), "the keyboard");
+            display.touchField (display.findField ("Keyboard Apply"));
             expect (stored.existsAsFile() && stored.getParentDirectory() == usb, stored.getFullPathName());
             expect (display.findField ("USB Show 1") >= 0, "listed");
             shot ("sq5-data.png");
@@ -5242,8 +5245,8 @@ public:
         skin.findKey ("Meters")->onClick();
         display.touchField (display.findField ("RTA"));
         expect (field ("RTA").enabled && display.findField ("RTA Source") >= 0);
-        // Its settings (p.55): kept in the app settings; Stereo is dim (Sidecar's RTA is mono).
-        expect (! field ("Mono/Stereo").enabled && field ("Max-Off-Peak").enabled);
+        // Its settings (p.55): kept in the app settings.
+        expect (field ("Mono/Stereo").enabled && field ("Max-Off-Peak").enabled);
         display.touchField (display.findField ("Average"));
         display.getRotaryBinding().set (1.0f);
         expectEquals (rig.settings.getIntValue ("sq5.rta0.average", 1), 2, "Fast");
@@ -5356,6 +5359,7 @@ public:
             channels[6]->params.faderDb = -5.0f;
             display.touchField (display.findField ("Cue Row 1"));
             display.touchField (display.findField ("Store"));
+            display.touchField (display.findField ("Store")); // Confirm Scene Operations: touched again
             channels[6]->params.faderDb = -30.0f;
             // The Global Filter blocks the inputs' faders: Go leaves channel 7's.
             display.touchField (display.findField ("Global Filter"));
@@ -5364,10 +5368,11 @@ public:
             expect (field ("Inputs Fader").lit && field ("Inputs Fader").lit(), "lit: blocked");
             shot ("sq5-globalfilter.png");
             display.touchField (display.findField ("Filter Other"));
-            expect (! field ("Control SoftKeys").enabled && ! field ("Output Sockets USB Patch").enabled && field ("Output Sockets Local Patch").enabled);
+            expect (field ("Control SoftKeys").enabled && field ("Output Sockets USB Patch").enabled && ! field ("Output Sockets ME Patch").enabled);
             shot ("sq5-globalfilter-other.png");
             display.touchField (display.findField ("Scene Manager"));
             display.touchField (display.findField ("Cue Row 1"));
+            display.touchField (display.findField ("Go"));
             display.touchField (display.findField ("Go"));
             expectWithinAbsoluteError (channels[6]->params.faderDb.load(), -30.0f, 0.01f, "blocked");
             // The cue's scene's own Recall Filter, the pop-up over the Scene Manager.

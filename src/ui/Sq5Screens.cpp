@@ -1276,7 +1276,10 @@ void Display::buildScenes()
 {
     addSideTabs ({ "Scene Manager", "Cue List Editor", "Global Filter", "Safes" }, sceneTab);
     if (sceneTab != 0)
+    {
         recallFilterOpen = false;
+        sceneArmed = 0;
+    }
     if (sceneTab != 1)
         renumbering = removeAllArmed = false;
     switch (sceneTab)
@@ -1376,10 +1379,35 @@ void Display::buildSceneManager()
         f.press = [this, &picked, at]
         {
             picked = at;
+            sceneArmed = 0; // choosing takes a question back
             rebuild();
         };
     }
     const int scene = pickedScene();
+    // Confirm Scene Operations (p.92): Go, Store and Delete turn into Confirm and act on the
+    // second touch (the console asks in a pop-up).
+    const bool confirm = prefs::get (ctx.settings, prefs::confirmScene, true);
+    const auto asking = [this, confirm] (Field& key, int what, std::function<void()> act)
+    {
+        if (sceneArmed == what)
+        {
+            key.caption = "Confirm";
+            key.colour = juce::Colours::orange;
+            key.lit = [] { return true; };
+        }
+        key.press = [this, confirm, what, act]
+        {
+            if (confirm && sceneArmed != what)
+            {
+                sceneArmed = what;
+                rebuild();
+                return;
+            }
+            sceneArmed = 0;
+            act();
+            rebuild();
+        };
+    };
     const float x = body.getX() + 300.0f, w = body.getWidth() - 300.0f;
     {
         // The scene name field, across the top (p.67): a cue's is its scene's (p.69). Touched, the
@@ -1410,7 +1438,7 @@ void Display::buildSceneManager()
     add (Field::Header, { x, body.getY() + 40, w, 18 }, "Recall");
     auto& go = add (Field::Button, { x + 14, body.getY() + 66, 88, 34 }, "Go");
     go.enabled = scene >= 0;
-    go.press = [this] { recallSelectedScene (autoIncrement); };
+    asking (go, 1, [this] { recallSelectedScene (autoIncrement); });
     auto& inc = add (Field::Button, { x + 170, body.getY() + 66, 110, 34 }, "Auto Increment");
     inc.lit = [this] { return autoIncrement; };
     inc.press = [this] { autoIncrement = ! autoIncrement; };
@@ -1444,11 +1472,7 @@ void Display::buildSceneManager()
     };
     auto& store = key ("Store");
     store.enabled = scene >= 0;
-    store.press = [this, &show]
-    {
-        show.storeScene (pickedScene());
-        rebuild();
-    };
+    asking (store, 2, [this, &show] { show.storeScene (pickedScene()); });
     auto& addNew = key ("Add New");
     if (cueMode)
     {
@@ -1482,12 +1506,8 @@ void Display::buildSceneManager()
         };
     auto& del = key ("Delete");
     del.enabled = scene >= 0;
-    del.press = [this, &show]
-    {
-        // The scene goes, and in the Cue List its cues with it (p.69).
-        show.removeScene (pickedScene());
-        rebuild();
-    };
+    // The scene goes, and in the Cue List its cues with it (p.69).
+    asking (del, 3, [this, &show] { show.removeScene (pickedScene()); });
 }
 
 void Display::buildCueEditor()
@@ -2122,7 +2142,7 @@ void Display::buildSurfaceSetup()
                     onSurfaceChanged();
             };
         };
-        cell (0, 0, "Confirm Scene Operations", "sq5.prefs.confirmScene", true, false);
+        cell (0, 0, "Confirm Scene Operations", prefs::confirmScene, true, true);
         cell (1, 0, "Preamp On Surface", prefs::preampOnSurface, true, true);
         cell (2, 0, "Safe I/O Patching", prefs::safePatch, true, true);
         cell (0, 1, "Processing Screens Follow Surface", "sq5.prefs.followSurface", false, false);
