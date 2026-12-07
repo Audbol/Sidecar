@@ -9,7 +9,9 @@
 //!   switches;
 //! * more sources for the monitor paths than their one SOURCE (its MONITOR
 //!   SETUP plays several at once), each at the path's SOURCE level and gated
-//!   by a solo as the SOURCE is.
+//!   by a solo as the SOURCE is;
+//! * the monitor's own LISTEN (its MONITOR SETUP's PFL): the paths' SOURCE and
+//!   extras taken before their faders.
 //!
 //! The console's crate sets it from its own state (through the console
 //! text's hook); a reset clears it. None of it is in a `#[repr(C)]` struct:
@@ -59,9 +61,14 @@ pub struct ConsoleIo {
     pub monitor_sources: [AtomicI32; MONITOR_EXTRAS],
     /// Per monitor path, each extra's last (index, gain) (the audio thread's).
     monitor_last: UnsafeCell<[[(i32, f32); MONITOR_EXTRAS]; 2]>,
+    /// The monitor paths' SOURCE and extras before their faders and mutes (PFL), not
+    /// their outputs: a 01V's MONITOR SETUP LISTEN (Owner's Manual p.78).
+    pub monitor_pfl: AtomicBool,
+    /// Per monitor path, whether it played them pre-fader last block (the audio thread's).
+    monitor_pfl_last: UnsafeCell<[bool; 2]>,
 }
 
-// SAFETY: `delay_audio` and `monitor_last` are the audio thread's single-threaded
+// SAFETY: `delay_audio`, `monitor_last` and `monitor_pfl_last` are the audio thread's single-threaded
 // part's (prepare runs while it doesn't); each `cascade_last` cell is its main's task's;
 // the rest is atomics.
 unsafe impl Sync for ConsoleIo {}
@@ -77,6 +84,8 @@ impl Default for ConsoleIo {
             cascade_last: std::array::from_fn(|_| UnsafeCell::new(0.0)),
             monitor_sources: std::array::from_fn(|_| AtomicI32::new(-1)),
             monitor_last: UnsafeCell::new([[(-1, 0.0); MONITOR_EXTRAS]; 2]),
+            monitor_pfl: AtomicBool::new(false),
+            monitor_pfl_last: UnsafeCell::new([false; 2]),
         }
     }
 }
@@ -92,6 +101,7 @@ impl ConsoleIo {
         self.cascade_port.store(-1, Relaxed);
         self.cascade_main.store(0, Relaxed);
         self.set_monitor_sources(&[]);
+        self.monitor_pfl.store(false, Relaxed);
     }
 
     /// Delays hardware output `port` by `ms` (clamped to [`OUTPUT_DELAY_MAX_MS`]);
@@ -148,6 +158,7 @@ impl ConsoleIo {
         }
         *rate = sample_rate;
         *self.monitor_last.get() = [[(-1, 0.0); MONITOR_EXTRAS]; 2];
+        *self.monitor_pfl_last.get() = [self.monitor_pfl.load(Relaxed); 2];
         for c in &self.cascade_last {
             *c.get() = 0.0;
         }
@@ -206,6 +217,15 @@ impl ConsoleIo {
     #[allow(clippy::mut_from_ref)]
     pub(crate) unsafe fn monitor_ramps(&self, path: usize) -> &mut [(i32, f32); MONITOR_EXTRAS] {
         &mut (*self.monitor_last.get())[path.min(1)]
+    }
+
+    /// Monitor path `path`'s LISTEN last block (true: pre-fader).
+    ///
+    /// # Safety
+    /// As [`Self::monitor_ramps`].
+    #[allow(clippy::mut_from_ref)]
+    pub(crate) unsafe fn monitor_pfl_last(&self, path: usize) -> &mut bool {
+        &mut (*self.monitor_pfl_last.get())[path.min(1)]
     }
 }
 

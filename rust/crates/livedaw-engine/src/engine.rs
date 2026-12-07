@@ -3037,22 +3037,26 @@ impl Engine {
             let r = &mut a.monitor_ramps[path];
             let bus = &mut a.monitor[path];
             let hw = a.sources.hw_ptrs();
-            if index != r.source_index {
-                add_monitor_source(topo, hw, bus, r.source_index, r.source, 0.0, n);
+            // A console's monitor LISTEN (the 01V's MONITOR SETUP): its sources before their
+            // faders; a switch crossfades as a change of source does.
+            let pfl = self.console_io.monitor_pfl.load(Relaxed);
+            let was_pfl = std::mem::replace(self.console_io.monitor_pfl_last(path), pfl);
+            if index != r.source_index || pfl != was_pfl {
+                add_monitor_source(topo, hw, bus, r.source_index, r.source, 0.0, n, was_pfl);
                 r.source = 0.0;
                 r.source_index = index;
             }
-            add_monitor_source(topo, hw, bus, index, r.source, target, n);
+            add_monitor_source(topo, hw, bus, index, r.source, target, n, pfl);
             r.source = target;
             // A console's extra sources (the 01V's MONITOR SETUP), each as the SOURCE.
             for (extra, ramp) in self.console_io.monitor_sources.iter().zip(self.console_io.monitor_ramps(path).iter_mut()) {
                 let index = extra.load(Relaxed);
-                if index != ramp.0 {
-                    add_monitor_source(topo, hw, bus, ramp.0, ramp.1, 0.0, n);
+                if index != ramp.0 || pfl != was_pfl {
+                    add_monitor_source(topo, hw, bus, ramp.0, ramp.1, 0.0, n, was_pfl);
                     *ramp = (index, 0.0);
                 }
                 let t = if index >= 0 { target } else { 0.0 };
-                add_monitor_source(topo, hw, bus, index, ramp.1, t, n);
+                add_monitor_source(topo, hw, bus, index, ramp.1, t, n, pfl);
                 ramp.1 = t;
             }
         }
@@ -3289,7 +3293,7 @@ impl Engine {
             let bus = &mut a.monitor[mon];
             // ST: the stereo master's two sides.
             let st = gain(source::ST);
-            add_monitor_source(topo, hw, bus, 0, p.masters[mon][0], st, n);
+            add_monitor_source(topo, hw, bus, 0, p.masters[mon][0], st, n, false);
             p.masters[mon][0] = st;
             // MON: the mono master on both sides.
             let mono = gain(source::MONO);
@@ -3564,7 +3568,9 @@ unsafe fn solo_tap(s: &Strip, afl: bool, ch: usize, n: usize) -> &[f32] {
 }
 
 /// Adds monitor SOURCE `index` (a main, matrix, bus or aux output, or a pair of the
-/// inputs `hw`, as the channels take them) to a monitor path with a ramped gain.
+/// inputs `hw`, as the channels take them) to a monitor path with a ramped gain; `pfl`,
+/// a strip's signal before its fader and mute rather than its output.
+#[allow(clippy::too_many_arguments)]
 unsafe fn add_monitor_source(
     topo: &Topology,
     hw: &[*const f32],
@@ -3573,6 +3579,7 @@ unsafe fn add_monitor_source(
     last: f32,
     target: f32,
     n: usize,
+    pfl: bool,
 ) {
     if last == 0.0 && target == 0.0 {
         return;
@@ -3598,8 +3605,9 @@ unsafe fn add_monitor_source(
         return;
     }
     let [l, r] = bus;
-    add_with_gain_ramp(&mut l[..n], d.out(0, n), last, target);
-    add_with_gain_ramp(&mut r[..n], d.out(1, n), last, target);
+    let signal = |ch| if pfl { d.pfl(ch, n) } else { d.out(ch, n) };
+    add_with_gain_ramp(&mut l[..n], signal(0), last, target);
+    add_with_gain_ramp(&mut r[..n], signal(1), last, target);
 }
 
 /// Adds input port `port` (a hardware input; -1: none) to both sides of a monitor path with a

@@ -410,6 +410,11 @@ namespace y01v
         uint32_t monitorMaskOfEngine() const;
         /** The console's memory changed here: into the settings. */
         void saveMemory();
+        /** The panel's words in the console text alone (not the settings): the delays, the monitor. */
+        void savePanelText();
+        /** DELAY page 4's ON and time of output `output`: 0-1 STEREO OUT L and R, 2-5 OMNI OUT 1-4. */
+        KnobBinding outputDelayOn (int output);
+        KnobBinding outputDelayTime (int output);
         /** REMOTE page 1's banks to the MIDI memory (its bulk dump `I`), and back. */
         void pushInternalBanks();
         void pullInternalBanks();
@@ -505,6 +510,11 @@ namespace y01v
             /** OMNI OUT 1-4's delays (DELAY page 4, p.117): on, and in ms. */
             std::array<bool, 4> omniOn {};
             std::array<float, 4> omniMs {};
+            /** The STEREO OUT's left and right delays, each its own (DELAY page 4, p.91): on, and in ms. */
+            std::array<bool, 2> stOn {};
+            std::array<float, 2> stMs {};
+            /** MONITOR SETUP's LISTEN (p.78): the sources before their faders (PFL), else after (AFL). */
+            bool listenPfl = false;
             /** MONITOR SETUP's SOURCE switches (p.78): bit 0 STEREO OUT, 1 ST CASCADE IN, 2-5 AUX 1-4, 6-9 BUS 1-4. */
             uint32_t monitor = 1;
             /** STEREO CASCADE's ON/OFF and CH 13/14's FLIP (PAN/ROUT page 4, p.213). */

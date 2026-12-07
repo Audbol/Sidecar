@@ -1200,7 +1200,7 @@ public:
         expectEquals (display.getNumFields(), 0);
         shot ("y01v-setup-wordclock.png");
         skin.findKey ("SETUP")->onClick();
-        expectEquals (display.getNumFields(), 10 + 2 + 4); // the sources, MONI TRIM and MONO, SOLO SETUP's four
+        expectEquals (display.getNumFields(), 10 + 3 + 4); // the sources, MONI TRIM, MONO and LISTEN, SOLO SETUP's four
         display.cursor (1, 0);              // from STEREO OUT to AUX 1: both play (p.78)
         display.enter();
         expectEquals (engine.speakers.source.load(), MixerEngine::monitorSourceIndex (StripKind::Main, 0));

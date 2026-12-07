@@ -122,3 +122,58 @@ fn the_monitor_takes_several_sources() {
     rig.engine.reset();
     assert_eq!(rig.engine.console_io.monitor_sources[0].load(Relaxed), -1, "a reset clears them");
 }
+
+#[test]
+fn the_stereo_outs_sides_delay_apart() {
+    let mut rig = Rig::new();
+    rig.run(8, 0, 0.0);
+    let plain = rig.run(20, 0, 0.5);
+    let at = [0, 1].map(|side| first_over(&plain[side], 0.1).expect("CH 1 on STEREO OUT"));
+    let main = rig.engine.strips(StripKind::Main)[0].clone();
+    let input = &main.params.input;
+    input.delay_mode.store(2, Relaxed); // ms
+    input.delay.store(10.0);
+    main.delay_right.store(25.0);
+    input.delay_on.store(true, Relaxed);
+    rig.run(40, 0, 0.0);
+    let apart = rig.run(20, 0, 0.5);
+    assert_eq!(first_over(&apart[0], 0.1), Some(at[0] + 480), "L: 10 ms at 48 kHz");
+    assert_eq!(first_over(&apart[1], 0.1), Some(at[1] + 1200), "R: 25 ms");
+    // A side at 0 is undelayed; back to one delay, both sides by the left's.
+    input.delay.store(0.0);
+    rig.run(40, 0, 0.0);
+    let left_none = rig.run(20, 0, 0.5);
+    assert_eq!(first_over(&left_none[0], 0.1), Some(at[0]));
+    main.delay_right.store(-1.0);
+    input.delay.store(10.0);
+    rig.run(40, 0, 0.0);
+    let one = rig.run(20, 0, 0.5);
+    assert_eq!((first_over(&one[0], 0.1), first_over(&one[1], 0.1)), (Some(at[0] + 480), Some(at[1] + 480)));
+}
+
+#[test]
+fn the_monitors_listen_takes_its_sources_before_their_faders() {
+    let mut rig = Rig::new();
+    let c = &rig.engine.controls;
+    c.speakers.source.store(monitor_source_index(StripKind::Main, 0), Relaxed);
+    let main = rig.engine.strips(StripKind::Main)[0].clone();
+    main.params.fader_db.store(-90.0);
+    rig.run(8, 0, 0.0);
+    let afl = rig.run(20, 0, 0.5);
+    let tail = |v: &Vec<Vec<f32>>| v[MONITOR[0]][v[MONITOR[0]].len() - 1].abs();
+    assert!(tail(&afl) < 1e-3, "AFL: the STEREO fader down, nothing: {}", tail(&afl));
+    rig.engine.console_io.monitor_pfl.store(true, Relaxed);
+    let switching = rig.run(1, 0, 0.5);
+    let steps = switching[MONITOR[0]].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+    assert!(steps < 0.05, "it crossfades: {steps}");
+    let pfl = rig.run(20, 0, 0.5);
+    assert!(tail(&pfl) > 0.2, "PFL: the STEREO before its fader: {}", tail(&pfl));
+    // Its extras too: AUX 1, its master down.
+    let aux = rig.engine.strips(StripKind::Bus)[y01v::AUX].clone();
+    aux.params.fader_db.store(-90.0);
+    rig.engine.console_io.set_monitor_sources(&[monitor_source_index(StripKind::Bus, y01v::AUX)]);
+    let both = rig.run(20, 0, 0.5);
+    assert!(tail(&both) > tail(&pfl) + 0.2, "and AUX 1's before its master: {} then {}", tail(&pfl), tail(&both));
+    rig.engine.reset();
+    assert!(!rig.engine.console_io.monitor_pfl.load(Relaxed), "a reset takes it back to AFL");
+}

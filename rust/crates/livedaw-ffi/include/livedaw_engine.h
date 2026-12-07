@@ -2863,7 +2863,8 @@ extern "C"
     void ld_engine_console_osc_assign (const Engine*, int32_t kind, int32_t number, float left, float right);
     /** A console's own I/O as the engine plays it (set by its console text): `what` 0 output
         `index`'s delay in ms, 1 the cascade's first input port if it's on (else -1), 2 extra
-        monitor source `index` (-1 none). */
+        monitor source `index` (-1 none), 3 the monitor's LISTEN (1 PFL, 0 AFL), 4 main `index`'s
+        right side's own delay (-1: as its left). */
     float ld_engine_console_io (const Engine*, int32_t what, int32_t index);
     /** Any thread: TalkTag bits. */
     uint32_t ld_strip_talk_tags (const Strip*);

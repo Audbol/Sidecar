@@ -5,6 +5,7 @@
 #include "engine/Models.h"
 #include "engine/Y01VMidi.h"
 #include "engine/Yamaha01V.h"
+#include "ui/DelayUnits.h"
 #include "ui/DotFont.h"
 #include "ui/MeterBank.h"
 #include "ui/universal/Groups.h"
@@ -649,6 +650,40 @@ namespace y01v
                 in.delay = x * maxMs;
             };
             b.text = [&in, display] { return display != nullptr ? display->delayText (in.delay.load()) : juce::String (in.delay.load(), 1); };
+            return b;
+        }
+
+        /** The delay's MIX (-100 to +100: the delayed signal against the dry one, minus reversed)
+            and FB.GAIN (-99 to +99 %), as DELAY pages 2 and 3 print them (p.45). */
+        template <typename Input>
+        KnobBinding delayMixBinding (Input& in)
+        {
+            KnobBinding b;
+            b.label = "MIX";
+            b.steps = 201.0f;
+            b.get = [&in] { return juce::jlimit (0.0f, 1.0f, (in.delayMix.load() + 100.0f) / 200.0f); };
+            b.set = [&in] (float x) { in.delayMix = (float) (juce::roundToInt (juce::jlimit (0.0f, 1.0f, x) * 200.0f) - 100); };
+            b.text = [&in]
+            {
+                const int v = juce::roundToInt (in.delayMix.load());
+                return v > 0 ? "+" + juce::String (v) : juce::String (v);
+            };
+            return b;
+        }
+
+        template <typename Input>
+        KnobBinding delayFbBinding (Input& in)
+        {
+            KnobBinding b;
+            b.label = "FB.GAIN";
+            b.steps = 199.0f;
+            b.get = [&in] { return juce::jlimit (0.0f, 1.0f, (in.delayFb.load() + 99.0f) / 198.0f); };
+            b.set = [&in] (float x) { in.delayFb = (float) (juce::roundToInt (juce::jlimit (0.0f, 1.0f, x) * 198.0f) - 99); };
+            b.text = [&in]
+            {
+                const int v = juce::roundToInt (in.delayFb.load());
+                return (v > 0 ? "+" + juce::String (v) : juce::String (v)) + "%";
+            };
             return b;
         }
 
@@ -1356,6 +1391,8 @@ namespace y01v
             const int x = 120 + col * 42, y = 2 + row * 41;
             add (Cell::Switch, { x, y, 19, 9 }, bindBool ("DELAY", in.delayOn));
             add (Cell::Text, { x - 18, y + 10, 37, 9 }, delayBinding (in, this));
+            add (Cell::Text, { x - 17, y + 19, 37, 9 }, delayMixBinding (in)).raw = true;
+            add (Cell::Text, { x - 17, y + 29, 37, 9 }, delayFbBinding (in)).raw = true;
         }
     }
 
@@ -1376,9 +1413,6 @@ namespace y01v
             const int x = 120 + col * 42, y = 2 + row * 41;
             const auto number = page == 2 && i >= 4 ? juce::String (13 + (i - 4) * 2) + "-" + juce::String (14 + (i - 4) * 2) : juce::String (first + i);
             text (x - 3 - textWidth (number, false), y + 1, number);
-            // MIX and FB.GAIN: this delay's are fixed at all delay, no feedback.
-            text (x + 19 - textWidth ("+100", false), y + 20, "+100");
-            text (x + 19 - textWidth ("0%", false), y + 30, "0%");
         }
         for (int x : { 144, 186, 228 })
             dottedV (x, 0, kDotsH - 1);
@@ -3204,9 +3238,11 @@ namespace y01v
             for (int t : bank)
                 v.add (juce::String (t));
         ctx.settings.setValue (kPanelKey, v.joinIntoString (" "));
-        seenConsole = ctx.engine.setConsoleText (groupsText());
+        savePanelText();
         pushInternalBanks();
     }
+
+    void Display::savePanelText() { seenConsole = ctx.engine.setConsoleText (groupsText()); }
 
     // The fader groups, [ON] groups, group enables and pairs as the show and scenes keep them.
     juce::String Display::groupsText() const
@@ -3229,7 +3265,10 @@ namespace y01v
         }
         v.add ("omni=" + on.joinIntoString (","));
         v.add ("omnims=" + ms.joinIntoString (","));
+        v.add (juce::String ("st=") + (panel.stOn[0] ? "1" : "0") + "," + (panel.stOn[1] ? "1" : "0"));
+        v.add ("stms=" + juce::String (panel.stMs[0], 1) + "," + juce::String (panel.stMs[1], 1));
         v.add ("monitor=" + juce::String ((int) panel.monitor));
+        v.add (juce::String ("listen=") + (panel.listenPfl ? "1" : "0"));
         v.add (juce::String ("cascade=") + (panel.cascade ? "1" : "0"));
         v.add (juce::String ("flip=") + (panel.flip ? "1" : "0"));
         return v.joinIntoString (" ");
@@ -3257,7 +3296,17 @@ namespace y01v
         panel.omniOn.fill (false);
         panel.omniMs.fill (0.0f);
         panel.cascade = false;
+        panel.listenPfl = false;
         panel.monitor = monitorMaskOfEngine();
+        // An older show's STEREO OUT delay was one for both sides: the STEREO's own.
+        if (! ctx.engine.getMains().empty())
+        {
+            const auto& in = ctx.engine.getMain (0).params.input;
+            const float sr = ctx.engine.getSampleRate() > 0.0 ? (float) ctx.engine.getSampleRate() : 48000.0f;
+            const float ms = juce::jlimit (0.0f, 300.0f, delayToMs (in.delay.load(), juce::jlimit (0, 3, (int) in.delayMode.load()), sr));
+            panel.stOn.fill (in.delayOn.load());
+            panel.stMs.fill ((float) juce::roundToInt (ms * 10.0f) / 10.0f);
+        }
         const auto& channels = ctx.engine.getChannels();
         panel.flip = 12 < (int) channels.size() && channels[12]->params.inputLeft.load() == kDigitalInput;
         for (; at < v.size(); ++at)
@@ -3270,8 +3319,16 @@ namespace y01v
             else if (key == "omnims")
                 for (int i = 0; i < juce::jmin (4, list.size()); ++i)
                     panel.omniMs[(size_t) i] = juce::jlimit (0.0f, 300.0f, list[i].getFloatValue());
+            else if (key == "st")
+                for (int i = 0; i < juce::jmin (2, list.size()); ++i)
+                    panel.stOn[(size_t) i] = list[i] == "1";
+            else if (key == "stms")
+                for (int i = 0; i < juce::jmin (2, list.size()); ++i)
+                    panel.stMs[(size_t) i] = juce::jlimit (0.0f, 300.0f, list[i].getFloatValue());
             else if (key == "monitor")
                 panel.monitor = (uint32_t) value.getIntValue() & 0x3ffu;
+            else if (key == "listen")
+                panel.listenPfl = value == "1";
             else if (key == "cascade")
                 panel.cascade = value == "1";
             else if (key == "flip")
@@ -3500,6 +3557,8 @@ namespace y01v
             return;
         f (pa.input.trimDb, pb.input.trimDb);
         f (pa.input.delay, pb.input.delay);
+        f (pa.input.delayMix, pb.input.delayMix);
+        f (pa.input.delayFb, pb.input.delayFb);
         t (pa.input.delayOn, pb.input.delayOn);
         for (int bus = kAuxBus; bus < kEffectBus + 2; ++bus)
         {
@@ -3791,6 +3850,22 @@ namespace y01v
         auto& t = add (Cell::Text, { 259, 1, 31, 9 }, std::move (trim));
         t.dotted = t.raw = true;
         add (Cell::Switch, { 266, 23, 26, 10 }, bindBool ("MONO", e.monitorMono, "MONO", "ST")).raw = true;
+        // LISTEN: the sources before their faders (PFL) or after (AFL), through the console text
+        // (livedaw_01v::console), as the sources go.
+        KnobBinding listen;
+        listen.label = "LISTEN";
+        listen.steps = 2.0f;
+        listen.get = [this] { return panel.listenPfl ? 1.0f : 0.0f; };
+        listen.set = [this] (float v)
+        {
+            if (panel.listenPfl != (v >= 0.5f))
+            {
+                panel.listenPfl = v >= 0.5f;
+                savePanelText();
+            }
+        };
+        listen.text = [this] { return juce::String (panel.listenPfl ? "PFL" : "AFL"); };
+        add (Cell::Switch, { 222, 23, 32, 10 }, std::move (listen)).custom = true;
 
         const auto choice = [this] (const juce::String& label, std::function<bool()> get, std::function<void (bool)> set, const char* on, const char* off, juce::Rectangle<int> area, bool plain)
         {
@@ -3841,10 +3916,10 @@ namespace y01v
         textCentred ({ 217, 12, 40, 10 }, "LISTEN");
         box ({ 261, 12, 29, 10 });
         textCentred ({ 261, 12, 29, 10 }, "MONO");
-        // The monitor's own LISTEN and SOLO TRIM: drawn as the page has them. The engine's monitor
-        // takes its sources after their faders.
+        // The monitor's own LISTEN: its value highlighted, as the page has it. SOLO TRIM is drawn
+        // as the page has it.
         fill ({ 222, 23, 32, 10 });
-        textCentred ({ 222, 23, 32, 10 }, "AFL", false, false);
+        textCentred ({ 222, 23, 32, 10 }, panel.listenPfl ? "PFL" : "AFL", false, false);
 
         header ("SOLO SETUP", 48);
         text (190, 49, "SOLO TRIM =");
@@ -4241,43 +4316,59 @@ namespace y01v
         arrow (285, 72);
     }
 
-    // DELAY page 4 (pp.91, 117). The STEREO OUT's delay is one for both sides here; the OMNI OUTs'
-    // are each its own, after the OMNI OUT's selection (livedaw_01v::console: the engine's output
-    // delays, through the console text, so shows and scenes keep them).
+    // DELAY page 4 (pp.91, 117): the STEREO OUT's left and right delays, each its own, and the
+    // OMNI OUTs', each after the OMNI OUT's selection (livedaw_01v::console: the STEREO's output
+    // delay and the engine's output delays, through the console text, so shows and scenes keep them).
+    KnobBinding Display::outputDelayOn (int output)
+    {
+        KnobBinding on;
+        on.label = "DELAY";
+        on.steps = 2.0f;
+        const auto flag = [this, output]() -> bool& { return output < 2 ? panel.stOn[(size_t) output] : panel.omniOn[(size_t) (output - 2)]; };
+        on.get = [flag] { return flag() ? 1.0f : 0.0f; };
+        on.set = [this, flag] (float v)
+        {
+            if (flag() != (v >= 0.5f))
+            {
+                flag() = v >= 0.5f;
+                savePanelText();
+            }
+        };
+        on.text = [flag] { return juce::String (flag() ? "ON" : "OFF"); };
+        return on;
+    }
+
+    KnobBinding Display::outputDelayTime (int output)
+    {
+        KnobBinding ms;
+        ms.label = "DELAY";
+        ms.steps = 3001.0f;
+        const auto value = [this, output]() -> float& { return output < 2 ? panel.stMs[(size_t) output] : panel.omniMs[(size_t) (output - 2)]; };
+        ms.get = [value] { return juce::jlimit (0.0f, 1.0f, value() / 300.0f); };
+        ms.set = [this, value] (float v)
+        {
+            const float to = (float) juce::roundToInt (juce::jlimit (0.0f, 1.0f, v) * 3000.0f) / 10.0f;
+            if (value() != to)
+            {
+                value() = to;
+                savePanelText();
+            }
+        };
+        ms.text = [this, value] { return delayText (value()); };
+        return ms;
+    }
+
     void Display::buildOutputDelay()
     {
-        if (ctx.engine.getMains().empty())
-            return;
-        auto& in = ctx.engine.getMain (0).params.input;
         for (int side = 0; side < 2; ++side)
         {
-            add (Cell::Switch, { 146 + side * 42, 15, 20, 9 }, bindBool ("DELAY", in.delayOn));
-            add (Cell::Text, { 130 + side * 42, 28, 37, 9 }, delayBinding (in, this, 300.0f));
+            add (Cell::Switch, { 146 + side * 42, 15, 20, 9 }, outputDelayOn (side));
+            add (Cell::Text, { 130 + side * 42, 28, 37, 9 }, outputDelayTime (side));
         }
         for (int i = 0; i < 4; ++i)
         {
-            KnobBinding on;
-            on.label = "DELAY";
-            on.steps = 2.0f;
-            on.get = [this, i] { return panel.omniOn[(size_t) i] ? 1.0f : 0.0f; };
-            on.set = [this, i] (float v)
-            {
-                panel.omniOn[(size_t) i] = v >= 0.5f;
-                savePanel();
-            };
-            on.text = [this, i] { return juce::String (panel.omniOn[(size_t) i] ? "ON" : "OFF"); };
-            add (Cell::Switch, { 146 + i * 42, 47, 20, 9 }, std::move (on));
-            KnobBinding ms;
-            ms.label = "DELAY";
-            ms.steps = 3001.0f;
-            ms.get = [this, i] { return juce::jlimit (0.0f, 1.0f, panel.omniMs[(size_t) i] / 300.0f); };
-            ms.set = [this, i] (float v)
-            {
-                panel.omniMs[(size_t) i] = (float) juce::roundToInt (juce::jlimit (0.0f, 1.0f, v) * 3000.0f) / 10.0f;
-                savePanel();
-            };
-            ms.text = [this, i] { return delayText (panel.omniMs[(size_t) i]); };
-            add (Cell::Text, { 130 + i * 42, 60, 37, 9 }, std::move (ms));
+            add (Cell::Switch, { 146 + i * 42, 47, 20, 9 }, outputDelayOn (2 + i));
+            add (Cell::Text, { 130 + i * 42, 60, 37, 9 }, outputDelayTime (2 + i));
         }
     }
 
