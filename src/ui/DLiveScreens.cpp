@@ -6317,6 +6317,87 @@ namespace
         bool pan;
     };
 
+    /** The 5.1 window's 5.0 picture: L, C and R across the top, Ls and Rs in the lower corners,
+        the channel a red pointer among them (across: its Main pan; down: front to rear). */
+    class SurroundPad final : public juce::Component
+    {
+    public:
+        /** The pointer, 0 to 1 each way. */
+        std::function<juce::Point<float>()> position;
+        std::function<void (juce::Point<float>)> place;
+
+        void refresh()
+        {
+            if (position && position() != shown)
+                repaint();
+        }
+
+        juce::Rectangle<float> square() const { return getLocalBounds().toFloat().reduced (16.0f); }
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto r = square();
+            g.setColour (juce::Colour (0xff1f1b22));
+            g.fillRoundedRectangle (r, 5.0f);
+            g.setColour (juce::Colour (0xffc4c9ce));
+            g.drawRoundedRectangle (r, 5.0f, 3.0f);
+            // A speaker: a box and its cone, turned to face the middle.
+            const auto speaker = [&g, &r] (juce::Point<float> at)
+            {
+                const float angle = std::atan2 (r.getCentreY() - at.y, r.getCentreX() - at.x) - juce::MathConstants<float>::halfPi;
+                juce::Path p;
+                p.addRoundedRectangle (-11.0f, -12.0f, 22.0f, 9.0f, 2.0f);
+                p.startNewSubPath (-6.0f, -3.0f);
+                p.lineTo (6.0f, -3.0f);
+                p.lineTo (10.0f, 6.0f);
+                p.lineTo (-10.0f, 6.0f);
+                p.closeSubPath();
+                const auto t = juce::AffineTransform::rotation (angle).translated (at.x, at.y);
+                g.setColour (juce::Colour (0xffd8dce0));
+                g.fillPath (p, t);
+                g.setColour (juce::Colour (0xff5a6068));
+                g.strokePath (p, juce::PathStrokeType (1.2f), t);
+            };
+            speaker (r.getTopLeft());
+            speaker ({ r.getCentreX(), r.getY() });
+            speaker (r.getTopRight());
+            speaker (r.getBottomLeft());
+            speaker (r.getBottomRight());
+            shown = position ? position() : juce::Point<float> (0.5f, 0.0f);
+            const juce::Point<float> at (r.getX() + r.getWidth() * shown.x, r.getY() + r.getHeight() * shown.y);
+            g.setColour (kRed);
+            g.fillEllipse (juce::Rectangle<float> (9.0f, 9.0f).withCentre (at));
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override { mouseDrag (e); }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            const auto r = square();
+            if (place)
+                place ({ juce::jlimit (0.0f, 1.0f, (e.position.x - r.getX()) / r.getWidth()), juce::jlimit (0.0f, 1.0f, (e.position.y - r.getY()) / r.getHeight()) });
+            repaint();
+        }
+
+        void mouseDoubleClick (const juce::MouseEvent&) override
+        {
+            if (place)
+                place ({ 0.5f, 0.0f });
+            repaint();
+        }
+
+    private:
+        juce::Point<float> shown { -1.0f, -1.0f };
+    };
+
+    /** A level that rests at -inf (LFE): the fader's law, reset to off. */
+    KnobBinding bindOffFader (const juce::String& label, std::atomic<float>& v)
+    {
+        auto b = bindFader (label, v);
+        b.reset = [&v] { v.store (-144.0f); };
+        return b;
+    }
+
     const juce::Colour kPreGreen (0xff2fcf3c), kPostPurple (0xffb21fd2);
 
 }
@@ -6346,6 +6427,8 @@ void RoutingScreen::setStrip (Strip* s)
     {
         tab = first = 0;
         followOpen = false;
+        if (s == nullptr || ! s->isInput())
+            surround = Surround::None; // the window follows the selected input
     }
     strip = s;
     buildSends();
@@ -6615,6 +6698,11 @@ void RoutingScreen::rebuild()
         buildFollow();
         return;
     }
+    if (surround != Surround::None)
+    {
+        buildSurround();
+        return;
+    }
 
     // The tabs: an input's DCA and Mute Group, a mix's sources and its own assignments.
     const juce::StringArray names = isMixPage() ? juce::StringArray { "Input", "FX Return", "Group", "DCA", "Mute Group" } : juce::StringArray { "DCA", "Mute Group" };
@@ -6674,8 +6762,18 @@ void RoutingScreen::buildInput()
         const int y = 48 + (k - first) * 95;
         if (r.kind != Route::Group)
             addKnob ({ 378, y + 24, 76, 66 }, levelOf (r), false);
-        if (r.stereo && r.kind != Route::Group)
-            addKnob ({ 380, y + 4, 72, 20 }, panOf (r), true);
+        if (r.kind == Route::Main && mainMode() == 6)
+        {
+            // 5.1: the surround icon in place of the pan opens the window.
+            auto& icon = addKey ({ 382, y + 2, 68, 22 }, "5.1", kCyan, [this] { openSurround (Surround::FivePointOne); });
+            icon.fontSize = 12.0f;
+        }
+        else if (r.stereo && r.kind != Route::Group)
+        {
+            auto& pan = addKnob ({ 380, y + 4, 72, 20 }, panOf (r), true);
+            if (r.kind == Route::Main && mainMode() == 5)
+                pan.onTapped = [this] { openSurround (Surround::LcrPlus); }; // LCR+: the pan's touch opens its settings
+        }
         const auto route = r;
         if (r.kind == Route::Matrix || r.kind == Route::Fx || r.kind == Route::Aux)
         {
@@ -6936,6 +7034,137 @@ void RoutingScreen::buildFollow()
         u();
 }
 
+int RoutingScreen::mainMode() const
+{
+    int32_t pafl = 0, mode = 0;
+    return ld::ld_engine_dlive_structure (ctx.engine.getHandle(), &pafl, &mode) ? (int) mode : 0;
+}
+
+void RoutingScreen::openSurround (Surround s)
+{
+    const int wanted = s == Surround::FivePointOne ? 6 : s == Surround::LcrPlus ? 5 : -1;
+    const bool can = strip != nullptr && ! isMixPage() && ld::ld_strip_dlive (strip->getHandle()) != nullptr && mainMode() == wanted;
+    surround = can ? s : Surround::None;
+    rebuild();
+    repaint();
+}
+
+void RoutingScreen::placeSurround (float x, float y)
+{
+    if (strip == nullptr)
+        return;
+    strip->params.pan = juce::jlimit (-100.0f, 100.0f, -100.0f + 200.0f * x);
+    if (auto* d = ld::ld_strip_dlive (strip->getHandle()))
+        d->surroundRear = juce::jlimit (0.0f, 100.0f, 100.0f * y);
+}
+
+juce::Rectangle<int> RoutingScreen::surroundArea() const noexcept
+{
+    return surround == Surround::LcrPlus ? juce::Rectangle<int> (250, 120, 384, 290) : juce::Rectangle<int> (176, 50, 532, 470);
+}
+
+void RoutingScreen::buildSurround()
+{
+    auto* d = ld::ld_strip_dlive (strip->getHandle());
+    if (d == nullptr)
+        return;
+    const auto w = surroundArea();
+    const bool five = surround == Surround::FivePointOne, stereo = strip->params.stereo.load();
+    addKey ({ w.getRight() - 92, w.getY() + 4, 84, 26 }, "Close", kRed, [this] { openSurround (Surround::None); }).fontSize = 13.0f;
+
+    // The panning mode for the front three: in LCR+ every mono channel is LCR+, and a stereo one
+    // feeds LR alone in either mode (Sidecar's engine), so the list is offered in 5.1 alone.
+    static const char* const modes[] = { "LR", "LCR", "LCR+" };
+    const auto modeText = [d, five, stereo] { return juce::String (stereo ? "LR" : five ? modes[juce::jlimit (0, 2, (int) d->panMode.load())] : "LCR+"); };
+    auto& mode = addKey (five ? juce::Rectangle<int> (w.getCentreX() - 56, w.getY() + 44, 112, 32) : juce::Rectangle<int> (w.getRight() - 196, w.getY() + 48, 180, 34), modeText(), kCyan, {});
+    mode.dropdown = true;
+    mode.fontSize = 15.0f;
+    if (! five || stereo)
+    {
+        mode.setEnabled (false);
+        mode.setAlpha (0.45f);
+    }
+    mode.onClick = [this, d, &mode]
+    {
+        juce::PopupMenu menu;
+        for (int i = 0; i < 3; ++i)
+            menu.addItem (i + 1, modes[i], true, i == d->panMode.load());
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&mode), [safe = juce::Component::SafePointer<RoutingScreen> (this), d] (int r)
+        {
+            if (safe == nullptr || r <= 0)
+                return;
+            d->panMode = r - 1;
+            safe->repaint();
+        });
+    };
+    updaters.push_back ([&mode, modeText]
+    {
+        if (mode.getButtonText() != modeText())
+            mode.setButtonText (modeText());
+    });
+
+    // Divergence: C against LR, an LCR+ channel's alone.
+    auto& divergence = addKnob (five ? juce::Rectangle<int> (w.getRight() - 112, w.getY() + 104, 92, 86) : juce::Rectangle<int> (w.getRight() - 158, w.getY() + 140, 104, 104),
+                                bindLinear ("Divergence", d->divergence, 0.0f, 100.0f, " %", 0, 100.0f), false);
+    updaters.push_back ([this, d, five, &divergence]
+    {
+        const bool on = ! strip->params.stereo.load() && (! five || d->panMode.load() == 2);
+        if (divergence.isEnabled() != on)
+        {
+            divergence.setEnabled (on);
+            divergence.setAlpha (on ? 1.0f : 0.4f);
+        }
+    });
+
+    if (five)
+    {
+        addKnob ({ w.getX() + 18, w.getY() + 178, 92, 100 }, bindFader ("Level", strip->params.faderDb), false);
+        auto pad = std::make_unique<SurroundPad>();
+        pad->setBounds (w.getX() + 120, w.getY() + 84, 296, 296);
+        pad->position = [this, d] { return juce::Point<float> ((strip->params.pan.load() + 100.0f) / 200.0f, d->surroundRear.load() / 100.0f); };
+        pad->place = [this] (juce::Point<float> p) { placeSurround (p.x, p.y); };
+        addAndMakeVisible (*pad);
+        items.push_back (std::move (pad));
+        addKnob ({ w.getRight() - 112, w.getY() + 224, 92, 86 }, bindOffFader ("LFE", d->lfeDb), false);
+        addKnob ({ w.getRight() - 112, w.getY() + 344, 92, 86 }, bindFader ("Non-LFE", d->nonLfeDb), false);
+    }
+    else
+    {
+        addKnob ({ w.getX() + 44, w.getY() + 116, 96, 22 }, bindPan ("Pan", strip->params.pan), true);
+        addKnob ({ w.getX() + 38, w.getY() + 142, 108, 118 }, bindFader ("Level", strip->params.faderDb), false);
+    }
+    for (auto& u : updaters)
+        u();
+}
+
+void RoutingScreen::paintSurround (juce::Graphics& g)
+{
+    // The page dimmed under the window.
+    g.setColour (juce::Colours::black.withAlpha (0.5f));
+    g.fillRect (14, 40, 856, 490);
+    const auto w = surroundArea().toFloat();
+    const bool five = surround == Surround::FivePointOne;
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3e5060), w.getX(), w.getY(), juce::Colour (0xff22303c), w.getX(), w.getBottom(), false));
+    g.fillRoundedRectangle (w, 7.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.6f));
+    g.drawRoundedRectangle (w, 7.0f, 1.5f);
+    const auto head = w.withHeight (34.0f);
+    text (g, head, five ? "5.1 Surround" : "LCR+", 17.0f, juce::Colours::white, juce::Justification::centred);
+    g.drawHorizontalLine ((int) head.getBottom(), w.getX(), w.getRight());
+    text (g, { w.getX() + 14.0f, w.getY() + 40.0f, 150.0f, 22.0f }, strip->getLabel(), 17.0f, juce::Colours::white);
+    text (g, { w.getX() + 14.0f, w.getY() + 62.0f, 150.0f, 18.0f }, nameOf (*strip), 13.5f, juce::Colours::white.withAlpha (0.9f));
+    const auto title = [&g] (float x, float y, float width, const juce::String& s) { text (g, { x, y, width, 18.0f }, s, 14.0f, juce::Colours::white, juce::Justification::centred); };
+    if (five)
+    {
+        title (w.getX() + 18.0f, w.getY() + 156.0f, 92.0f, "Level");
+        title (w.getRight() - 120.0f, w.getY() + 84.0f, 108.0f, "Divergence");
+        title (w.getRight() - 112.0f, w.getY() + 204.0f, 92.0f, "LFE");
+        title (w.getRight() - 112.0f, w.getY() + 324.0f, 92.0f, "Non-LFE");
+    }
+    else
+        title (w.getRight() - 170.0f, w.getY() + 116.0f, 128.0f, "Divergence");
+}
+
 juce::Rectangle<float> RoutingScreen::overviewArea() const
 {
     return isMixPage() ? juce::Rectangle<float> (30.0f, 94.0f, 824.0f, 196.0f) : juce::Rectangle<float> (26.0f, 54.0f, 232.0f, 462.0f);
@@ -6959,7 +7188,7 @@ int RoutingScreen::routeAt (juce::Point<float> p) const
 
 void RoutingScreen::mouseDown (const juce::MouseEvent& e)
 {
-    if (strip == nullptr || followOpen)
+    if (strip == nullptr || followOpen || surround != Surround::None)
         return;
     if (! isMixPage() && strip->getKind() == StripKind::Channel && juce::Rectangle<float> (578.0f, 392.0f, 196.0f, 124.0f).contains (e.position))
     {
@@ -6985,7 +7214,7 @@ void RoutingScreen::mouseDown (const juce::MouseEvent& e)
 
 void RoutingScreen::mouseDrag (const juce::MouseEvent& e)
 {
-    if (strip == nullptr || followOpen || (isMixPage() && tab > 2))
+    if (strip == nullptr || followOpen || surround != Surround::None || (isMixPage() && tab > 2))
         return;
     const int at = routeAt (e.position);
     if (at >= 0)
@@ -6994,7 +7223,7 @@ void RoutingScreen::mouseDrag (const juce::MouseEvent& e)
 
 void RoutingScreen::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
 {
-    if (strip != nullptr && ! followOpen && ! (isMixPage() && tab > 2))
+    if (strip != nullptr && ! followOpen && surround == Surround::None && ! (isMixPage() && tab > 2))
         scrollTo (first + (w.deltaY > 0 ? -1 : 1));
 }
 
@@ -7019,6 +7248,12 @@ void RoutingScreen::timerCallback()
     retired.clear();
     if (! isShowing())
         return;
+    // The window closes when the Main mode it belongs to is gone.
+    if (surround != Surround::None && mainMode() != (surround == Surround::FivePointOne ? 6 : 5))
+    {
+        openSurround (Surround::None);
+        return;
+    }
     // A new layout or another console's mixes (strips made anew): the page again.
     const auto before = routes;
     collectRoutes();
@@ -7039,6 +7274,8 @@ void RoutingScreen::timerCallback()
             box->refresh();
         else if (auto* key = dynamic_cast<ScreenButton*> (i.get()))
             key->refresh();
+        else if (auto* pad = dynamic_cast<SurroundPad*> (i.get()))
+            pad->refresh();
     }
     for (auto& u : updaters)
         u();
@@ -7055,6 +7292,13 @@ void RoutingScreen::resized()
 }
 
 void RoutingScreen::paint (juce::Graphics& g)
+{
+    paintPage (g);
+    if (surround != Surround::None && strip != nullptr)
+        paintSurround (g);
+}
+
+void RoutingScreen::paintPage (juce::Graphics& g)
 {
     g.fillAll (kBack);
     panel (g, { 14.0f, 40.0f, 856.0f, 490.0f }, kFrameLight, kFrame, 7.0f);

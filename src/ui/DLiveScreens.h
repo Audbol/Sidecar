@@ -701,6 +701,23 @@ public:
     void setAllFollow (int which, bool on);
     void applyFollow();
 
+    /** An input's Main panning in a 5.1 or LCR+ Main mode, a window over the page (the guide's
+        two pictures): in 5.1 the Main route's surround icon opens it, with the panning mode (LR,
+        LCR, LCR+ for the front three), the Main level, the 5.0 picture (drag its red pointer:
+        left to right the pan, top to bottom front to rear), Divergence (LCR+ only), LFE and
+        Non-LFE; in LCR+ touching the Main pan opens it, with the mode, the level and pan and
+        Divergence. None outside those modes and on a mix. */
+    enum class Surround
+    {
+        None,
+        FivePointOne,
+        LcrPlus
+    };
+    void openSurround (Surround);
+    Surround getSurround() const noexcept { return surround; }
+    /** The 5.0 picture's pointer put at (x, y), 0 to 1 each way: the pan and the rear position. */
+    void placeSurround (float x, float y);
+
     /** A key of the page, by its text (nullptr: none). */
     ScreenButton* findButton (const juce::String& text) const;
     /** A level or pan of the page, by its binding's label (nullptr: none). */
@@ -730,6 +747,13 @@ private:
     void buildMix();
     void buildGroups (Strip&, bool muteGroups, juce::Rectangle<int> area, int columns);
     void buildFollow();
+    void buildSurround();
+    void paintPage (juce::Graphics&);
+    void paintSurround (juce::Graphics&);
+    /** The window's place on the page. */
+    juce::Rectangle<int> surroundArea() const noexcept;
+    /** The console's Main mode (ld_engine_dlive_structure: 5 LCR+, 6 5.1). */
+    int mainMode() const;
     void touch (Touchable&);
     int rowsShown() const noexcept;
     KnobBinding levelOf (const Route&) const;
@@ -745,6 +769,7 @@ private:
     Strip* strip = nullptr;
     int tab = 0, first = 0, softLayer = 0;
     bool followOpen = false;
+    Surround surround = Surround::None;
     std::vector<Route> routes;
     std::vector<Pending> pending;
     ScreenTab titleTab;

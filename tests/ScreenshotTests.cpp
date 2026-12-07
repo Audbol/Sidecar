@@ -3249,6 +3249,96 @@ public:
             skin.getProcessing().showTab (ui::dl::ProcessingScreen::Tab::Routing);
             expect (skin.getProcessing().findButton ("Post Delay") != nullptr);
             shot (skin, "dlive-c3500-mains.png");
+
+            // 5.1 panning (the guide's Surround panning): the Main route's surround icon opens the window.
+            using Surround = ui::dl::RoutingScreen::Surround;
+            auto* ch = engine.getChannels()[0].get();
+            auto* d = ld::ld_strip_dlive (ch->getHandle());
+            rig.selected = ch;
+            skin.selectionChanged();
+            skin.showPage (ui::DLiveC3500Surface::Page::Routing);
+            auto& routing = skin.getRouting();
+            routing.setStrip (ch);
+            expect (routing.findButton ("5.1") != nullptr && routing.findBox ("Main Pan") == nullptr, "the surround icon in Main's pan's place");
+            if (auto* icon = routing.findButton ("5.1"))
+                icon->onClick();
+            expect (routing.getSurround() == Surround::FivePointOne);
+            for (const char* name : { "Level", "Divergence", "LFE", "Non-LFE" })
+                expect (routing.findBox (name) != nullptr, name);
+            expect (routing.findButton ("LR") != nullptr, "a channel starts LR");
+            if (auto* div = routing.findBox ("Divergence"))
+                expect (! div->isEnabled(), "Divergence is an LCR+ channel's");
+            d->panMode = 2;
+            routing.refresh();
+            expect (routing.findButton ("LCR+") != nullptr);
+            if (auto* div = routing.findBox ("Divergence"))
+            {
+                expect (div->isEnabled());
+                div->getBinding().set (0.25f);
+                expectWithinAbsoluteError (d->divergence.load(), 25.0f, 0.01f);
+            }
+            if (auto* lfe = routing.findBox ("LFE"))
+            {
+                expect (d->lfeDb.load() < -100.0f, "LFE starts off");
+                lfe->getBinding().set (ui::fader::dbToPos (-6.0f));
+                expectWithinAbsoluteError (d->lfeDb.load(), -6.0f, 0.1f);
+                lfe->getBinding().reset();
+                expect (d->lfeDb.load() < -100.0f, "LFE resets to off");
+            }
+            if (auto* bed = routing.findBox ("Non-LFE"))
+            {
+                bed->getBinding().set (ui::fader::dbToPos (-10.0f));
+                expectWithinAbsoluteError (d->nonLfeDb.load(), -10.0f, 0.1f);
+            }
+            routing.placeSurround (0.25f, 0.75f);
+            expectWithinAbsoluteError (ch->params.pan.load(), -50.0f, 0.01f);
+            expectWithinAbsoluteError (d->surroundRear.load(), 75.0f, 0.01f);
+            shot (skin, "dlive-c3500-surround.png");
+            if (auto* close = routing.findButton ("Close"))
+                close->onClick();
+            expect (routing.getSurround() == Surround::None && routing.findButton ("5.1") != nullptr);
+            routing.openSurround (Surround::LcrPlus);
+            expect (routing.getSurround() == Surround::None, "LCR+'s window needs an LCR+ Main");
+            ch->params.pan = 0.0f;
+            d->panMode = 0;
+            d->divergence = 100.0f;
+            d->surroundRear = 0.0f;
+            d->nonLfeDb = 0.0f;
+        }
+
+        // LCR+: touching Main's pan opens the LCR+ window (mode, level and pan, Divergence).
+        {
+            const auto lcrPlus = rig.show.applyDLiveStructure (layout, ld::ld_engine_dlive_stereo_inputs (handle), pafl, 5);
+            expect (lcrPlus.wasOk(), lcrPlus.getErrorMessage());
+            using Surround = ui::dl::RoutingScreen::Surround;
+            ui::DLiveC3500Surface skin (rig.ctx);
+            skin.setSize (1920, 1080);
+            auto* ch = engine.getChannels()[0].get();
+            rig.selected = ch;
+            skin.refreshAll();
+            skin.showPage (ui::DLiveC3500Surface::Page::Routing);
+            auto& routing = skin.getRouting();
+            routing.setStrip (ch);
+            expect (routing.findButton ("5.1") == nullptr);
+            auto* pan = routing.findBox ("Main Pan");
+            expect (pan != nullptr && pan->onTapped != nullptr, "LCR+: Main's pan opens its settings");
+            if (pan != nullptr && pan->onTapped)
+                pan->onTapped();
+            expect (routing.getSurround() == Surround::LcrPlus);
+            expect (routing.findBox ("Pan") != nullptr && routing.findBox ("Level") != nullptr && routing.findBox ("LFE") == nullptr);
+            if (auto* div = routing.findBox ("Divergence"))
+            {
+                expect (div->isEnabled(), "a mono channel's Divergence");
+                div->getBinding().set (0.5f);
+                expectWithinAbsoluteError (ld::ld_strip_dlive (ch->getHandle())->divergence.load(), 50.0f, 0.01f);
+            }
+            else
+                expect (false, "Divergence");
+            if (auto* mode = routing.findButton ("LCR+"))
+                expect (! mode->isEnabled(), "every mono channel is LCR+ in an LCR+ Main");
+            shot (skin, "dlive-c3500-lcrplus.png");
+            ld::ld_strip_dlive (ch->getHandle())->divergence = 100.0f;
+            routing.openSurround (Surround::None);
         }
     }
 
