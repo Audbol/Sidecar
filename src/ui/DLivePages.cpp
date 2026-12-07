@@ -852,6 +852,12 @@ namespace console
         return s != nullptr && s->params.stereo.load();
     }
 
+    bool talksTo (MixerEngine& e, const Mix& m)
+    {
+        const auto& path = e.talk.paths[0];
+        return (m.kind == StripKind::Bus ? path.buses : m.kind == StripKind::Main ? path.mains : path.matrices).contains (m.index);
+    }
+
     std::vector<Strip*> reachable (MixerEngine& e)
     {
         int32_t layout[8] {};

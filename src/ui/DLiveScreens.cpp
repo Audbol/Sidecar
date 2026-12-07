@@ -304,6 +304,8 @@ ScreenButton::ScreenButton (const juce::String& t, juce::Colour e) : juce::Butto
 void ScreenButton::refresh()
 {
     const bool on = isOn && isOn();
+    if (onText.isNotEmpty() && getButtonText() != (on ? onText : offText))
+        setButtonText (on ? onText : offText);
     if (on != shownOn)
     {
         shownOn = on;
@@ -2388,10 +2390,7 @@ void ProcessingScreen::toggleTalkback()
 bool ProcessingScreen::isTalkbackOn() const
 {
     console::Mix m;
-    if (strip == nullptr || ! console::mixOf (ctx.engine, *strip, m))
-        return false;
-    const auto& path = ctx.engine.talk.paths[0];
-    return (m.kind == StripKind::Bus ? path.buses : m.kind == StripKind::Main ? path.mains : path.matrices).contains (m.index);
+    return strip != nullptr && console::mixOf (ctx.engine, *strip, m) && console::talksTo (ctx.engine, m);
 }
 
 void ProcessingScreen::buildExtIn (Strip& s)
@@ -4533,7 +4532,7 @@ void SceneScreen::mouseDown (const juce::MouseEvent& e)
         for (int i = 0; i < 13; ++i)
             if (juce::Rectangle<float> (26.0f, 90.0f + (float) i * 33.5f, 150.0f, 30.0f).contains (p))
             {
-                if (safeList (i) != nullptr)
+                if (safeList (i) != nullptr || i == kSafeOther)
                 {
                     safeCategory = i;
                     firstSubRow = 0;
@@ -4551,7 +4550,10 @@ void SceneScreen::mouseDown (const juce::MouseEvent& e)
         for (int i = 0; i < kSafeRowsShown; ++i)
             if (p.getDistanceFrom ({ x0, top + (float) (i + 1) * pitchY }) < 14.0f)
             {
-                toggleSafeRow (safeCategory, firstSubRow + i);
+                if (safeCategory == kSafeOther)
+                    toggleOtherSafe (i);
+                else
+                    toggleSafeRow (safeCategory, firstSubRow + i);
                 return;
             }
         return;
@@ -5276,14 +5278,19 @@ MixRackScreen::MixRackScreen (UiContext& c, Desk& d)
     config.revert();
     pendingMidi = getMidiChannel();
     configTab.isOn = [this] { return isConfigSub(); };
-    audioTab.isOn = [this] { return ! isConfigSub(); };
+    audioTab.isOn = [this] { return isAudioSub(); };
+    talkbackTab.isOn = [this] { return isTalkSub(); };
+    muteTab.isOn = [this] { return sub == Sub::MuteGroups; };
+    sigGenTab.isOn = [this] { return sub == Sub::SigGen; };
+    controllersTab.isOn = [this] { return sub == Sub::Controllers; };
     configTab.onClick = [this] { showSub (Sub::MixerConfig); };
     audioTab.onClick = [this] { showSub (Sub::IoPort); };
+    talkbackTab.onClick = [this] { showSub (Sub::TalkGroups); };
+    muteTab.onClick = [this] { showSub (Sub::MuteGroups); };
+    sigGenTab.onClick = [this] { showSub (Sub::SigGen); };
+    controllersTab.onClick = [this] { showSub (Sub::Controllers); };
     for (auto* t : { &titleTab, &configTab, &audioTab, &talkbackTab, &muteTab, &sigGenTab, &controllersTab })
         addAndMakeVisible (t);
-    // No photographs of these yet.
-    for (auto* t : { &talkbackTab, &muteTab, &sigGenTab, &controllersTab })
-        t->setEnabled (false);
     addAndMakeVisible (sends);
     sends.onTouched = [this] (Touchable& t) { touch (t); };
     sends.onLayerTapped = [this] (int l) { setSoftLayer (l); };
@@ -5391,6 +5398,10 @@ void MixRackScreen::addApplyCancel (float x0, float x1, float gap, float y0, flo
 
 void MixRackScreen::showSub (Sub s)
 {
+    if (s != sub)
+        gridFirst = 0;
+    if (s == Sub::TalkSettings || sub == Sub::TalkSettings)
+        pendingTalk = -2;
     sub = s;
     if (s == Sub::Network)
         pendingMidi = getMidiChannel();
@@ -5408,6 +5419,8 @@ void MixRackScreen::rebuild()
     subTabs.clear();
     ammBoxes.clear();
     colourDots.clear();
+    gridFrames.clear();
+    gridRows = gridShown = 0;
     applyKey = nullptr;
     cancelKey = nullptr;
     midiApply = nullptr;
@@ -5422,6 +5435,7 @@ void MixRackScreen::rebuild()
     static const Def configTabs[] = { { Sub::MixerConfig, "Mixer Config", 405, 590 }, { Sub::InputStereos, "Input Stereos", 598, 780 }, { Sub::NameColour, "Name & Colour", 788, 970 },
                                       { Sub::Network, "Network", 980, 1160 }, { Sub::Users, "User Profiles", 1170, 1350 }, { Sub::RfDevices, "RF Devices", 1358, 1535 } };
     static const Def audioTabs[] = { { Sub::IoPort, "I/O Port", 405, 590 }, { Sub::AudioSync, "Audio Sync", 598, 780 }, { Sub::SourceSelector, "Source Selector", 788, 985 }, { Sub::Amm, "AMM", 995, 1180 } };
+    static const Def talkTabs[] = { { Sub::TalkGroups, "Groups", 405, 590 }, { Sub::TalkSettings, "Settings", 598, 780 } };
     const auto addTabs = [this] (const Def* defs, int n)
     {
         for (int i = 0; i < n; ++i)
@@ -5438,10 +5452,12 @@ void MixRackScreen::rebuild()
     };
     if (isConfigSub())
         addTabs (configTabs, (int) std::size (configTabs));
-    else
+    else if (isAudioSub())
         addTabs (audioTabs, (int) std::size (audioTabs));
-    configTab.refresh();
-    audioTab.refresh();
+    else if (isTalkSub())
+        addTabs (talkTabs, (int) std::size (talkTabs));
+    for (auto* t : { &configTab, &audioTab, &talkbackTab, &muteTab, &sigGenTab, &controllersTab })
+        t->refresh();
 
     switch (sub)
     {
@@ -5458,7 +5474,13 @@ void MixRackScreen::rebuild()
         case Sub::AudioSync:      buildSync(); break;
         case Sub::SourceSelector: buildSourceSelector(); break;
         case Sub::Amm:            buildAmm(); break;
+        case Sub::TalkGroups:     buildTalkGroups(); break;
+        case Sub::TalkSettings:   buildTalkSettings(); break;
+        case Sub::MuteGroups:     buildMuteGroups(); break;
+        case Sub::SigGen:         buildSigGen(); break;
+        case Sub::Controllers:    buildControllers(); break;
     }
+    gridShownSignature = gridSignature();
     refresh();
     repaint();
 }
@@ -6095,6 +6117,666 @@ void MixRackScreen::buildAmm()
     }
 }
 
+//==============================================================================
+// Talkback, Mute Groups, SigGen and Controllers, as the guide's pictures of them (9.11 to 9.14),
+// placed in the page's own pixels: under the sub tabs the page is x 21 to 863, y 84 to 515.
+namespace
+{
+    const juce::Colour kGroupEdge (0xff2fa04a), kGroupLit (0xff0d5a30);
+    const char* const kMuteTypes[] = { "Input", "FX Return", "Group", "Aux", "FX Send", "Main", "Matrix" };
+    const char* const kSigGenTypes[] = { "Sine", "White Noise", "Pink Noise", "Band Pass Noise" };
+} // namespace
+
+juce::String MixRackScreen::gridSignature() const
+{
+    auto& e = ctx.engine;
+    int32_t layout[8] {};
+    ld::ld_engine_dlive_layout (e.getHandle(), layout);
+    juce::String sig;
+    for (auto v : layout)
+        sig << v << ",";
+    sig << (int) e.getChannels().size() << "," << (int) e.getAux().size() << "," << ctx.engine.getNumMuteGroups();
+    for (const auto* list : { &e.getBuses(), &e.getMains(), &e.getMatrices() })
+        for (const auto& s : *list)
+            sig << "|" << s->getName() << (s->params.stereo.load() ? "s" : "");
+    if (isTalkSub())
+    {
+        const auto state = console::read (e);
+        for (int g = 0; g < console::kTalkGroups; ++g)
+            sig << "|" << state.talkGroupName (g);
+    }
+    if (sub == Sub::MuteGroups)
+    {
+        sig << "|" << ctx.engine.getMuteGroupName (muteGroup);
+        for (auto* s : muteTypeStrips (muteType))
+            sig << "|" << s->getName();
+    }
+    if (sub == Sub::TalkSettings)
+        sig << "|" << (ctx.engine.getTalkStrip() != nullptr ? ctx.engine.getTalkStrip()->getNumber() : 0);
+    return sig;
+}
+
+void MixRackScreen::addGrid (std::vector<GridKey> keys, juce::Rectangle<int> area, int columns, int rowsShown)
+{
+    gridRows = ((int) keys.size() + columns - 1) / columns;
+    gridShown = rowsShown;
+    gridFirst = juce::jlimit (0, juce::jmax (0, gridRows - rowsShown), gridFirst);
+    const float w = (float) area.getWidth() / (float) columns, h = (float) area.getHeight() / (float) rowsShown;
+    for (int i = gridFirst * columns; i < (int) keys.size() && i < (gridFirst + rowsShown) * columns; ++i)
+    {
+        auto& k = keys[(size_t) i];
+        const int c = i % columns, r = i / columns - gridFirst;
+        auto key = std::make_unique<MixKey> (k.label, k.second, k.edge, k.lights);
+        key->setBounds (juce::Rectangle<float> ((float) area.getX() + (float) c * w, (float) area.getY() + (float) r * h, w, h).reduced (3.0f).toNearestInt());
+        key->isLit = std::move (k.isLit);
+        key->onPress = std::move (k.onPress);
+        key->refresh();
+        addAndMakeVisible (*key);
+        items.push_back (std::move (key));
+    }
+    if (gridRows > rowsShown)
+        gridFrames.push_back (area.toFloat());
+}
+
+MixRackScreen::GridKey MixRackScreen::mixGridKey (const Strip& s, bool sides, std::function<bool (const console::Mix&, int)> lit, std::function<void (const console::Mix&, int)> press)
+{
+    console::Mix m;
+    console::mixOf (ctx.engine, s, m);
+    GridKey k;
+    k.label = mixKeyLabel (ctx.engine, s);
+    k.second = mixKeySecond (ctx.engine, s);
+    k.edge = mixKeyColour (ctx.engine, s);
+    k.lights = sides && console::twoSided (ctx.engine, m) ? 2 : 1;
+    k.isLit = [lit, m] (int side) { return lit (m, side); };
+    k.onPress = [press, m] (int side) { press (m, side); };
+    return k;
+}
+
+MixKey* MixRackScreen::findMixKey (const juce::String& label) const
+{
+    for (auto& i : items)
+        if (auto* k = dynamic_cast<MixKey*> (i.get()))
+            if (k->getLabel() == label)
+                return k;
+    return nullptr;
+}
+
+//------------------------------------------------------------------------------
+void MixRackScreen::setTalkAssign (bool assign)
+{
+    talkAssign = assign;
+    if (sub == Sub::TalkGroups)
+        rebuild();
+}
+
+void MixRackScreen::touchTalkGroup (int group)
+{
+    if (! juce::isPositiveAndBelow (group, console::kTalkGroups))
+        return;
+    if (talkAssign)
+    {
+        if (group != talkChosen)
+        {
+            talkChosen = group;
+            rebuild();
+            return;
+        }
+        // A second touch names it.
+        popups::TextOptions options;
+        options.maxLength = 20;
+        popups::editText (*this, "TALKBACK GROUP NAME", console::read (ctx.engine).talkGroupName (group), [safe = juce::Component::SafePointer<MixRackScreen> (this), group] (const juce::String& name)
+        {
+            if (safe == nullptr)
+                return;
+            auto state = console::read (safe->ctx.engine);
+            state.talkGroups[(size_t) group].name = name.trim();
+            console::write (safe->ctx.engine, state);
+            safe->rebuild();
+        }, options);
+        return;
+    }
+    auto state = console::read (ctx.engine);
+    const bool was = state.talkSelected[(size_t) group];
+    if (! state.talkAdditive)
+        state.talkSelected.fill (false);
+    state.talkSelected[(size_t) group] = ! was;
+    console::write (ctx.engine, state);
+    refresh();
+}
+
+void MixRackScreen::touchTalkMix (const Strip& s)
+{
+    console::Mix m;
+    if (! talkAssign || ! console::mixOf (ctx.engine, s, m))
+        return;
+    auto state = console::read (ctx.engine);
+    state.talkGroups[(size_t) talkChosen].toggle (m);
+    console::write (ctx.engine, state);
+    refresh();
+}
+
+void MixRackScreen::setTalkAdditive (bool on)
+{
+    auto state = console::read (ctx.engine);
+    state.talkAdditive = on;
+    if (! on)
+    {
+        // Back to one group at a time: the first chosen stays.
+        bool kept = false;
+        for (auto& chosen : state.talkSelected)
+        {
+            chosen = chosen && ! kept;
+            kept = kept || chosen;
+        }
+    }
+    console::write (ctx.engine, state);
+    refresh();
+}
+
+void MixRackScreen::buildTalkGroups()
+{
+    areas.push_back ({ { 24.0f, 86.0f, 836.0f, 226.0f }, {} });
+    std::vector<GridKey> keys;
+    for (auto* s : console::reachable (ctx.engine))
+        keys.push_back (mixGridKey (*s, false,
+                                    [this] (const console::Mix& m, int)
+                                    {
+                                        return talkAssign ? console::read (ctx.engine).talkGroups[(size_t) talkChosen].has (m) : console::talksTo (ctx.engine, m);
+                                    },
+                                    [this] (const console::Mix& m, int)
+                                    {
+                                        if (auto* strip_ = console::stripOf (ctx.engine, m))
+                                            touchTalkMix (*strip_);
+                                    }));
+    addGrid (std::move (keys), { 28, 90, 828, 218 }, 10, 4);
+
+    areas.push_back ({ { 30.0f, 318.0f, 822.0f, 194.0f }, {} });
+    auto& select = addKey ({ 39, 323, 72, 30 }, "Select", kCyan, [this] { setTalkAssign (false); });
+    select.isOn = [this] { return ! talkAssign; };
+    auto& assign = addKey ({ 120, 323, 72, 30 }, "Assign", kCyan, [this] { setTalkAssign (true); });
+    assign.isOn = [this] { return talkAssign; };
+    for (auto* k : { &select, &assign })
+    {
+        k->fontSize = 15.0f;
+        k->litFill = kTabOn;
+    }
+    addLabel ({ 330, 325, 128, 26 }, "Additive Mode", 15.0f, juce::Justification::centredRight);
+    auto& additive = addKey ({ 466, 324, 60, 28 }, {}, juce::Colours::white, {});
+    additive.onClick = [this] { setTalkAdditive (! console::read (ctx.engine).talkAdditive); };
+    additive.isOn = [this] { return console::read (ctx.engine).talkAdditive; };
+    additive.litFill = kTabOnText;
+    additive.fontSize = 14.0f;
+    additive.onText = "ON";
+    additive.offText = "OFF";
+    if (talkAssign)
+        addLabel ({ 560, 325, 280, 26 }, "Touch the chosen group again to name it", 13.0f, juce::Justification::centredLeft);
+
+    const auto state = console::read (ctx.engine);
+    for (int g = 0; g < console::kTalkGroups; ++g)
+    {
+        const int x = 60 + (g % 4) * 193, y = 365 + (g / 4) * 50;
+        auto& k = addKey ({ x, y, 173, 36 }, state.talkGroupName (g), kGroupEdge, [this, g] { touchTalkGroup (g); });
+        k.fontSize = 15.0f;
+        k.litFill = kGroupLit;
+        k.isOn = [this, g] { return talkAssign ? talkChosen == g : console::read (ctx.engine).talkSelected[(size_t) g]; };
+    }
+}
+
+//------------------------------------------------------------------------------
+int MixRackScreen::getPendingTalkChannel() const
+{
+    if (pendingTalk >= -1)
+        return pendingTalk;
+    auto* talk = ctx.engine.getTalkStrip();
+    return talk != nullptr && talk->getKind() == StripKind::Channel ? talk->getNumber() - 1 : -1;
+}
+
+void MixRackScreen::setPendingTalkChannel (int channel)
+{
+    pendingTalk = juce::jlimit (-1, (int) ctx.engine.getChannels().size() - 1, channel);
+    refresh();
+}
+
+void MixRackScreen::applyTalkSource()
+{
+    if (pendingTalk < -1)
+        return;
+    const auto& channels = ctx.engine.getChannels();
+    ctx.engine.setTalkStrip (juce::isPositiveAndBelow (pendingTalk, (int) channels.size()) ? channels[(size_t) pendingTalk].get() : nullptr);
+    pendingTalk = -2;
+    if (sub == Sub::TalkSettings)
+        rebuild();
+}
+
+void MixRackScreen::cancelTalkSource()
+{
+    pendingTalk = -2;
+    if (sub == Sub::TalkSettings)
+        rebuild();
+}
+
+void MixRackScreen::buildTalkSettings()
+{
+    areas.push_back ({ { 34.0f, 90.0f, 405.0f, 204.0f }, "General" });
+    areas.push_back ({ { 446.0f, 90.0f, 410.0f, 204.0f }, "Source Select" });
+    areas.push_back ({ { 34.0f, 301.0f, 405.0f, 208.0f }, "Talkback Source Preamp" });
+    areas.push_back ({ { 446.0f, 301.0f, 410.0f, 208.0f }, "HPF" });
+    auto& path = ctx.engine.talk.paths[0];
+
+    // General: Latching lets a short press of a talk key latch it (held, it talks while held);
+    // Dim PAFL turns the monitor down while talking.
+    addLabel ({ 50, 147, 260, 28 }, "Enable Latching", 15.0f, juce::Justification::centredLeft);
+    auto& latch = addKey ({ 366, 147, 60, 28 }, {}, kTeal, [&path] { path.mode = path.mode.load() == ld::kTalkPush ? ld::kTalkAuto : ld::kTalkPush; });
+    latch.isOn = [&path] { return path.mode.load() != ld::kTalkPush; };
+    addLabel ({ 50, 216, 300, 28 }, "Enable Dim PAFL on Talkback", 15.0f, juce::Justification::centredLeft);
+    auto& dim = addKey ({ 366, 216, 60, 28 }, {}, kTeal, [&path] { path.monDimDb = path.monDimDb.load() < -0.5f ? 0.0f : -20.0f; });
+    dim.isOn = [&path] { return path.monDimDb.load() < -0.5f; };
+    for (auto* k : { &latch, &dim })
+    {
+        k->onText = "ON";
+        k->offText = "OFF";
+        k->fontSize = 14.0f;
+        k->litFill = kTabOnText;
+    }
+
+    // Source Select: Sidecar talks through one of its input channels, so the list offers None or
+    // an input channel and the box its number; Apply makes it the talkback source.
+    const int chosen = getPendingTalkChannel();
+    auto& kind = addKey ({ 534, 128, 236, 32 }, chosen >= 0 ? "Input Channel" : "None", kCyan, {});
+    kind.dropdown = true;
+    kind.onClick = [this, &kind]
+    {
+        juce::PopupMenu menu;
+        menu.addItem (1, "None", true, getPendingTalkChannel() < 0);
+        menu.addItem (2, "Input Channel", ! ctx.engine.getChannels().empty(), getPendingTalkChannel() >= 0);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&kind), [safe = juce::Component::SafePointer<MixRackScreen> (this)] (int r)
+        {
+            if (safe == nullptr || r <= 0)
+                return;
+            safe->setPendingTalkChannel (r == 1 ? -1 : juce::jmax (0, safe->getPendingTalkChannel()));
+            safe->rebuild();
+        });
+    };
+    if (chosen >= 0)
+    {
+        addLabel ({ 600, 162, 100, 18 }, "Channel", 14.0f);
+        const int count = (int) ctx.engine.getChannels().size();
+        KnobBinding b;
+        b.label = "Channel";
+        b.steps = (float) juce::jmax (1, count);
+        b.get = [this, count] { return count > 1 ? (float) juce::jmax (0, getPendingTalkChannel()) / (float) (count - 1) : 0.0f; };
+        b.set = [this, count] (float v) { pendingTalk = juce::jlimit (0, juce::jmax (0, count - 1), juce::roundToInt (v * (float) (count - 1))); };
+        b.text = [this] { return juce::String (juce::jmax (0, getPendingTalkChannel()) + 1); };
+        auto box = std::make_unique<ParamBox> (kCyan);
+        box->showBar = false;
+        box->setBinding (std::move (b));
+        box->setBounds (605, 182, 84, 34);
+        box->onTouched = [this] (Touchable& x) { touch (x); };
+        addAndMakeVisible (*box);
+        items.push_back (std::move (box));
+    }
+    auto& apply = addKey ({ 523, 244, 106, 28 }, "Apply", juce::Colours::white, [this] { applyTalkSource(); });
+    auto& cancel = addKey ({ 670, 244, 106, 28 }, "Cancel", juce::Colours::white, [this] { cancelTalkSource(); });
+    for (auto* k : { &apply, &cancel })
+    {
+        k->fontSize = 14.0f;
+        k->isOn = [this] { return pendingTalk >= -1; };
+        k->litFill = kTabOn.darker (0.3f);
+    }
+
+    // The source's preamp: its socket's Gain and 48V; Trim is the talkback level.
+    addLabel ({ 50, 348, 110, 18 }, "Scene Recall", 14.0f);
+    addDim ({ 77, 368, 56, 26 }, "Safe", juce::Colours::white).fontSize = 14.0f;
+    addLabel ({ 165, 348, 96, 18 }, "48V (Hold)", 14.0f);
+    addLabel ({ 300, 348, 96, 18 }, "PAD", 14.0f);
+    addDim ({ 320, 368, 56, 26 }, {}, juce::Colours::white);
+    addLabel ({ 75, 432, 84, 18 }, "Gain", 14.0f);
+    addLabel ({ 257, 432, 84, 18 }, "Trim", 14.0f);
+    auto* talk = ctx.engine.getTalkStrip();
+    const int socket = talk != nullptr ? talk->params.inputLeft.load() : -1;
+    if (auto* src = socket >= 0 && socket < 128 ? ctx.engine.getSource (socket) : nullptr)
+    {
+        auto& phantom = addKey ({ 184, 368, 58, 26 }, {}, kRed, [src] { src->phantom = ! src->phantom.load(); });
+        phantom.isOn = [src] { return src->phantom.load(); };
+        phantom.litFill = kRed.darker (0.2f);
+        auto gain = bindLinear ("Gain", src->gainDb, 0.0f, 60.0f, " dB", 0, 0.0f);
+        gain.steps = 61.0f;
+        auto box = std::make_unique<ParamBox> (kRed);
+        box->setBinding (std::move (gain));
+        box->setBounds (75, 452, 84, 32);
+        box->onTouched = [this] (Touchable& x) { touch (x); };
+        addAndMakeVisible (*box);
+        items.push_back (std::move (box));
+    }
+    else
+    {
+        addDim ({ 184, 368, 58, 26 }, {}, kRed);
+        addDim ({ 75, 452, 84, 32 }, "-", kRed);
+    }
+    {
+        auto trim = bindLinear ("Trim", ctx.engine.talk.levelDb, -24.0f, 24.0f, " dB", 1, 0.0f);
+        auto box = std::make_unique<ParamBox> (kKnobYellow);
+        box->setBinding (std::move (trim));
+        box->setBounds (257, 452, 84, 32);
+        box->onTouched = [this] (Touchable& x) { touch (x); };
+        addAndMakeVisible (*box);
+        items.push_back (std::move (box));
+    }
+
+    // HPF: Sidecar's talkback has none yet.
+    addLabel ({ 720, 348, 60, 18 }, "IN", 14.0f);
+    addDim ({ 722, 368, 56, 26 }, {}, kTeal);
+    addLabel ({ 708, 432, 86, 18 }, "Freq", 14.0f);
+    addDim ({ 708, 452, 86, 32 }, "100.0 Hz", kCyan);
+}
+
+//------------------------------------------------------------------------------
+std::vector<Strip*> MixRackScreen::muteTypeStrips (int type) const
+{
+    std::vector<Strip*> out;
+    const auto add = [&out] (const MixerEngine::StripList& list)
+    {
+        for (const auto& s : list)
+            out.push_back (s.get());
+    };
+    switch (type)
+    {
+        case 0: add (ctx.engine.getChannels()); break;
+        case 1: add (ctx.engine.getAux()); break;
+        case 2:
+        case 3:
+        case 4:
+        {
+            int32_t layout[8] {};
+            ld::ld_engine_dlive_layout (ctx.engine.getHandle(), layout);
+            const auto want = type == 2 ? RoutingScreen::Route::Group : type == 3 ? RoutingScreen::Route::Aux : RoutingScreen::Route::Fx;
+            const auto& buses = ctx.engine.getBuses();
+            for (int i = 0; i < (int) buses.size(); ++i)
+                if (mixKindOf (layout, i) == want)
+                    out.push_back (buses[(size_t) i].get());
+            break;
+        }
+        case 5: add (ctx.engine.getMains()); break;
+        case 6: add (ctx.engine.getMatrices()); break;
+        default: break;
+    }
+    return out;
+}
+
+void MixRackScreen::showMuteGroup (int g)
+{
+    muteGroup = juce::jlimit (0, 7, g);
+    gridFirst = 0;
+    if (sub == Sub::MuteGroups)
+        rebuild();
+}
+
+void MixRackScreen::showMuteType (int t)
+{
+    muteType = juce::jlimit (0, 6, t);
+    gridFirst = 0;
+    if (sub == Sub::MuteGroups)
+        rebuild();
+}
+
+void MixRackScreen::toggleMuteMember (Strip& s)
+{
+    s.params.muteGroupMask.toggle (muteGroup);
+    refresh();
+}
+
+void MixRackScreen::buildMuteGroups()
+{
+    const int groups = juce::jmin (8, ctx.engine.getNumMuteGroups());
+    for (int g = 0; g < 8; ++g)
+    {
+        auto t = std::make_unique<ScreenTab> (juce::String (g + 1));
+        t->setBounds (24 + g * 105, 45, 99, 35);
+        t->isOn = [this, g] { return muteGroup == g; };
+        t->onClick = [this, g] { showMuteGroup (g); };
+        t->setEnabled (g < groups);
+        t->refresh();
+        addAndMakeVisible (*t);
+        subTabs.push_back ({ Sub::MuteGroups, std::move (t) });
+    }
+    if (muteGroup >= groups)
+        return;
+    const auto name = ctx.engine.getMuteGroupName (muteGroup);
+    addLabel ({ 36, 92, 300, 26 }, name.isNotEmpty() ? name : "Mute Group " + juce::String (muteGroup + 1), 15.0f, juce::Justification::centredLeft);
+    auto& mute = addKey ({ 430, 92, 56, 26 }, "Mute", juce::Colours::white, [this] { ctx.engine.muteGroups.toggle (muteGroup); });
+    mute.isOn = [this] { return ctx.engine.muteGroups.contains (muteGroup); };
+    mute.litFill = kRed;
+    mute.fontSize = 14.0f;
+    addDim ({ 494, 92, 56, 26 }, "PAFL", juce::Colours::white).fontSize = 14.0f;
+    addDim ({ 640, 90, 152, 30 }, "Soft Key Setup", juce::Colour (0xffe8d020)).fontSize = 14.0f;
+
+    int x = 34;
+    for (int t = 0; t < 7; ++t)
+    {
+        const int w = 22 + (int) juce::String (kMuteTypes[t]).length() * 8;
+        auto tab = std::make_unique<ScreenTab> (kMuteTypes[t]);
+        tab->setBounds (x, 124, w, 30);
+        tab->isOn = [this, t] { return muteType == t; };
+        tab->onClick = [this, t] { showMuteType (t); };
+        tab->refresh();
+        addAndMakeVisible (*tab);
+        subTabs.push_back ({ Sub::MuteGroups, std::move (tab) });
+        x += w + 6;
+    }
+    areas.push_back ({ { 26.0f, 155.0f, 832.0f, 356.0f }, {} });
+
+    std::vector<GridKey> keys;
+    const auto strips = muteTypeStrips (muteType);
+    static const char* const prefix[] = { "Ip", "FXR", nullptr, nullptr, nullptr, nullptr, nullptr };
+    for (int i = 0; i < (int) strips.size(); ++i)
+    {
+        auto* s = strips[(size_t) i];
+        GridKey k;
+        if (prefix[muteType] != nullptr)
+        {
+            k.label = prefix[muteType] + juce::String (i + 1);
+            k.second = s->getName().isNotEmpty() && s->getName().removeCharacters (" ") != k.label ? s->getName() : juce::String (i + 1);
+        }
+        else
+        {
+            k.label = mixKeyLabel (ctx.engine, *s);
+            k.second = mixKeySecond (ctx.engine, *s);
+        }
+        k.edge = kGroupEdge;
+        const auto kind = s->getKind();
+        const int number = s->getNumber();
+        const auto find = [this, kind, number]() -> Strip*
+        {
+            for (const auto& x_ : ctx.engine.getStrips (kind))
+                if (x_->getNumber() == number)
+                    return x_.get();
+            return nullptr;
+        };
+        k.isLit = [this, find] (int) { auto* x_ = find(); return x_ != nullptr && x_->params.muteGroupMask.contains (muteGroup); };
+        k.onPress = [this, find] (int) { if (auto* x_ = find()) toggleMuteMember (*x_); };
+        keys.push_back (std::move (k));
+    }
+    addGrid (std::move (keys), { 30, 159, 824, 348 }, 16, 8);
+}
+
+//------------------------------------------------------------------------------
+void MixRackScreen::toggleSigGenMix (const Strip& s, int side)
+{
+    console::Mix m;
+    if (! console::mixOf (ctx.engine, s, m))
+        return;
+    auto state = console::read (ctx.engine);
+    const int bit = console::twoSided (ctx.engine, m) && side == 1 ? 2 : 1;
+    state.sigGen.setSides (m, state.sigGen.sidesOf (m) ^ bit);
+    console::write (ctx.engine, state);
+    refresh();
+}
+
+void MixRackScreen::setSigGenType (int t)
+{
+    auto state = console::read (ctx.engine);
+    state.sigGen.type = (console::SigGen::Type) juce::jlimit (0, 3, t);
+    console::write (ctx.engine, state);
+    if (sub == Sub::SigGen)
+        rebuild();
+}
+
+void MixRackScreen::buildSigGen()
+{
+    {
+        auto t = std::make_unique<ScreenTab> ("SigGen");
+        t->setBounds (24, 45, 130, 35);
+        t->isOn = [] { return true; };
+        t->refresh();
+        addAndMakeVisible (*t);
+        subTabs.push_back ({ Sub::SigGen, std::move (t) });
+    }
+    areas.push_back ({ { 26.0f, 88.0f, 832.0f, 322.0f }, {} });
+    std::vector<GridKey> keys;
+    for (auto* s : console::reachable (ctx.engine))
+        keys.push_back (mixGridKey (*s, true,
+                                    [this] (const console::Mix& m, int side) { return (console::read (ctx.engine).sigGen.sidesOf (m) >> side & 1) != 0; },
+                                    [this] (const console::Mix& m, int side)
+                                    {
+                                        if (auto* strip_ = console::stripOf (ctx.engine, m))
+                                            toggleSigGenMix (*strip_, side);
+                                    }));
+    addGrid (std::move (keys), { 30, 92, 824, 314 }, 8, 6);
+
+    areas.push_back ({ { 26.0f, 416.0f, 832.0f, 96.0f }, {} });
+    const auto state = console::read (ctx.engine);
+    addLabel ({ 110, 428, 200, 22 }, "Signal Type", 15.0f);
+    auto& type = addKey ({ 90, 452, 240, 34 }, kSigGenTypes[juce::jlimit (0, 3, (int) state.sigGen.type)], kCyan, {});
+    type.dropdown = true;
+    type.fontSize = 15.0f;
+    type.onClick = [this, &type]
+    {
+        juce::PopupMenu menu;
+        const int now = (int) console::read (ctx.engine).sigGen.type;
+        for (int i = 0; i < 4; ++i)
+            menu.addItem (i + 1, kSigGenTypes[i], true, i == now);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&type), [safe = juce::Component::SafePointer<MixRackScreen> (this)] (int r)
+        {
+            if (safe != nullptr && r > 0)
+                safe->setSigGenType (r - 1);
+        });
+    };
+
+    // Level: fully off, then -60 dB to +18 dB (0 dB the console's reference level).
+    const auto addBox = [this] (juce::Rectangle<int> r, KnobBinding b, juce::Colour c)
+    {
+        auto box = std::make_unique<ParamBox> (c);
+        box->setBinding (std::move (b));
+        box->setBounds (r);
+        box->onTouched = [this] (Touchable& x) { touch (x); };
+        addAndMakeVisible (*box);
+        items.push_back (std::move (box));
+    };
+    addLabel ({ 368, 428, 90, 22 }, "Level", 15.0f);
+    {
+        KnobBinding b;
+        b.label = "Level";
+        b.steps = 157.0f;
+        b.get = [this]
+        {
+            const float db = console::read (ctx.engine).sigGen.levelDb;
+            return db <= -100.0f ? 0.0f : juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 78.0f);
+        };
+        b.set = [this] (float v)
+        {
+            auto s = console::read (ctx.engine);
+            s.sigGen.levelDb = v <= 0.0f ? -144.0f : -60.0f + 78.0f * v;
+            console::write (ctx.engine, s);
+        };
+        b.text = [this]
+        {
+            const float db = console::read (ctx.engine).sigGen.levelDb;
+            return db <= -100.0f ? juce::String ("-Inf dB") : juce::String (db, 1) + " dB";
+        };
+        b.reset = [this]
+        {
+            auto s = console::read (ctx.engine);
+            s.sigGen.levelDb = -144.0f;
+            console::write (ctx.engine, s);
+        };
+        addBox ({ 370, 452, 88, 34 }, std::move (b), kCyan);
+    }
+    if (state.sigGen.type == console::SigGen::Sine || state.sigGen.type == console::SigGen::BandPassNoise)
+    {
+        addLabel ({ 474, 428, 100, 22 }, "Frequency", 15.0f);
+        KnobBinding b;
+        b.label = "Frequency";
+        const float lo = std::log (20.0f), hi = std::log (20000.0f);
+        b.get = [this, lo, hi] { return (std::log (juce::jlimit (20.0f, 20000.0f, console::read (ctx.engine).sigGen.freqHz)) - lo) / (hi - lo); };
+        b.set = [this, lo, hi] (float v)
+        {
+            auto s = console::read (ctx.engine);
+            s.sigGen.freqHz = (float) juce::roundToInt (std::exp (lo + juce::jlimit (0.0f, 1.0f, v) * (hi - lo)));
+            console::write (ctx.engine, s);
+        };
+        b.text = [this]
+        {
+            const float f = console::read (ctx.engine).sigGen.freqHz;
+            return f >= 1000.0f ? juce::String (f / 1000.0f, 2) + " kHz" : juce::String (juce::roundToInt (f)) + " Hz";
+        };
+        b.reset = [this]
+        {
+            auto s = console::read (ctx.engine);
+            s.sigGen.freqHz = 1000.0f;
+            console::write (ctx.engine, s);
+        };
+        addBox ({ 478, 452, 92, 34 }, std::move (b), kCyan);
+    }
+    addLabel ({ 676, 428, 64, 22 }, "Mute", 15.0f);
+    auto& mute = addKey ({ 680, 452, 58, 30 }, {}, kRed, [this]
+    {
+        auto s = console::read (ctx.engine);
+        s.sigGen.mute = ! s.sigGen.mute;
+        console::write (ctx.engine, s);
+    });
+    mute.isOn = [this] { return console::read (ctx.engine).sigGen.mute; };
+    mute.litFill = kRed;
+}
+
+//------------------------------------------------------------------------------
+void MixRackScreen::buildControllers()
+{
+    // Device Manager as the guide's picture, with nothing behind it: Sidecar has no IP or GPIO
+    // controllers to manage.
+    int x = 24;
+    for (const char* name : { "Device Manager", "Quick Setup", "Advanced", "Simulator" })
+    {
+        const int w = name[0] == 'D' ? 160 : 134;
+        auto t = std::make_unique<ScreenTab> (name);
+        t->setBounds (x, 45, w, 35);
+        const bool first = x == 24;
+        t->isOn = [first] { return first; };
+        t->setEnabled (first);
+        t->refresh();
+        addAndMakeVisible (*t);
+        subTabs.push_back ({ Sub::Controllers, std::move (t) });
+        x += w + 8;
+    }
+    areas.push_back ({ { 34.0f, 90.0f, 816.0f, 418.0f }, "IP 1 - 1" });
+    x = 72;
+    for (const char* name : { "IP 1", "IP 6", "IP 8", "GPIO" })
+    {
+        auto t = std::make_unique<ScreenTab> (name);
+        t->setBounds (x, 126, 104, 28);
+        const bool first = x == 72;
+        t->isOn = [first] { return first; };
+        t->setEnabled (first);
+        t->refresh();
+        addAndMakeVisible (*t);
+        subTabs.push_back ({ Sub::Controllers, std::move (t) });
+        x += 112;
+    }
+    addDim ({ 103, 466, 140, 30 }, "Add Device", kGroupEdge).fontSize = 15.0f;
+    addDim ({ 289, 466, 142, 30 }, "Remove Device", juce::Colours::white).fontSize = 15.0f;
+    addDim ({ 619, 270, 131, 30 }, "Unit Name", juce::Colours::white).fontSize = 15.0f;
+    addDim ({ 619, 332, 131, 30 }, "Network", juce::Colours::white).fontSize = 15.0f;
+}
+
 void MixRackScreen::refresh()
 {
     if (applyKey != nullptr)
@@ -6108,6 +6790,11 @@ void MixRackScreen::refresh()
         rebuild(); // a scene or a remote moved what the keys show (this comes back here, settled)
         return;
     }
+    if ((isTalkSub() || sub == Sub::MuteGroups || sub == Sub::SigGen) && gridShownSignature != gridSignature())
+    {
+        rebuild(); // the mixes, their names or the talkback groups' names changed
+        return;
+    }
     for (auto& t : subTabs)
         t.tab->refresh();
     for (auto& i : items)
@@ -6116,9 +6803,11 @@ void MixRackScreen::refresh()
             box->refresh();
         else if (auto* key = dynamic_cast<ScreenButton*> (i.get()))
             key->refresh();
+        else if (auto* mixKey = dynamic_cast<MixKey*> (i.get()))
+            mixKey->refresh();
     }
     sends.refresh();
-    if (sub == Sub::MixerConfig || sub == Sub::Amm || sub == Sub::NameColour || sub == Sub::SourceSelector || sub == Sub::Network)
+    if (sub == Sub::MixerConfig || sub == Sub::Amm || sub == Sub::NameColour || sub == Sub::SourceSelector || sub == Sub::Network || sub == Sub::SigGen)
         repaint();
 }
 
@@ -6372,6 +7061,78 @@ void MixRackScreen::paint (juce::Graphics& g)
             g.drawVerticalLine ((int) (strips_.getX() + strips_.getWidth() * (float) c / 8.0f), strips_.getY(), strips_.getBottom());
         g.drawHorizontalLine ((int) strips_.getY(), strips_.getX(), strips_.getRight());
     }
+
+    // A grid with more rows than it shows: where its rows are, at its right edge.
+    if (gridRows > gridShown && ! gridFrames.empty())
+    {
+        const auto f = gridFrames.front();
+        const juce::Rectangle<float> track (f.getRight() + 1.0f, f.getY() + 2.0f, 3.0f, f.getHeight() - 4.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.15f));
+        g.fillRoundedRectangle (track, 1.5f);
+        const float h = track.getHeight() * (float) gridShown / (float) gridRows;
+        g.setColour (juce::Colours::white.withAlpha (0.7f));
+        g.fillRoundedRectangle (track.withHeight (h).withY (track.getY() + (track.getHeight() - h) * (float) gridFirst / (float) (gridRows - gridShown)), 1.5f);
+    }
+
+    if (sub == Sub::TalkSettings)
+    {
+        // HPF: the curve as the console draws it, dimmed (Sidecar's talkback has no filter yet).
+        const juce::Rectangle<float> graph (466.0f, 340.0f, 232.0f, 150.0f);
+        g.setColour (juce::Colours::black);
+        g.fillRect (graph);
+        g.setColour (juce::Colours::white.withAlpha (0.18f));
+        const auto xOf = [&graph] (float hz) { return graph.getX() + graph.getWidth() * (std::log10 (hz) - std::log10 (20.0f)) / 3.0f; };
+        for (float hz : { 50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f })
+            g.drawVerticalLine ((int) xOf (hz), graph.getY(), graph.getBottom());
+        for (int i = 1; i < 4; ++i)
+            g.drawHorizontalLine ((int) (graph.getY() + graph.getHeight() * (float) i / 4.0f), graph.getX(), graph.getRight());
+        juce::Path curve;
+        const float top = graph.getY() + graph.getHeight() * 0.18f;
+        curve.startNewSubPath (graph.getX(), graph.getBottom());
+        curve.lineTo (xOf (60.0f), top + 18.0f);
+        curve.quadraticTo (xOf (90.0f), top, xOf (140.0f), top);
+        curve.lineTo (graph.getRight(), top);
+        g.setColour (juce::Colour (0xff9a3ac8).withAlpha (0.45f));
+        g.strokePath (curve, juce::PathStrokeType (2.0f));
+        for (auto [db, y] : { std::pair<const char*, float> { "0", 0.18f }, { "6", 0.4f }, { "12", 0.62f }, { "20", 0.84f } })
+            text (g, { graph.getX() + 4.0f, graph.getY() + graph.getHeight() * y - 7.0f, 22.0f, 14.0f }, db, 11.0f, juce::Colours::white.withAlpha (0.6f), juce::Justification::centredLeft);
+    }
+    else if (sub == Sub::SigGen)
+    {
+        // The generator's level, while it plays.
+        const juce::Rectangle<float> meter (612.0f, 428.0f, 10.0f, 76.0f);
+        g.setColour (juce::Colours::black);
+        g.fillRect (meter);
+        const auto state = console::read (ctx.engine);
+        const auto& gen = state.sigGen;
+        if (! gen.mute && gen.levelDb > -100.0f && ! gen.to.empty() && ! ctx.engine.isTalking())
+        {
+            const float f = juce::jlimit (0.0f, 1.0f, (gen.levelDb + 60.0f) / 78.0f);
+            g.setColour (gen.levelDb > 6.0f ? juce::Colour (0xffe0c030) : kKnobGreen);
+            g.fillRect (meter.withTrimmedTop (meter.getHeight() * (1.0f - f)));
+        }
+        g.setColour (juce::Colours::white.withAlpha (0.4f));
+        g.drawRect (meter, 1.0f);
+    }
+    else if (sub == Sub::Controllers)
+    {
+        // The device list (empty) and the selected device's panel.
+        const juce::Rectangle<float> list (60.0f, 155.0f, 464.0f, 294.0f);
+        g.setColour (kCyan);
+        g.drawRoundedRectangle (list, 3.0f, 1.4f);
+        for (int i = 0; i < 8; ++i)
+        {
+            const juce::Rectangle<float> row (66.0f, 161.0f + (float) i * 35.0f, 444.0f, 29.0f);
+            g.setColour (i == 0 ? kCyan.darker (0.1f) : juce::Colours::black);
+            g.fillRoundedRectangle (row, 2.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.7f));
+            g.drawRoundedRectangle (row, 2.0f, 1.0f);
+            text (g, row.withTrimmedLeft (10.0f), juce::String (i + 1) + ")", 14.0f, juce::Colours::white, juce::Justification::centredLeft);
+        }
+        panel (g, { 564.0f, 217.0f, 241.0f, 176.0f }, kPanel, kPanelDeep);
+        g.setColour (juce::Colours::white.withAlpha (0.55f));
+        g.drawHorizontalLine (243, 564.0f, 805.0f);
+    }
 }
 
 void MixRackScreen::mouseDown (const juce::MouseEvent& e)
@@ -6424,6 +7185,14 @@ void MixRackScreen::mouseDown (const juce::MouseEvent& e)
 
 void MixRackScreen::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
+    if (gridRows > gridShown && ! gridFrames.empty() && gridFrames.front().contains (e.position))
+    {
+        const int was = gridFirst;
+        gridFirst = juce::jlimit (0, gridRows - gridShown, gridFirst + (w.deltaY > 0 ? -1 : 1));
+        if (gridFirst != was)
+            rebuild();
+        return;
+    }
     if (sub == Sub::InputStereos)
     {
         pairFirst = juce::jlimit (0, 32, pairFirst + (w.deltaY > 0 ? -8 : 8));
@@ -9207,6 +9976,22 @@ namespace
     constexpr int kSafeRowStrips = 12;
 }
 
+bool SceneScreen::isOtherSafe (int row) const
+{
+    const auto state = console::read (ctx.engine);
+    return row == 0 ? state.safeGangs : row == 1 && state.safeTalkGroups;
+}
+
+void SceneScreen::toggleOtherSafe (int row)
+{
+    if (! juce::isPositiveAndBelow (row, kSafeOtherRows))
+        return;
+    auto state = console::read (ctx.engine);
+    (row == 0 ? state.safeGangs : state.safeTalkGroups) = ! isOtherSafe (row);
+    console::write (ctx.engine, state);
+    repaint();
+}
+
 const MixerEngine::StripList* SceneScreen::safeList (int category) const
 {
     return category == 0 ? &ctx.engine.getChannels() : category == 1 ? &ctx.engine.getBuses() : category == 5 ? &ctx.engine.getAux() : nullptr;
@@ -9259,6 +10044,9 @@ void SceneScreen::setAllSafe (bool on)
     for (int category : { 0, 1, 5 })
         for (const auto& s : *safeList (category))
             s->params.recallSafe = on;
+    auto state = console::read (ctx.engine);
+    state.safeGangs = state.safeTalkGroups = on;
+    console::write (ctx.engine, state);
     repaint();
 }
 
@@ -9514,9 +10302,9 @@ void SceneScreen::paintSub (juce::Graphics& g)
             g.fillRoundedRectangle (r, 5.0f);
             g.setColour (juce::Colours::white.withAlpha (0.5f));
             g.drawRoundedRectangle (r, 5.0f, 1.2f);
-            const bool available = safeList (i) != nullptr;
+            const bool available = safeList (i) != nullptr || i == kSafeOther;
             text (g, r.withTrimmedRight (30.0f), kSafeCategories[i], 14.0f, juce::Colours::white.withAlpha (available ? 1.0f : 0.5f), juce::Justification::centredRight);
-            bool any = false;
+            bool any = i == kSafeOther && (isOtherSafe (0) || isOtherSafe (1));
             if (auto* list = safeList (i))
                 for (const auto& s : *list)
                     any = any || s->params.recallSafe.load();
@@ -9546,6 +10334,21 @@ void SceneScreen::paintSub (juce::Graphics& g)
         dotAt (x0, top, false, 0.5f);
         for (int c = 0; c < 10; ++c)
             dotAt (x0 + (float) (c + 1) * pitchX, top, isSafeColumn (c), kSafeColumns[c].sections != 0 ? 1.0f : 0.5f);
+        if (safeCategory == kSafeOther)
+        {
+            // Settings that aren't strips': a row each, safe or not as a whole.
+            static const char* const rows[] = { "Ganging", "Talkback Groups" };
+            for (int i = 0; i < kSafeOtherRows; ++i)
+            {
+                const float y = top + (float) (i + 1) * pitchY;
+                const juce::Rectangle<float> label (192.0f, y - 15.0f, x0 - 192.0f, 30.0f);
+                g.setColour (juce::Colour (i % 2 == 0 ? 0xff121622 : 0xff46525e));
+                g.fillRoundedRectangle (label, 8.0f);
+                text (g, label.withTrimmedRight (22.0f), rows[i], 14.0f, juce::Colours::white, juce::Justification::centredRight);
+                dotAt (x0, y, isOtherSafe (i), 1.0f);
+            }
+            return;
+        }
         const auto* list = safeList (safeCategory);
         const int count = list != nullptr ? ((int) list->size() + kSafeRowStrips - 1) / kSafeRowStrips : 0;
         const juce::String kindName = kSafeCategories[safeCategory];
@@ -10393,9 +11196,9 @@ juce::String screenHelp (const juce::String& key)
         { "Scenes/Update", "Store into several scenes at once: pick them (Range picks a run of them), then Apply. Scope: Manual stores the kinds of settings chosen; Auto Tracking stores only what you change from the moment it is touched (a pop-up shows it is on; touch it to come back here), and Apply or Cancel ends it. Mode: Absolute puts the console's values in as they are; Relative moves gains, trims, faders, sends and DCA masters by as much as you moved them, so a fader 3 dB up goes 3 dB up in every scene, and puts other changes in as they are. With Manual, Relative takes only what changed since the last recalled scene." },
         { "Scenes/Cue", "Make cue lists: the show's scenes in any order, a scene as often as you like. The menu at the top left chooses a list or adds one; Rename, Duplicate and Delete work on it. Touch scenes on the right (or Select All, Select Range; the menu over them shows all the scenes, those not in this list yet, or those in another list) and drag them into the list: they go in where they are dropped. Touch cues to choose them, then Indent, Remove or Surface Recall ID (an ID kept with the cue: a Cue List Recall with it over MIDI over TCP, on the Surface's port, recalls the cue); drag a cue to move it. Spacer puts a gap after the chosen cue. Renumber numbers the cues 1, 2, 3; Auto Number and Auto Indent number or indent the cues dropped in. On the Scene Manager the All Scenes menu shows a cue list instead: Next, Prev and GO then follow its cues." },
         { "Scenes/Import", "Select Show opens another show of this console. Touch its scenes to choose them, then drag them into Local Scenes: they go in where they are dropped, and the scenes there move down. The console stays as it is." },
-        { "Scenes/Safes", "Make kinds of settings, or whole strips, safe from every scene recall. The ALL column's rows make a whole strip safe." },
+        { "Scenes/Safes", "Make kinds of settings, or whole strips, safe from every scene recall. The ALL column's rows make a whole strip safe. Other: Ganging and the Talkback Groups, each safe as a whole." },
         { "Ganging", "Sixteen gangs (the numbers at the top; yellow when one has members). Choose Ip or Mix, touch the members (a strip is in one gang at most, mixes of one kind), then the attributes they share, and Apply. A change on one member goes to the others. Gangs are stored in scenes and the show; a scene recall brings its gangs back, unless Ganging is safe in Global Scene Safes (its Other column)." },
-        { "MixRack", "How the console is laid out: mixes and stereos (Apply resets the mixes only), names and colours, AMM. Network has the MIDI channel of MIDI over TCP and who is connected. Audio's Source Selector: touch a source to put it in the selector or take it out, touch a member to play it (the others fade out) and turn its on-level; Off plays none. Dimmed parts have nothing behind them yet." },
+        { "MixRack", "How the console is laid out: mixes and stereos (Apply resets the mixes only), names and colours, AMM. Network has the MIDI channel of MIDI over TCP and who is connected. Audio's Source Selector: touch a source to put it in the selector or take it out, touch a member to play it (the others fade out) and turn its on-level; Off plays none. Talkback: Groups has twelve Talkback Groups; with Assign, touch a group, then the mixes it talks to (touch the group again to name it); with Select, touch the groups that are on (one at a time unless Additive Mode is on). Settings: Latching (a short press of a talk key latches it), Dim PAFL while talking, the talkback channel (Apply) and its preamp; Trim is the talkback level. Mute Groups: the eight groups, the strips in each by type (touch one to put it in or take it out) and the group's Mute. SigGen: touch the mixes it plays into (each half of a stereo mix's key a side), its signal, level and Mute; it stops while talkback talks. Controllers: Sidecar has none to manage. Dimmed parts have nothing behind them yet." },
         { "Surface", "What this surface does: which strips sit on each layer, the SoftKeys and the four custom rotaries. All of it stays in Sidecar's settings, one set for each surface." },
         { "Util", "Memory: the Show Manager lists the console's shows (Sidecar's Library folder; the four templates at the top) and the USB shows (a folder you choose). Recall, Store Show, Overwrite, Info, Delete and Rename; the middle keys copy between the two. A template's Recall lays the mixes out as it has them. Library Manager does the same for presets. Utility: History is Sidecar's event log; Firmware its version. Control: the MIDI channel." },
         { "Library", "The presets of the kind the page works on: a whole input or mix channel, its gate, PEQ or compressor, or an FX unit. Touch one in User (Sidecar's Library folder) or USB, then Recall; Store New keeps what is set now, Overwrite replaces the one chosen, Delete moves it to the bin." },

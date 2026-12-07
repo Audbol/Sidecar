@@ -76,6 +76,8 @@ namespace console
     /** Whether the mix has two sides: a stereo Aux, Group, FX send or Matrix; the LR main and
         the surround pair (Ls/Rs). The C, LFE and M mains are mono. */
     bool twoSided (MixerEngine&, const Mix&);
+    /** Whether talkback goes to the mix now (the engine's talk destinations). */
+    bool talksTo (MixerEngine&, const Mix&);
     /** Every mix SigGen and Talkback can reach, in the guide's order: Aux and stereo Aux,
         Matrices, Groups, then the mains (Sidecar's FX sends feed its FX, not speakers). */
     std::vector<Strip*> reachable (MixerEngine&);

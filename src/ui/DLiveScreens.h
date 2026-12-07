@@ -107,6 +107,8 @@ public:
     float fontSize = 15.0f;
     /** A pale key (Mono, Off), or a dark one with a list's arrow. */
     bool pale = false, dropdown = false;
+    /** Set: the key's text follows isOn (ON and OFF). */
+    juce::String onText, offText;
     void refresh();
     void paintButton (juce::Graphics&, bool highlighted, bool down) override;
 
@@ -553,7 +555,12 @@ public:
         IoPort,
         AudioSync,
         SourceSelector,
-        Amm
+        Amm,
+        TalkGroups,
+        TalkSettings,
+        MuteGroups,
+        SigGen,
+        Controllers
     };
 
     MixRackScreen (UiContext&, Desk&);
@@ -596,6 +603,37 @@ public:
     void applyMidiChannel();
     /** A key of the tab showing, by its text (nullptr: none). */
     ScreenButton* findButton (const juce::String& text) const;
+    /** A mix's (or strip's) key of the tab showing, by its label (St Aux 1; nullptr: none). */
+    MixKey* findMixKey (const juce::String& label) const;
+
+    /** Talkback, Groups (the guide's 9.11): Select (touching a group turns it on and the others
+        off, or with Additive Mode on only toggles it) or Assign (touching a group chooses it, a
+        second touch names it; touching a mix puts it in the chosen group or takes it out). */
+    void setTalkAssign (bool);
+    bool isTalkAssign() const noexcept { return talkAssign; }
+    void touchTalkGroup (int group);
+    int getTalkChosen() const noexcept { return talkChosen; }
+    void touchTalkMix (const Strip&);
+    void setTalkAdditive (bool);
+    /** Talkback, Settings: the talkback channel (Sidecar talks through an input channel; 0-based,
+        -1 none), pending until Apply. */
+    void setPendingTalkChannel (int);
+    int getPendingTalkChannel() const;
+    void applyTalkSource();
+    void cancelTalkSource();
+    /** Mute Groups: the group shown (0 to 7) and its strip type tab (0 Input, FX Return, Group,
+        Aux, FX Send, Main, 6 Matrix), the strips of a type, and a strip touched in the grid (it
+        joins the group shown or leaves it). */
+    void showMuteGroup (int);
+    int getMuteGroup() const noexcept { return muteGroup; }
+    void showMuteType (int);
+    int getMuteType() const noexcept { return muteType; }
+    std::vector<Strip*> muteTypeStrips (int type) const;
+    void toggleMuteMember (Strip&);
+    /** SigGen: a mix's key touched at a side (0 the left or a mono mix's; 1 the right), and the
+        signal type (Sine, White Noise, Pink Noise, Band Pass Noise). */
+    void toggleSigGenMix (const Strip&, int side);
+    void setSigGenType (int);
 
     std::function<void (const KnobBinding&)> onTouchTurn;
     std::function<void()> onOpenSetup;
@@ -652,6 +690,26 @@ private:
     void buildSync();
     void buildSourceSelector();
     void buildAmm();
+    void buildTalkGroups();
+    void buildTalkSettings();
+    void buildMuteGroups();
+    void buildSigGen();
+    void buildControllers();
+    bool isAudioSub() const noexcept { return (int) sub >= (int) Sub::IoPort && (int) sub <= (int) Sub::Amm; }
+    bool isTalkSub() const noexcept { return sub == Sub::TalkGroups || sub == Sub::TalkSettings; }
+    /** Keys for mixes or strips in rows of `columns` over `area`, `rowsShown` rows at a time from
+        gridFirst (the mouse wheel scrolls them). */
+    struct GridKey
+    {
+        juce::String label, second;
+        juce::Colour edge;
+        int lights = 1;
+        std::function<bool (int)> isLit;
+        std::function<void (int)> onPress;
+    };
+    void addGrid (std::vector<GridKey>, juce::Rectangle<int> area, int columns, int rowsShown);
+    GridKey mixGridKey (const Strip&, bool sides, std::function<bool (const console::Mix&, int)> lit, std::function<void (const console::Mix&, int)> press);
+    juce::String gridSignature() const;
 
     UiContext& ctx;
     Desk& desk;
@@ -675,6 +733,10 @@ private:
     int selector = 0, selectorTouched = -1, pendingMidi = 0;
     bool selectorMixes = false;
     juce::String selectorShown;
+    int talkChosen = 0, pendingTalk = -2, muteGroup = 0, muteType = 0, gridFirst = 0, gridRows = 0, gridShown = 0;
+    bool talkAssign = false;
+    juce::String gridShownSignature;
+    std::vector<juce::Rectangle<float>> gridFrames;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixRackScreen)
 };
@@ -1163,6 +1225,11 @@ public:
     bool isSafeColumn (int column) const;
     bool isSafeRow (int category, int row) const;
     void setAllSafe (bool);
+    /** Global Safes' Other tab: its rows (0 Ganging, 1 Talkback Groups), kept from every
+        scene recall while safe. */
+    static constexpr int kSafeOther = 12, kSafeOtherRows = 2;
+    bool isOtherSafe (int row) const;
+    void toggleOtherSafe (int row);
     void toggleUpdateScene (int row);
     int getNumUpdateScenes() const noexcept { return (int) updateRows.size(); }
     bool isUpdateScene (int row) const;
