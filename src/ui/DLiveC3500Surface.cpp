@@ -699,6 +699,7 @@ void DLiveC3500Surface::showPage (Page p)
 
 void DLiveC3500Surface::refreshAll()
 {
+    consoleWatcher.adopt (ctx.engine); // a show loaded, or the console made anew
     metersScreen.showTab (metersScreen.getTab());
     selectionChanged();
     processing.refreshAll();
@@ -736,6 +737,7 @@ void DLiveC3500Surface::timerCallback()
 {
     if (++linkTick % 5 == 0)
         assignments.pullShowLayers(); // a layer made or edited in the Universal Mixer or on another surface
+    consoleWatcher.sync (ctx.engine);
     gangFollower.follow (ctx.engine, gangScreen.getGangs());
     for (auto& s : strips)
         s->refresh();

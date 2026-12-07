@@ -40,6 +40,10 @@ namespace dl
     class LibraryScreen;
     class SetupScreen;
     class ListenScreen;
+    namespace console
+    {
+        class Watcher;
+    }
     namespace gang
     {
         class Follower;
@@ -542,6 +546,8 @@ private:
     std::unique_ptr<dl::SetupScreen> setupScreen;
     std::unique_ptr<dl::ListenScreen> listenScreen;
     std::unique_ptr<dl::gang::Follower> gangFollower;
+    /** The show's dLive settings (gangs, Talkback Groups, SigGen) kept playing. */
+    std::unique_ptr<dl::console::Watcher> consoleWatcher;
     std::array<std::unique_ptr<dl::StripUnit>, kStrips> strips;
     std::vector<std::pair<juce::String, std::unique_ptr<dl::Key>>> keys;
     std::array<std::unique_ptr<dl::Rotary>, 8> peq; // Gain, Freq of each band

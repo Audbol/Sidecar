@@ -17,10 +17,11 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI32;
 use std::sync::atomic::Ordering::Relaxed;
 
-/// The buses, mains and matrices it can play on (the first of each).
-pub const OSC_BUSES: usize = 32;
-pub const OSC_MAINS: usize = 4;
-pub const OSC_MATRICES: usize = 8;
+/// The buses, mains and matrices it can play on (the first of each: a dLive's SigGen
+/// reaches its 64 mixes, the RackUltra card's 8 and its matrices).
+pub const OSC_BUSES: usize = 80;
+pub const OSC_MAINS: usize = 6;
+pub const OSC_MATRICES: usize = 64;
 
 /// The audio thread's part: the generator and the block it made.
 struct OscAudio {

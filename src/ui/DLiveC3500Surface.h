@@ -169,6 +169,8 @@ private:
     dl::SetupScreen setupScreen;
     dl::ListenScreen listenScreen;
     dl::gang::Follower gangFollower;
+    /** The show's dLive settings (gangs, Talkback Groups, SigGen) kept playing. */
+    dl::console::Watcher consoleWatcher;
     std::array<std::unique_ptr<dl::StripUnit>, kStrips> strips;
     std::vector<std::pair<juce::String, std::unique_ptr<dl::Key>>> keys;
     std::array<std::unique_ptr<dl::Rotary>, 8> peq;

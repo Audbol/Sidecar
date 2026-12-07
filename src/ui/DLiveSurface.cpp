@@ -1461,6 +1461,7 @@ DLiveSurface::DLiveSurface (UiContext& c)
     setupScreen = std::make_unique<dl::SetupScreen> (c, *this, setupView);
     listenScreen = std::make_unique<dl::ListenScreen> (c, *this, monitoring);
     gangFollower = std::make_unique<dl::gang::Follower>();
+    consoleWatcher = std::make_unique<dl::console::Watcher>();
     setupScreen->numBanks = [] { return 1; };
     screenHost.addChildComponent (*help);
     help->setBounds (140, 70, 720, 400);
@@ -1914,6 +1915,7 @@ juce::String DLiveSurface::helpKey() const
 
 void DLiveSurface::refreshAll()
 {
+    consoleWatcher->adopt (ctx.engine); // a show loaded, or the console made anew
     metersScreen->showTab (metersScreen->getTab());
     selectionChanged();
     processing->refreshAll();
@@ -1950,6 +1952,7 @@ void DLiveSurface::timerCallback()
 {
     if (++linkTick % 5 == 0)
         assignments.pullShowLayers(); // a layer made or edited in the Universal Mixer or on another surface
+    consoleWatcher->sync (ctx.engine);
     gangFollower->follow (ctx.engine, gangScreen->getGangs());
     for (auto& s : strips)
         s->refresh();

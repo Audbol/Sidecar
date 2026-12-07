@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/DLiveConsole.h"
 #include "ui/DLiveSurface.h"
 #include "engine/Analysis.h"
 #include "engine/ConsoleState.h"
@@ -126,6 +127,37 @@ public:
 private:
     bool title, shownOn = false;
 };
+
+/** A mix's key on the SigGen, Talkback and Mute Groups pages and the Ext In tab (the guide's
+    pictures): a dark key with its kind's coloured edge, its label (St Aux 1) over its name or
+    number, and a light per side it can be on: two for a stereo mix whose sides count, where a
+    touch on the left or right half is that side's. */
+class MixKey final : public juce::Component
+{
+public:
+    MixKey (const juce::String& label, const juce::String& second, juce::Colour edge, int lights);
+    /** Side 0 (the left, or the only one) or 1. */
+    std::function<bool (int side)> isLit;
+    /** The side touched (0 with one light). */
+    std::function<void (int side)> onPress;
+    int getLights() const noexcept { return lights; }
+    const juce::String& getLabel() const noexcept { return label; }
+    void press (int side);
+    void refresh();
+    void paint (juce::Graphics&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+private:
+    juce::String label, second;
+    juce::Colour edge;
+    int lights = 1, shown = -1;
+};
+
+/** A mix's label as its key shows it (St Aux 1, Mtx 2, Main (LR)), the name or number under it,
+    and its kind's colour. */
+juce::String mixKeyLabel (MixerEngine&, const Strip&);
+juce::String mixKeySecond (MixerEngine&, const Strip&);
+juce::Colour mixKeyColour (MixerEngine&, const Strip&);
 
 /** The six soft controls' widget at the right of a screen: two blocks of three over three
     layers, the rotaries' colours and values. */
@@ -351,6 +383,13 @@ public:
     int getExtNumber() const noexcept { return extNumber; }
     void applyExtIn();
     void cancelExtIn();
+    /** Ext In's SigGen and Talkback keys (the guide's 1.6). SigGen on a side of the mix (0 the
+        left, or a mono mix's one; 1 the right), or off it again; Talkback to the mix, in the
+        chosen Talkback Group (the first chosen; Group 1 if none is), or out of the chosen ones. */
+    void toggleSigGen (int side);
+    bool isSigGenOn (int side) const;
+    void toggleTalkback();
+    bool isTalkbackOn() const;
     /** How many sources a kind has on this console, and the engine's input for one (-1: none). */
     int extCount (ExtType) const;
     int extInSource (ExtType, int number) const;

@@ -379,6 +379,117 @@ void ScreenTab::paintButton (juce::Graphics& g, bool, bool)
 }
 
 //==============================================================================
+MixKey::MixKey (const juce::String& l, const juce::String& s, juce::Colour e, int n) : label (l), second (s), edge (e), lights (juce::jlimit (1, 2, n)) {}
+
+void MixKey::press (int side)
+{
+    if (onPress)
+        onPress (lights == 2 ? juce::jlimit (0, 1, side) : 0);
+    refresh();
+}
+
+void MixKey::refresh()
+{
+    int now = 0;
+    for (int i = 0; i < lights; ++i)
+        if (isLit && isLit (i))
+            now |= 1 << i;
+    if (now != shown)
+    {
+        shown = now;
+        repaint();
+    }
+}
+
+void MixKey::mouseUp (const juce::MouseEvent& e)
+{
+    if (isEnabled() && getLocalBounds().contains (e.getPosition()))
+        press (e.x < getWidth() / 2 ? 0 : 1);
+}
+
+void MixKey::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat().reduced (1.5f);
+    g.setColour (juce::Colour (0xff3c4048).withMultipliedAlpha (isEnabled() ? 1.0f : 0.5f));
+    g.fillRoundedRectangle (r, 3.0f);
+    g.setColour (edge.withMultipliedAlpha (isEnabled() ? 1.0f : 0.5f));
+    g.drawRoundedRectangle (r, 3.0f, 1.8f);
+    // The lights along the top: one in the middle, or one each side.
+    const float lw = juce::jmin (16.0f, r.getWidth() * 0.22f), lh = juce::jmax (4.0f, r.getHeight() * 0.1f), ly = r.getY() + 4.0f;
+    for (int i = 0; i < lights; ++i)
+    {
+        const float cx = lights == 1 ? r.getCentreX() : r.getX() + r.getWidth() * (i == 0 ? 0.25f : 0.75f);
+        const bool on = shown >= 0 && (shown >> i & 1) != 0;
+        g.setColour (on ? juce::Colour (0xff30e030) : juce::Colour (0xff1a1c20));
+        g.fillRoundedRectangle (cx - lw * 0.5f, ly, lw, lh, 1.5f);
+    }
+    const float h = r.getHeight();
+    const auto alpha = isEnabled() ? 1.0f : 0.5f;
+    text (g, { r.getX(), r.getY() + h * 0.28f, r.getWidth(), h * 0.3f }, label, juce::jlimit (9.0f, 13.0f, h * 0.24f), juce::Colours::white.withAlpha (0.9f * alpha), juce::Justification::centred);
+    text (g, { r.getX(), r.getY() + h * 0.56f, r.getWidth(), h * 0.36f }, second, juce::jlimit (10.0f, 15.0f, h * 0.3f), juce::Colours::white.withAlpha (alpha), juce::Justification::centred);
+}
+
+namespace
+{
+    /** "StAux 2" as a key shows it: "St Aux 2". */
+    juce::String spacedLabel (const juce::String& l)
+    {
+        return l.startsWith ("St") && l.length() > 2 && juce::CharacterFunctions::isUpperCase (l[2]) ? "St " + l.substring (2) : l;
+    }
+
+    int indexIn (const MixerEngine::StripList& list, const Strip& s)
+    {
+        for (int i = 0; i < (int) list.size(); ++i)
+            if (list[(size_t) i].get() == &s)
+                return i;
+        return -1;
+    }
+} // namespace
+
+juce::String mixKeyLabel (MixerEngine& e, const Strip& s)
+{
+    int32_t layout[8] {};
+    ld::ld_engine_dlive_layout (e.getHandle(), layout);
+    switch (s.getKind())
+    {
+        case StripKind::Bus:    return spacedLabel (mixLabelOf (layout, StripKind::Bus, indexIn (e.getBuses(), s)));
+        case StripKind::Matrix: return spacedLabel (mixLabelOf (layout, StripKind::Matrix, indexIn (e.getMatrices(), s)));
+        case StripKind::Main:   return "Main (" + mixKeySecond (e, s) + ")";
+        default:                return s.getLabel();
+    }
+}
+
+juce::String mixKeySecond (MixerEngine& e, const Strip& s)
+{
+    if (s.getKind() == StripKind::Main)
+    {
+        static const char* const fallback[] = { "LR", "C", "LFE", "Ls/Rs" };
+        const int i = indexIn (e.getMains(), s);
+        return s.getName().isNotEmpty() ? s.getName() : juce::String (fallback[juce::jlimit (0, 3, i)]);
+    }
+    // Its own name if it has one, else its number among its kind (the label's).
+    const auto label = mixKeyLabel (e, s);
+    const auto number = label.fromLastOccurrenceOf (" ", false, false);
+    const auto name = s.getName();
+    return name.isNotEmpty() && name.removeCharacters (" ") != label.removeCharacters (" ") && name.removeCharacters (" ") != s.getLabel().removeCharacters (" ") ? name : number;
+}
+
+juce::Colour mixKeyColour (MixerEngine& e, const Strip& s)
+{
+    if (s.getKind() == StripKind::Main)
+        return juce::Colour (0xffb8a84a);
+    if (s.getKind() == StripKind::Matrix)
+        return juce::Colour (0xff9a3a9a);
+    int32_t layout[8] {};
+    ld::ld_engine_dlive_layout (e.getHandle(), layout);
+    switch (mixKindOf (layout, indexIn (e.getBuses(), s)))
+    {
+        case RoutingScreen::Route::Aux:   return juce::Colour (0xff3cc8c8);
+        case RoutingScreen::Route::Group: return juce::Colour (0xff3a5aa8);
+        default:                          return juce::Colour (0xffd07a2a); // FX sends
+    }
+}
+
 SoftWidget::SoftWidget()
 {
     for (auto& k : knobs)
@@ -2230,11 +2341,64 @@ void ProcessingScreen::cancelExtIn()
         buildTab();
 }
 
+void ProcessingScreen::toggleSigGen (int side)
+{
+    console::Mix m;
+    if (strip == nullptr || ! console::mixOf (ctx.engine, *strip, m))
+        return;
+    auto state = console::read (ctx.engine);
+    const int bit = juce::jlimit (0, 1, side) == 0 ? 1 : 2;
+    state.sigGen.setSides (m, state.sigGen.sidesOf (m) ^ bit);
+    console::write (ctx.engine, state);
+}
+
+bool ProcessingScreen::isSigGenOn (int side) const
+{
+    console::Mix m;
+    return strip != nullptr && console::mixOf (ctx.engine, *strip, m) && (console::read (ctx.engine).sigGen.sidesOf (m) >> juce::jlimit (0, 1, side) & 1) != 0;
+}
+
+void ProcessingScreen::toggleTalkback()
+{
+    console::Mix m;
+    if (strip == nullptr || ! console::mixOf (ctx.engine, *strip, m))
+        return;
+    auto state = console::read (ctx.engine);
+    int group = -1;
+    for (int g = 0; g < console::kTalkGroups && group < 0; ++g)
+        if (state.talkSelected[(size_t) g])
+            group = g;
+    if (group < 0)
+    {
+        group = 0;
+        state.talkSelected[0] = true;
+    }
+    bool had = false;
+    for (int g = 0; g < console::kTalkGroups; ++g)
+        if (state.talkSelected[(size_t) g] && state.talkGroups[(size_t) g].has (m))
+        {
+            state.talkGroups[(size_t) g].toggle (m);
+            had = true;
+        }
+    if (! had)
+        state.talkGroups[(size_t) group].toggle (m);
+    console::write (ctx.engine, state);
+}
+
+bool ProcessingScreen::isTalkbackOn() const
+{
+    console::Mix m;
+    if (strip == nullptr || ! console::mixOf (ctx.engine, *strip, m))
+        return false;
+    const auto& path = ctx.engine.talk.paths[0];
+    return (m.kind == StripKind::Bus ? path.buses : m.kind == StripKind::Main ? path.mains : path.matrices).contains (m.index);
+}
+
 void ProcessingScreen::buildExtIn (Strip& s)
 {
     // As the guide's picture of the tab (1.6): Source Select with its Socket box, Apply and
-    // Cancel; the socket's preamp under it once one is patched; Trim and Polarity. SigGen and
-    // Talkback to the mix are drawn and dimmed: Sidecar sets those on its own pages.
+    // Cancel; the socket's preamp under it once one is patched; Trim and Polarity; SigGen (a
+    // side at a time on a stereo mix) and Talkback to the mix.
     if (s.isInput())
         return;
     static const char* const types[] = { "Unassigned", "Socket", "Mix", "Main", "Matrix", "PAFL" };
@@ -2266,11 +2430,29 @@ void ProcessingScreen::buildExtIn (Strip& s)
     }
     addButton ({ 468, 92, 100, 31 }, "Apply", juce::Colours::white, [this] { applyExtIn(); }).fontSize = 14.0f;
     addButton ({ 468, 128, 100, 31 }, "Cancel", juce::Colours::white, [this] { cancelExtIn(); }).fontSize = 14.0f;
-    for (int x : { 610, 750 })
+    console::Mix mix;
+    if (console::mixOf (ctx.engine, s, mix))
     {
-        auto& k = addButton ({ x, 94, 88, 58 }, nameOf (s), kTeal, {});
-        k.fontSize = 13.0f;
-        k.setEnabled (false);
+        const auto label = mixKeyLabel (ctx.engine, s), second = mixKeySecond (ctx.engine, s);
+        const bool sides = console::twoSided (ctx.engine, mix);
+        for (int which = 0; which < 2; ++which)
+        {
+            auto key = std::make_unique<MixKey> (label, second, mixKeyColour (ctx.engine, s), which == 0 && sides ? 2 : 1);
+            key->setBounds (which == 0 ? 606 : 750, 92, 92, 62);
+            if (which == 0)
+            {
+                key->isLit = [this] (int side) { return isSigGenOn (side); };
+                key->onPress = [this] (int side) { toggleSigGen (side); };
+            }
+            else
+            {
+                key->isLit = [this] (int) { return isTalkbackOn(); };
+                key->onPress = [this] (int) { toggleTalkback(); };
+            }
+            key->refresh();
+            addAndMakeVisible (*key);
+            items.push_back (std::move (key));
+        }
     }
 
     const int source = mi.extSource.load();
@@ -3225,6 +3407,8 @@ void ProcessingScreen::timerCallback()
             box->refresh();
         else if (auto* key = dynamic_cast<ScreenButton*> (i.get()))
             key->refresh();
+        else if (auto* mixKey = dynamic_cast<MixKey*> (i.get()))
+            mixKey->refresh();
     }
     soft.refresh();
     graph.update();
@@ -10199,7 +10383,7 @@ juce::String screenHelp (const juce::String& key)
         { "Processing/Geq", "The graphic EQ on this mix. The GEQ key puts it on the faders instead, the mix's own master on the last strip." },
         { "Processing/Comp", "The compressor. Choose its type at the top. The curve follows the settings; Gain makes up what it takes away. Parallel Path mixes the dry signal back in (Dry, Wet). SCF shows the side chain (key and filter) in place of the type's controls. Below: the gain reduction, Library and In." },
         { "Processing/Delay", "Every input's delay (32 to a page), or on a mix every Group's, Aux's, Main's or Matrix's; the selected strip's box is orange. Touch a box and turn the data rotary; In switches that delay. Inputs go to 340 ms, mixes to 680." },
-        { "Processing/ExtIn", "An external input for this mix: a socket, another mix or PAFL. Choose the kind, touch the box and turn the data rotary, then Apply. It joins the mix before its inserts. SigGen and Talkback are set on Sidecar's own pages." },
+        { "Processing/ExtIn", "An external input for this mix: a socket, another mix or PAFL. Choose the kind, touch the box and turn the data rotary, then Apply. It joins the mix before its inserts. SigGen puts the signal generator on the mix (each half of the key a side of a stereo mix); Talkback puts it in the chosen Talkback Group (Group 1 if none is chosen), or takes it out. The generator and the groups are set on MixRack's SigGen and Talkback tabs." },
         { "Processing/Routing", "A channel's Direct Out level; the source point and the Follow keys are for every channel. On a mix: where the channels' signal leaves them for it, and Follow Main Pan for a stereo mix; on a Group, Group to Group Source: where its signal leaves it for other Groups (Post Comp or Post Delay). Sends and assignments are on the Routing page." },
         { "Processing/FxUnit", "This return's FX unit. Open it on the FX page." },
         { "Meters", "The levels of every input, FX, mix and an RTA for the selected strip. A strip's coloured key mutes it, its meter selects it. The mouse wheel moves on through the inputs." },
@@ -10210,7 +10394,7 @@ juce::String screenHelp (const juce::String& key)
         { "Scenes/Cue", "Make cue lists: the show's scenes in any order, a scene as often as you like. The menu at the top left chooses a list or adds one; Rename, Duplicate and Delete work on it. Touch scenes on the right (or Select All, Select Range; the menu over them shows all the scenes, those not in this list yet, or those in another list) and drag them into the list: they go in where they are dropped. Touch cues to choose them, then Indent, Remove or Surface Recall ID (an ID kept with the cue: a Cue List Recall with it over MIDI over TCP, on the Surface's port, recalls the cue); drag a cue to move it. Spacer puts a gap after the chosen cue. Renumber numbers the cues 1, 2, 3; Auto Number and Auto Indent number or indent the cues dropped in. On the Scene Manager the All Scenes menu shows a cue list instead: Next, Prev and GO then follow its cues." },
         { "Scenes/Import", "Select Show opens another show of this console. Touch its scenes to choose them, then drag them into Local Scenes: they go in where they are dropped, and the scenes there move down. The console stays as it is." },
         { "Scenes/Safes", "Make kinds of settings, or whole strips, safe from every scene recall. The ALL column's rows make a whole strip safe." },
-        { "Ganging", "Sixteen gangs (the numbers at the top; yellow when one has members). Choose Ip or Mix, touch the members (a strip is in one gang at most, mixes of one kind), then the attributes they share, and Apply. A change on one member goes to the others. Gangs are kept in Sidecar's settings; scenes don't recall them." },
+        { "Ganging", "Sixteen gangs (the numbers at the top; yellow when one has members). Choose Ip or Mix, touch the members (a strip is in one gang at most, mixes of one kind), then the attributes they share, and Apply. A change on one member goes to the others. Gangs are stored in scenes and the show; a scene recall brings its gangs back, unless Ganging is safe in Global Scene Safes (its Other column)." },
         { "MixRack", "How the console is laid out: mixes and stereos (Apply resets the mixes only), names and colours, AMM. Network has the MIDI channel of MIDI over TCP and who is connected. Audio's Source Selector: touch a source to put it in the selector or take it out, touch a member to play it (the others fade out) and turn its on-level; Off plays none. Dimmed parts have nothing behind them yet." },
         { "Surface", "What this surface does: which strips sit on each layer, the SoftKeys and the four custom rotaries. All of it stays in Sidecar's settings, one set for each surface." },
         { "Util", "Memory: the Show Manager lists the console's shows (Sidecar's Library folder; the four templates at the top) and the USB shows (a folder you choose). Recall, Store Show, Overwrite, Info, Delete and Rename; the middle keys copy between the two. A template's Recall lays the mixes out as it has them. Library Manager does the same for presets. Utility: History is Sidecar's event log; Firmware its version. Control: the MIDI channel." },
