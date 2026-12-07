@@ -2804,6 +2804,22 @@ extern "C"
     void ld_wing_set_safes (LdWing*, uint32_t dcas, uint32_t muteGroups, uint32_t fx);
     void ld_wing_clear_safes (LdWing*);
     bool ld_wing_take_safes (LdWing*, uint32_t* dcas, uint32_t* muteGroups, uint32_t* fx);
+    /** Publishes the multitrack recorder as the WING-LIVE card's SD 1 (/cards/wlive/1):
+        state 0 STOP, 1 PAUSE, 2 PLAY, 3 REC; the position, the session's length and its A->B
+        range in ms; the open session and the last marker at or before the position (1-based,
+        0 none); the rate (Hz) and tracks; recording time left (ms), the disk's size (GB); the
+        sessions' dates and names (newest first) and the markers' names, one per line.
+        ld_wing_clear_recorder: no recorder any more. */
+    void ld_wing_set_recorder (LdWing*, int32_t state, double positionMs, double lengthMs, double startMs, double stopMs,
+                               int32_t session, int32_t marker, int32_t rate, int32_t tracks, double freeMs, int32_t sizeGb,
+                               const char* dates, size_t datesLen, const char* names, size_t namesLen,
+                               const char* markers, size_t markersLen);
+    void ld_wing_clear_recorder (LdWing*);
+    /** The next recorder command a client gave: 1 STOP, 2 PAUSE, 3 PLAY, 4 REC, 5 LOCATE (*ms),
+        6 GO TO MARKER (*index: 1-based; 0 the start, 101 the end), 7 SET MARKER, 8 EDIT MARKER
+        (*index, to the position), 9 DELETE MARKER (*index), 10 OPEN SESSION (*index: 1-based,
+        newest first), 11 DELETE SESSION (*index), 12 NAME SESSION (*text). False if none. */
+    bool ld_wing_take_recorder_action (LdWing*, int32_t* action, int32_t* index, double* ms, LdString** text);
     /** The app settings that are WING parameters (SETUP's surface, metering, solo, MIDI and
         DAW options): their keys, one per line. The host publishes each key's text from its
         settings file (ld_wing_set_host_setting; keys it doesn't have read Sidecar's default)

@@ -16,6 +16,7 @@
 use crate::schema::{schema, Def, ModelSource, NoModels, Node, NodeType};
 use crate::surface::{self, LayerF, Surface, SurfaceEdit, UserF};
 use crate::value::{self, Value, FADER_MAX, FADER_MIN};
+use crate::wlive::{Recorder, RecorderAction, Transport, WliveF};
 use livedaw_dsp::delay::delay_range;
 use livedaw_dsp::model::{model_index, ModelSpec, ParamKind};
 use livedaw_dsp::util::MINUS_INF_DB;
@@ -218,6 +219,11 @@ pub struct WingState {
     play_file: Mutex<String>,
     /// The global safes; `.1`: a client changed them.
     safes: Mutex<(Safes, bool)>,
+    /// The multitrack recorder as the WING-LIVE card's SD 1 (see
+    /// [`crate::wlive`]): what the host published, and the transport a
+    /// client asked for until the host has taken it.
+    recorder: Mutex<(Recorder, Option<Transport>)>,
+    recorder_actions: Mutex<VecDeque<RecorderAction>>,
     /// The show's layers and custom controls as the host published them.
     pub(crate) surface: Mutex<Surface>,
     pub(crate) surface_edits: Mutex<VecDeque<SurfaceEdit>>,
@@ -349,6 +355,48 @@ impl WingState {
         if q.len() < 64 {
             q.push_back(a);
         }
+    }
+
+    pub fn recorder(&self) -> Recorder {
+        lock(&self.recorder).0.clone()
+    }
+
+    /// Host: publishes its multitrack recorder (a default, detached one: no
+    /// recorder any more). Once it has taken every action, CONTROL reads its
+    /// transport again.
+    pub fn set_recorder(&self, recorder: Recorder) {
+        let taken = {
+            let mut q = lock(&self.recorder_actions);
+            if !recorder.attached {
+                q.clear();
+            }
+            q.is_empty()
+        };
+        let mut r = lock(&self.recorder);
+        r.0 = recorder;
+        if taken {
+            r.1 = None;
+        }
+    }
+
+    /// Host: the next action a client asked the recorder for.
+    pub fn take_recorder_action(&self) -> Option<RecorderAction> {
+        lock(&self.recorder_actions).pop_front()
+    }
+
+    pub(crate) fn push_recorder_action(&self, a: RecorderAction) {
+        let mut q = lock(&self.recorder_actions);
+        if q.len() < 64 {
+            q.push_back(a);
+        }
+    }
+
+    pub(crate) fn pending_control(&self) -> Option<Transport> {
+        lock(&self.recorder).1
+    }
+
+    pub(crate) fn set_pending_control(&self, t: Transport) {
+        lock(&self.recorder).1 = Some(t);
     }
 
     pub fn safes(&self) -> Safes {
@@ -910,6 +958,9 @@ pub enum Binding {
     /// layers and custom controls (see [`surface`]).
     Layer(u8, LayerF),
     User(UserF),
+    /// `/cards/wlive/1/$ctl` and `$stat`: the multitrack recorder as the
+    /// WING-LIVE card's SD 1 (see [`crate::wlive`]).
+    Wlive(WliveF),
 }
 
 /// `/play/...`: the transport (`$action`, `$actstate`, `$pos`), what plays
@@ -1248,6 +1299,7 @@ pub fn bind(parts: &[&str]) -> Binding {
         }
         ["play", f] => play_field(f).map_or(Binding::None, Binding::Play),
         ["rec", f] => rec_field(f).map_or(Binding::None, Binding::Rec),
+        ["cards", "wlive", "1", _, _] | ["cards", "$type"] => crate::wlive::bind(parts).map_or(Binding::None, Binding::Wlive),
         ["$ctl", "safes", f] => match *f {
             "dca" => Binding::Safe(SafeF::Dcas),
             "mute" => Binding::Safe(SafeF::MuteGroups),
@@ -1900,7 +1952,7 @@ fn int(v: &AtomicI32) -> Value {
 }
 
 /// An engine index as an item of the node's enum.
-fn item(def: &Def, index: i32) -> Value {
+pub(crate) fn item(def: &Def, index: i32) -> Value {
     usize::try_from(index)
         .ok()
         .and_then(|i| value::item_value(def, i))
@@ -2121,6 +2173,7 @@ impl<'a> Console<'a> {
                 Binding::Strip(kind, n, _) => self.strip(kind, n).is_some(),
                 Binding::Layer(..) => self.state.surface().attached,
                 Binding::User(_) => self.state.surface().attached,
+                Binding::Wlive(_) => self.state.recorder().attached,
                 _ => true,
             },
             Node::Param { slot, index } => match self.cc_param(slot) {
@@ -2143,16 +2196,21 @@ impl<'a> Console<'a> {
         schema().def(node, self)
     }
 
-    /// The items of `/play/$songs`: the names (without extension, as `$song`)
-    /// of the queued files in play order, which the console lists in the
-    /// node's definition. None for any other node.
-    pub fn song_names(&self, node: Node) -> Option<Vec<String>> {
+    /// The items of a list whose items change, which the console lists in
+    /// the node's definition: `/play/$songs` (the names, without extension as
+    /// `$song`, of the queued files in play order) and the recorder's
+    /// sessions and markers (`/cards/wlive/1/$stat/sessionlist`, `snamelist`,
+    /// `markerlist`). None for any other node.
+    pub fn list_items(&self, node: Node) -> Option<Vec<String>> {
         let Node::Row(r) = node else { return None };
-        if bindings()[r as usize] != Binding::Play(PlayF::Songs) {
-            return None;
+        match bindings()[r as usize] {
+            Binding::Play(PlayF::Songs) => {
+                let q = self.engine.usb().queue();
+                Some(q.entries().iter().filter_map(|e| e.path.file_stem()).map(|s| s.to_string_lossy().into_owned()).collect())
+            }
+            Binding::Wlive(wf) => crate::wlive::list_items(self.state, wf),
+            _ => None,
         }
-        let q = self.engine.usb().queue();
-        Some(q.entries().iter().filter_map(|e| e.path.file_stem()).map(|s| s.to_string_lossy().into_owned()).collect())
     }
 
     fn shadow_key(&self, node: Node) -> Option<ShadowKey> {
@@ -2412,6 +2470,7 @@ impl<'a> Console<'a> {
             }
             Binding::Play(pf) => return self.get_play(def, pf),
             Binding::Rec(rf) => return self.get_rec(def, rf),
+            Binding::Wlive(wf) => return crate::wlive::get(self.state, def, wf),
             Binding::Safe(sf) => Value::Str(safe_flags(self.safe_mask(sf), safe_count(sf))),
             Binding::Lib(lf) => {
                 let lib = self.state.library();
@@ -2835,7 +2894,7 @@ impl<'a> Console<'a> {
             PlayF::Song => {
                 Value::Str(path.and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default())
             }
-            // The list's items are the playlist (see `song_names`); the value
+            // The list's items are the playlist (see `list_items`); the value
             // is the song that plays.
             PlayF::Songs => {
                 Value::Str(path.and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default())
@@ -3342,6 +3401,7 @@ impl<'a> Console<'a> {
             }
             Binding::Play(pf) => self.set_play(def, pf, v)?,
             Binding::Rec(rf) => self.set_rec(def, rf, v)?,
+            Binding::Wlive(wf) => return crate::wlive::set(self.state, def, wf, v),
             Binding::Safe(sf) => self.set_safes(sf, &str_of(v)),
             Binding::Lib(lf) => {
                 let lib_index = &self.state.lib_index;
@@ -5926,16 +5986,9 @@ mod tests {
                 }
             }
         }
-        let mut report = format!(
-            "{ok} of {tried} writable parameters take a write; {} patterns don't:
-",
-            failed.len()
-        );
+        let mut report = format!("{ok} of {tried} writable parameters take a write; {} patterns don't:\n", failed.len());
         for (pattern, (count, example)) in &failed {
-            report.push_str(&format!(
-                "  {pattern} ({count}x) e.g. {example}
-"
-            ));
+            report.push_str(&format!("  {pattern} ({count}x) e.g. {example}\n"));
         }
         println!("{report}");
         assert!(tried > 30000, "{tried}");
@@ -5999,7 +6052,8 @@ mod tests {
             _ => panic!("{p}"),
         };
         assert_eq!(b[row("/$ctl/daw/config")], Binding::None);
-        assert_eq!(b[row("/cards/wlive/1/$stat/state")], Binding::Stored);
+        assert_eq!(b[row("/cards/wlive/1/$stat/state")], Binding::Wlive(WliveF::State));
+        assert_eq!(b[row("/cards/wlive/2/$stat/state")], Binding::Stored);
         assert_eq!(b[row("/$ctl/layer/EXT/sel")], Binding::Stored);
         assert!(matches!(b[row("/$ctl/layer/CMPCT/sel")], Binding::Layer(..)));
         assert!(matches!(b[row("/$ctl/layer/RCK/1/40/type")], Binding::Layer(..)));

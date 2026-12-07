@@ -11,6 +11,7 @@ use livedaw_engine::Engine;
 use livedaw_session::ConsoleModel;
 use livedaw_wing::map::{LibAction, Library, Safes, UsbAction, UsbSettings};
 use livedaw_wing::server::{ClientKind, Config, EngineHandle, EnginePtr, WingServer};
+use livedaw_wing::wlive::{Recorder, RecorderAction, Transport};
 use livedaw_wing::{snap, surface, Identity, WingState};
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -435,6 +436,121 @@ pub unsafe extern "C" fn ld_wing_take_safes(w: *mut LdWing, dcas: *mut u32, mute
             *out = v;
         }
     }
+    true
+}
+
+/// Publishes the multitrack recorder as the WING-LIVE card's SD 1
+/// (`/cards/wlive/1`): `state` 0 STOP, 1 PAUSE, 2 PLAY, 3 REC; the play
+/// position, the open session's length and its A->B range in ms; the open
+/// session and the last marker at or before the position (1-based, 0 none);
+/// the session's rate (Hz) and tracks; the recording time left (ms) and the
+/// disk's size (GB); the sessions' dates and names (newest first) and the
+/// markers' names, one per line. From then on clients' commands reach the host
+/// (`ld_wing_take_recorder_action`).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ld_wing_set_recorder(
+    w: *mut LdWing,
+    state: i32,
+    position_ms: f64,
+    length_ms: f64,
+    start_ms: f64,
+    stop_ms: f64,
+    session: i32,
+    marker: i32,
+    rate: i32,
+    tracks: i32,
+    free_ms: f64,
+    size_gb: i32,
+    dates: *const u8,
+    dates_len: usize,
+    names: *const u8,
+    names_len: usize,
+    markers: *const u8,
+    markers_len: usize,
+) {
+    let Some(w) = wing(w) else { return };
+    let lines = |p, len| -> Vec<String> {
+        let text = str_arg(p, len);
+        if text.is_empty() {
+            Vec::new()
+        } else {
+            text.split('\n').map(str::to_owned).collect()
+        }
+    };
+    let r = Recorder {
+        attached: true,
+        state: match state {
+            1 => Transport::Pause,
+            2 => Transport::Play,
+            3 => Transport::Record,
+            _ => Transport::Stop,
+        },
+        position_ms,
+        length_ms,
+        start_ms,
+        stop_ms,
+        session_dates: lines(dates, dates_len),
+        session_names: lines(names, names_len),
+        session,
+        markers: lines(markers, markers_len),
+        marker,
+        rate,
+        tracks,
+        free_ms,
+        size_gb,
+    };
+    guard((), || w.state.set_recorder(r));
+}
+
+/// No recorder any more: `/cards/wlive/1` is stored again.
+#[no_mangle]
+pub unsafe extern "C" fn ld_wing_clear_recorder(w: *mut LdWing) {
+    if let Some(w) = wing(w) {
+        guard((), || w.state.set_recorder(Recorder::default()));
+    }
+}
+
+/// The next recorder command a client gave: true with `action` 1 STOP, 2
+/// PAUSE, 3 PLAY, 4 REC, 5 LOCATE (`ms`), 6 GO TO MARKER (`index`: 1-based;
+/// 0 the session's start, 101 its end), 7 SET MARKER, 8 EDIT MARKER (`index`:
+/// to the play position), 9 DELETE MARKER (`index`), 10 OPEN SESSION
+/// (`index`: 1-based, newest first), 11 DELETE SESSION (`index`), 12 NAME
+/// SESSION (`text`: the open session's new name). Any pointer may be null.
+#[no_mangle]
+pub unsafe extern "C" fn ld_wing_take_recorder_action(
+    w: *mut LdWing,
+    action: *mut i32,
+    index: *mut i32,
+    ms: *mut f64,
+    text: *mut *mut LdString,
+) -> bool {
+    let Some(w) = wing(w) else { return false };
+    let Some(a) = guard(None, || w.state.take_recorder_action()) else { return false };
+    let (code, i, t, name) = match a {
+        RecorderAction::Control(Transport::Stop) => (1, 0, 0.0, String::new()),
+        RecorderAction::Control(Transport::Pause) => (2, 0, 0.0, String::new()),
+        RecorderAction::Control(Transport::Play) => (3, 0, 0.0, String::new()),
+        RecorderAction::Control(Transport::Record) => (4, 0, 0.0, String::new()),
+        RecorderAction::Locate(at) => (5, 0, at, String::new()),
+        RecorderAction::GotoMarker(n) => (6, n, 0.0, String::new()),
+        RecorderAction::SetMarker => (7, 0, 0.0, String::new()),
+        RecorderAction::EditMarker(n) => (8, n, 0.0, String::new()),
+        RecorderAction::DeleteMarker(n) => (9, n, 0.0, String::new()),
+        RecorderAction::OpenSession(n) => (10, n, 0.0, String::new()),
+        RecorderAction::DeleteSession(n) => (11, n, 0.0, String::new()),
+        RecorderAction::NameSession(s) => (12, 0, 0.0, s),
+    };
+    if let Some(out) = action.as_mut() {
+        *out = code;
+    }
+    if let Some(out) = index.as_mut() {
+        *out = i;
+    }
+    if let Some(out) = ms.as_mut() {
+        *out = t;
+    }
+    write(text, name);
     true
 }
 

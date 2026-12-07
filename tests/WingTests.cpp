@@ -1,4 +1,5 @@
 #include "TestHelpers.h"
+#include "daw/Session.h"
 #include "engine/DawRemote.h"
 #include "engine/PluginHost.h"
 #include "engine/Show.h"
@@ -254,6 +255,93 @@ public:
             expect (ld::ld_wing_sysex (wing.getHandle(), 3, "/$ctl.safes.fx", std::strlen ("/$ctl.safes.fx"), &dump));
             const auto text = takeString (dump);
             expect (text.contains ("++    "), text); // the console's "+" / " " per slot
+            wing.attachShow (nullptr);
+            dir.deleteRecursively();
+        }
+
+        beginTest ("Remote clients drive the multitrack recorder as the WING-LIVE card's SD 1 (/cards/wlive/1)");
+        {
+            auto dir = tempDir ("wlive");
+            MixerEngine engine (0);
+            PluginHost host (nullptr);
+            Show show (engine, host);
+            test::setChannels (engine, 4);
+            engine.prepareOffline (48000.0, 256, 2, 2);
+            daw::Session recording (engine.getRecorder(), nullptr);
+            recording.setDefaultFolder (dir);
+            expect (recording.createProject ("Saturday").wasOk());
+            expect (recording.createProject ("Sunday").wasOk()); // the open one
+            auto& project = recording.getProject();
+            auto& wing = engine.getWing();
+            wing.attachShow (&show);
+            wing.setRecording (&recording);
+            const auto run = [&wing] (const juce::String& nodeString)
+            {
+                ld::LdString* out = nullptr;
+                const bool ok = ld::ld_wing_sysex (wing.getHandle(), 2, nodeString.toRawUTF8(), nodeString.getNumBytesAsUTF8(), &out);
+                takeString (out);
+                return ok;
+            };
+            const auto read = [&wing] (const juce::String& node)
+            {
+                ld::LdString* out = nullptr;
+                ld::ld_wing_sysex (wing.getHandle(), 3, node.toRawUTF8(), node.getNumBytesAsUTF8(), &out);
+                return takeString (out);
+            };
+            const juce::String sd ("/cards.wlive.1.");
+
+            // The card, its sessions (the recordings folder's projects) and the open one.
+            expectEquals (read ("/cards.$type"), juce::String ("WLIVE"));
+            expectEquals (read (sd + "$stat.sessions"), juce::String ("2"));
+            expectEquals (read (sd + "$stat.snamelist"), juce::String ("Sunday"));
+            expectEquals (read (sd + "$stat.sdstate"), juce::String ("READY"));
+            const int open = read (sd + "$stat.sessionpos").getIntValue();
+            expect (open == 1 || open == 2, "the open session's number");
+
+            // SET MARKER and NAME SESSION.
+            expect (run (sd + "$ctl.setmarker=1"));
+            wing.pump();
+            expectEquals ((int) project.getMarkers().size(), 1);
+            expectEquals (read (sd + "$stat.markers"), juce::String ("1"));
+            expect (run (sd + "$ctl.namesession=Matinee"));
+            wing.pump();
+            expectEquals (project.getName(), juce::String ("Matinee"));
+            expectEquals (read (sd + "$stat.snamelist"), juce::String ("Matinee"));
+            expect (project.getFolder().getFileName() == "Matinee", project.getFolder().getFullPathName());
+
+            // OPEN SESSION: the other one; the marker went with Matinee (saved first).
+            expect (run (sd + "$ctl.opensession=" + juce::String (3 - open)));
+            wing.pump();
+            expectEquals (project.getName(), juce::String ("Saturday"));
+            expectEquals (read (sd + "$stat.markers"), juce::String ("0"));
+            const int nowOpen = read (sd + "$stat.sessionpos").getIntValue();
+            expect (nowOpen == 3 - open, "Saturday is open");
+
+            // DELETE SESSION: never the open one.
+            expect (run (sd + "$ctl.deletesession=" + juce::String (nowOpen)));
+            wing.pump();
+            expectEquals (read (sd + "$stat.sessions"), juce::String ("2"));
+            expect (run (sd + "$ctl.deletesession=" + juce::String (3 - nowOpen)));
+            wing.pump();
+            expectEquals (read (sd + "$stat.sessions"), juce::String ("1"));
+            expect (! dir.getChildFile ("Matinee").exists(), "Matinee went to the trash");
+
+            // The transport.
+            expect (run (sd + "$ctl.control=PLAY"));
+            expectEquals (read (sd + "$ctl.control"), juce::String ("PLAY"), "the command, until the host takes it");
+            wing.pump();
+            expect (recording.isRolling(), "PLAY");
+            expectEquals (read (sd + "$stat.state"), juce::String ("PLAY"));
+            expect (run (sd + "$ctl.control=STOP"));
+            wing.pump();
+            expect (! recording.isRolling(), "STOP");
+            expectEquals (read (sd + "$stat.state"), juce::String ("STOP"));
+
+            // Without a recorder the card is stored again.
+            wing.setRecording (nullptr);
+            expect (run (sd + "$ctl.control=PLAY"));
+            wing.pump();
+            expect (! recording.isRolling());
             wing.attachShow (nullptr);
             dir.deleteRecursively();
         }

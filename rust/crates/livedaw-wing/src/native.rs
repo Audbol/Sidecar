@@ -132,7 +132,7 @@ pub fn encode_def(out: &mut Vec<u8>, c: &Console, node: Node) {
     push_short(&mut body, def.long_name);
     let flags = ((def.ty.wire() as u16) << 4) | (def.unit as u16 & 0x0f) | if def.read_only { 1 << 9 } else { 0 };
     body.extend_from_slice(&flags.to_be_bytes());
-    def_payload(&mut body, def, c.song_names(node).as_deref());
+    def_payload(&mut body, def, c.list_items(node).as_deref());
     out.push(0xdf);
     match u16::try_from(body.len()) {
         Ok(n) if n > 0 => out.extend_from_slice(&n.to_be_bytes()),
