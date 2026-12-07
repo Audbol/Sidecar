@@ -658,6 +658,23 @@ pub unsafe extern "C" fn ld_y02r_cc_target(p: *const LdY02R, cc: i32) -> i32 {
     i32::from(b[0]) | i32::from(b[1]) << 8
 }
 
+/// MIDI 4/5's INITIALIZE (V2 p.164): the whole map as preset `which` has it
+/// (0 Programmable Mixer 01, 1 02R, 2 03D).
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_cc_preset(p: *mut LdY02R, which: i32) {
+    use livedaw_02r::midi::{CcMap, CcPreset};
+    let Some(p) = p.as_mut() else { return };
+    let preset = match which {
+        0 => CcPreset::ProMix01,
+        2 => CcPreset::Y03D,
+        _ => CcPreset::Y02R,
+    };
+    p.midi.cc_map = CcMap::preset(preset);
+}
+
 /// Sets it (0: none).
 ///
 /// # Safety

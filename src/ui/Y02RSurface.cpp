@@ -1308,7 +1308,20 @@ namespace y02r
                             fields.push_back ({ kind == 4 ? "AUX" : "SIDE", [extra] { return extra; }, [setPart, kind, st] (int v) { setPart (kind, v, st); },
                                                 [kind] (int v) { return kind == 4 ? juce::String (v + 1) : juce::String (v == 0 ? "L" : "R"); }, 0, kind == 4 ? 7 : 1 });
                     }
-                    for (int k = 1; k <= 12; ++k)
+                    // INITIALIZE: a map picked (the Programmable Mixer 01's, the 02R's,
+                    // the 03D's) and [ENTER], then EXECUTE (CANCEL first).
+                    Field init { "INITIALIZE", [this] { return ccPreset; }, [this] (int v) { ccPreset = v; },
+                                 [] (int v) { const char* m[] = { "P.MIX01", "02R", "03D" }; return juce::String (m[juce::jlimit (0, 2, v)]); }, 0, 2 };
+                    init.action = [this, save]
+                    {
+                        choose ("Initialize the map?", "CANCEL", "EXECUTE", nullptr, [this, save]
+                        {
+                            y.setCcPreset (ccPreset);
+                            save();
+                        });
+                    };
+                    fields.push_back (init);
+                    for (int k = 1; k <= 11; ++k)
                     {
                         int cc = ccNumber + k;
                         if (cc >= 96 && cc < 102)
@@ -1824,11 +1837,11 @@ namespace y02r
     {
         // MIDI 3/5 (V2 MAN pp.161-162): the TYPE of data, its NUMBER (a memory's
         // or program's number and title), BULK DUMP, BULK REQUEST, DUMP ALL and
-        // REQUEST ALL; STATUS under them. The automix and the channel library
-        // have no dump in Sidecar's format: STATUS says so.
+        // REQUEST ALL; STATUS under them. The automix memories' and the
+        // channel library's dumps are in Sidecar's own layout.
         static const char* const types[] = { "SCENE MEMORY", "AUTOMIX MEMORY", "CHANNEL LIBRARY", "DYNAMICS LIBRARY",
                                              "EFFECT LIBRARY", "EQ LIBRARY", "SYSTEM SETUP", "PGM CHANGE TABLE" };
-        static const char letters[] = { 'M', 0, 0, 'Y', 'E', 'Q', 'S', 'P' };
+        static const char letters[] = { 'M', 'A', 'H', 'Y', 'E', 'Q', 'S', 'P' };
         static const int libraries[] = { -1, -1, Yamaha02R::Channel, Yamaha02R::Dynamics, Yamaha02R::Effects, Yamaha02R::Eq, -1, -1 };
         const bool scenes = bulkType == 0, single = bulkType >= 6;
         Field type;
@@ -1850,13 +1863,15 @@ namespace y02r
         number.get = [this, single] { return single ? 0 : bulkNumber; };
         number.set = [this] (int v) { bulkNumber = v; };
         number.lo = single ? 0 : 1;
-        number.hi = single ? 0 : scenes ? 96 : bulkType == 2 ? 64 : 128; // the channel library's 64
+        // The automix's 16 memories, the channel library's 64.
+        number.hi = single ? 0 : scenes ? 96 : bulkType == 1 ? 16 : bulkType == 2 ? 64 : 128;
         const int library = libraries[bulkType];
         number.text = [this, scenes, single, library] (int v)
         {
             if (single)
                 return juce::String ("--");
             const auto name = scenes ? (Y02RMidi::isEmptyScene (ctx.show, v) ? juce::String() : ctx.show.getScene (v - 1)->name)
+                            : bulkType == 1 ? y.automixText (2, v - 1)
                             : library >= 0 ? y.programName (library, v - 1) : juce::String();
             return juce::String (v).paddedLeft ('0', scenes ? 2 : 3) + " " + name;
         };
@@ -1880,6 +1895,13 @@ namespace y02r
                 sent = 0;
                 for (int m = all ? 1 : bulkNumber; m <= (all ? 96 : bulkNumber); ++m)
                     sent += Y02RMidi::isEmptyScene (ctx.show, m) ? 0 : 1;
+            }
+            else if (letter == 'A' && ! request)
+            {
+                // An automix memory's goes out in blocks: count the memories.
+                sent = 0;
+                for (int m = all ? 1 : bulkNumber; m <= (all ? 16 : bulkNumber); ++m)
+                    sent += y.automixGet (Yamaha02R::AmMemorySize, m - 1) >= 0 ? 1 : 0;
             }
             midi->sendFeedback(); // answered and sent now
             bulkStatus = juce::String (request ? "Requested " : "Transmitted ") + juce::String (sent);

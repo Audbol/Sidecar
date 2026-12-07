@@ -149,6 +149,30 @@ pub struct CcMap {
 impl Default for CcMap {
     /// The 02R preset map (V2 p.256).
     fn default() -> Self {
+        CcMap::preset(CcPreset::Y02R)
+    }
+}
+
+/// The maps MIDI 4/5's INITIALIZE puts back (V2 p.164): the Programmable
+/// Mixer 01's, the 02R's own (p.256) or the 03D's (pp.259-261), for driving
+/// the 02R from one of those consoles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CcPreset {
+    ProMix01,
+    Y02R,
+    Y03D,
+}
+
+impl CcMap {
+    pub fn preset(p: CcPreset) -> Self {
+        match p {
+            CcPreset::ProMix01 => Self::promix01(),
+            CcPreset::Y02R => Self::y02r(),
+            CcPreset::Y03D => Self::y03d(),
+        }
+    }
+
+    fn y02r() -> Self {
         use CcTarget::*;
         let mut map = [None; 128];
         for i in 0..16 {
@@ -175,6 +199,66 @@ impl Default for CcMap {
         for k in 0..8 {
             map[24 + k] = Some(Fader(Y2Strip::Aux(k)));
             map[33 + k] = Some(Fader(Y2Strip::Bus(k)));
+        }
+        CcMap { map }
+    }
+
+    /// The 03D's map: its sixteen channels' faders, pans and ONs, its stereo
+    /// pairs' faders (twice) and pans, AUX 1-4, BUS 1-4, AUX 7's sends.
+    fn y03d() -> Self {
+        use CcTarget::*;
+        let mut map = [None; 128];
+        for i in 0..16 {
+            map[1 + i] = Some(Fader(Y2Strip::Mic(i)));
+            map[38 + i] = Some(Pan(Y2Strip::Mic(i), 0));
+            map[64 + i] = Some(On(Y2Strip::Mic(i)));
+            map[102 + i] = Some(Send(Y2Strip::Mic(i), 6));
+        }
+        for l in 0..4 {
+            map[17 + 2 * l] = Some(Fader(Y2Strip::Line(l)));
+            map[80 + 2 * l] = Some(Fader(Y2Strip::Line(l)));
+            map[54 + 2 * l] = Some(Pan(Y2Strip::Line(l), 0));
+            map[55 + 2 * l] = Some(Pan(Y2Strip::Line(l), 1));
+        }
+        for e in 0..2 {
+            map[26 + e] = Some(Fader(Y2Strip::Eff(e)));
+            map[89 + e] = Some(On(Y2Strip::Eff(e)));
+        }
+        for k in 0..4 {
+            map[28 + k] = Some(Fader(Y2Strip::Aux(k)));
+            map[33 + k] = Some(Fader(Y2Strip::Bus(k)));
+        }
+        map[37] = Some(Fader(Y2Strip::Stereo));
+        map[95] = Some(On(Y2Strip::Stereo));
+        map[119] = Some(Pan(Y2Strip::Stereo, 0));
+        CcMap { map }
+    }
+
+    /// The Programmable Mixer 01's: its faders from controller 0, its ONs,
+    /// pans and the balance, AUX 7's and AUX 8's sends.
+    fn promix01() -> Self {
+        use CcTarget::*;
+        let mut map = [None; 128];
+        for i in 0..16 {
+            map[i] = Some(Fader(Y2Strip::Mic(i)));
+            map[22 + i] = Some(On(Y2Strip::Mic(i)));
+            map[44 + i] = Some(Pan(Y2Strip::Mic(i), 0));
+            map[68 + i] = Some(Send(Y2Strip::Mic(i), 6));
+        }
+        for (cc, s) in [(16, Y2Strip::Line(0)), (17, Y2Strip::Eff(0)), (18, Y2Strip::Eff(1)), (19, Y2Strip::Aux(6)), (20, Y2Strip::Aux(7)), (21, Y2Strip::Stereo)] {
+            map[cc] = Some(Fader(s));
+        }
+        for (cc, s) in [(38, Y2Strip::Line(0)), (39, Y2Strip::Eff(0)), (40, Y2Strip::Eff(1)), (43, Y2Strip::Stereo)] {
+            map[cc] = Some(On(s));
+        }
+        for (k, s) in [Y2Strip::Line(0), Y2Strip::Eff(0), Y2Strip::Eff(1)].into_iter().enumerate() {
+            map[60 + 2 * k] = Some(Pan(s, 0));
+            map[61 + 2 * k] = Some(Pan(s, 1));
+        }
+        map[67] = Some(Pan(Y2Strip::Stereo, 0));
+        map[84] = Some(Send(Y2Strip::Line(0), 6));
+        for i in 0..11 {
+            map[85 + i] = Some(Send(Y2Strip::Mic(i), 7));
         }
         CcMap { map }
     }
@@ -1145,6 +1229,19 @@ mod tests {
         // Another channel: nothing.
         m.receive(&mut c, &mut lib, &param_change(5, a, 1));
         assert_eq!(c.level(Y2Strip::Tape(0)), 100);
+    }
+
+    #[test]
+    fn the_control_change_presets() {
+        use CcTarget::*;
+        let count = |m: &CcMap| assignable().filter(|&cc| m.map[cc].is_some()).count();
+        let (pm, ours, d3) = (CcMap::preset(CcPreset::ProMix01), CcMap::preset(CcPreset::Y02R), CcMap::preset(CcPreset::Y03D));
+        assert_eq!(ours, CcMap::default());
+        // The tables' NO ASSIGNs: 21 of the Programmable Mixer 01's, 19 of the 03D's.
+        assert_eq!((count(&pm), count(&d3)), (93, 95));
+        assert_eq!((pm.map[0], pm.map[21], pm.map[67], pm.map[95]), (Some(Fader(Y2Strip::Mic(0))), Some(Fader(Y2Strip::Stereo)), Some(Pan(Y2Strip::Stereo, 0)), Some(Send(Y2Strip::Mic(10), 7))));
+        assert_eq!((d3.map[0], d3.map[61], d3.map[86], d3.map[117]), (None, Some(Pan(Y2Strip::Line(3), 1)), Some(Fader(Y2Strip::Line(3))), Some(Send(Y2Strip::Mic(15), 6))));
+        assert!((96..102).all(|cc| pm.map[cc].is_none() && d3.map[cc].is_none()));
     }
 
     #[test]

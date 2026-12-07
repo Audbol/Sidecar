@@ -2586,6 +2586,8 @@ extern "C"
     /** ABI 47: Control Change Assign: controller `cc`'s target (kind | extra << 3, strip << 8; 0 none), and setting it. */
     int32_t ld_y02r_cc_target (const LdY02R*, int32_t cc);
     void ld_y02r_set_cc_target (LdY02R*, int32_t cc, int32_t code);
+    /* MIDI 4/5's INITIALIZE: the map preset `which` (0 Programmable Mixer 01, 1 02R, 2 03D). */
+    void ld_y02r_cc_preset (LdY02R*, int32_t which);
     void ld_y02r_set_library_text (LdY02R*, const char* text, size_t len);
     /** Recalls scene 0, the initial data. */
     void ld_y02r_recall_initial (LdY02R*);

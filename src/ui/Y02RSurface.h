@@ -500,7 +500,7 @@ namespace y02r
         Function function = Function::View;
         int strip = 0, focus = 0, page = 0;
         /** MIDI 2/5's program and 4/5's controller shown. */
-        int pcProgram = 0, ccNumber = 1;
+        int pcProgram = 0, ccNumber = 1, ccPreset = 1;
         /** MIDI 3/5, Bulk Dump & Request (V2 MAN pp.161-162): the TYPE (its
             list's order), the NUMBER and the STATUS shown. */
         int bulkType = 0, bulkNumber = 1;

@@ -71,6 +71,8 @@ public:
     /** CONTROL CHANGE ASSIGN: entry `n`'s code (controller n: kind | extra << 3, strip << 8; 0 none), and setting it; the whole table as text, and back. */
     int ccCode (int n) const { return ld::ld_y02r_cc_target (handle, n); }
     void setCcCode (int n, int code) { ld::ld_y02r_set_cc_target (handle, n, code); }
+    /** INITIALIZE's map: 0 Programmable Mixer 01, 1 the 02R's, 2 the 03D's (V2 p.164). */
+    void setCcPreset (int which) { ld::ld_y02r_cc_preset (handle, which); }
     juce::String getCcText() const
     {
         juce::StringArray v;
