@@ -5723,6 +5723,226 @@ mod tests {
     }
 
     #[test]
+    fn the_rack_and_compact_sections_are_the_left_section_on_their_model() {
+        use livedaw_session::custom::CustomControls;
+        use livedaw_session::layers::{LayerSet, LEFT};
+        let e = engine();
+        let st = WingState::default();
+        let c = Console::new(&e, &st);
+        let (mut layers, mut custom) = (LayerSet::default(), CustomControls::default());
+        layers.set_model(ConsoleModel::Rack);
+        let mut sync = |layers: &mut LayerSet| surface::sync(&st, &e, layers, &mut custom, 0);
+        sync(&mut layers);
+        let get = |p: &str| c.get(node(&c, p));
+        let f = |p: &str, v: Value| c.set(node(&c, p), &v);
+        // The RACK's five keys, named as the console names them (WING Remote
+        // Protocols' RCK; a factory-initialized console's names).
+        for (k, name) in ["CHANNELS", "AUX", "BUSES", "MAIN/MTX", "DCA"].iter().enumerate() {
+            assert_eq!(get(&format!("/$ctl/layer/RCK/{}/name", k + 1)), Some(Value::str(*name)), "key {}", k + 1);
+        }
+        assert_eq!(get("/$ctl/layer/RCK/1/40/type"), Some(Value::str("CH")));
+        assert_eq!(get("/$ctl/layer/RCK/1/40/i"), Some(Value::Int(40)));
+        assert_eq!(get("/$ctl/layer/RCK/2/1/i"), Some(Value::Int(41)), "AUX 1 is strip 41");
+        assert_eq!(get("/$ctl/layer/RCK/5/16/type"), Some(Value::str("DCA")));
+        assert_eq!(get("/$ctl/layer/RCK/sel"), Some(Value::Int(1)));
+        // A client picks BUSES and scrolls it: the RACK's four channels follow.
+        f("/$ctl/layer/RCK/sel", Value::Int(3)).unwrap();
+        assert!(sync(&mut layers).layers);
+        assert_eq!(layers.selected(LEFT), "bus-1");
+        f("/$ctl/layer/RCK/3/ofs", Value::Int(4)).unwrap();
+        sync(&mut layers);
+        assert_eq!(layers.offset(LEFT), 4);
+        assert_eq!(get("/$ctl/layer/RCK/3/ofs"), Some(Value::Int(4)));
+        // The console's choice shows to clients.
+        layers.select(LEFT, "dca-1");
+        sync(&mut layers);
+        assert_eq!(get("/$ctl/layer/RCK/sel"), Some(Value::Int(5)));
+        // A fader of MAIN/MTX: its second slot becomes CH 7.
+        f("/$ctl/layer/RCK/4/2/type", Value::str("CH")).unwrap();
+        f("/$ctl/layer/RCK/4/2/i", Value::Int(7)).unwrap();
+        assert!(sync(&mut layers).layers);
+        assert_eq!(get("/$ctl/layer/RCK/4/2/i"), Some(Value::Int(7)));
+        // A spill: the DCA's members on the four channels.
+        f("/$ctl/layer/RCK/spidx", Value::Int(1)).unwrap();
+        sync(&mut layers);
+        assert!(layers.spill(LEFT).is_some());
+        assert_eq!(get("/$ctl/layer/RCK/sel"), Some(Value::Int(22)));
+        f("/$ctl/layer/RCK/spidx", Value::Int(0)).unwrap();
+        sync(&mut layers);
+        assert!(layers.spill(LEFT).is_none());
+
+        // On the RACK, CMPCT shows the COMPACT's keys and leaves the surface alone.
+        assert_eq!(get("/$ctl/layer/CMPCT/1/name"), Some(Value::str("CH1-12")));
+        assert_eq!(get("/$ctl/layer/CMPCT/6/name"), Some(Value::str("MAIN/MTX")));
+        assert_eq!(get("/$ctl/layer/CMPCT/2/1/i"), Some(Value::Int(13)));
+        f("/$ctl/layer/CMPCT/sel", Value::Int(2)).unwrap();
+        sync(&mut layers);
+        assert_eq!(layers.selected(LEFT), "dca-1");
+        assert_eq!(get("/$ctl/layer/CMPCT/sel"), Some(Value::Int(1)));
+
+        // A COMPACT: CMPCT is its section now, RCK another model's.
+        layers.set_model(ConsoleModel::Compact);
+        layers.select(LEFT, "in-2");
+        sync(&mut layers);
+        assert_eq!(get("/$ctl/layer/CMPCT/sel"), Some(Value::Int(2)));
+        assert_eq!(get("/$ctl/layer/RCK/sel"), Some(Value::Int(1)));
+        f("/$ctl/layer/CMPCT/sel", Value::Int(7)).unwrap();
+        sync(&mut layers);
+        assert_eq!(layers.selected(LEFT), "dca-1");
+        f("/$ctl/layer/RCK/sel", Value::Int(1)).unwrap();
+        sync(&mut layers);
+        assert_eq!(layers.selected(LEFT), "dca-1", "RCK leaves a COMPACT's surface alone");
+        // USER 1 names the first user layer.
+        f("/$ctl/layer/CMPCT/8/name", Value::str("Band")).unwrap();
+        sync(&mut layers);
+        assert_eq!(layers.user_layers()[0].name, "Band");
+        assert_eq!(get("/$ctl/layer/L/6/name"), Some(Value::str("Band")));
+        // MAIN/MTX is one layer of the left section: the RACK's edit shows on the COMPACT's key.
+        assert_eq!(get("/$ctl/layer/RCK/4/2/i"), Some(Value::Int(7)));
+        assert_eq!(get("/$ctl/layer/CMPCT/6/2/i"), Some(Value::Int(7)));
+    }
+
+    /// A value of `def` other than `before`, as a remote client sends one (a
+    /// float in the parameter's unit, an int, an enum's item, text).
+    fn another_value(def: &Def, before: &Value) -> Option<Value> {
+        Some(match def.ty {
+            NodeType::Node => return None,
+            NodeType::Fader => {
+                let db = before.as_f32().unwrap_or(0.0);
+                Value::Float(if (db + 12.5).abs() < 1.0 { -3.0 } else { -12.5 })
+            }
+            NodeType::LinFloat | NodeType::LogFloat => {
+                if def.max == def.min {
+                    return None;
+                }
+                let r = value::to_raw(def, before);
+                value::from_raw(def, if (r - 0.3).abs() < 0.1 { 0.7 } else { 0.3 })?
+            }
+            NodeType::Int => {
+                let b = before.as_i32().unwrap_or(def.min_int);
+                let range = def.min_int..=def.max_int;
+                Value::Int([def.min_int + 1, def.max_int, def.min_int].into_iter().find(|v| *v != b && range.contains(v))?)
+            }
+            NodeType::StrEnum | NodeType::FloatEnum => {
+                if def.items().len() < 2 {
+                    return None;
+                }
+                let i = value::enum_index(def, before).unwrap_or(0);
+                value::item_value(def, usize::from(i != 1))?
+            }
+            NodeType::Str => Value::str(if matches!(before, Value::Str(t) if t == "MS1") { "MS2" } else { "MS1" }),
+        })
+    }
+
+    /// `got` is `want` (on the nearest step of a float).
+    fn reads_as(def: &Def, got: &Value, want: &Value) -> bool {
+        match def.ty {
+            NodeType::Fader => (got.as_f32().unwrap_or(FADER_MIN) - want.as_f32().unwrap_or(FADER_MIN)).abs() < 0.25,
+            NodeType::LinFloat | NodeType::LogFloat => {
+                let step = if def.steps > 1 { 1.0 / (def.steps - 1) as f32 } else { 0.001 };
+                (value::to_raw(def, got) - value::to_raw(def, want)).abs() <= step * 1.5 + 1e-4
+            }
+            NodeType::Int => got.as_i32() == want.as_i32(),
+            NodeType::StrEnum | NodeType::FloatEnum => value::enum_index(def, got) == value::enum_index(def, want),
+            NodeType::Str => matches!((got, want), (Value::Str(a), Value::Str(b)) if a == b),
+            NodeType::Node => true,
+        }
+    }
+
+    /// The path with its numbers as N (`/ch/N/send/N/lvl`).
+    fn numbered_pattern(path: &str) -> String {
+        path.split('/')
+            .map(|p| {
+                if !p.is_empty() && (p.parse::<u32>().is_ok() || p.strip_prefix("MX").is_some_and(|m| m.parse::<u32>().is_ok())) {
+                    "N"
+                } else {
+                    p
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    /// Writes that act rather than hold a value, or that Sidecar answers with
+    /// its own state on purpose: the read-back isn't the value written.
+    fn acts_rather_than_holds(pattern: &str) -> bool {
+        const ACTIONS: &[&str] = &[];
+        ACTIONS.contains(&pattern)
+    }
+
+    /// What a remote app writes (Mixing Station, WING Edit, Companion): every
+    /// writable parameter of the 3.1 tree, and every parameter of the models
+    /// the slots hold, takes a new value and reads it back on its nearest
+    /// step. Each write is undone before the next. A parameter that refuses
+    /// a valid value, or reads back something else, is listed by its path.
+    #[test]
+    fn every_writable_parameter_takes_a_remote_write() {
+        use livedaw_session::custom::CustomControls;
+        use livedaw_session::layers::LayerSet;
+        let e = engine();
+        let st = WingState::default();
+        let c = Console::new(&e, &st);
+        let (mut layers, mut custom) = (LayerSet::default(), CustomControls::default());
+        surface::sync(&st, &e, &mut layers, &mut custom, 0);
+        let s = schema();
+        let mut nodes = Vec::new();
+        c.leaves(Node::Root, &mut nodes);
+        let (mut tried, mut ok) = (0usize, 0usize);
+        let mut failed: BTreeMap<String, (usize, String)> = BTreeMap::new();
+        for (k, n) in nodes.into_iter().enumerate() {
+            if k % 256 == 255 {
+                surface::sync(&st, &e, &mut layers, &mut custom, 0); // the host applies the client's edits
+            }
+            let Some(def) = c.def(n) else { continue };
+            let Some(before) = c.get(n) else { continue };
+            if def.read_only {
+                continue;
+            }
+            let Some(want) = another_value(def, &before) else { continue };
+            tried += 1;
+            let path = s.path(n, &c);
+            let expected = value::quantise(def, &value::coerce(def, &want).expect("a valid value"));
+            let problem = match c.set(n, &want) {
+                Err(err) => Some(format!("refused {}: {err}", value::display(def, &expected))),
+                Ok(_) => match c.get(n) {
+                    Some(got) if reads_as(def, &got, &expected) => None,
+                    got => Some(format!(
+                        "wrote {}, reads {}",
+                        value::display(def, &expected),
+                        got.map_or_else(|| "nothing".to_owned(), |g| value::display(def, &g))
+                    )),
+                },
+            };
+            let _ = c.set(n, &before);
+            match problem {
+                None => ok += 1,
+                Some(_) if acts_rather_than_holds(&numbered_pattern(&path)) => ok += 1,
+                Some(p) => {
+                    let entry = failed.entry(numbered_pattern(&path)).or_insert((0, String::new()));
+                    if entry.0 == 0 {
+                        entry.1 = format!("{path}: {p}");
+                    }
+                    entry.0 += 1;
+                }
+            }
+        }
+        let mut report = format!(
+            "{ok} of {tried} writable parameters take a write; {} patterns don't:
+",
+            failed.len()
+        );
+        for (pattern, (count, example)) in &failed {
+            report.push_str(&format!(
+                "  {pattern} ({count}x) e.g. {example}
+"
+            ));
+        }
+        println!("{report}");
+        assert!(tried > 30000, "{tried}");
+        assert!(failed.is_empty(), "{report}");
+    }
+
+    #[test]
     fn sends_the_tree_cant_tell_apart_survive_a_write_back() {
         use livedaw_session::custom::CustomControls;
         use livedaw_session::layers::{FaderRef, LayerSet};
@@ -5780,7 +6000,9 @@ mod tests {
         };
         assert_eq!(b[row("/$ctl/daw/config")], Binding::None);
         assert_eq!(b[row("/cards/wlive/1/$stat/state")], Binding::Stored);
-        assert_eq!(b[row("/$ctl/layer/CMPCT/sel")], Binding::Stored);
+        assert_eq!(b[row("/$ctl/layer/EXT/sel")], Binding::Stored);
+        assert!(matches!(b[row("/$ctl/layer/CMPCT/sel")], Binding::Layer(..)));
+        assert!(matches!(b[row("/$ctl/layer/RCK/1/40/type")], Binding::Layer(..)));
         assert!(matches!(b[row("/cfg/mtr/mtrpage/in")], Binding::Host(_)));
         assert!(matches!(b[row("/cfg/mtr/mainpos")], Binding::Host(_)));
     }
@@ -5808,7 +6030,7 @@ mod tests {
             ("/$ctl/lib/$scenes", ""),
             ("/fx/1/$emode", "ST"),
             ("/$ctl/$globals/mousespd", "1.77"),
-            ("/$ctl/layer/CMPCT/sel", "1"),
+            ("/$ctl/layer/EXT/sel", "1"),
             ("/bus/1/send/1/lvl", "-oo"), // a bus to itself
             ("/ch/1/$presolo", "0"),
             ("/cards/wlive/2/$stat/sessionlist", "2027-01-06 00:07:16 +10"),
