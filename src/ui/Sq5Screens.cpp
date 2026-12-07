@@ -1314,8 +1314,8 @@ int Display::pickedScene() const
 
 namespace
 {
-    /** A scene's name, at most (Sidecar's reading). */
-    constexpr int kSceneNameLength = 16;
+    /** A scene's name and a show's, at most (Sidecar's reading). */
+    constexpr int kSceneNameLength = 16, kShowNameLength = 16;
     /** Crossfade Time's top (p.68), seconds. */
     constexpr float kCrossfadeMax = 20.0f;
 
@@ -3246,12 +3246,17 @@ void Display::buildData()
         store.enabled = ctx.saveShowTo != nullptr;
         store.press = [this]
         {
-            const auto folder = getDataFolder();
-            folder.createDirectory();
-            const auto name = juce::File::createLegalFileName (ctx.show.getName());
-            ctx.saveShowTo (folder.getNonexistentChildFile (name.isNotEmpty() ? name : juce::String ("Show"), Show::fileExtension, false));
+            // The keyboard asks for its name (p.80), the show's own to begin with.
             dataArmed = 0;
-            rebuild();
+            openNaming ("Enter Show name:", ctx.show.getName(), kShowNameLength, 0, [this] (const juce::String& typed, int)
+            {
+                const auto folder = getDataFolder();
+                folder.createDirectory();
+                const auto name = juce::File::createLegalFileName (typed.trim());
+                if (ctx.saveShowTo != nullptr)
+                    ctx.saveShowTo (folder.getNonexistentChildFile (name.isNotEmpty() ? name : juce::String ("Show"), Show::fileExtension, false));
+                rebuild();
+            });
         };
         caption (244.0f, 28.0f, "Existing USB Show");
         auto& overwrite = add (Field::Button, { 82.0f, 276.0f, 86.0f, 32.0f }, "Overwrite");
@@ -3267,10 +3272,22 @@ void Display::buildData()
         add (Field::Header, { 180.0f, 68.0f, 248.0f, 18.0f }, "Name");
         add (Field::Label, { 180.0f, 148.0f, 248.0f, 14.0f }, {}).caption = "Name:";
         fields.back().centred = true;
-        // Read only: the screen has no keyboard to rename with (the console's has).
+        // Touched, the keyboard renames the picked show (p.80).
         auto& name = add (Field::Value, { 190.0f, 166.0f, 228.0f, 26.0f }, "Show Name");
         name.hideTitle = true;
         name.live = [text_ = picked.getFileNameWithoutExtension()] { return text_; };
+        name.enabled = any;
+        name.press = [this, picked]
+        {
+            openNaming ("Enter Show name:", picked.getFileNameWithoutExtension(), kShowNameLength, 0, [this, picked] (const juce::String& typed, int)
+            {
+                const auto legal = juce::File::createLegalFileName (typed.trim());
+                const auto to = picked.getSiblingFile (legal + Show::fileExtension);
+                if (legal.isNotEmpty() && to != picked && ! to.exists())
+                    picked.moveFileTo (to);
+                rebuild();
+            });
+        };
         add (Field::Label, { 186.0f, 286.0f, 236.0f, 100.0f }, {}).caption = "A show stores the current settings, all scenes and all libraries. USB here is Sidecar's Library folder.";
         fields.back().centred = true;
         return;

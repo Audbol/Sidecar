@@ -69,6 +69,7 @@ public:
         rtaStereo();
         ioPatching();
         usbMeters();
+        showNames();
     }
 
 private:
@@ -499,6 +500,45 @@ private:
         juce::Image image (juce::Image::ARGB, Display::kWidth, Display::kHeight, true);
         juce::Graphics g (image);
         d.paint (g);
+        rig.surface = nullptr;
+    }
+
+    void showNames()
+    {
+        beginTest ("Data: Store New asks for the show's name; the Name field renames the picked show");
+        Sq5Rig rig;
+        juce::File stored;
+        rig.ctx.saveShowTo = [&stored] (const juce::File& f)
+        {
+            stored = f;
+            f.replaceWithText ("show");
+        };
+        ui::Sq5Surface skin (rig.ctx);
+        rig.surface = &skin;
+        skin.setSize (1920, 1080);
+        auto& d = skin.getDisplay();
+        const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("sq5-data", {}, false);
+        folder.createDirectory();
+        d.setDataFolder (folder);
+        d.showScreen (ui::sq5::Screen::Utility);
+        touch (d, "Data");
+        touch (d, "Shows");
+        expect (! d.getFields()[(size_t) d.findField ("Show Name")].enabled, "no show yet, nothing to rename");
+        touch (d, "Store New");
+        expect (d.isNaming());
+        for (int i = 0; i < 20; ++i)
+            touch (d, "Keyboard Backspace");
+        type (d, "gig one");
+        touch (d, "Keyboard Apply");
+        expectEquals (stored.getFileNameWithoutExtension(), juce::String ("gig one"));
+        expect (stored.getParentDirectory() == folder);
+        touch (d, "Show Name");
+        expectEquals (d.getNamingText(), juce::String ("gig one"));
+        touch (d, "Keyboard Backspace");
+        type (d, "two");
+        touch (d, "Keyboard Apply");
+        expect (! stored.exists() && folder.getChildFile (juce::String ("gig ontwo") + Show::fileExtension).existsAsFile(), "renamed");
+        folder.deleteRecursively();
         rig.surface = nullptr;
     }
 };

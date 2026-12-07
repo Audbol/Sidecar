@@ -1,0 +1,68 @@
+# SQ-5 sprint (branch `claude/sprint-sq5-b096c8`, from 3617841)
+
+## Changelog lines (for the user)
+
+- SQ-5: an on-screen keyboard names scenes, channels and DCAs, as the console's does: Shift (held: caps lock),
+  a numbers page, a colour page for channels and DCAs, Cancel, Apply and X. The Scene Manager's name field
+  opens it; with no scene picked, the name you type stores a new scene. A channel's or DCA's name on
+  Processing, Routing and their overviews opens it too, and it stays up while you select other channels.
+- SQ-5: Crossfade Time works: 0 to 20 seconds per scene. As on the console, a recall glides the sends and
+  pans (an input's, FX return's and Group's level to LR is a send) and sets the mix masters and DCAs at once.
+- SQ-5: scenes keep the SoftKeys, Strip Assign, the footswitch, Ganging and the USB patch, and their Recall and
+  Global Filter items now work. Soft Rotaries, SQ-Control and the ME patch stay dim (an SQ-5 has no soft
+  rotaries; Sidecar has no ME system).
+- SQ-5: the Meters RTA's Stereo view: 1/3rd-octave bars of the left side above the right's.
+- SQ-5: the I/O screen as the console has it: Inputs (Input Channel, Mix Ext In), Outputs (Direct Outs, Mix Outs,
+  Rack FX, Listen Out) and Tie Lines; Local and USB sockets; the Patch switch (Safe I/O Patching in Surface
+  Prefs); sequential patching (hold an open block, turn the touchscreen rotary, touch it again); a local input
+  socket's pop-up (48V held, Pad, Gain); sockets in use shown dark; drag both ways.
+- SQ-5: USB Meters: the USB player's and the USB recorder's levels, named for what they feed and take.
+- SQ-5: Talkback's Pad is its channel's socket's, as its Gain and 48V are.
+
+## PLAN.md section 6
+
+- Done: "SQ-5, still dim": Crossfade Time, the Control filters (SoftKeys, Strip Assign, Footswitches, Ganging),
+  the USB patch filter, the RTA's Stereo view, the scene name field.
+- Still dim, with reasons: the Soft Rotaries and SQ-Control filters (an SQ-5 has neither), the ME patch filter
+  (no ME system), SLink, ME and I/O Port sockets (nothing behind them), Digital I/O's choices (Sidecar runs on
+  the audio device's clock and rate), I/O Port (no option card), Talkback's HPF (the console's is talkback's
+  own, apart from the channel's; Sidecar's talkback is a channel's PFL signal, so it would need an engine
+  filter in the talk path), output sockets' Polarity (no per-socket invert in the engine), the Input Channel
+  patch libraries, Mix Ext In from SLink, Talkback and Listen outputs on Listen Out.
+- Network, Users, Sync, USB Format, Calibration and DAW Control stay dim by the owner's choice.
+
+## Completion estimate
+
+About 90% (was 85%). The scene, naming, RTA and I/O gaps the plan listed are closed; what is left is mostly
+what Sidecar has no hardware or engine part for (SLink/ME/option cards, Digital I/O's clocking, talkback's own
+HPF) and the owner's checks on a real console.
+
+## Changes to shared files
+
+- `CMakeLists.txt`: one line, `target_sources(LiveDAWTests PRIVATE tests/Sq5Tests.cpp)` (the new test file).
+- `rust/crates/livedaw-session/src/show.rs`: `Scene::surface` (a console surface's own text for the scene,
+  saved as the scene's `surface` attribute when not empty); `start_fade`, on the SQ-5 profile only, sets the
+  masters and DCAs at once (`sq_scenes::crossfade_jumps`).
+- `rust/crates/livedaw-session/src/sq_scenes.rs`: `crossfade_jumps`; the Control and Output Sockets items that are
+  now modelled.
+- `rust/crates/livedaw-engine/src/analyser.rs`: the RTA ring keeps left and right (two channels); a stereo flag
+  (`Analyser::set_stereo`), the right side's bands (`read_rta_right`). Mono (the default) is unchanged: one RTA
+  of the sum.
+- `rust/crates/livedaw-ffi`: `ld_scene_surface`, `ld_scene_set_surface` (session.rs), `ld_rta_set_stereo`,
+  `ld_rta_read_right` (analysis.rs); their declarations in `include/livedaw_engine.h`. No struct changed.
+- `src/engine/Show.h/.cpp`: `getSceneSurface`, `setSceneSurface`, and two hooks a surface sets while it is up:
+  `captureSurface` (called by `addScene` and `storeScene`) and `onSceneRecalled` (after any scene recall).
+- `src/engine/Analysis.h`: `setStereo`, `readRight`.
+- `tests/ScreenshotTests.cpp`: the SQ-5 I/O patch check now turns the Patch switch on and touches blocks by name.
+
+## Questions only the owner's console can settle
+
+- Names: how many characters a channel, DCA and scene name take (Sidecar: 8, 8 and 16), and the keyboard's
+  numbers page (Sidecar: 1-0, then - / : ; ( ) & @ ', then . , ? ! # % *).
+- Crossfade: do the mix masters and DCAs really jump (the guide says sends and pans only), and do an
+  input's fader moves count as its send to LR (Sidecar: yes, they glide)?
+- The Stereo RTA: is the left row above the right one, and are its bars 31 (Sidecar: 30 of 1/3rd octave)?
+- Rack FX outputs: the FX unit's own output (Sidecar: its return's input), and which sources Listen Out lists.
+- Sequential patching on the console is "hold and turn"; Sidecar's is hold, turn, then touch the block again
+  (a mouse can't hold and turn at once). Does the console's run stop at a block already patched?
+- The socket pop-up's 48V asks to be held: how long?
