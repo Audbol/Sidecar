@@ -775,6 +775,157 @@ private:
             expectEquals (plain.computerInputPort (1), ld::kInterfaceSourceBase + 1);
         }
 
+        // The soak found every channel silent while virtual soundcheck played, once a recording
+        // had come before: NEW PROJECT left the transport where that one ended, the next takes
+        // began that far in, and virtual soundcheck played the silence before them from 0.
+        for (const bool afterAnother : { false, true })
+        for (const auto profile : { ld::kProfileWing, ld::kProfileX32, ld::kProfileSq5, ld::kProfileDLive })
+        {
+            if (afterAnother && profile != ld::kProfileWing && profile != ld::kProfileDLive)
+                continue;
+            const juce::String name = juce::String (profile == ld::kProfileWing ? "WING" : profile == ld::kProfileX32 ? "X32" : profile == ld::kProfileSq5 ? "SQ-5" : "dLive")
+                                      + (afterAnother ? ", after another recording and NEW PROJECT" : "");
+            beginTest ("Session: virtual soundcheck after RECORD ALL CHANNELS plays each channel its take: " + name);
+            TempFolder temp;
+            MixerEngine engine (0);
+            engine.configureProfile (profile);
+            constexpr int kBlock = 128, kIo = 64;
+            engine.prepareOffline (48000.0, kBlock, kIo, kIo, true);
+            auto& recorder = engine.getRecorder();
+            Session session (recorder, nullptr);
+            session.setDefaultFolder (temp.folder);
+            session.computerInputPort = [&engine] (int n) { return engine.computerInputPort (n); }; // as MainComponent does
+            auto& p = session.getProject();
+            std::vector<std::vector<float>> ins (kIo, std::vector<float> (kBlock)), outs (kIo, std::vector<float> (kBlock));
+            std::vector<const float*> inPtrs;
+            std::vector<float*> outPtrs;
+            for (auto& b : ins)
+                inPtrs.push_back (b.data());
+            for (auto& b : outs)
+                outPtrs.push_back (b.data());
+            auto run = [&] (int blocks, float level) // a 1 kHz square wave of `level` on every input
+            {
+                for (int b = 0; b < blocks; ++b)
+                {
+                    for (auto& in : ins)
+                        for (int i = 0; i < kBlock; ++i)
+                            in[(size_t) i] = (i / 24) % 2 == 0 ? level : -level;
+                    recorder.waitForDisk();
+                    engine.processBlock (inPtrs.data(), kIo, outPtrs.data(), kIo, kBlock);
+                }
+            };
+            // The channels as RECORD ALL CHANNELS (and the soak) see them.
+            auto infos = [&engine]
+            {
+                std::vector<Session::ChannelInfo> v;
+                for (auto& s : engine.getChannels())
+                {
+                    Session::ChannelInfo ch;
+                    ch.number = s->getNumber();
+                    ch.stereo = s->params.stereo.load();
+                    ch.inputPort = s->getInputLeft();
+                    if (ch.inputPort >= 0 && ! engine.canRecordInput (ch.inputPort, ch.stereo))
+                        ch.inputPort = -1;
+                    v.push_back (ch);
+                }
+                return v;
+            };
+            auto waitForTakes = [&]
+            {
+                const int armed = session.getNumArmed();
+                auto takes = [&p]
+                {
+                    int n = 0;
+                    for (auto& t : p.getTracks())
+                        n += t.arm && ! p.getClips (t.id).empty() ? 1 : 0;
+                    return n;
+                };
+                for (int i = 0; i < 2000 && takes() < armed; ++i)
+                {
+                    recorder.waitForDisk();
+                    session.collectTakes();
+                    juce::Thread::sleep (2);
+                }
+                return takes() == armed;
+            };
+            if (afterAnother)
+            {
+                // The recorder's own tracks (ADD TRACK), as the soak recorded before.
+                for (int i = 0; i < 6; ++i)
+                    session.addNewTrack();
+                session.armAll (true);
+                const auto first = session.record();
+                expect (first.wasOk(), name + ": the first recording: " + first.getErrorMessage());
+                run (200, 0.25f);
+                session.stop();
+                run (8, 0.0f);
+                expect (waitForTakes(), name + ": the first takes");
+                expect (session.getPosition() > 0, name + ": the first recording moved the transport on");
+                const auto firstFile = p.getFile();
+                session.newProject();
+                expectEquals (session.getPosition(), (juce::int64) 0, name + ": NEW PROJECT starts at 0");
+                expect (firstFile.existsAsFile(), name + ": the first project was saved");
+                session.locate (12345);
+                run (2, 0.0f);
+                expect (session.openProject (firstFile, false).wasOk(), name + ": opening the first project");
+                expectEquals (session.getPosition(), (juce::int64) 0, name + ": an opened project starts at 0");
+                session.newProject();
+            }
+            session.setupRecordAllChannels (infos());
+            const auto recorded = session.record();
+            expect (recorded.wasOk(), name + ": " + recorded.getErrorMessage());
+            run (375, 0.25f);
+            session.stop();
+            run (8, 0.0f);
+            const int armed = session.getNumArmed();
+            auto takes = [&p]
+            {
+                int n = 0;
+                for (auto& t : p.getTracks())
+                    n += t.arm && ! p.getClips (t.id).empty() ? 1 : 0;
+                return n;
+            };
+            for (int i = 0; i < 2000 && takes() < armed; ++i)
+            {
+                recorder.waitForDisk();
+                session.collectTakes();
+                juce::Thread::sleep (2);
+            }
+            expectEquals (takes(), armed, name + ": takes");
+
+            // VIRTUAL SOUNDCHECK as the recorder page's key (and the soak) does it.
+            const auto routes = session.virtualSoundcheckRoutes (infos());
+            expect (! routes.empty(), name + ": no routes");
+            for (auto& r : routes)
+                for (auto& s : engine.getChannels())
+                    if (s->getNumber() == r.channelNumber)
+                    {
+                        s->setAltInput (Recorder::playbackSource (r.playChannel), r.stereo ? Recorder::playbackSource (r.playChannel + 1) : -1);
+                        s->setSrcAuto (true);
+                        s->setAltSelected (true);
+                    }
+            session.locate (0);
+            session.play();
+            run (16, 0.0f); // the inputs silent: what the channels hear is the takes
+            for (auto& s : engine.getChannels())
+                s->peakMeter (MeterPoint::Input, 0).store (0.0f);
+            run (100, 0.0f);
+            expect (session.getState() == Recorder::State::Playing, name + ": not playing");
+            juce::StringArray quiet;
+            for (auto& r : routes)
+                for (auto& s : engine.getChannels())
+                    if (s->getNumber() == r.channelNumber && s->peakMeter (MeterPoint::Input, 0).load() < 0.01f)
+                        quiet.add ("CH " + juce::String (r.channelNumber) + " (PLAY " + juce::String (r.playChannel + 1) + ")");
+            juce::int64 firstClip = -1;
+            for (auto& t : p.getTracks())
+                for (auto& c : p.getClips (t.id))
+                    firstClip = firstClip < 0 ? c.start : juce::jmin (firstClip, c.start);
+            expect (quiet.isEmpty(), name + ": " + juce::String (quiet.size()) + " of " + juce::String ((int) routes.size()) + " channels hear nothing (the takes begin at "
+                                         + juce::String (firstClip) + ", the recorder is at " + juce::String (session.getPosition()) + "): " + quiet.joinIntoString (", "));
+            session.stop();
+            run (8, 0.0f);
+        }
+
         beginTest ("Session: a take never goes into a project at another rate than the console's");
         {
             TempFolder temp;

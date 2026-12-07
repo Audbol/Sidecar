@@ -274,7 +274,24 @@ MainComponent::MainComponent (juce::AudioDeviceManager& dm, MixerEngine& e, Plug
     ctx.customControls = customControlAssignments.get();
     ctx.customControlsChanged = [this] { skin->customControlsChanged(); };
 
-    show.onChanged = [this] { skin->showChanged(); };
+    show.onChanged = [this]
+    {
+        if (engine.getStructureVersion() == skinStructureVersion)
+            return skin->showChanged();
+        // The strips changed under the surface (a NEW CONSOLE leaving a DM2000's 96 channels
+        // crashed its LCD here): what changed them binds it again (refreshAll); if nothing
+        // does, this does it once the message is done.
+        if (std::exchange (skinRebindPending, true))
+            return;
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)]
+                                         {
+                                             if (safe == nullptr)
+                                                 return;
+                                             safe->skinRebindPending = false;
+                                             if (safe->engine.getStructureVersion() != safe->skinStructureVersion)
+                                                 safe->refreshAll();
+                                         });
+    };
     show.onFxCleared = [this] (int slot)
     {
         if (auto* p = engine.getFx().getPlugin (slot))
@@ -501,6 +518,7 @@ void MainComponent::refreshAll()
         setInterface (InterfaceKind::Universal, false);
     syncRemotes();
     skin->refreshAll();
+    skinStructureVersion = engine.getStructureVersion();
 }
 
 void MainComponent::syncRemotes()
@@ -763,6 +781,7 @@ void MainComponent::setInterface (InterfaceKind kind, bool save)
         skin = std::make_unique<PluginHostSurface> (ctx);
     else
         skin = std::make_unique<UniversalSkin> (ctx);
+    skinStructureVersion = engine.getStructureVersion(); // a new surface binds the strips there are
     addChildComponent (*skin, 0); // under the editor and anything over the window
     skin->setCovered (editorShown);
     skin->setVisible (true);

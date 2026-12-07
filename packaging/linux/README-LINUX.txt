@@ -41,3 +41,14 @@ Menu entry (tarball)
 
 (~/.local/bin must be on your PATH for the menu entry's "Exec=Sidecar". SidecarPluginHost,
 the plugin sandbox helper, must stay next to Sidecar.)
+
+Log
+---
+Sidecar's log, for a bug report (also in the app: SETUP > SIDECAR > LOG):
+
+  ~/.config/Sidecar/event-log.txt            this run (each line is on disk as soon as it's written)
+  ~/.config/Sidecar/event-log-previous.txt   the run before: the one to send after a freeze or crash
+
+Watch it live with:  tail -f ~/.config/Sidecar/event-log.txt
+A few low-level messages (such as the audio thread not getting realtime priority) go only
+to the terminal: start Sidecar from a terminal to see those too.

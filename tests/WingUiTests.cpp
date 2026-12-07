@@ -26,6 +26,7 @@
 #include "ui/WingSurface.h"
 #include "ui/SurfaceParts.h"
 #include "ui/MainComponent.h"
+#include "ui/Dm2000Surface.h"
 
 #include <functional>
 #include <typeinfo>
@@ -701,6 +702,77 @@ public:
 
         compactLegibility();
         chooserEnter();
+        newConsoleFromDm2000();
+    }
+
+    /** NEW CONSOLE from a DM2000 whose LCD shows channels 73-96: the cleared show told the
+        DM2000's surface of the change while its LCD was still bound to channels that had gone
+        (a soak test crashed so). AddressSanitizer (CI) catches it every time. */
+    void newConsoleFromDm2000()
+    {
+        beginTest ("NEW CONSOLE from a DM2000 showing channels 73-96, and a show cleared under it: nothing draws the channels that went");
+        const auto home = juce::File::createTempFile ("sidecar-home");
+        home.createDirectory();
+        const auto setHome = [] (const juce::String& path)
+        {
+           #if JUCE_WINDOWS
+            _putenv_s ("SIDECAR_HOME", path.toRawUTF8());
+           #else
+            setenv ("SIDECAR_HOME", path.toRawUTF8(), 1);
+           #endif
+        };
+        const auto before = juce::SystemStats::getEnvironmentVariable ("SIDECAR_HOME", {});
+        setHome (home.getFullPathName());
+        {
+            MixerEngine engine (0);
+            engine.setNumChannels (40);
+            WingRig rig (engine);
+            ui::MainComponent main (rig.devices, engine, rig.host, rig.show, rig.log, rig.settings);
+            main.setSize (1680, 1000);
+            main.setVisible (true);
+            const auto dm2000 = [&main]() -> ui::Dm2000Surface*
+            {
+                for (auto* c : main.getChildren())
+                    if (auto* s = dynamic_cast<ui::Dm2000Surface*> (c))
+                        return s;
+                return nullptr;
+            };
+            // A DM2000 with its last channel selected and the ATT 73-96 page on its LCD.
+            const auto startDm2000 = [&]
+            {
+                main.startFresh (ui::InterfaceKind::Dm2000);
+                auto* s = dm2000();
+                if (s == nullptr || engine.getChannels().size() < 96)
+                    return false;
+                main.getUiContext().selectStrip (engine.getChannels().back().get());
+                s->getDisplay().showPage (ui::dm2k::Group::Equalizer, 5);
+                s->getDisplay().refresh();
+                return s->getDisplay().getTabName (5) == "ATT 73-96";
+            };
+            using K = ui::InterfaceKind;
+            for (auto kind : { K::Wing, K::X32, K::ProMix, K::Yamaha02R, K::Sq5, K::Yamaha01V, K::DLive, K::Pro2, K::Xenyx1202, K::PluginHost, K::Universal })
+            {
+                expect (startDm2000(), "a DM2000 of 96 channels, its LCD on ATT 73-96");
+                main.startFresh (kind);
+                test::pumpMessages (30);
+                expect (dm2000() == nullptr, "the DM2000's surface gave way");
+            }
+
+            // A show cleared to fewer channels under the DM2000's surface: it's bound again before it draws.
+            expect (startDm2000());
+            rig.show.clear (24);
+            test::pumpMessages (30);
+            if (auto* s = dm2000())
+            {
+                s->getDisplay().refresh();
+                s->timerCallbackForTest();
+            }
+            // The shown console's law, routing groups and labels are the app's: back to the WING the other tests expect.
+            main.startFresh (ui::InterfaceKind::Wing);
+            test::pumpMessages (30);
+        }
+        setHome (before);
+        home.deleteRecursively();
     }
 
     /** START SIDECAR: Enter picks the selected tile, as a click does (it crashed the app). */

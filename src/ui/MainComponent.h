@@ -183,6 +183,11 @@ private:
 
     /** The interface over the console (WingSurface or UniversalSkin). */
     std::unique_ptr<Skin> skin;
+    /** The engine's structure version when the surface was last bound to its strips. A show
+        load, import or clear resyncs the strips before it tells of the change, and a surface
+        still bound to strips that are gone would draw them: it hears of it once bound again. */
+    int skinStructureVersion = -1;
+    bool skinRebindPending = false;
     /** A tablet: the surface one part at a time, and the bar that picks it (over the skin). */
     SurfaceParts surfaceParts;
     /** The window Sidecar opens with, over everything while it is open. */

@@ -308,7 +308,7 @@ private:
 
     void setUp()
     {
-        startBoard = main.runningConsole();
+        startBoard = soakBoard = main.runningConsole();
         boardsVisited.insert (ui::mixerChooser::label (startBoard));
         actionLog.write ("SOAK: " + juce::String (plannedSeconds / 3600.0, 2) + " h on " + juce::String (engine.getChannels().size())
                          + " channels; a reference mix, then the reference show");
@@ -751,7 +751,8 @@ private:
             main.startFresh (to);
         const double took = now() - t0;
         switchMsMax = juce::jmax (switchMsMax, took);
-        if (main.runningConsole() != to)
+        soakBoard = main.runningConsole();
+        if (soakBoard != to)
         {
             fault ("BOARD SWITCH", "could not switch from " + ui::mixerChooser::label (from) + " to " + ui::mixerChooser::label (to));
             return false;
@@ -969,6 +970,8 @@ private:
                              : playMode == PlayMode::Loop     ? 15.0 + 15.0 * rng.nextDouble()
                                                                : (double) (loopB - loopA) / rate;
         playStarted = t;
+        unheardSince = mutedOutputsSince = 0.0;
+        soundcheckFaulted = false;
         playUntil = t + 1000.0 * seconds;
         nextLocateAt = playMode == PlayMode::Play && seconds > 12.0 ? t + 1000.0 * (4.0 + (seconds - 10.0) * rng.nextDouble()) : 0.0;
         lastPosition = -1;
@@ -990,6 +993,7 @@ private:
         const double rate = juce::jmax (1.0, session.getRecorder().getSampleRate());
         const auto pos = session.getPosition();
         const bool stopped = session.getState() == Recorder::State::Stopped;
+        checkSoundcheckHeard (t, stopped);
         const double secs = (t - playStarted) / 1000.0;
         juce::String problem;
         if (playMode == PlayMode::AToB)
@@ -1030,6 +1034,53 @@ private:
             fault ("PLAYBACK", problem);
         playedSeconds += secs;
         finishRecording (t);
+    }
+
+    /** While virtual soundcheck plays: the channels must hear their takes (their input meters),
+        and the outputs carry them. 10 s of neither is a fault, once a playback: longer than the
+        soak's own input silence (8 s), which the takes may have recorded. */
+    void checkSoundcheckHeard (double t, bool stopped)
+    {
+        if (stopped || t < playStarted + 1500.0)
+        {
+            unheardSince = mutedOutputsSince = 0.0;
+            return;
+        }
+        const auto& meters = main.getUiContext().meters;
+        int hearing = 0;
+        const Strip* first = nullptr;
+        for (auto& c : soundcheck)
+            for (auto& s : engine.getChannels())
+                if (s->getNumber() == c.number)
+                {
+                    first = first != nullptr ? first : s.get();
+                    if (meters.get (s.get(), MeterPoint::Input, 0) > 1.0e-4f) // -80 dBFS
+                        ++hearing;
+                }
+        auto state = [&]
+        {
+            if (first == nullptr)
+                return juce::String ("no channel");
+            return "CH " + juce::String (first->getNumber()) + ": " + (first->isAltSelected() ? "ALT" : "MAIN") + (first->isSrcAuto() ? " (GLOBAL)" : "")
+                   + ", ALT input " + juce::String (first->getAltInputLeft()) + ", MAIN input " + juce::String (first->getInputLeft()) + ", the recorder at "
+                   + soaktest::fmt ((double) main.getRecordingSession().getPosition() / juce::jmax (1.0, main.getRecordingSession().getRecorder().getSampleRate()), 1)
+                   + " s";
+        };
+        unheardSince = hearing > 0 ? 0.0 : unheardSince > 0.0 ? unheardSince : t;
+        mutedOutputsSince = hearing == 0 || lastOutputPeak >= 1.0e-5f ? 0.0 : mutedOutputsSince > 0.0 ? mutedOutputsSince : t;
+        if (soundcheckFaulted)
+            return;
+        if (unheardSince > 0.0 && t - unheardSince >= 10000.0)
+        {
+            soundcheckFaulted = true;
+            fault ("PLAYBACK", "virtual soundcheck: none of the " + juce::String ((int) soundcheck.size()) + " channels hears its take for 10 s (" + state() + ")");
+        }
+        else if (mutedOutputsSince > 0.0 && t - mutedOutputsSince >= 10000.0)
+        {
+            soundcheckFaulted = true;
+            fault ("PLAYBACK", "virtual soundcheck: " + juce::String (hearing) + " of " + juce::String ((int) soundcheck.size())
+                                   + " channels hear their takes, but every output is silent for 10 s (" + state() + ")");
+        }
     }
 
     /** Each channel back to its MAIN input, GLOBAL or INDIVIDUAL and its ALT input as before. */
@@ -1594,12 +1645,29 @@ private:
     void everySecond (double t)
     {
         nextSecondAt = t + 1000.0;
+        // The monkey can change the console too (MAKE IT A WING, the console chooser). A fresh
+        // console has its strips down: it gets the soak's mix and scenes, as one the soak picks.
+        if (phase == Phase::running && main.runningConsole() != soakBoard)
+        {
+            const auto from = std::exchange (soakBoard, main.runningConsole());
+            rides.clear();
+            restores.clear();
+            boardsVisited.insert (ui::mixerChooser::label (soakBoard));
+            count ("board switch by the monkey");
+            actionLog.write ("SOAK: the monkey changed the console from " + ui::mixerChooser::label (from) + " to " + ui::mixerChooser::label (soakBoard)
+                             + ": the reference mix and scenes");
+            setReferenceMix();
+            show.clearScenes ("SOAK");
+            createScenes();
+            quietUntil = t + 10000.0;
+        }
         if (switchWindowUntil > 0.0 && t >= switchWindowUntil)
         {
             switchWindowUntil = 0.0;
             dropoutsWhileSwitching += callback.overruns.load() - overrunsBeforeSwitch;
         }
         const float peak = signals.takePeak();
+        lastOutputPeak = peak;
         // On Virgil alone the console's patches to INTERFACE carry nothing: the outputs may be quiet.
         if (! noReference && phase == Phase::running && t > quietUntil && deviceVirgil == 0)
         {
@@ -1895,6 +1963,7 @@ private:
 
     // Console switches.
     ui::InterfaceKind startBoard = ui::InterfaceKind::Wing;
+    ui::InterfaceKind soakBoard = ui::InterfaceKind::Wing; // the console the soak last set up (another running: the monkey changed it)
     std::set<juce::String> boardsVisited;
     double nextSwitchAt = 0.0, switchWindowUntil = 0.0, switchMsMax = 0.0;
     juce::int64 overrunsBeforeSwitch = 0, dropoutsWhileSwitching = 0;
@@ -1921,6 +1990,9 @@ private:
     std::vector<SoundcheckChannel> soundcheck;
     PlayMode playMode = PlayMode::Play;
     juce::int64 loopA = 0, loopB = 0, lastPosition = -1;
+    double unheardSince = 0.0, mutedOutputsSince = 0.0; // virtual soundcheck: since when no channel hears its take / every output is silent
+    bool soundcheckFaulted = false;
+    float lastOutputPeak = 1.0f; // the outputs' peak over the last second
     double playStarted = 0.0, playUntil = 0.0, nextLocateAt = 0.0, lastPlayCheck = 0.0, playedSeconds = 0.0;
     int playbacks = 0;
 

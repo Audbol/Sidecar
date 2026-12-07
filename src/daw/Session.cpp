@@ -1123,6 +1123,9 @@ void Session::projectChanged()
 
 void Session::projectReplaced()
 {
+    // Another project (NEW, OPEN) starts at its beginning: left where the last one stopped, the
+    // next recording began that far in and VIRTUAL SOUNDCHECK, from 0, played silence before it.
+    recorder.locate (0);
     playlistDirty = true;
     fileExists.clear();
     checkOfflineFiles();
