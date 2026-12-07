@@ -1281,7 +1281,8 @@ strips and on any Universal strip from the start:
    can't hold one key and press another. A new console's layers are Sidecar's reading.
    Setup's Audio (PAFL's options on the engine's solo, Talkback's mix assignment and
    Momentary + Latch, SigGen on the console oscillator), Surface (Soft Controls with every
-   SoftKey type of p.89, the two Surface Prefs that act), Mixer Config (Input Stereo: the odd
+   SoftKey type of p.89; the Surface Prefs Preamp On Surface, FX Screen Follow Sel, Confirm
+   Scene Operations and Safe I/O Patching act), Mixer Config (Input Stereo: the odd
    channel takes both sockets and the even strip goes off the surface; Bus Config; Role, with
    Reset Mix Settings and Master Fader Mode), Utility's MIDI with MMC, Add-ons and the AMM
    (the engine's D-Classic), Mix Stereo (the engine's mono output), Ganging (the display copies a linked change to the gang's other members; Direct Out links the direct out levels), Data (shows and scenes in the Library folder), SQ-Drive and its SoftKeys (the USB and multitrack recorders) and the Footswitch's assignments are real.
@@ -1377,8 +1378,19 @@ strips and on any Universal strip from the start:
      Patching (Surface Prefs) off removes it. Held on an open block, a sequential patch: the
      touchscreen rotary sets how many, touching the block again patches them one to one (open
      blocks only). A local input socket's number opens its pop-up: 48V (held), Pad, Gain.
-     Sockets in use are dark along the top. Dim: SLink, ME and I/O Port, the Input Channel
-     patch libraries, output Polarity.
+     Sockets in use are dark along the top. The Library key on Input Channel opens the Input
+     Channel Patch library (p.25): user items (every input channel's sockets, files in the
+     data folder's "SQ Input Patch Library", named with the keyboard) and two factory items,
+     one to one from the local and from the USB sockets. Dim: SLink, ME and I/O Port, output
+     Polarity.
+   - **Confirm Scene Operations** (p.92, on by default): the Scene Manager's Go, Store and
+     Delete turn into Confirm and act on the second touch (the console asks in a pop-up);
+     choosing another scene takes the question back. SoftKeys, MIDI and the footswitch recall
+     at once.
+   - **Data's shows** (p.80): Store New asks for the show's name on the keyboard; the Name
+     field renames the picked show's file.
+   - **DCA/Mute Groups' View** (p.49): every channel that can be in the DCA or mute group,
+     its members lit, a touch assigning or unassigning; Back returns.
    - **USB Meters** (p.53): the USB player's channels (USB Inputs), named for the channel or
      socket fed from each, and the USB recorder's ports (USB Outputs), named for what each takes.
 

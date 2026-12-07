@@ -18,6 +18,12 @@
   socket's pop-up (48V held, Pad, Gain); sockets in use shown dark; drag both ways.
 - SQ-5: USB Meters: the USB player's and the USB recorder's levels, named for what they feed and take.
 - SQ-5: Talkback's Pad is its channel's socket's, as its Gain and 48V are.
+- SQ-5: I/O's Input Channel Patch library (the Library key on Inputs > Input Channel): store and recall every input
+  channel's sockets; two factory items patch one to one from the local and from the USB sockets.
+- SQ-5: Confirm Scene Operations works (on by default): Go, Store and Delete in the Scene Manager ask for a second
+  touch.
+- SQ-5: Data's Store New asks for the show's name, and the Name field renames a stored show.
+- SQ-5: the DCA/Mute Groups page's View keys: every channel that can be in the group, members lit, touch to assign.
 
 ## PLAN.md section 6
 
@@ -27,8 +33,9 @@
   (no ME system), SLink, ME and I/O Port sockets (nothing behind them), Digital I/O's choices (Sidecar runs on
   the audio device's clock and rate), I/O Port (no option card), Talkback's HPF (the console's is talkback's
   own, apart from the channel's; Sidecar's talkback is a channel's PFL signal, so it would need an engine
-  filter in the talk path), output sockets' Polarity (no per-socket invert in the engine), the Input Channel
-  patch libraries, Mix Ext In from SLink, Talkback and Listen outputs on Listen Out.
+  filter in the talk path), output sockets' Polarity (no per-socket invert in the engine), Mix Ext In from
+  SLink, Talkback and Listen outputs on Listen Out, Processing Screens Follow Surface and PEQ Band Follow
+  Screen, Delay Units and Temperature, the brightness settings.
 - Network, Users, Sync, USB Format, Calibration and DAW Control stay dim by the owner's choice.
 
 ## Completion estimate
@@ -53,7 +60,9 @@ HPF) and the owner's checks on a real console.
 - `src/engine/Show.h/.cpp`: `getSceneSurface`, `setSceneSurface`, and two hooks a surface sets while it is up:
   `captureSurface` (called by `addScene` and `storeScene`) and `onSceneRecalled` (after any scene recall).
 - `src/engine/Analysis.h`: `setStereo`, `readRight`.
-- `tests/ScreenshotTests.cpp`: the SQ-5 I/O patch check now turns the Patch switch on and touches blocks by name.
+- `tests/ScreenshotTests.cpp` (the SQ-5 part only): the I/O patch check turns the Patch switch on and touches
+  blocks by name; Data's Store New goes through the keyboard; Stereo and the Control/USB filter items are expected
+  lit; the Scene Manager's Store and Go are touched twice (Confirm Scene Operations).
 
 ## Questions only the owner's console can settle
 
