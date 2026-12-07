@@ -3638,6 +3638,13 @@ public:
         if (auto* key = processing.findButton ("Disable ABCD"))
             key->onClick();
         expect (! dlive5->abcdOn.load() && processing.findButton ("Enable ABCD") != nullptr);
+        // Setup held on the tab: ABCD on or off on every channel at once.
+        expectEquals (processing.setAbcdAll (true), (int) channels.size());
+        expect (ld::ld_strip_dlive (channels[0]->getHandle())->abcdOn.load() && dlive5->abcdOn.load() && processing.findButton ("Disable ABCD") != nullptr);
+        expectEquals (processing.setAbcdAll (true), 0, "nothing left to turn on");
+        expectEquals (channels[5]->params.inputLeft.load(), ownSocket, "each plays its own socket as A");
+        expectEquals (processing.setAbcdAll (false), (int) channels.size());
+        expect (! dlive5->abcdOn.load());
 
         // A channel's Routing tab: its Direct Out; the source point and the Follow keys are the console's.
         expect (processing.hasTab (Tab::Routing) && ! processing.hasTab (Tab::ExtIn));

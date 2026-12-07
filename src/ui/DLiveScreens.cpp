@@ -3477,10 +3477,48 @@ void ProcessingScreen::timerCallback()
     }
 }
 
+int ProcessingScreen::setAbcdAll (bool on)
+{
+    int changed = 0;
+    auto* e = ctx.engine.getHandle();
+    for (const auto& s : ctx.engine.getChannels())
+        if (auto* d = ld::ld_strip_dlive (s->getHandle()); d != nullptr && d->abcdOn.load() != on)
+        {
+            ld::ld_engine_abcd_enable (e, s->getHandle(), on);
+            ++changed;
+        }
+    if (tab == Tab::Preamp)
+    {
+        bindFixed();
+        buildTab();
+    }
+    return changed;
+}
+
+void ProcessingScreen::openPreampGlobals()
+{
+    // Settings for every input channel (Setup held on the Preamp tab).
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Preamp (every input channel)");
+    menu.addItem (1, "Enable ABCD on all channels");
+    menu.addItem (2, "Disable ABCD on all channels");
+    menu.addItem (3, "Preamp On Surface", false, true); // Sidecar's gain rotaries always reach the preamp
+    menu.showMenuAsync (juce::PopupMenu::Options(), [safe = juce::Component::SafePointer<ProcessingScreen> (this)] (int r)
+    {
+        if (safe != nullptr && (r == 1 || r == 2))
+            safe->setAbcdAll (r == 1);
+    });
+}
+
 void ProcessingScreen::mouseUp (const juce::MouseEvent& e)
 {
     if (strip == nullptr || hostedPage != nullptr || e.mouseWasDraggedSinceMouseDown())
         return;
+    if (tab == Tab::Preamp && ((isSetupHeld && isSetupHeld()) || e.mods.isPopupMenu()))
+    {
+        openPreampGlobals();
+        return;
+    }
     if (tab == Tab::Bank)
     {
         // Bank: a strip's column selects it; a block of the selected one opens its tab.
@@ -8196,27 +8234,34 @@ int RoutingScreen::routeAt (juce::Point<float> p) const
     return juce::jlimit (0, (int) routes.size() - 1, (int) ((p.y - a.getY()) / h));
 }
 
+void RoutingScreen::openDirectOutOptions()
+{
+    auto* eng = ctx.engine.getHandle();
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Direct Out (every channel)");
+    static const char* const follows[] = { "Follow Fader", "Follow Mute", "Follow All" };
+    const int bits = ld::ld_engine_dlive_direct_follow (eng);
+    for (int i = 0; i < 3; ++i)
+        menu.addItem (i + 1, follows[i], true, (bits & (1 << i)) != 0);
+    menu.showMenuAsync (juce::PopupMenu::Options(), [safe = juce::Component::SafePointer<RoutingScreen> (this)] (int r)
+    {
+        if (safe == nullptr || r <= 0)
+            return;
+        auto* h = safe->ctx.engine.getHandle();
+        ld::ld_engine_dlive_set_direct_follow (h, ld::ld_engine_dlive_direct_follow (h) ^ (1 << (r - 1)));
+        safe->repaint();
+    });
+}
+
 void RoutingScreen::mouseDown (const juce::MouseEvent& e)
 {
     if (strip == nullptr || followOpen || surround != Surround::None)
         return;
-    if (! isMixPage() && strip->getKind() == StripKind::Channel && juce::Rectangle<float> (578.0f, 392.0f, 196.0f, 124.0f).contains (e.position))
+    if (! isMixPage() && strip->getKind() == StripKind::Channel
+        && ((isSetupHeld && isSetupHeld()) || e.mods.isPopupMenu() || juce::Rectangle<float> (578.0f, 392.0f, 196.0f, 124.0f).contains (e.position)))
     {
-        // The Direct Out's words: its options.
-        auto* eng = ctx.engine.getHandle();
-        juce::PopupMenu menu;
-        static const char* const follows[] = { "Follow Fader", "Follow Mute", "Follow All" };
-        const int bits = ld::ld_engine_dlive_direct_follow (eng);
-        for (int i = 0; i < 3; ++i)
-            menu.addItem (i + 1, follows[i], true, (bits & (1 << i)) != 0);
-        menu.showMenuAsync (juce::PopupMenu::Options(), [safe = juce::Component::SafePointer<RoutingScreen> (this)] (int r)
-        {
-            if (safe == nullptr || r <= 0)
-                return;
-            auto* h = safe->ctx.engine.getHandle();
-            ld::ld_engine_dlive_set_direct_follow (h, ld::ld_engine_dlive_direct_follow (h) ^ (1 << (r - 1)));
-            safe->repaint();
-        });
+        // The Direct Out's words, or Setup held and a touch anywhere: its options.
+        openDirectOutOptions();
         return;
     }
     mouseDrag (e);
@@ -11234,7 +11279,7 @@ juce::String screenHelp (const juce::String& key)
         { "Processing", "The selected strip's processing. The tabs open each section; touch a value and turn the data rotary, or drag it. The panel's PEQ rotaries follow the selected strip." },
         { "Processing/Bank", "The selected strip and the eleven beside it (its kind's strips in twelves), a column each: name, source, gain and trim, 48V and polarity, gate, filters, PEQ, compressor, pan and meter. Touch a strip to select it; touch a block of the selected one to open its tab." },
         { "Processing/Overview", "Each section of the strip at a glance, as the guide's picture: the preamp, the filters, gate, PEQ and compressor as small graphs (yellow or blue when in, grey when out), the inserts and the delay. Touch a section to open it; Library opens the libraries." },
-        { "Processing/Preamp", "Channel Source: choose Sockets, touch the Socket box and turn the data rotary, then Apply (Cancel keeps the patch). Socket Preamp has the socket's gain and 48V: they belong to the socket, so they follow it, not the strip. Trim and Polarity are the channel's own, with its meter; Stereo Image on a stereo channel. With ABCD on (Preamp Option), the channel plays one of four sockets: A to D choose, the keys under them patch. Dimmed keys have nothing behind them in Sidecar." },
+        { "Processing/Preamp", "Channel Source: choose Sockets, touch the Socket box and turn the data rotary, then Apply (Cancel keeps the patch). Socket Preamp has the socket's gain and 48V: they belong to the socket, so they follow it, not the strip. Trim and Polarity are the channel's own, with its meter; Stereo Image on a stereo channel. With ABCD on (Preamp Option), the channel plays one of four sockets: A to D choose, the keys under them patch. Setup held (or a right-click) and a touch on the tab: ABCD on or off on every channel. Dimmed keys have nothing behind them in Sidecar." },
         { "Processing/Filter", "The high-pass and low-pass filters over their graph. HPF: its frequency, In and slope; LPF: its frequency and In (12 dB/oct)." },
         { "Processing/Gate", "The gate or expander. Side Chain Source picks the key (the strip itself, an input or a mix) and filters it: HPF, BPF or LPF, its frequency, and In. Attack, Hold and Release sit over the curve (input to output, with the input and the cut beside it), Threshold and Depth to its right. Below: the type, the gain reduction, Library and In." },
         { "Processing/Insert", "Sends the strip through an FX unit or a Dyn8 engine at this point; In puts it in circuit, Unassign clears it. Assign an FX unit on the FX page first; pick a Dyn8 here (an engine another insert uses is dimmed) to see its multiband and dynamic EQ pages and its key source. Sidecar has no socket inserts, so the Operating Level is dimmed." },
@@ -11259,7 +11304,7 @@ juce::String screenHelp (const juce::String& key)
         { "Surface", "What this surface does: which strips sit on each layer, the SoftKeys and the four custom rotaries. All of it stays in Sidecar's settings, one set for each surface." },
         { "Util", "Memory: the Show Manager lists the console's shows (Sidecar's Library folder; the four templates at the top) and the USB shows (a folder you choose). Recall, Store Show, Overwrite, Info, Delete and Rename; the middle keys copy between the two. A template's Recall lays the mixes out as it has them. Library Manager does the same for presets. Utility: History is Sidecar's event log; Firmware its version. Control: the MIDI channel." },
         { "Library", "The presets of the kind the page works on: a whole input or mix channel, its gate, PEQ or compressor, or an FX unit. Touch one in User (Sidecar's Library folder) or USB, then Recall; Store New keeps what is set now, Overwrite replaces the one chosen, Delete moves it to the bin." },
-        { "Routing", "The selected strip's sends and assignments. An input: the overview at the left (a bar a send, green pre-fade, purple post-fade, filled when it's on; a dot a group) moves the controls beside it, which set each send's level, pan, Pre/Post and On; DCAs and mute groups at the right; the Direct Out's level under them (touch its words for its options) and the Global Direct Out Source at the top. A mix: its Source Point, the sends to it from the inputs, FX returns or groups, its own DCAs and mute groups, and Follow Main Pan's settings for every stereo Aux and Matrix (Apply sets them). Patching is on the I/O page." },
+        { "Routing", "The selected strip's sends and assignments. An input: the overview at the left (a bar a send, green pre-fade, purple post-fade, filled when it's on; a dot a group) moves the controls beside it, which set each send's level, pan, Pre/Post and On; DCAs and mute groups at the right; the Direct Out's level under them (touch its words for its options) and the Global Direct Out Source at the top. A mix: its Source Point, the sends to it from the inputs, FX returns or groups, its own DCAs and mute groups, and Follow Main Pan's settings for every stereo Aux and Matrix (Apply sets them). Patching is on the I/O page. Setup held (or a right-click) and a touch on a channel's page opens the Direct Out's options, for every channel." },
         { "Setup", "The surface's own settings. Control: the custom rotaries' functions and Layer Link. Audio: PAFL (how the PAFL keys behave, AFL or PFL, delay and PFL trim, what the monitor plays with no PAFL), SIP and Solo Safe, USB Audio (the player and recorder), I/O Port (the audio device). Sidecar: the interface, delay compensation, output protection and Sidecar's own setup page. With this key lit, a SoftKey or a rotary key 1-4 opens its assignment instead of doing its job." },
         { "Listen", "Listen: hear a point of the selected strip on the PAFL bus (its PAFL, its gate's key, its compressor's key); Clear ends it. PAFL: as Setup's. Monitor: the headphones and the monitor outputs, their levels, Dim, Mono, Mute and outputs; Sidecar Monitor opens Sidecar's own page (EQ, delay, limiter, talkback)." },
     };

@@ -167,6 +167,8 @@ DLiveC3500Surface::DLiveC3500Surface (UiContext& c)
     processing.onTouchTurn = [this] (const KnobBinding& b) { dataLeft->setBinding (b); };
     scenes.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
     scenes.isSetupHeld = [this] { return litPageKey == "Setup"; };
+    processing.isSetupHeld = [this] { return litPageKey == "Setup"; };
+    routingScreen.isSetupHeld = [this] { return litPageKey == "Setup"; };
     mixRack.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
     routingScreen.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
     metersScreen.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };

@@ -1477,6 +1477,8 @@ DLiveSurface::DLiveSurface (UiContext& c)
     processing->onTouchTurn = touchTurn;
     scenes->onTouchTurn = touchTurn;
     scenes->isSetupHeld = [this] { return litPageKey == "Setup"; };
+    processing->isSetupHeld = [this] { return litPageKey == "Setup"; };
+    routingScreen->isSetupHeld = [this] { return litPageKey == "Setup"; };
     mixRack->onTouchTurn = touchTurn;
     routingScreen->onTouchTurn = touchTurn;
     metersScreen->onTouchTurn = touchTurn;

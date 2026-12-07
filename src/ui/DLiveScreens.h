@@ -432,6 +432,12 @@ public:
     /** Touch & Turn: what the data rotary turns now. */
     std::function<void (const KnobBinding&)> onTouchTurn;
     std::function<void()> onLibrary, onFxUnit, onSoftChanged;
+    /** Setup held (latched; a right-click does the same): a touch on the Preamp tab opens the
+        settings for every input channel (the guide's 1.1): ABCD on or off on them all. */
+    std::function<bool()> isSetupHeld;
+    void openPreampGlobals();
+    /** ABCD on or off on every input channel; how many changed. */
+    int setAbcdAll (bool on);
     /** A tap that wants the processing page, while another is hosted (the C1500). */
     std::function<void()> onWantsProcessing;
     /** Delay: shows page `page` of its strips (delayPages() names them). */
@@ -830,6 +836,10 @@ public:
     Touchable* findBox (const juce::String& label) const;
 
     std::function<void (const KnobBinding&)> onTouchTurn;
+    /** Setup held (latched; a right-click does the same): a touch on a channel's page opens the
+        Direct Out's options (Follow Fader, Follow Mute, Follow All), as a touch on its words does. */
+    std::function<bool()> isSetupHeld;
+    void openDirectOutOptions();
 
     void paint (juce::Graphics&) override;
     void resized() override;
