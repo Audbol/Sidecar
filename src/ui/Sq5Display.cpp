@@ -487,6 +487,9 @@ void Display::refreshStrip()
     }
     historyDb.fill (-90.0f);
     historyGr.fill (0.0f);
+    // The keyboard stays up and names the channel now selected (p.29).
+    if (naming.open && naming.channel)
+        loadChannelNaming();
     rebuild();
 }
 
@@ -593,6 +596,7 @@ void Display::rebuild()
 {
     fields.clear();
     lists.clear();
+    popupFrom = -1;
     const int was = selected;
     selected = -1;
     if (! hasLibrary())
@@ -623,6 +627,8 @@ void Display::rebuild()
         case Screen::Utility: buildUtility(); break;
         case Screen::Io:      buildIo(); break;
     }
+    if (naming.open)
+        buildKeyboard();
     if (was != selected && onRotaryChanged)
         onRotaryChanged();
     repaint();
@@ -656,7 +662,15 @@ void Display::buildBank()
         const auto rows = rowsOf (slot);
         const auto l = layoutOf (col, rows);
         const auto choose = [this, slot] { if (onSelectSlot) onSelectSlot (slot); };
-        add (Field::Area, l.name.getUnion (l.source), {}).press = choose;
+        // A touch on the name: the keyboard for its name and colour (p.29).
+        add (Field::Area, l.name, "Name " + juce::String (c + 1)).press = [this, choose, slot]
+        {
+            if (slot.kind == Slot::Dca)
+                return openDcaNaming (slot.index);
+            choose();
+            openChannelNaming();
+        };
+        add (Field::Area, l.source, {}).press = choose;
         const auto block_ = [&] (juce::Rectangle<float> r, bool has, Block b)
         {
             if (has)
@@ -687,6 +701,8 @@ void Display::buildOverview()
         {
             add (Field::Area, r, {}).press = [this, b] { showBlock (block == b ? Block::Bank : b); };
         };
+        if (slot.kind != Slot::None)
+            add (Field::Area, { x, top, w, 22.0f }, "Overview Name").press = [this] { openChannelNaming(); };
         toggle ({ x, top + 24.0f, w, 22.0f }, slot.kind == Slot::Input ? Block::DirOut : Block::MixSettings);
         toggle ({ x, top + 50.0f, w, 66.0f }, Block::DcaMute);
         if (slot.kind != Slot::Dca)
@@ -705,6 +721,8 @@ void Display::buildOverview()
         if (has)
             add (Field::Area, r, {}).press = [this, b] { showBlock (block == b ? Block::Bank : b); };
     };
+    if (slot.kind != Slot::None)
+        add (Field::Area, l.name, "Overview Name").press = [this] { openChannelNaming(); };
     open (l.preamp.getUnion (l.flags), rows.preamp, Block::Preamp);
     open (l.hpf, rows.hpf, Block::Hpf);
     open (l.gate, rows.gate, Block::Gate);
@@ -1363,6 +1381,63 @@ void Display::paintField (juce::Graphics& g, const Field& f, bool isSelected)
         case Field::Button:
         {
             const bool on = f.lit && f.lit();
+            if (f.keyCap)
+            {
+                // The on-screen keyboard's keys: light blue, white rimmed, white print.
+                const auto top = on ? juce::Colour (0xfff2f7fb) : juce::Colour (0xff8cc3e6), bottom = on ? juce::Colour (0xffc9dceb) : juce::Colour (0xff4f93c3);
+                g.setGradientFill (juce::ColourGradient (top.withMultipliedAlpha (dim), f.area.getX(), f.area.getY(), bottom.withMultipliedAlpha (dim),
+                                                         f.area.getX(), f.area.getBottom(), false));
+                g.fillRoundedRectangle (f.area, 4.0f);
+                g.setColour (juce::Colours::white.withMultipliedAlpha (0.85f * dim));
+                g.drawRoundedRectangle (f.area.reduced (0.5f), 4.0f, 1.2f);
+                const auto ink = (on ? juce::Colour (0xff1c4f7c) : juce::Colours::white).withMultipliedAlpha (dim);
+                const auto c = f.area.getCentre();
+                if (f.glyph == 11)
+                {
+                    // Colour: a band of the colours.
+                    const auto band = f.area.reduced (3.0f);
+                    juce::ColourGradient rainbow (juce::Colour (0xff4060f0), band.getX(), 0.0f, juce::Colour (0xfff0f040), band.getRight(), 0.0f, false);
+                    rainbow.addColour (0.35, juce::Colour (0xffd040e0));
+                    rainbow.addColour (0.6, juce::Colour (0xfff05090));
+                    g.setGradientFill (rainbow);
+                    g.setOpacity (dim);
+                    g.fillRoundedRectangle (band, 3.0f);
+                    g.setOpacity (1.0f);
+                }
+                else if (f.glyph == 12)
+                {
+                    // Space: a bracket open at the top.
+                    juce::Path p;
+                    p.startNewSubPath (c.x - 22.0f, c.y - 2.0f);
+                    p.lineTo (c.x - 22.0f, c.y + 4.0f);
+                    p.lineTo (c.x + 22.0f, c.y + 4.0f);
+                    p.lineTo (c.x + 22.0f, c.y - 2.0f);
+                    g.setColour (ink);
+                    g.strokePath (p, juce::PathStrokeType (1.6f));
+                }
+                else if (f.glyph == 13 || f.glyph == 14)
+                {
+                    // Shift (a caret) and Backspace (a left chevron).
+                    juce::Path p;
+                    if (f.glyph == 13)
+                    {
+                        p.startNewSubPath (c.x - 9.0f, c.y + 4.0f);
+                        p.lineTo (c.x, c.y - 5.0f);
+                        p.lineTo (c.x + 9.0f, c.y + 4.0f);
+                    }
+                    else
+                    {
+                        p.startNewSubPath (c.x + 4.0f, c.y - 9.0f);
+                        p.lineTo (c.x - 5.0f, c.y);
+                        p.lineTo (c.x + 4.0f, c.y + 9.0f);
+                    }
+                    g.setColour (ink);
+                    g.strokePath (p, juce::PathStrokeType (1.8f));
+                }
+                else
+                    text (g, f.area, f.caption.isNotEmpty() ? f.caption : f.title, 14.0f, ink, juce::Justification::centred, true);
+                return;
+            }
             if (f.row)
             {
                 // A list's row (pp.67, 80): dark, the chosen one in the list's green.
@@ -2170,10 +2245,17 @@ void Display::paint (juce::Graphics& g)
         case Screen::Fx:
             break;
     }
-    for (int i = 0; i < (int) fields.size(); ++i)
+    const int under = popupFrom >= 0 ? popupFrom : (int) fields.size();
+    for (int i = 0; i < under; ++i)
         paintField (g, fields[(size_t) i], i == selected);
     if (screen == Screen::Scenes)
         paintSceneMarks (g);
+    if (popupFrom >= 0)
+    {
+        paintKeyboard (g);
+        for (int i = popupFrom; i < (int) fields.size(); ++i)
+            paintField (g, fields[(size_t) i], i == selected);
+    }
 
     if (locked)
     {
@@ -2230,6 +2312,8 @@ void Display::mouseDrag (const juce::MouseEvent& e)
         repaint();
         return;
     }
+    if (popupFrom >= 0)
+        return; // nothing under the keyboard moves
     // Drag left or right: all the channels of the layer (p.29), a channel's sends (p.50);
     // up and down: the scenes, the patch.
     const int stepX = juce::roundToInt ((float) e.getDistanceFromDragStartX() / ((float) kWidth / kColumns));
@@ -2270,8 +2354,9 @@ void Display::mouseDrag (const juce::MouseEvent& e)
     }
 }
 
-void Display::mouseUp (const juce::MouseEvent&)
+void Display::mouseUp (const juce::MouseEvent& e)
 {
+    lastPressMs = e.getLengthOfMousePress();
     const int touched = pressed;
     pressed = -1;
     dragList = nullptr;
@@ -2282,6 +2367,8 @@ void Display::mouseUp (const juce::MouseEvent&)
 
 void Display::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
+    if (popupFrom >= 0)
+        return;
     if (const auto* list = listAt (e.position))
     {
         *list->first += w.deltaY > 0 ? -1 : 1;
@@ -2294,6 +2381,270 @@ void Display::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelD
     const float step = b.steps > 1.0f ? 1.0f / (b.steps - 1.0f) : 0.01f;
     b.set (juce::jlimit (0.0f, 1.0f, b.get() + (w.deltaY > 0 ? step : -step)));
     repaint();
+}
+
+//==============================================================================
+// The on-screen keyboard (Operational Overview, "Keyboard"; its picture): the name box under the
+// title, the letters in three rows, Shift and Backspace beside the last, then Cancel, 123, Space,
+// the colour key and Apply; X at the top right closes it. Laid out as the picture, scaled.
+
+namespace
+{
+    /** The longest names here: Sidecar's reading (the guide gives none). */
+    constexpr int kChannelNameLength = 8;
+    constexpr float kKeyWidth = 50.5f, kKeyPitch = 54.4f, kKeyHeight = 46.0f;
+    constexpr float kKeyRows[] = { 131.0f, 184.0f, 237.0f, 291.0f };
+    const juce::Rectangle<float> kKeyboardPanel (42.0f, 43.0f, 594.0f, 313.0f), kNameBox (70.0f, 79.0f, 540.0f, 31.0f), kKeyboardClose (604.0f, 46.0f, 28.0f, 28.0f);
+
+    /** The colour page's swatch `position` (the palette's grid order): two rows of four. */
+    juce::Rectangle<float> swatchArea (int position)
+    {
+        const float w = (kNameBox.getWidth() - 3.0f * 8.0f) / 4.0f, h = (kKeyRows[3] - 6.0f - kKeyRows[0] - 8.0f) / 2.0f;
+        return { kNameBox.getX() + (float) (position % 4) * (w + 8.0f), kKeyRows[0] + (float) (position / 4) * (h + 8.0f), w, h };
+    }
+} // namespace
+
+void Display::openNaming (const juce::String& title, const juce::String& text, int maxLength, int colour,
+                          std::function<void (const juce::String&, int)> apply)
+{
+    naming = {};
+    naming.open = true;
+    naming.title = title;
+    naming.maxLength = juce::jmax (1, maxLength);
+    naming.text = text.substring (0, naming.maxLength);
+    naming.colour = colour;
+    naming.apply = std::move (apply);
+    // The computer's keyboard types into it too.
+    setWantsKeyboardFocus (true);
+    if (isShowing())
+        grabKeyboardFocus();
+    rebuild();
+}
+
+void Display::closeNaming()
+{
+    naming = {};
+    setWantsKeyboardFocus (false);
+    rebuild();
+}
+
+void Display::openChannelNaming()
+{
+    const auto slot = getSelectedSlot ? getSelectedSlot() : Slot {};
+    if (slot.kind == Slot::None)
+        return;
+    openNaming ("Enter Channel name:", {}, kChannelNameLength, 1, [this] (const juce::String& name, int colour)
+                {
+                    // The channel selected when Apply is touched (the keyboard follows Sel).
+                    const auto s = getSelectedSlot ? getSelectedSlot() : Slot {};
+                    if (s.kind == Slot::Dca)
+                    {
+                        ctx.engine.setDcaName (s.index, name);
+                        ctx.engine.getDca (s.index).colour.store (palette::clamp (colour));
+                    }
+                    else if (auto* strip = stripOf (ctx.engine, s))
+                    {
+                        strip->setName (name);
+                        strip->setColourIndex (colour);
+                    }
+                    if (onSurfaceChanged)
+                        onSurfaceChanged();
+                });
+    naming.channel = true;
+    loadChannelNaming();
+    rebuild();
+}
+
+void Display::openDcaNaming (int dca)
+{
+    openNaming ("Enter Channel name:", ctx.engine.getDcaName (dca), kChannelNameLength, palette::clamp (ctx.engine.getDca (dca).colour.load()),
+                [this, dca] (const juce::String& name, int colour)
+                {
+                    ctx.engine.setDcaName (dca, name);
+                    ctx.engine.getDca (dca).colour.store (palette::clamp (colour));
+                    if (onSurfaceChanged)
+                        onSurfaceChanged();
+                });
+}
+
+void Display::loadChannelNaming()
+{
+    const auto slot = getSelectedSlot ? getSelectedSlot() : Slot {};
+    juce::String name;
+    int colour = 1;
+    if (slot.kind == Slot::Dca)
+    {
+        name = ctx.engine.getDcaName (slot.index);
+        colour = ctx.engine.getDca (slot.index).colour.load();
+    }
+    else if (auto* s = stripOf (ctx.engine, slot))
+    {
+        name = s->getOwnName();
+        colour = s->getColourIndex();
+    }
+    naming.text = name.substring (0, naming.maxLength);
+    naming.colour = palette::clamp (colour);
+    naming.shift = false;
+}
+
+void Display::typeOnKeyboard (const juce::String& key)
+{
+    if (key == "\b")
+        naming.text = naming.text.dropLastCharacters (1);
+    else if (naming.text.length() < naming.maxLength)
+    {
+        naming.text += (naming.shift || naming.caps) && naming.page == 0 ? key.toUpperCase() : key;
+        naming.shift = false;
+    }
+    rebuild();
+}
+
+void Display::buildKeyboard()
+{
+    popupFrom = (int) fields.size();
+    // Nothing under it can be touched, scrolled or turned.
+    lists.clear();
+    selected = -1;
+    add (Field::Area, getLocalBounds().toFloat().withTrimmedTop ((float) kTitleBar), "Keyboard");
+    add (Field::Area, kKeyboardClose, "Keyboard Close").press = [this] { closeNaming(); };
+    const auto key = [this] (juce::Rectangle<float> r, const juce::String& title, const juce::String& caption, std::function<void()> press) -> Field&
+    {
+        auto& f = add (Field::Button, r, title);
+        f.keyCap = true;
+        f.caption = caption;
+        f.press = std::move (press);
+        return f;
+    };
+    const auto at = [] (float x, int row, float w = kKeyWidth) { return juce::Rectangle<float> (x, kKeyRows[row], w, kKeyHeight); };
+
+    if (naming.page == 2)
+    {
+        // The colours (the palette's, in its grid's order): one touched is the name's, and the
+        // letters come back.
+        for (int p = 0; p < palette::count(); ++p)
+        {
+            const int c = consoleColourAtGrid (p);
+            auto& f = add (Field::Button, swatchArea (p), "Colour " + consoleColourName (c));
+            f.colour = consoleColour (c);
+            f.lit = [] { return true; };
+            f.press = [this, c]
+            {
+                naming.colour = c;
+                naming.page = 0;
+                rebuild();
+            };
+        }
+    }
+    else
+    {
+        const bool upper = naming.page == 0 && (naming.shift || naming.caps);
+        const juce::StringArray rows = naming.page == 0 ? juce::StringArray { "qwertyuiop", "asdfghjkl", "zxcvbnm" }
+                                                        : juce::StringArray { "1234567890", "-/:;()&@'", ".,?!#%*" };
+        const float starts[] = { 71.5f, 98.7f, 153.0f };
+        for (int row = 0; row < 3; ++row)
+            for (int i = 0; i < rows[row].length(); ++i)
+            {
+                const auto ch = juce::String::charToString (rows[row][i]);
+                key (at (starts[row] + (float) i * kKeyPitch, row), "Key " + ch, upper ? ch.toUpperCase() : ch, [this, ch] { typeOnKeyboard (ch); });
+            }
+        auto& shift = key (at (71.5f, 2, 78.0f), "Keyboard Shift", {}, [this]
+                           {
+                               // Held: caps lock; touched: the next letter (or caps lock off).
+                               if (lastPressMs >= 500)
+                               {
+                                   naming.caps = true;
+                                   naming.shift = false;
+                               }
+                               else if (naming.caps)
+                                   naming.caps = false;
+                               else
+                                   naming.shift = ! naming.shift;
+                               rebuild();
+                           });
+        shift.glyph = 13;
+        shift.lit = [this] { return naming.shift || naming.caps; };
+        shift.enabled = naming.page == 0;
+        key (at (534.0f, 2, 77.0f), "Keyboard Backspace", {}, [this] { typeOnKeyboard ("\b"); }).glyph = 14;
+    }
+    key (at (71.5f, 3, 104.5f), "Keyboard Cancel", "Cancel", [this] { closeNaming(); });
+    key (at (180.0f, 3, 77.5f), "Keyboard 123", naming.page == 1 ? "ABC" : "123", [this]
+         {
+             naming.page = naming.page == 1 ? 0 : 1;
+             rebuild();
+         });
+    key (at (262.0f, 3, 160.0f), "Keyboard Space", {}, [this] { typeOnKeyboard (" "); }).glyph = 12;
+    auto& colour = key (at (425.0f, 3, 77.5f), "Keyboard Colour", {}, [this]
+                        {
+                            naming.page = naming.page == 2 ? 0 : 2;
+                            rebuild();
+                        });
+    colour.glyph = 11;
+    colour.enabled = naming.colour > 0;
+    key (at (507.0f, 3, 104.5f), "Keyboard Apply", "Apply", [this]
+         {
+             const auto apply = naming.apply;
+             const auto text_ = naming.text;
+             const int c = naming.colour;
+             closeNaming();
+             if (apply)
+                 apply (text_, c);
+             rebuild();
+         });
+}
+
+void Display::paintKeyboard (juce::Graphics& g)
+{
+    // The screen under it darkened, the panel's blues, its title and the name box.
+    g.setColour (juce::Colours::black.withAlpha (0.35f));
+    g.fillRect (getLocalBounds().toFloat().withTrimmedTop ((float) kTitleBar));
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1f4772), 0.0f, kKeyboardPanel.getY(), juce::Colour (0xff4a93c6), 0.0f, kKeyboardPanel.getBottom(), false));
+    g.fillRoundedRectangle (kKeyboardPanel, 5.0f);
+    g.setColour (kLine.withAlpha (0.7f));
+    g.drawRoundedRectangle (kKeyboardPanel, 5.0f, 1.0f);
+    text (g, { kKeyboardPanel.getX(), 52.0f, kKeyboardPanel.getWidth(), 18.0f }, naming.title, 12.0f, juce::Colours::white, juce::Justification::centred, true);
+    const auto box = naming.colour > 0 ? consoleColour (naming.colour) : juce::Colours::white;
+    g.setColour (box);
+    g.fillRoundedRectangle (kNameBox, 3.0f);
+    g.setColour (juce::Colours::white);
+    g.drawRoundedRectangle (kNameBox, 3.0f, 1.2f);
+    text (g, kNameBox, naming.text + "_", 15.0f, inkOn (box), juce::Justification::centred, true);
+    // X, to close it.
+    {
+        const auto x = kKeyboardClose.reduced (7.0f);
+        g.setColour (juce::Colours::white);
+        g.drawLine ({ x.getTopLeft(), x.getBottomRight() }, 2.2f);
+        g.drawLine ({ x.getTopRight(), x.getBottomLeft() }, 2.2f);
+    }
+    // The colour page: the name's colour ringed.
+    if (naming.page == 2)
+        for (int p = 0; p < palette::count(); ++p)
+            if (consoleColourAtGrid (p) == naming.colour)
+            {
+                g.setColour (kYellow);
+                g.drawRoundedRectangle (swatchArea (p).expanded (3.0f), 5.0f, 2.0f);
+            }
+}
+
+bool Display::keyPressed (const juce::KeyPress& k)
+{
+    if (! naming.open)
+        return false;
+    if (k == juce::KeyPress::escapeKey)
+        closeNaming();
+    else if (k == juce::KeyPress::returnKey)
+        touchField (findField ("Keyboard Apply"));
+    else if (k == juce::KeyPress::backspaceKey)
+        typeOnKeyboard ("\b");
+    else if (const auto c = k.getTextCharacter(); c >= 32 && c != 127)
+    {
+        if (naming.text.length() < naming.maxLength)
+            naming.text += juce::String::charToString (c);
+        naming.shift = false;
+        rebuild();
+    }
+    else
+        return false;
+    return true;
 }
 
 } // namespace livedaw::ui::sq5

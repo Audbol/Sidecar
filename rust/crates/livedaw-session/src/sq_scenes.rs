@@ -19,7 +19,7 @@
 //! Strip Assign, Soft Rotaries, Footswitches, Ganging, SQ-Control) and the USB and ME patches have
 //! nothing to block: Sidecar's scenes don't hold those.
 
-use crate::console::{self, NoPlugins, StripIndex};
+use crate::console::{self, FadeParam, NoPlugins, StripIndex};
 use crate::refs::StripRef;
 use crate::xml::Element;
 use livedaw_engine::params::mix_source;
@@ -235,6 +235,23 @@ fn bus_kind(slot: usize, groups: usize) -> Option<usize> {
         s if s < MIXES => Some(if s >= MIXES - groups.min(MIXES) { kind::GROUP } else { kind::AUX }),
         s if s < MIXES + 4 => Some(kind::FX),
         _ => None,
+    }
+}
+
+/// Whether a scene's Crossfade Time leaves `param` out (11.1: it "transitions send levels and
+/// panning/balance"): the masters' faders (an Aux's, an FX send's, LR's, a Matrix's) and the DCAs
+/// take the scene's value at once. An input's, an FX return's and a Group's fader are their sends
+/// to LR (as the MIDI protocol's levels have them), so they fade.
+pub fn crossfade_jumps(param: &FadeParam, groups: usize) -> bool {
+    match param {
+        FadeParam::Fader(s) => match kind_of(&StripRef::of(s), groups) {
+            Some(kind::INPUTS | kind::GROUP) => false,
+            // An FX send's master jumps; an FX return's fader is its send to LR.
+            Some(kind::FX) => s.kind() == StripKind::Bus,
+            _ => true,
+        },
+        FadeParam::Dca(_) => true,
+        _ => false,
     }
 }
 
@@ -682,6 +699,24 @@ mod tests {
         assert_eq!(f.union(&g).get(kind::INPUTS), item::FADER | item::MUTE | item::PAN);
         assert!(!is_modelled(kind::CONTROL, item::SOFTKEYS) && !is_modelled(kind::OUTPUT_SOCKETS, item::USB_PATCH));
         assert!(is_modelled(kind::OUTPUT_SOCKETS, item::LOCAL_PATCH) && is_modelled(kind::FX, item::PARAMETERS));
+    }
+
+    #[test]
+    fn a_crossfade_moves_sends_and_pans_not_the_masters() {
+        use livedaw_engine::{ConsoleConfig, Counts, Profile};
+        let e = Engine::new(0);
+        e.configure(&ConsoleConfig { profile: Profile::AhSq5, counts: Counts::SQ5 });
+        let strip = |k, i| e.strip_at(k, i).unwrap();
+        let fader = |k, i| FadeParam::Fader(strip(k, i));
+        assert!(!crossfade_jumps(&fader(StripKind::Channel, 0), 0), "an input's fader: its send to LR");
+        assert!(!crossfade_jumps(&fader(StripKind::Aux, 0), 0), "an FX return's");
+        assert!(crossfade_jumps(&fader(StripKind::Bus, 11), 0), "an Aux master");
+        assert!(!crossfade_jumps(&fader(StripKind::Bus, 11), 4), "a Group's: its send to LR");
+        assert!(crossfade_jumps(&fader(StripKind::Bus, 12), 4), "an FX send master");
+        assert!(crossfade_jumps(&fader(StripKind::Main, 0), 0) && crossfade_jumps(&fader(StripKind::Matrix, 0), 0));
+        assert!(crossfade_jumps(&FadeParam::Dca(0), 0));
+        assert!(!crossfade_jumps(&FadeParam::Pan(strip(StripKind::Main, 0)), 0), "LR's balance");
+        assert!(!crossfade_jumps(&FadeParam::SendLevel(strip(StripKind::Channel, 3), 2), 0));
     }
 
     #[test]

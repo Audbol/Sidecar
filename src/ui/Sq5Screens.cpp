@@ -537,7 +537,14 @@ void Display::buildRoutingBank()
             continue;
         const float x = (float) c * cw + 1.5f, w = cw - 3.0f;
         const auto choose = [this, slot] { if (onSelectSlot) onSelectSlot (slot); };
-        add (Field::Area, { x, top, w, 22.0f }, {}).press = choose;
+        // A touch on the name: the keyboard for its name and colour (p.45).
+        add (Field::Area, { x, top, w, 22.0f }, "Name " + juce::String (c + 1)).press = [this, choose, slot]
+        {
+            if (slot.kind == Slot::Dca)
+                return openDcaNaming (slot.index);
+            choose();
+            openChannelNaming();
+        };
         if (slot.kind == Slot::Dca)
             continue;
         const auto open = [this, choose] (Block b)
@@ -1243,6 +1250,11 @@ int Display::pickedScene() const
 
 namespace
 {
+    /** A scene's name, at most (Sidecar's reading). */
+    constexpr int kSceneNameLength = 16;
+    /** Crossfade Time's top (p.68), seconds. */
+    constexpr float kCrossfadeMax = 20.0f;
+
     juce::String cueNumberText (int hundredths) { return juce::String (hundredths / 100) + "." + juce::String (hundredths % 100).paddedLeft ('0', 2); }
 
     /** A cue number on the rotary (Renumber's Start at and Increment by): 0.01 steps. */
@@ -1304,9 +1316,30 @@ void Display::buildSceneManager()
     const int scene = pickedScene();
     const float x = body.getX() + 300.0f, w = body.getWidth() - 300.0f;
     {
-        // The scene name field, across the top (p.67): a cue's is its scene's (p.69).
+        // The scene name field, across the top (p.67): a cue's is its scene's (p.69). Touched, the
+        // keyboard names the scene; with none picked, it names a new scene stored with it.
         const auto s = show.getScene (scene);
-        add (Field::Button, { x, body.getY(), w, 26 }, s.has_value() ? s->name : juce::String ("No Scene")).enabled = false;
+        auto& name = add (Field::Value, { x, body.getY(), w, 26 }, "Scene Name");
+        name.hideTitle = true;
+        name.live = [s] { return s.has_value() ? s->name : juce::String(); };
+        name.press = [this, &show, scene, cueMode]
+        {
+            const auto now = show.getScene (scene);
+            openNaming ("Enter Scene name:", now.has_value() ? now->name : juce::String(), kSceneNameLength, 0, [this, &show, scene, cueMode] (const juce::String& text_, int)
+                        {
+                            if (show.getScene (scene).has_value())
+                                show.setSceneName (scene, text_);
+                            else if (cueMode)
+                            {
+                                const int added = show.addScene (text_);
+                                if (const int at = show.sqAddCue (-1, added); at >= 0)
+                                    cueSelected = at;
+                            }
+                            else
+                                sceneSelected = show.addScene (text_);
+                            rebuild();
+                        });
+        };
     }
     add (Field::Header, { x, body.getY() + 40, w, 18 }, "Recall");
     auto& go = add (Field::Button, { x + 14, body.getY() + 66, 88, 34 }, "Go");
@@ -1322,7 +1355,18 @@ void Display::buildSceneManager()
         recallFilterOpen = true;
         rebuild();
     };
-    add (Field::Value, { x + 186, body.getY() + 108, 80, 44 }, "Crossfade Time").enabled = false;
+    {
+        // Crossfade Time (p.68): the scene's own, 0 to 20 s; a recall glides its sends and pans.
+        KnobBinding b;
+        b.label = "Crossfade Time";
+        b.steps = kCrossfadeMax * 10.0f + 1.0f;
+        b.get = [&show, scene] { const auto s = show.getScene (scene); return s.has_value() ? (float) juce::jlimit (0.0, 1.0, s->fadeSeconds / kCrossfadeMax) : 0.0f; };
+        b.set = [&show, scene] (float v) { show.setSceneFadeSeconds (scene, std::round (juce::jlimit (0.0f, 1.0f, v) * kCrossfadeMax * 10.0f) / 10.0); };
+        b.text = [&show, scene] { const auto s = show.getScene (scene); return juce::String (s.has_value() ? s->fadeSeconds : 0.0, 1) + " s"; };
+        if (scene < 0)
+            b = {};
+        addValue ({ x + 186, body.getY() + 108, 80, 44 }, "Crossfade Time", b);
+    }
     add (Field::Header, { x, body.getY() + 176, w, 18 }, "Modify");
     const float bw = cueMode ? 62.0f : 80.0f, step = cueMode ? 70.0f : 94.0f;
     float bx = x + (cueMode ? 8.0f : 14.0f);

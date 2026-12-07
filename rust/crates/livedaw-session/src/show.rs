@@ -1695,6 +1695,8 @@ impl Show {
 
     fn start_fade(&mut self, engine: &Engine, targets: Vec<FadeTarget>, seconds: f64) {
         self.fades.clear();
+        // An SQ's Crossfade Time moves only send levels and pans (`sq_scenes::crossfade_jumps`).
+        let sq_groups = (engine.profile() == Profile::AhSq5).then_some(self.sq.groups);
         for t in targets {
             // A later target for the same parameter (e.g. from a snippet) wins.
             if let Some(existing) = self.fades.iter_mut().find(|f| f.param.same(&t.param)) {
@@ -1706,7 +1708,8 @@ impl Show {
                     FadeParam::Fader(s) => self.fader_recall.iter().find(|f| Arc::ptr_eq(&f.strip, s)).map(|f| f.seconds),
                     _ => None,
                 };
-                let seconds = own.unwrap_or(seconds).clamp(0.0, MAX_FADE_SECONDS);
+                let jumps = sq_groups.is_some_and(|g| crate::sq_scenes::crossfade_jumps(&t.param, g));
+                let seconds = if jumps { 0.0 } else { own.unwrap_or(seconds).clamp(0.0, MAX_FADE_SECONDS) };
                 self.fades.push(Fade { start, param: t.param, target: t.target, written: start, seconds });
             }
         }

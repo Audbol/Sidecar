@@ -311,6 +311,8 @@ struct Field
     std::function<juce::String()> live;
     /** A list's row (a Button): its words at the left, on the list's green while lit. */
     bool row = false;
+    /** A key of the on-screen keyboard (a Button drawn as its keys are). */
+    bool keyCap = false;
 };
 
 /** The SQ-5's 7" touchscreen, drawn after the Reference Guide's pictures: the title
@@ -387,12 +389,24 @@ public:
     bool isLocked() const noexcept { return locked; }
     void setLocked (bool);
 
+    /** The on-screen keyboard (Operational Overview, "Keyboard"): up over the screen while a
+        name is typed. Its Apply sets it; X and Cancel leave it as it was. */
+    bool isNaming() const noexcept { return naming.open; }
+    /** What the keyboard holds (its name box). */
+    juce::String getNamingText() const { return naming.text; }
+    /** The keyboard for the selected channel's name and colour (Processing p.29, Routing p.45):
+        it stays up while other channels are selected, and then names those. */
+    void openChannelNaming();
+    /** The keyboard for DCA `dca`'s name and colour (a touch on its name: a DCA isn't selected). */
+    void openDcaNaming (int dca);
+
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    bool keyPressed (const juce::KeyPress&) override;
 
 private:
     void timerCallback() override;
@@ -529,6 +543,19 @@ private:
     void setRtaSetting (int which, const char* name, int value);
     /** The settings' fields in `area` (the Meters RTA's row, the Channel RTA's page). */
     void buildRtaSettings (juce::Rectangle<float> area, int which);
+    /** The on-screen keyboard: `title` over its name box ("Enter Scene name:"), `text` to start
+        from, at most `maxLength` characters; `colour` the palette index its colour key starts at
+        (0: no colour key). `apply` gets the name and colour. */
+    void openNaming (const juce::String& title, const juce::String& text, int maxLength, int colour,
+                     std::function<void (const juce::String&, int colour)> apply);
+    void closeNaming();
+    /** The keyboard's fields, over the screen's (from `popupFrom` on). */
+    void buildKeyboard();
+    void paintKeyboard (juce::Graphics&);
+    /** A key's character, typed (shift taken into account), or a backspace (""). */
+    void typeOnKeyboard (const juce::String&);
+    /** The selected channel's name and colour, into the keyboard. */
+    void loadChannelNaming();
     Field& add (Field::Kind, juce::Rectangle<float>, const juce::String& title);
     Field& addValue (juce::Rectangle<float>, const juce::String& title, KnobBinding);
     Field& addToggle (Field::Kind, juce::Rectangle<float>, const juce::String& title, std::atomic<bool>&);
@@ -629,6 +656,21 @@ private:
     const ListArea* listAt (juce::Point<float>) const;
     /** Whose assignment `softEdit` holds: a SoftKey (0-7), a footswitch (100 Tip, 101 Ring); -1 none yet. */
     int assignEditing = -1;
+    /** The on-screen keyboard. `page`: 0 letters, 1 numbers and signs, 2 the colours. Shift
+        touched once makes the next letter a capital; held (half a second), caps lock. */
+    struct Naming
+    {
+        bool open = false, shift = false, caps = false;
+        /** It names the selected channel (it follows the Sel keys). */
+        bool channel = false;
+        juce::String title, text;
+        int maxLength = 8, page = 0, colour = 0;
+        std::function<void (const juce::String&, int)> apply;
+    } naming;
+    /** The first of the pop-up's fields (-1: none up): what's under it can't be touched. */
+    int popupFrom = -1;
+    /** How long the last touch was held (ms): Shift's caps lock. */
+    int lastPressMs = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Display)
 };
