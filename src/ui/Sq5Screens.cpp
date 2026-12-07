@@ -27,6 +27,8 @@ namespace
     const juce::Colour kWell (0xff071019), kLine (0xff8fbcd9), kColumn (0xff3f82b3), kColumnSelected (0xff4aa56f), kPink (0xffe05cc8), kGreenBar (0xff7ee02e),
         kCurrent (0xff8fd14f), kNext (0xffb4c24a), kOffCell (0xff3a5a82), kOnCell (0xffe4ebf2);
     constexpr float kTabWidth = 70.0f;
+    /** The local output sockets: the SQ-5's 14 XLRs and two jacks (p.23). */
+    constexpr int kLocalOutputs = 16;
     void text (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& t, float size, juce::Colour c,
                juce::Justification j = juce::Justification::centred, bool bold = false)
     {
@@ -787,8 +789,7 @@ void Display::buildSends (Strip& s)
 void Display::buildMeters()
 {
     addSideTabs ({ "Input Meters", "FX Meters", "Mix Meters", "USB Meters", "RTA", "Channel Meters" }, meterTab);
-    for (int i : { 3, 5 })
-        fields[(size_t) i].enabled = false; // USB and the chromatic thresholds: not yet
+    fields[5].enabled = false; // the chromatic thresholds: not yet
     if (meterTab == 4)
     {
         // As p.55: the Source, PAFL or a fixed channel (any input or mix), then its settings,
@@ -854,6 +855,69 @@ void Display::paintMeters (juce::Graphics& g)
             paintRta (g, r.reduced (2.0f, 2.0f), stereo ? 4 : 2, false, 0, row == 1);
             if (stereo)
                 text (g, r.withSize (18.0f, 16.0f).translated (3.0f, 2.0f), row == 0 ? "L" : "R", 11.0f, juce::Colours::white, juce::Justification::centredLeft, true);
+        }
+        return;
+    }
+    if (meterTab == 3)
+    {
+        // USB Meters (p.53): USB Inputs, the USB player's channels, each named for the highest
+        // numbered channel or socket fed from it; USB Outputs, the USB recorder's ports and what
+        // each takes. Sidecar's USB has four of each.
+        auto& usb = ctx.engine.getUsbRecorder();
+        const float scale = 18.0f, cw = (body.getWidth() - 2.0f * scale) / 16.0f, rowH = body.getHeight() * 0.5f;
+        for (int half = 0; half < 2; ++half)
+        {
+            auto band = body.withY (body.getY() + (float) half * rowH).withHeight (rowH);
+            text (g, band.removeFromTop (18.0f).withTrimmedLeft (scale), half == 0 ? "USB Inputs" : "USB Outputs", 11.0f, juce::Colours::white, juce::Justification::centredLeft, true);
+            for (int db = 10; db >= -40; db -= 10)
+            {
+                const float y = band.getBottom() - 40.0f - (band.getHeight() - 44.0f) * (float) (db + 40) / 50.0f;
+                text (g, { band.getX(), y - 5.0f, scale, 10.0f }, db > 0 ? "+" + juce::String (db) : juce::String (db), 8.0f, juce::Colours::white.withAlpha (0.75f), juce::Justification::centred);
+            }
+            for (int ch = 0; ch < UsbRecorder::kNumChannels; ++ch)
+            {
+                juce::Rectangle<float> cell (band.getX() + scale + (float) ch * cw, band.getY(), cw, band.getHeight());
+                auto r = cell.reduced (1.5f, 3.0f);
+                g.setColour (kWell);
+                g.fillRect (r);
+                auto label = r.removeFromBottom (32.0f);
+                auto bars = r.reduced (2.0f, 2.0f);
+                const float db = (half == 0 ? usbMeterIn : usbMeterOut)[(size_t) ch];
+                meterBar (g, bars.withWidth (bars.getWidth() * 0.33f), juce::Decibels::decibelsToGain (db, -100.0f));
+                juce::String name = "USB " + juce::String (ch + 1);
+                if (half == 0)
+                {
+                    for (const auto& s : ctx.engine.getChannels())
+                        if (s->params.inputLeft.load() == UsbRecorder::playerSource (ch) || s->params.inputRight.load() == UsbRecorder::playerSource (ch))
+                            name = s->getName();
+                    for (int port = 0; port < kLocalOutputs; ++port)
+                        if (ctx.engine.getOutputSource (port) == UsbRecorder::playerSource (ch))
+                            name = "Local " + juce::String (port + 1);
+                }
+                else
+                {
+                    const auto tap = usb.getTap (ch);
+                    if (tap.kind == UsbRecorder::Tap::Kind::Off)
+                        name = "-";
+                    else if (tap.kind == UsbRecorder::Tap::Kind::Source)
+                        name = UsbRecorder::isPlayerSource (tap.source) ? "USB " + juce::String (UsbRecorder::playerChannelOf (tap.source) + 1) : "Local " + juce::String (tap.source + 1);
+                    else if (tap.kind == UsbRecorder::Tap::Kind::Strip)
+                    {
+                        const auto& strips = ctx.engine.getStrips (tap.stripKind);
+                        if (juce::isPositiveAndNotGreaterThan (tap.stripNumber, (int) strips.size()))
+                        {
+                            const auto& s = strips[(size_t) (tap.stripNumber - 1)];
+                            name = s->getName() + (s->getNumChannels() > 1 || tap.stripKind == StripKind::Main ? (tap.channel == 0 ? " L" : " R") : "");
+                        }
+                    }
+                    else if (const auto d = DirectOut::fromCode (tap.direct))
+                        name = (d->kind == StripKind::Aux ? "FX" + juce::String (d->number) + (d->side == 0 ? " L" : " R") : "Ip" + juce::String (d->number + d->side) + " DO");
+                }
+                juce::Graphics::ScopedSaveState state (g);
+                g.addTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi, label.getCentreX(), label.getCentreY()));
+                const auto rotated = juce::Rectangle<float> (label.getCentreX() - label.getHeight() * 0.5f, label.getCentreY() - label.getWidth() * 0.5f, label.getHeight(), label.getWidth());
+                text (g, rotated, name, 9.0f, juce::Colours::white, juce::Justification::centredLeft);
+            }
         }
         return;
     }
@@ -3832,9 +3896,9 @@ void Display::paintUtility (juce::Graphics& g)
 namespace
 {
     /** I/O's sockets (pp.23-26): Sidecar's local ones are the audio device's first inputs and
-        outputs; its USB ones the USB player's channels (inputs) and the USB recorder's ports
-        (outputs). SLink, ME and I/O Port have nothing behind them here. */
-    constexpr int kLocalOutputs = 16;
+        outputs (kLocalSockets, kLocalOutputs); its USB ones the USB player's channels (inputs)
+        and the USB recorder's ports (outputs). SLink, ME and I/O Port have nothing behind them
+        here. */
     constexpr float kIoSubX = 76.0f, kIoSubW = 44.0f, kIoLabelX = 124.0f, kIoLabelW = 66.0f;
     const juce::Colour kRunCell (0xff3d8fe0);
 

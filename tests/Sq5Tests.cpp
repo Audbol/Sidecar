@@ -68,6 +68,7 @@ public:
         sceneSurface();
         rtaStereo();
         ioPatching();
+        usbMeters();
     }
 
 private:
@@ -475,6 +476,29 @@ private:
         expectWithinAbsoluteError (socket4->gainDb.load(), 30.0f, 1.0f);
         touch (d, "Socket Close");
         expectEquals (d.findField ("Socket 48V"), -1, "closed");
+        rig.surface = nullptr;
+    }
+
+    void usbMeters()
+    {
+        beginTest ("USB Meters: the USB player's channels and the recorder's ports, named for what they feed and take");
+        Sq5Rig rig;
+        ui::Sq5Surface skin (rig.ctx);
+        rig.surface = &skin;
+        skin.setSize (1920, 1080);
+        auto& d = skin.getDisplay();
+        UsbRecorder::Tap mix1;
+        mix1.kind = UsbRecorder::Tap::Kind::Strip;
+        mix1.stripKind = StripKind::Bus;
+        mix1.stripNumber = 1;
+        rig.engine.getUsbRecorder().setTap (0, mix1);
+        rig.engine.getChannels()[5]->params.inputLeft = UsbRecorder::playerSource (1);
+        d.showScreen (ui::sq5::Screen::Meters);
+        expect (touch (d, "USB Meters"), "no longer dim");
+        d.timerCallbackForTest();
+        juce::Image image (juce::Image::ARGB, Display::kWidth, Display::kHeight, true);
+        juce::Graphics g (image);
+        d.paint (g);
         rig.surface = nullptr;
     }
 };

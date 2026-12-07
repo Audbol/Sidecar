@@ -4,6 +4,7 @@
 #include "engine/MixerEngine.h"
 #include "engine/Models.h"
 #include "engine/SqMidi.h"
+#include "engine/UsbRecorder.h"
 #include "ui/MeterBank.h"
 
 #include <cmath>
@@ -1328,6 +1329,18 @@ void Display::timerCallback()
         applySigGen();
     gangFollower.follow (ctx.engine, gangSet);
     updateRta();
+    if (screen == Screen::Meters && meterTab == 3)
+    {
+        // The levels since the last tick: read here, not in paint (it runs twice, once to see
+        // whether the screen changed).
+        auto& usb = ctx.engine.getUsbRecorder();
+        static_assert (UsbRecorder::kNumChannels == 4);
+        for (int ch = 0; ch < UsbRecorder::kNumChannels; ++ch)
+        {
+            usbMeterIn[(size_t) ch] = usb.getPlayLevel (ch);
+            usbMeterOut[(size_t) ch] = usb.getRecLevel (ch);
+        }
+    }
     // The history under the gate's and compressor's graphs.
     if (screen == Screen::Processing && (block == Block::Gate || block == Block::Comp))
         if (auto* s = selectedStrip())

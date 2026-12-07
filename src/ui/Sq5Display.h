@@ -669,6 +669,8 @@ private:
     /** The Meters RTA's Stereo view (p.55): the engine analysing left and right apart, the right
         side's bands, as shown and their peaks. */
     bool rtaStereo = false;
+    /** USB Meters (p.53): the USB player's and recorder's levels (dBFS), read each tick. */
+    std::array<float, 4> usbMeterIn {}, usbMeterOut {};
     Analysis::Bands rtaBandsRight;
     std::array<float, ld::kRtaBands> rtaShownRight {}, rtaPeakRight {};
     /** The Channel RTA's settings page in place of the PEQ's controls (p.56); the bands as shown
