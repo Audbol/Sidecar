@@ -317,7 +317,8 @@ pub unsafe extern "C" fn ld_y02r_bulk(p: *mut LdY02R, kind: i32, number: i32, re
 }
 
 /// The preferences the MIDI follows (`livedaw_02r::midi::flag`: 1 Tx 02R Link
-/// Message, 2 Rx 02R Link Message, 4 Compact Automix Bulk, 8 Compact Scene Bulk).
+/// Message, 2 Rx 02R Link Message, 4 Compact Automix Bulk, 8 Compact Scene Bulk,
+/// 16 Transmit Key Remote).
 ///
 /// # Safety
 /// `p` is from `ld_y02r_create` (or null).

@@ -692,6 +692,7 @@ private:
     bool flip = false;
     /** The faders bound to the masters (MIDI 5/5's BUS/AUX MASTER). */
     bool mastersBound = false;
+    bool wasRecording = false; // an AUTOMIX take was recording (Auto AUTOMIX Display)
     double wheelLast = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Y02RSurface)

@@ -137,6 +137,8 @@ void Y02RMidi::passPrefs()
         flags |= 4;
     if (pref2 (compactSceneBit))
         flags |= 8;
+    if (pref2 (txKeyRemoteBit))
+        flags |= 16;
     console.setMidiFlags (flags);
 }
 

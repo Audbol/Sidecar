@@ -60,6 +60,8 @@ pub mod flag {
     pub const COMPACT_AUTOMIX: u32 = 1 << 2;
     /// Compact Scene Bulk: the scenes dump as `m`.
     pub const COMPACT_SCENE: u32 = 1 << 3;
+    /// Transmit Key Remote: the panel's faders and encoders go out as fader remote messages.
+    pub const TX_KEY_REMOTE: u32 = 1 << 4;
 }
 
 /// Yamaha's id and the 02R's model id.
@@ -969,8 +971,34 @@ impl Midi {
                 }
             }
         }
+        if self.primed && self.flag(flag::TX_KEY_REMOTE) {
+            self.key_remote(&now);
+        }
         self.last = now;
         self.primed = true;
+    }
+
+    /// Transmit Key Remote (V2 MAN p.199): the panel's faders that moved as
+    /// fader remote messages (type 26: faders 1-21 to their steps), its TAPE
+    /// and EFF encoders by their steps (64-81). Its keys' numbers aren't in the
+    /// guide: they send nothing.
+    fn key_remote(&mut self, now: &[u8]) {
+        let level = |b: &[u8], s: Y2Strip| i32::from(b[params::index_of(s) * params::PER_STRIP]);
+        for n in 0..=20u8 {
+            if let Some(s) = panel_fader(n) {
+                let v = level(now, s);
+                if v != level(&self.last, s) {
+                    self.out.push_back(fader_remote(self.setup.channel, n, v as u8));
+                }
+            }
+        }
+        for n in 64..=81u8 {
+            let s = if n < 80 { Y2Strip::Tape(n as usize - 64) } else { Y2Strip::Eff(n as usize - 80) };
+            let delta = (level(now, s) - level(&self.last, s)).clamp(-64, 63);
+            if delta != 0 {
+                self.out.push_back(fader_remote(self.setup.channel, n, (delta & 0x7f) as u8));
+            }
+        }
     }
 
     /// Scene `scene` (0-96) was recalled on the console: its program change.
@@ -1117,6 +1145,41 @@ mod tests {
         // Another channel: nothing.
         m.receive(&mut c, &mut lib, &param_change(5, a, 1));
         assert_eq!(c.level(Y2Strip::Tape(0)), 100);
+    }
+
+    #[test]
+    fn transmit_key_remote() {
+        let e = y02r();
+        let (mut s, mut m) = (State::default(), Midi::default());
+        let mut c = Console::new(&e, &mut s);
+        m.setup.param_tx = false;
+        c.set_level(Y2Strip::Tape(1), 60, Origin::Panel);
+        m.poll(&c);
+        c.set_level(Y2Strip::Mic(2), 91, Origin::Panel);
+        m.poll(&c);
+        assert!(drain(&mut m).is_empty(), "off: nothing");
+        // On: the faders as fader remotes, TAPE 2's encoder by its steps (-2).
+        m.flags = flag::TX_KEY_REMOTE;
+        c.set_level(Y2Strip::Mic(2), 93, Origin::Panel);
+        c.set_level(Y2Strip::Stereo, 77, Origin::Panel);
+        c.set_level(Y2Strip::Tape(1), 58, Origin::Panel);
+        m.poll(&c);
+        let sent = drain(&mut m);
+        assert_eq!(sent, vec![fader_remote(0, 2, 93), fader_remote(0, 20, 77), fader_remote(0, 65, 126)]);
+        // Another 02R takes them as its panel's, and sends none back.
+        let e2 = y02r();
+        let (mut s2, mut lib2, mut m2) = (State::default(), Library::default(), Midi::default());
+        let mut c2 = Console::new(&e2, &mut s2);
+        m2.setup.param_tx = false;
+        m2.flags = flag::TX_KEY_REMOTE;
+        c2.set_level(Y2Strip::Tape(1), 60, Origin::Panel);
+        m2.poll(&c2);
+        for msg in &sent {
+            m2.receive(&mut c2, &mut lib2, msg);
+        }
+        assert_eq!((c2.level(Y2Strip::Mic(2)), c2.level(Y2Strip::Stereo), c2.level(Y2Strip::Tape(1))), (93, 77, 58));
+        m2.poll(&c2);
+        assert!(drain(&mut m2).is_empty());
     }
 
     #[test]

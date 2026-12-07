@@ -2540,7 +2540,7 @@ extern "C"
         table, 'C' the CC table), `number` (-1: all); how many queued. */
     int32_t ld_y02r_bulk (LdY02R*, int32_t kind, int32_t number, bool request);
     /** The preferences the MIDI follows: 1 Tx 02R Link Message, 2 Rx 02R Link
-        Message, 4 Compact Automix Bulk, 8 Compact Scene Bulk. */
+        Message, 4 Compact Automix Bulk, 8 Compact Scene Bulk, 16 Transmit Key Remote. */
     void ld_y02r_set_midi_flags (LdY02R*, uint32_t flags);
     /** Scene memory `scene` (0-96, 97 the scene UNDO) recalled on the panel, or
         (`stored`, 1-96) stored titled: its 02R link message (while Tx is on). */
@@ -2635,6 +2635,9 @@ extern "C"
     int32_t ld_y02r_automix_fps (const LdY02R*);
     /** 2/7: 0 STORE, 1 RECALL, 2 CLEAR memory n (0-15), 3 A.CLR. */
     bool ld_y02r_automix_memory (LdY02R*, int32_t op, int32_t n);
+    /** Its preferences (SETUP 4/4, the app's): bit 0 REC Recall Safe Faders, 1 Surround
+        X, Y Edit, 2 Automix Store Undo, 3 Copy Initial Faders, 4 Show Compact Size. */
+    void ld_y02r_automix_set_prefs (LdY02R*, uint32_t bits);
     /** 4/7's choice: channels (bit ch), Parameters (automix::param), Copy To's channel (-1
         the same), Source (-1 current, else a memory), In, Out, Copy To (s). */
     struct LdY02RAutomixRange

@@ -252,6 +252,9 @@ public:
     int automixFps() const { return ld::ld_y02r_automix_fps (handle); }
     /** 2/7: 0 STORE, 1 RECALL, 2 CLEAR memory n (0-15), 3 A.CLR. */
     bool automixMemory (int op, int n) { return ld::ld_y02r_automix_memory (handle, op, n); }
+    /** Its preferences (the surface passes SETUP 4/4's): bit 0 REC Recall Safe Faders,
+        1 Surround X, Y Edit, 2 Automix Store Undo, 3 Copy Initial Faders, 4 Show Compact Size. */
+    void setAutomixPrefs (uint32_t bits) { ld::ld_y02r_automix_set_prefs (handle, bits); }
     /** 4/7: 0 ERASE, 1 COPY, 2 MOVE (MERGE), 3 TRIM, 4 UNDO. */
     bool automixEdit (int op, const ld::LdY02RAutomixRange* r, float db = 0.0f, double fadeIn = 0.0, double fadeOut = 0.0)
     {

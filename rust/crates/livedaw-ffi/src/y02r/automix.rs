@@ -188,6 +188,8 @@ pub unsafe extern "C" fn ld_y02r_automix_get(p: *mut LdY02R, what: i32, i: i32) 
     let i = usize::try_from(i).unwrap_or(usize::MAX);
     let k = |b: usize| am::kilobytes(b) as f64;
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
+    // As the page shows them (Show Compact Size).
+    let free = am::CAPACITY.saturating_sub(a.shown_used());
     match what {
         0 => a.reference as i32 as f64,
         1 => a.frames as i32 as f64,
@@ -197,12 +199,12 @@ pub unsafe extern "C" fn ld_y02r_automix_get(p: *mut LdY02R, what: i32, i: i32) 
         5 => f64::from(a.beats),
         6 => f64::from(a.note),
         7 => a.captures.get(i).copied().unwrap_or(0.0),
-        8 => k(a.used()),
-        9 => (a.free() / 1024) as f64,
-        10 => (a.free() * 100 / am::CAPACITY) as f64,
-        11 => k(am::mix_bytes(a.takes.mix())),
-        12 => k(am::mix_bytes(a.takes.undo_mix())),
-        13 => a.memories.get(i).and_then(Option::as_ref).map_or(-1.0, |m| k(am::mix_bytes(&m.mix))),
+        8 => k(a.shown_used()),
+        9 => (free / 1024) as f64,
+        10 => (free * 100 / am::CAPACITY) as f64,
+        11 => k(a.shown_size(a.takes.mix())),
+        12 => k(a.shown_size(a.takes.undo_mix())),
+        13 => a.memories.get(i).and_then(Option::as_ref).map_or(-1.0, |m| k(a.shown_size(&m.mix))),
         14 => a.position(clock()),
         15 => flag(a.takes.is_running()),
         16 => flag(a.takes.is_rec()),
@@ -211,6 +213,26 @@ pub unsafe extern "C" fn ld_y02r_automix_get(p: *mut LdY02R, what: i32, i: i32) 
         19 => flag(a.enable),
         20 => flag(a.motor),
         _ => 0.0,
+    }
+}
+
+/// The automix preferences (SETUP 4/4, `automix::Prefs`), the app's: bit 0 REC
+/// Recall Safe Faders, 1 Surround X, Y Edit, 2 Automix Store Undo, 3 Copy
+/// Initial Faders, 4 Show Compact Size.
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_automix_set_prefs(p: *mut LdY02R, bits: u32) {
+    if let Some(p) = p.as_mut() {
+        let b = |k: u32| bits >> k & 1 != 0;
+        p.automix.prefs = am::Prefs {
+            rec_safe_faders: b(0),
+            surround_xy: b(1),
+            store_undo: b(2),
+            copy_initial_faders: b(3),
+            compact_size: b(4),
+        };
     }
 }
 

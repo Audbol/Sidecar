@@ -425,3 +425,74 @@ fn the_event_editors_work_on_the_current_mix() {
     assert_eq!(r.am.listed(true, 0, None).len(), r.am.takes.mix().cues.len());
     assert!(r.am.listed(true, 0, Some(MIC1)).is_empty(), "a scene has no channel");
 }
+
+#[test]
+fn the_automix_preferences() {
+    // REC Recall Safe Faders off (the factory's): a Recall Safe channel stays out of a take.
+    let mut r = Rig::new();
+    r.press(Key::OverFader, 0.0);
+    r.st.recall_safe_on = true;
+    r.st.recall_safe[MIC1] = true;
+    r.take(&[(1.0, lane::FADER, 50.0)]);
+    assert!(r.moves(MIC1, lane::FADER).is_empty());
+    r.am.prefs.rec_safe_faders = true;
+    r.take(&[(1.0, lane::FADER, 40.0)]);
+    assert_eq!(r.moves(MIC1, lane::FADER), vec![(1.0, 40.0)], "on: it records");
+
+    // Surround X, Y Edit off: the surround pans aren't recorded, its box stays.
+    let mut r = Rig::new();
+    r.press(Key::OverSurround, 0.0);
+    r.am.prefs.surround_xy = false;
+    r.take(&[(1.0, lane::SUR_X, 10.0)]);
+    assert!(r.moves(MIC1, lane::SUR_X).is_empty());
+    assert!(r.am.takes.overwrite(group::SURROUND));
+    r.am.prefs.surround_xy = true;
+    r.take(&[(1.0, lane::SUR_X, 20.0)]);
+    assert_eq!(r.moves(MIC1, lane::SUR_X), vec![(1.0, 20.0)]);
+    // Off, ERASE leaves them.
+    r.am.prefs.surround_xy = false;
+    r.am.erase(&Range { channels: 1, params: param::SURR, from: 0.0, to: 5.0, ..Range::default() });
+    assert_eq!(r.moves(MIC1, lane::SUR_X).len(), 1);
+
+    // Automix Store Undo: UNDO puts the memory the last STORE wrote back.
+    let mut r = Rig::new();
+    r.press(Key::OverFader, 0.0);
+    r.take(&[(1.0, lane::FADER, 50.0)]);
+    assert!(r.am.store(0));
+    let first = r.am.memories[0].clone();
+    r.take(&[(2.0, lane::FADER, 60.0)]);
+    let taken = r.am.takes.mix().clone();
+    assert!(r.am.store(0));
+    assert_ne!(r.am.memories[0], first);
+    r.press(Key::Undo, 20.0);
+    assert_eq!(r.am.memories[0], first);
+    assert_eq!(r.am.takes.mix(), &taken, "the mix itself untouched");
+    assert!(r.am.store(1));
+    r.am.prefs.store_undo = false;
+    assert!(r.am.store(2));
+    r.press(Key::Undo, 21.0);
+    assert!(r.am.memories[2].is_some(), "off: STORE stays");
+
+    // Copy Initial Faders: COPY puts the fader where it was at the In Time, RET's time before Copy To.
+    let mut r = Rig::new();
+    r.press(Key::OverFader, 0.0);
+    r.take(&[(1.0, lane::FADER, 50.0), (2.0, lane::FADER, 60.0), (3.0, lane::FADER, 70.0)]);
+    r.am.prefs.copy_initial_faders = true;
+    r.am.takes.set_return_time(0.5);
+    let copy = Range { channels: 1, params: param::FADER, from: 2.5, to: 3.5, dest: 10.0, dest_channel: Some(MIC2), ..Range::default() };
+    assert!(r.am.copy(&copy, false));
+    assert_eq!(r.moves(MIC2, lane::FADER), vec![(9.5, 60.0), (10.5, 70.0)]);
+
+    // Show Compact Size: AUTOMIX 1/7's figures as the compact dump's.
+    let mix = r.am.takes.mix().clone();
+    let plain = r.am.shown_size(&mix);
+    assert_eq!(plain, mix_bytes(&mix));
+    r.am.prefs.compact_size = true;
+    let compact = r.am.shown_size(&mix);
+    assert_eq!(compact, crate::midi::mixdump::mix_to_bytes(&mix, true).len());
+    assert!(compact < plain);
+    // A show loaded keeps them.
+    let text = r.am.to_text();
+    r.am.load(&text);
+    assert!(r.am.prefs.compact_size && r.am.prefs.copy_initial_faders);
+}

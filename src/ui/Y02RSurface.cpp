@@ -22,7 +22,7 @@ static_assert (std::string_view (y02r::prefsKey) == std::string_view (Y02RMidi::
 static_assert (std::string_view (y02r::prefs2Key) == std::string_view (Y02RMidi::prefs2Key));
 static_assert (y02r::TxBulkWait - y02r::AutoAutomix == Y02RMidi::txBulkWaitBit && y02r::CompactAutomix - y02r::AutoAutomix == Y02RMidi::compactAutomixBit
                && y02r::CompactScene - y02r::AutoAutomix == Y02RMidi::compactSceneBit && y02r::TxLink - y02r::AutoAutomix == Y02RMidi::txLinkBit
-               && y02r::RxLink - y02r::AutoAutomix == Y02RMidi::rxLinkBit);
+               && y02r::RxLink - y02r::AutoAutomix == Y02RMidi::rxLinkBit && y02r::TxKeyRemote - y02r::AutoAutomix == Y02RMidi::txKeyRemoteBit);
 
 using namespace universal;
 
@@ -1206,10 +1206,10 @@ namespace y02r
                         inert ("AUTO WCLK DISP", false);
                         prefField ("STORE CONFIRM", StoreConfirm);
                         prefField ("RECALL CONFIRM", RecallConfirm);
-                        prefField ("REMOTE TALKBACK", RemoteTalkback);
+                        inert ("REMOTE TALKBACK", false);
                         prefField ("TX KEY REMOTE", TxKeyRemote);
                         prefField ("TX BULK WAIT", TxBulkWait);
-                        prefField ("FAST METER FALL", FastMeter);
+                        inert ("FAST METER FALL", false);
                         inert ("CR LEVEL MB02", false);
                         inert ("PRE FADER DIRECT", false);
                         inert ("PRE EQ DIRECT", false);
@@ -4633,6 +4633,15 @@ namespace y02r
                         const float db = (float) amTrimDb / 10.0f;
                         if (! y.automixEdit (op, op == 4 ? nullptr : &r, db, amTrimIn / 10.0, amTrimOut / 10.0))
                             flash (amSource >= 0 ? "Automix Memory Empty!" : "Cannot Edit!");
+                        else if (op != 4 && pref (ctx.settings, MixUpdateConfirm))
+                        {
+                            // MIX Update Confirmation (V2 MAN p.201): keep the edit, or have it undone.
+                            choose ("Update Mix?", "CANCEL", "EXECUTE", [this]
+                            {
+                                y.automixEdit (4, nullptr);
+                                flash ("Cancelled.");
+                            }, [] {});
+                        }
                     });
                 };
                 icon ("ERASE", { 0.57f, 0.61f, 0.13f, 0.075f }, [edit] { edit (0, "Erase"); });
@@ -4901,6 +4910,9 @@ namespace y02r
                 icon ("CAPTURE", { 0.81f, 0.565f, 0.175f, 0.065f }, [this]
                 {
                     y.automixSet (Am::AmCapture, y.automixGet (Am::AmTime), amCapture);
+                    // Auto Inc. TC Capture (V2 MAN p.202): the next capture memory for the next one.
+                    if (pref (ctx.settings, AutoIncCapture))
+                        amCapture = (amCapture + 1) % 8;
                 });
                 add (timeField ("CAPTURED", [this] { return y.automixGet (Am::AmCapture, amCapture); },
                                 [this] (double v) { y.automixSet (Am::AmCapture, v, amCapture); }),
@@ -5758,6 +5770,18 @@ bool Y02RSurface::selLit (int s) const
 
 void Y02RSurface::automixTick()
 {
+    // SETUP 4/4's automix preferences (V2 MAN pp.201-202), to the automix (bits 0-4).
+    const y02r::Pref automixPrefs[] = { y02r::RecRecallSafe, y02r::SurroundXy, y02r::AutomixStoreUndo, y02r::CopyInitialFaders, y02r::ShowCompactSize };
+    uint32_t bits = 0;
+    for (size_t k = 0; k < std::size (automixPrefs); ++k)
+        if (y02r::pref (ctx.settings, automixPrefs[k]))
+            bits |= 1u << k;
+    y.setAutomixPrefs (bits);
+    // Auto AUTOMIX Display (V2 MAN p.198): AUTOMIX 1/7 once a take's recording stops.
+    const bool recording = y.automixGet (Yamaha02R::AmRecording) != 0.0;
+    if (wasRecording && ! recording && y02r::pref (ctx.settings, y02r::AutoAutomix))
+        showFunction (y02r::Function::Automix, 0);
+    wasRecording = recording;
     // The scenes the automix recalls (V2 MAN p.138), each before the moves at its time.
     for (int k = 0; k < 4; ++k)
     {

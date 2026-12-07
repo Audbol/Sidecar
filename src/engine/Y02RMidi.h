@@ -82,6 +82,9 @@ public:
         bulk dumps go out one a tick (50 ms) apart. */
     static constexpr const char* prefs2Key = "y02r.prefs2";
     static constexpr int txBulkWaitBit = 3;
+    /** Transmit Key Remote (V2 MAN p.199): the panel's faders and encoders go out as
+        fader remote messages. */
+    static constexpr int txKeyRemoteBit = 2;
     /** Compact Automix Bulk and Compact Scene Bulk (V2 MAN p.202): the automix
         memories dump as 'a', the scenes as 'm'. */
     static constexpr int compactAutomixBit = 12;
