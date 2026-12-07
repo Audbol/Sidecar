@@ -3,6 +3,7 @@
 #include "engine/Models.h"
 #include "ui/CustomControlsPage.h"
 #include "ui/MeterBallistics.h"
+#include "ui/MonitorsPage.h"
 #include "ui/HomeIcons.h"
 #include "ui/HomeWidgets.h"
 #include "ui/PaintHash.h"
@@ -2043,6 +2044,28 @@ namespace
         return t.strip != nullptr ? t.strip->getLabel() : "DCA " + juce::String (t.dca + 1);
     }
 } // namespace
+
+FadersViewPage::FadersViewPage (UiContext& c) : ViewPage (c, Screen::Faders) {}
+
+FadersViewPage::~FadersViewPage() = default;
+
+void FadersViewPage::layoutContent()
+{
+    // The WING RACK's FADERS screen "includes the left toolbar also found in
+    // the MONITOR screen" (manual 5.1 p. 30, Fig. 72): TALK, the monitor path
+    // and DIM ... LR SWAP, at the page's left edge in both of its sections.
+    // The strips stay right-aligned against the layer column, clear of it.
+    if (isRack() && toolbar == nullptr)
+    {
+        toolbar = std::make_unique<MonitorToolbar> (ctx);
+        addChildComponent (*toolbar);
+    }
+    if (toolbar != nullptr)
+    {
+        toolbar->setVisible (isRack());
+        toolbar->setBounds (MonitorToolbar::pageArea());
+    }
+}
 
 void FadersViewPage::paintContent (juce::Graphics& g)
 {
