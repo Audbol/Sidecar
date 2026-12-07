@@ -406,6 +406,8 @@ void Display::pressScreenKey (Screen s)
 
 void Display::showScreen (Screen s)
 {
+    if (s != screen)
+        libraryOpen = false; // another screen, another library
     screen = s;
     block = Block::Bank;
     rebuild();
@@ -647,7 +649,12 @@ void Display::rebuild()
         case Screen::Scenes:  buildScenes(); break;
         case Screen::Setup:   buildSetup(); break;
         case Screen::Utility: buildUtility(); break;
-        case Screen::Io:      buildIo(); break;
+        case Screen::Io:
+            if (libraryOpen)
+                buildPatchLibrary();
+            else
+                buildIo();
+            break;
     }
     if (naming.open)
         buildKeyboard();
@@ -2288,7 +2295,8 @@ void Display::paint (juce::Graphics& g)
             paintUtility (g);
             break;
         case Screen::Io:
-            paintIo (g);
+            if (! libraryOpen)
+                paintIo (g);
             break;
         case Screen::Setup:
             paintSetup (g);

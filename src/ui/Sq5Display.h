@@ -492,6 +492,10 @@ private:
         user library's items (Sidecar's channel presets) and Recall, Store New, Overwrite
         and Delete. */
     void buildChannelLibrary (Strip&);
+    /** I/O's Input Channel Patch library (p.25): every input channel's sockets, stored and
+        recalled; two factory items patch one to one from the local and the USB sockets. */
+    void buildPatchLibrary();
+    juce::Array<juce::File> patchLibraryFiles() const;
     /** The folder of a channel's library: Input Channel or Mix Channel. */
     juce::File channelLibraryFolder (const Strip&) const;
     juce::Array<juce::File> channelLibraryFiles (const Strip&) const;
@@ -660,6 +664,8 @@ private:
     bool keyPicking = false;
     /** The channel library's list, its Name and Colour recall option and an armed Delete. */
     int channelLibraryFirst = 0, channelLibraryPicked = 0;
+    int patchLibraryFirst = 0, patchLibraryPicked = 0;
+    bool patchLibraryDeleteArmed = false;
     bool channelLibraryNames = true, channelLibraryDeleteArmed = false;
     /** The RTAs: the PEQ's overlay on, the Meters RTA's source (0 PAFL, else 1 + an
         index of soft::channelAt), what the engine analyses now and its last bands. */

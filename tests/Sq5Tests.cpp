@@ -70,6 +70,7 @@ public:
         ioPatching();
         usbMeters();
         showNames();
+        patchLibrary();
     }
 
 private:
@@ -538,6 +539,63 @@ private:
         type (d, "two");
         touch (d, "Keyboard Apply");
         expect (! stored.exists() && folder.getChildFile (juce::String ("gig ontwo") + Show::fileExtension).existsAsFile(), "renamed");
+        folder.deleteRecursively();
+        rig.surface = nullptr;
+    }
+
+    void patchLibrary()
+    {
+        beginTest ("I/O's Input Channel Patch library: factory one-to-one items, Store New, Recall, Delete");
+        using namespace ui::sq5;
+        Sq5Rig rig;
+        ui::Sq5Surface skin (rig.ctx);
+        rig.surface = &skin;
+        skin.setSize (1920, 1080);
+        auto& d = skin.getDisplay();
+        const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("sq5-patch", {}, false);
+        folder.createDirectory();
+        d.setDataFolder (folder);
+        const auto& channels = rig.engine.getChannels();
+        d.showScreen (Screen::Io);
+        expect (d.hasLibrary(), "Input Channel has one");
+        d.pressLibrary();
+        expect (d.isLibraryOpen());
+        touch (d, "Patch Item 2");
+        touch (d, "Recall");
+        expect (! d.isLibraryOpen(), "closed by Recall");
+        expectEquals (channels[0]->params.inputLeft.load(), UsbRecorder::playerSource (0), "USB 1:1");
+        expectEquals (channels[3]->params.inputLeft.load(), UsbRecorder::playerSource (3));
+        expectEquals (channels[4]->params.inputLeft.load(), -1, "four USB sockets");
+
+        // Store the USB patch as a user item, go back to Local 1:1, then recall the item.
+        d.pressLibrary();
+        touch (d, "Store New");
+        type (d, "usb");
+        touch (d, "Keyboard Apply");
+        expect (folder.getChildFile ("SQ Input Patch Library").getChildFile ("usb.sqpatch").existsAsFile(), "stored");
+        touch (d, "Patch Item 1");
+        touch (d, "Recall");
+        expectEquals (channels[0]->params.inputLeft.load(), 0, "Local 1:1");
+        expectEquals (channels[21]->params.inputLeft.load(), 21);
+        expectEquals (channels[22]->params.inputLeft.load(), -1, "22 local sockets");
+        d.pressLibrary();
+        touch (d, "Patch Item 3");
+        touch (d, "Recall");
+        expectEquals (channels[2]->params.inputLeft.load(), UsbRecorder::playerSource (2), "the user item");
+        expectEquals (channels[10]->params.inputLeft.load(), -1);
+
+        // Delete: touched twice; the factory items can't be.
+        d.pressLibrary();
+        touch (d, "Patch Item 1");
+        expect (! d.getFields()[(size_t) d.findField ("Delete")].enabled);
+        touch (d, "Patch Item 3");
+        touch (d, "Delete");
+        touch (d, "Delete");
+        expect (! folder.getChildFile ("SQ Input Patch Library").getChildFile ("usb.sqpatch").exists(), "deleted");
+        // Another tab has no library.
+        d.pressLibrary();
+        touch (d, "IO Mix Ext In");
+        expect (! d.hasLibrary());
         folder.deleteRecursively();
         rig.surface = nullptr;
     }

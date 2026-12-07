@@ -1009,6 +1009,8 @@ bool Display::hasLibrary() const noexcept
 {
     if (screen == Screen::Fx)
         return true;
+    if (screen == Screen::Io)
+        return ioTab == 0 && ioSub[0] == 0; // the Input Channel Patch library (p.25)
     if (screen != Screen::Processing)
         return false;
     if (block == Block::Comp || block == Block::Geq)
@@ -4372,6 +4374,115 @@ void Display::paintIo (juce::Graphics& g)
         g.setColour (juce::Colours::black.withAlpha (0.25f));
         g.fillRect (r);
     }
+}
+
+namespace
+{
+    constexpr const char* kPatchTag = "SqInputPatch";
+    constexpr const char* kPatchExtension = ".sqpatch";
+    constexpr int kFactoryPatches = 2;
+    constexpr int kPatchNameLength = 16;
+} // namespace
+
+juce::Array<juce::File> Display::patchLibraryFiles() const
+{
+    auto files = getDataFolder().getChildFile ("SQ Input Patch Library").findChildFiles (juce::File::findFiles, false, juce::String ("*") + kPatchExtension);
+    files.sort();
+    return files;
+}
+
+void Display::buildPatchLibrary()
+{
+    // As the channel libraries (p.78): the items at the left, the keys at the right. Factory:
+    // the input channels one to one from the local sockets, and from USB (p.25); the User
+    // items are files in the data folder, each every input channel's sockets.
+    const auto body = bodyArea().withX (8.0f).withWidth ((float) kWidth - 16.0f);
+    add (Field::Header, { body.getX(), body.getY(), body.getWidth(), 20 }, "Input Channel Patch Library");
+    const auto files = patchLibraryFiles();
+    const int count = kFactoryPatches + files.size();
+    const auto listArea = juce::Rectangle<float> (body.getX(), body.getY() + 26.0f, 400.0f, body.getHeight() - 26.0f);
+    addList (listArea, "Patch Item ", count, patchLibraryFirst, patchLibraryPicked, [files] (int i)
+             { return i == 0 ? juce::String ("Factory: Local 1:1") : i == 1 ? juce::String ("Factory: USB 1:1") : files[i - kFactoryPatches].getFileNameWithoutExtension(); });
+    const int picked = juce::jlimit (0, count - 1, patchLibraryPicked);
+    const auto pickedFile = picked >= kFactoryPatches ? files[picked - kFactoryPatches] : juce::File();
+    auto* engine = &ctx.engine;
+    const float x = listArea.getRight() + 16.0f;
+
+    // An item: each input channel's left and right socket.
+    const auto capture = [engine]
+    {
+        auto& e = *engine;
+        juce::XmlElement xml (kPatchTag);
+        for (int ch = 0; ch < 48 && ch < (int) e.getChannels().size(); ++ch)
+        {
+            auto* c = xml.createNewChildElement ("Ch");
+            c->setAttribute ("n", ch + 1);
+            c->setAttribute ("l", (int) e.getChannels()[(size_t) ch]->params.inputLeft.load());
+            c->setAttribute ("r", (int) e.getChannels()[(size_t) ch]->params.inputRight.load());
+        }
+        return xml.toString();
+    };
+    auto& recall = add (Field::Button, { x, body.getY() + 34, 110, 34 }, "Recall");
+    recall.press = [this, engine, picked, pickedFile]
+    {
+        const auto& channels = engine->getChannels();
+        if (picked < kFactoryPatches)
+        {
+            // One to one: channel n from socket n while there are sockets; a stereo channel takes
+            // the next one too.
+            const int sockets = picked == 0 ? kLocalSockets : UsbRecorder::kNumChannels;
+            const auto socket = [picked] (int n) { return picked == 0 ? n : UsbRecorder::playerSource (n); };
+            for (int ch = 0; ch < 48 && ch < (int) channels.size(); ++ch)
+            {
+                auto& p = channels[(size_t) ch]->params;
+                p.inputLeft = ch < sockets ? socket (ch) : -1;
+                p.inputRight = p.stereo.load() && ch + 1 < sockets ? socket (ch + 1) : -1;
+            }
+        }
+        else if (const auto xml = juce::parseXML (pickedFile); xml != nullptr && xml->hasTagName (kPatchTag))
+            for (auto* c : xml->getChildWithTagNameIterator ("Ch"))
+                if (const int ch = c->getIntAttribute ("n") - 1; juce::isPositiveAndBelow (ch, juce::jmin (48, (int) channels.size())))
+                {
+                    channels[(size_t) ch]->params.inputLeft = c->getIntAttribute ("l", -1);
+                    channels[(size_t) ch]->params.inputRight = c->getIntAttribute ("r", -1);
+                }
+        libraryOpen = false;
+        rebuild();
+    };
+    auto& storeNew = add (Field::Button, { x + 124, body.getY() + 34, 110, 34 }, "Store New");
+    storeNew.press = [this, capture]
+    {
+        openNaming ("Enter Library name:", {}, kPatchNameLength, 0, [this, capture] (const juce::String& typed, int)
+        {
+            const auto folder = getDataFolder().getChildFile ("SQ Input Patch Library");
+            if (! folder.createDirectory().wasOk())
+                return;
+            const auto name = juce::File::createLegalFileName (typed.trim());
+            folder.getNonexistentChildFile (name.isNotEmpty() ? name : juce::String ("Input Patch"), kPatchExtension, false).replaceWithText (capture());
+            rebuild();
+        });
+    };
+    auto& overwrite = add (Field::Button, { x + 124, body.getY() + 80, 110, 34 }, "Overwrite");
+    overwrite.enabled = pickedFile != juce::File();
+    overwrite.press = [this, capture, pickedFile]
+    {
+        pickedFile.replaceWithText (capture());
+        rebuild();
+    };
+    auto& del = add (Field::Button, { x + 124, body.getY() + 126, 110, 34 }, "Delete");
+    del.enabled = pickedFile != juce::File();
+    del.caption = patchLibraryDeleteArmed ? "Confirm" : "Delete";
+    del.colour = juce::Colours::red;
+    del.lit = [this] { return patchLibraryDeleteArmed; };
+    del.press = [this, pickedFile]
+    {
+        // Touched again to confirm.
+        if (patchLibraryDeleteArmed)
+            pickedFile.deleteFile();
+        patchLibraryDeleteArmed = ! patchLibraryDeleteArmed;
+        rebuild();
+    };
+    add (Field::Label, { x, body.getY() + 190, 234, 60 }, {}).caption = "An item holds every input channel's patch, not just the sockets shown.";
 }
 
 void Display::paintSocketPopup (juce::Graphics& g)
