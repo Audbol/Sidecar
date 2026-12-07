@@ -19,6 +19,10 @@ namespace livedaw::ui
 // Memory Protect is read by the MIDI too (a scene's bulk dump ignored).
 static_assert (y02r::MemoryProtect == Y02RMidi::memoryProtectBit && y02r::FaderStart == Y02RMidi::faderStartBit);
 static_assert (std::string_view (y02r::prefsKey) == std::string_view (Y02RMidi::prefsKey));
+static_assert (std::string_view (y02r::prefs2Key) == std::string_view (Y02RMidi::prefs2Key));
+static_assert (y02r::TxBulkWait - y02r::AutoAutomix == Y02RMidi::txBulkWaitBit && y02r::CompactAutomix - y02r::AutoAutomix == Y02RMidi::compactAutomixBit
+               && y02r::CompactScene - y02r::AutoAutomix == Y02RMidi::compactSceneBit && y02r::TxLink - y02r::AutoAutomix == Y02RMidi::txLinkBit
+               && y02r::RxLink - y02r::AutoAutomix == Y02RMidi::rxLinkBit);
 
 using namespace universal;
 
@@ -347,12 +351,20 @@ namespace y02r
         moveTo (value + (w.deltaY > 0 ? 1 : -1));
     }
 
-    bool pref (juce::PropertiesFile& settings, Pref p) { return ((settings.getIntValue (prefsKey, kDefaultPrefs) >> (int) p) & 1) != 0; }
+    bool pref (juce::PropertiesFile& settings, Pref p)
+    {
+        if (p >= AutoAutomix)
+            return ((settings.getIntValue (prefs2Key, kDefaultPrefs2) >> (p - AutoAutomix)) & 1) != 0;
+        return ((settings.getIntValue (prefsKey, kDefaultPrefs) >> (int) p) & 1) != 0;
+    }
 
     void setPref (juce::PropertiesFile& settings, Pref p, bool on)
     {
-        const int was = settings.getIntValue (prefsKey, kDefaultPrefs);
-        settings.setValue (prefsKey, on ? (was | (1 << (int) p)) : (was & ~(1 << (int) p)));
+        const bool second = p >= AutoAutomix;
+        const auto* key = second ? prefs2Key : prefsKey;
+        const int bit = 1 << (second ? p - AutoAutomix : (int) p);
+        const int was = settings.getIntValue (key, second ? kDefaultPrefs2 : kDefaultPrefs);
+        settings.setValue (key, on ? (was | bit) : (was & ~bit));
     }
 
     //==========================================================================
@@ -1176,29 +1188,62 @@ namespace y02r
                         fixed ("AUX OUT 1-6", "AUX 1-6");
                         fixed ("BUS 1-6", "NOT EMULATED");
                     }
-                    else if (page == 2)
+                    // One the hardware has and Sidecar hasn't (a word clock, timecode, an
+                    // MB02, the cards): its box as it stands, ENTER saying so.
+                    auto inert = [this] (const juce::String& label, bool on)
                     {
-                        // PREFERENCES 1 (V2 MAN pp.198-200): what Sidecar acts on; the
-                        // rest are the hardware's (word clock, timecode, MB02, cards).
+                        fields.push_back ({ label, [on] { return on ? 1 : 0; }, [this] (int) { flash ("Not emulated!"); },
+                                            [] (int v) { return juce::String (v != 0 ? "ON" : "OFF"); }, 0, 1 });
+                    };
+                    if (page == 2)
+                    {
+                        // PREFERENCES 1 (V2 MAN pp.198-200), the page's two columns.
                         prefField ("AUTO EQ DISP", AutoEq);
                         prefField ("AUTO PAN DISP", AutoPan);
                         prefField ("AUTO ROUTING", AutoRouting);
+                        prefField ("AUTO AUTOMIX", AutoAutomix);
                         prefField ("AUTO SOLO DISP", AutoSolo);
+                        inert ("AUTO WCLK DISP", false);
                         prefField ("STORE CONFIRM", StoreConfirm);
                         prefField ("RECALL CONFIRM", RecallConfirm);
+                        prefField ("REMOTE TALKBACK", RemoteTalkback);
+                        prefField ("TX KEY REMOTE", TxKeyRemote);
+                        prefField ("TX BULK WAIT", TxBulkWait);
+                        prefField ("FAST METER FALL", FastMeter);
+                        inert ("CR LEVEL MB02", false);
+                        inert ("PRE FADER DIRECT", false);
+                        inert ("PRE EQ DIRECT", false);
+                        inert ("SLATE TONE", false);
+                        inert ("TC DROP WARN OFF", false);
+                        inert ("DIO WARN OFF", false);
+                        prefField ("MIDI WARN OFF", MidiWarningOff);
                         prefField ("INIT NOMINAL", InitialNominal);
-                        fixed ("OTHERS", "NOT EMULATED");
+                        prefField ("FADER START", FaderStart);
+                        inert ("FORCE SUB BOOT", false);
                     }
                     else
                     {
-                        // PREFERENCES 2 (V2 MAN pp.201-202): TOUCH SENSE SELECT and EDIT, FADER
-                        // START; the other automix ones aren't Sidecar's.
+                        // PREFERENCES 2 (V2 MAN pp.201-202). [FLIP] isn't a scene's here:
+                        // FADER FLIP RECALL SAFE stands on.
+                        prefField ("MIX UPDATE CNF", MixUpdateConfirm);
+                        prefField ("REC RCL SAFE FDR", RecRecallSafe);
+                        inert ("FLIP RCL SAFE", true);
                         prefField ("TOUCH SELECT", TouchSelect);
                         prefField ("TOUCH EDIT", TouchEdit);
-                        prefField ("FADER START", FaderStart);
-                        fixed ("FLIP RCL SAFE", "ON");
-                        fixed ("MIX UPDATE CNF", "NOT EMULATED");
-                        fixed ("OTHERS", "NOT EMULATED");
+                        inert ("AUTO EQ EDIT IN", false);
+                        inert ("RESTORE LAST CH", false);
+                        prefField ("SURROUND X,Y", SurroundXy);
+                        prefField ("SURROUND CSR", SurroundCsr);
+                        prefField ("SURROUND SWF", SurroundSwf);
+                        inert ("LINK SURR MASTER", false);
+                        prefField ("AUTO INC CAPTURE", AutoIncCapture);
+                        prefField ("COMPACT AUTOMIX", CompactAutomix);
+                        prefField ("COMPACT SCENE", CompactScene);
+                        prefField ("SHOW COMPACT SZ", ShowCompactSize);
+                        prefField ("AUTOMIX STO UNDO", AutomixStoreUndo);
+                        prefField ("COPY INIT FADERS", CopyInitialFaders);
+                        prefField ("TX 02R LINK", TxLink);
+                        prefField ("RX 02R LINK", RxLink);
                     }
                     layoutSetup();
                     break;
@@ -2006,25 +2051,20 @@ namespace y02r
             }
             return;
         }
-        // PREFERENCES and AUX OUTPUT SELECT: a check box a line, two columns.
+        // PREFERENCES and AUX OUTPUT SELECT: a check box a line, two columns (the
+        // preferences eleven lines each, as the pages).
         const char* titles[] = { "", "Aux Output Select", "Preferences 1", "Preferences 2" };
         marks.push_back ({ Mark::Caption, { 0.0f, 0.0f, 1.0f, 0.08f }, titles[juce::jlimit (0, 3, page)] });
+        const int lines = page >= 2 ? 11 : 6;
+        const float step = page >= 2 ? 0.078f : 0.13f, tall = page >= 2 ? 0.074f : 0.12f;
         int row = 0;
         for (auto& f : fields)
         {
             const bool fixedOne = f.lo == f.hi;
-            const int col = row / 6, line = row % 6;
-            if (fixedOne)
-            {
-                // A fixed value: its line as words, not a box to tick.
-                f.look = Field::Look::Row;
-                spots.push_back ({ 0.02f + 0.5f * (float) col, 0.12f + 0.13f * (float) line, 0.46f, 0.12f });
-            }
-            else
-            {
-                f.look = Field::Look::Check;
-                spots.push_back ({ 0.02f + 0.5f * (float) col, 0.12f + 0.13f * (float) line, 0.46f, 0.12f });
-            }
+            const int col = row / lines, line = row % lines;
+            // A fixed value: its line as words, not a box to tick.
+            f.look = fixedOne ? Field::Look::Row : Field::Look::Check;
+            spots.push_back ({ 0.02f + 0.5f * (float) col, 0.11f + step * (float) line, 0.46f, tall });
             ++row;
         }
         marks.push_back ({ Mark::Frame, { 0.0f, 0.1f, 1.0f, 0.88f }, {} });
@@ -5754,6 +5794,7 @@ void Y02RSurface::store()
     {
         Y02RMidi::storeScene (ctx.show, y, m, title.value_or (juce::String()));
         y.automixScene (m, true); // AUTOMIX's NEW starts with it (V2 MAN p.150)
+        y.linkScene (m, true, ctx.show.getScene (m - 1)->name); // linked consoles store too (V2 MAN p.270)
         display.resetSceneTitle();
         display.refresh();
     });
@@ -5778,6 +5819,7 @@ void Y02RSurface::recall()
             recallMemory (m);
             y.automixScene (m, false); // an AUTOMIX take keeps it (V2 MAN p.139)
         }
+        y.linkScene (m, false); // linked consoles recall too (V2 MAN p.270)
         display.resetSceneTitle(); // the recalled scene's title in the edit buffer
         display.refresh();
     });

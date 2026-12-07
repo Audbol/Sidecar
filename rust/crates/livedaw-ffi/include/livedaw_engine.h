@@ -2520,9 +2520,10 @@ extern "C"
     int32_t ld_y02r_midi_out (LdY02R*, uint8_t* out, size_t max);
     struct LdY02REvent
     {
-        int32_t kind; // 0 recall scene `value` (1-96), 1 store into it, 2 request for its dump,
-                      // 3 dump of it (`size` bytes, `title`), 4 key remote `value` (`data` on),
-                      // 5 encoder `value` by `data` steps
+        int32_t kind; // 0 recall scene `value` (1-96), 1 store into it (a link message's
+                      // `title`, else ""), 2 request for its dump, 3 dump of it (`size` bytes,
+                      // `title`), 4 key remote `value` (`data` on), 5 encoder `value` by `data`
+                      // steps, 6 recall the scene UNDO (a link message)
         int32_t value, data, size;
         char title[17];
     };
@@ -2534,9 +2535,16 @@ extern "C"
         without recalling it; how many were written (0: none, or no mix in it). */
     int32_t ld_y02r_show_scene_bytes (LdY02R*, Show*, int32_t scene, uint8_t* out, size_t max);
     /** MIDI 3/5's BULK DUMP or BULK REQUEST of type `kind` (a dump's letter: 'M'
-        scenes, 'Q' 'Y' 'E' the EQ, dynamics, effects programs, 'S' setup, 'P' the
-        program change table, 'C' the CC table), `number` (-1: all); how many queued. */
+        scenes, 'Q' 'Y' 'E' the EQ, dynamics, effects programs, 'H' the channel
+        programs, 'A' the automix memories, 'S' setup, 'P' the program change
+        table, 'C' the CC table), `number` (-1: all); how many queued. */
     int32_t ld_y02r_bulk (LdY02R*, int32_t kind, int32_t number, bool request);
+    /** The preferences the MIDI follows: 1 Tx 02R Link Message, 2 Rx 02R Link
+        Message, 4 Compact Automix Bulk, 8 Compact Scene Bulk. */
+    void ld_y02r_set_midi_flags (LdY02R*, uint32_t flags);
+    /** Scene memory `scene` (0-96, 97 the scene UNDO) recalled on the panel, or
+        (`stored`, 1-96) stored titled: its 02R link message (while Tx is on). */
+    void ld_y02r_link_scene (LdY02R*, int32_t scene, bool stored, const char* title, size_t len);
     /** Queues a bulk dump of scene `scene` (1-96) titled `title`, holding `data`. */
     void ld_y02r_send_scene_dump (LdY02R*, int32_t scene, const char* title, size_t titleLen, const uint8_t* data,
                                   size_t len);

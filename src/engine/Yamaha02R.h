@@ -170,8 +170,17 @@ public:
     void loadSceneBytes (const std::vector<uint8_t>& data) { ld::ld_y02r_load_scene_bytes (handle, data.data(), data.size()); }
 
     /** MIDI 3/5's BULK DUMP / BULK REQUEST of type `kind` (a dump's letter: 'M',
-        'Q', 'Y', 'E', 'S', 'P', 'C'), `number` (-1 all); how many were queued (Y02RMidi sends them). */
+        'Q', 'Y', 'E', 'H', 'A', 'S', 'P', 'C'), `number` (-1 all); how many were queued (Y02RMidi sends them). */
     int bulk (char kind, int number, bool request) { return ld::ld_y02r_bulk (handle, kind, number, request); }
+    /** The preferences the MIDI follows (Y02RMidi passes them: 1 Tx 02R Link
+        Message, 2 Rx, 4 Compact Automix Bulk, 8 Compact Scene Bulk). */
+    void setMidiFlags (uint32_t flags) { ld::ld_y02r_set_midi_flags (handle, flags); }
+    /** A scene memory (0-96, undoMemory) recalled on the panel, or stored (1-96)
+        titled: the 02R link message to linked consoles (V2 MAN p.270). */
+    void linkScene (int scene, bool stored, const juce::String& title = {})
+    {
+        ld::ld_y02r_link_scene (handle, scene, stored, title.toRawUTF8(), title.getNumBytesAsUTF8());
+    }
 
     /** AUTOMIX (livedaw_02r::automix, V2 MAN pp.137-156): the channels' faders,
         sends, ONs, pans, EQ and surround pans and the scene and library recalls

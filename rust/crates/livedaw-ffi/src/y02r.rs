@@ -15,6 +15,7 @@ use super::promix::scene_engine;
 use super::session::{str_arg, LdShow, LdString};
 use livedaw_02r::automix::{self as am, Automix};
 use livedaw_02r::library::{Kind, Library, CHANNEL_PROGRAMS, PROGRAMS};
+use livedaw_02r::midi::link::{Link, UNDO_SCENE};
 use livedaw_02r::midi::{Event, Midi, Setup};
 use livedaw_02r::state::{FADERS, MEMBERS};
 use livedaw_02r::{params, Console, State, Y2Strip};
@@ -129,6 +130,7 @@ pub unsafe extern "C" fn ld_y02r_midi_in(p: *mut LdY02R, bytes: *const u8, len: 
     }
     guard((), || {
         p.with_mut(|c, lib, m| m.receive(c, lib, &msg));
+        p.run_midi_automix();
     });
 }
 
@@ -185,10 +187,11 @@ pub unsafe extern "C" fn ld_y02r_midi_out(p: *mut LdY02R, out: *mut u8, max: usi
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LdY02REvent {
-    /// 0 recall scene `value` (1-96), 1 store into scene `value`, 2 a request
-    /// for scene `value`'s dump, 3 a dump of scene `value` (its bytes in the
-    /// buffer, `size` of them; its title in `title`), 4 key remote `value`
-    /// (`data` 1 on), 5 encoder `value` by `data` steps.
+    /// 0 recall scene `value` (1-96), 1 store into scene `value` (a link
+    /// message's title in `title`, else empty), 2 a request for scene `value`'s
+    /// dump, 3 a dump of scene `value` (its bytes in the buffer, `size` of them;
+    /// its title in `title`), 4 key remote `value` (`data` 1 on), 5 encoder
+    /// `value` by `data` steps, 6 recall the scene UNDO (a link message).
     pub kind: i32,
     pub value: i32,
     pub data: i32,
@@ -208,7 +211,14 @@ pub unsafe extern "C" fn ld_y02r_event(p: *mut LdY02R, out: *mut LdY02REvent, by
     let ev = |kind: i32, value: i32, data: i32| LdY02REvent { kind, value, data, ..Default::default() };
     *out = match e {
         Event::RecallScene(s) => ev(0, s as i32, 0),
-        Event::StoreScene(s) => ev(1, s as i32, 0),
+        Event::RecallUndo => ev(6, 0, 0),
+        Event::StoreScene(s, title) => {
+            let mut e = ev(1, s as i32, 0);
+            for (d, b) in e.title.iter_mut().zip(title.bytes().take(16)) {
+                *d = b;
+            }
+            e
+        }
         Event::SceneDumpRequest(s) => ev(2, s as i32, 0),
         Event::SceneDump(s, title, data) => {
             let n = data.len().min(max);
@@ -298,7 +308,44 @@ pub unsafe extern "C" fn ld_y02r_show_scene_bytes(p: *mut LdY02R, s: *mut LdShow
 pub unsafe extern "C" fn ld_y02r_bulk(p: *mut LdY02R, kind: i32, number: i32, request: bool) -> i32 {
     let Some(p) = p.as_mut() else { return 0 };
     let (Ok(kind), number) = (u8::try_from(kind), u8::try_from(number).ok()) else { return 0 };
-    guard(None, || p.with(|c, lib, midi| midi.bulk(c, lib, kind, number, request) as i32)).unwrap_or(0)
+    guard(0, || {
+        let n = p.with(|c, lib, midi| midi.bulk(c, lib, kind, number, request) as i32).unwrap_or(0);
+        // The automix memories' dumps (`A`).
+        p.run_midi_automix();
+        n
+    })
+}
+
+/// The preferences the MIDI follows (`livedaw_02r::midi::flag`: 1 Tx 02R Link
+/// Message, 2 Rx 02R Link Message, 4 Compact Automix Bulk, 8 Compact Scene Bulk).
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_set_midi_flags(p: *mut LdY02R, flags: u32) {
+    if let Some(p) = p.as_mut() {
+        p.midi.flags = flags;
+    }
+}
+
+/// Scene memory `scene` (0-96; 97 the scene UNDO) was recalled on the
+/// console's panel, or (`stored`, 1-96) stored titled `title`: the 02R link
+/// message while Tx 02R Link Message is on (V2 MAN p.270). Not for a recall
+/// the MIDI asked for (another console's own).
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null); `title` holds `len` bytes of UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_link_scene(p: *mut LdY02R, scene: i32, stored: bool, title: *const u8, len: usize) {
+    let Some(p) = p.as_mut() else { return };
+    let title = str_arg(title, len).into_owned();
+    let l = match scene {
+        1..=96 if stored => Link::SceneStore(scene as u8, title),
+        0..=96 if !stored => Link::SceneRecall(scene as u8),
+        97 if !stored => Link::SceneRecall(UNDO_SCENE),
+        _ => return,
+    };
+    p.midi.link(&l);
 }
 
 /// Queues a bulk dump of scene `scene` (1-96) titled `title`, holding `data`
@@ -489,6 +536,10 @@ pub unsafe extern "C" fn ld_y02r_recall(p: *mut LdY02R, kind: i32, n: i32, strip
     })
     .unwrap_or(false);
     let programs = if kind == 3 { CHANNEL_PROGRAMS } else { PROGRAMS };
+    if done {
+        // Its type 24 message (MAN p.211), the UNDO's too.
+        p.midi.library_tx(kind as u8, n, strip, false);
+    }
     if done && n < programs {
         // A take keeps it (V2 MAN p.139).
         let cue = [am::cue::EQ_LIB, am::cue::DY_LIB, am::cue::EF_LIB, am::cue::CH_LIB][kind.clamp(0, 3) as usize];
@@ -525,7 +576,7 @@ pub unsafe extern "C" fn ld_y02r_clear_program(p: *mut LdY02R, kind: i32, n: i32
 pub unsafe extern "C" fn ld_y02r_store(p: *mut LdY02R, kind: i32, n: i32, strip: i32, name: *const u8, len: usize) -> bool {
     let (Some(p), Ok(n), Ok(strip)) = (p.as_mut(), usize::try_from(n), usize::try_from(strip)) else { return false };
     let name = str_arg(name, len);
-    guard(None, || {
+    let done = guard(None, || {
         p.with_mut(|c, lib, _| match kind {
             0 => params::strip(strip).is_some_and(|s| c.store_eq(lib, s, n, &name)),
             1 => params::strip(strip).is_some_and(|s| c.store_dyn(lib, s, n, &name)),
@@ -534,7 +585,11 @@ pub unsafe extern "C" fn ld_y02r_store(p: *mut LdY02R, kind: i32, n: i32, strip:
             _ => false,
         })
     })
-    .unwrap_or(false)
+    .unwrap_or(false);
+    if done {
+        p.midi.library_tx(kind as u8, n, strip, true);
+    }
+    done
 }
 
 /// ABI 49: clears channel program `n` (0-63) into its UNDO (V2 MAN p.49);

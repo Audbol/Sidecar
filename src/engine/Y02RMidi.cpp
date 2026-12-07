@@ -80,6 +80,11 @@ bool Y02RMidi::pref (int bit) const
     return settings != nullptr && ((settings->getIntValue (prefsKey, 0) >> bit) & 1) != 0;
 }
 
+bool Y02RMidi::pref2 (int bit) const
+{
+    return settings != nullptr && ((settings->getIntValue (prefs2Key, 0) >> bit) & 1) != 0;
+}
+
 void Y02RMidi::send (const juce::MidiMessage& m)
 {
     if (onSend)
@@ -93,6 +98,7 @@ void Y02RMidi::loadSettings (juce::PropertiesFile& p)
     setSetupText (p.getValue (setupKey));
     console.setPcText (p.getValue (pcKey));
     console.setCcText (p.getValue (ccKey));
+    passPrefs();
     ports.open ({ { true, p.getValue (inputKey, MidiPorts::virtualDevice), p.getValue (outputKey, MidiPorts::virtualDevice) } });
 }
 
@@ -120,9 +126,24 @@ void Y02RMidi::setSetupText (const juce::String& text)
     ld::ld_y02r_set_setup (console.getHandle(), &s);
 }
 
+void Y02RMidi::passPrefs()
+{
+    uint32_t flags = 0;
+    if (pref2 (txLinkBit))
+        flags |= 1;
+    if (pref2 (rxLinkBit))
+        flags |= 2;
+    if (pref2 (compactAutomixBit))
+        flags |= 4;
+    if (pref2 (compactSceneBit))
+        flags |= 8;
+    console.setMidiFlags (flags);
+}
+
 void Y02RMidi::handleMessage (int port, const juce::MidiMessage& m)
 {
     ports.noteReceived (port);
+    passPrefs();
     ld::ld_y02r_midi_in (console.getHandle(), m.getRawData(), (size_t) m.getRawDataSize());
     flush();
 }
@@ -143,9 +164,15 @@ void Y02RMidi::flush()
         }
         else if (ev.kind == 1 && ev.value >= 1 && ! memoryProtected())
         {
-            // Store into scene n (Memory Protect refuses it, as it does STORE).
-            storeScene (show, console, ev.value, {});
+            // Store into scene n (Memory Protect refuses it, as it does STORE);
+            // a link message's title with it.
+            storeScene (show, console, ev.value, juce::String (ev.title).trimEnd());
             console.automixScene (ev.value, true);
+        }
+        else if (ev.kind == 6 && ! console.undoScene.empty())
+        {
+            // A linked console recalled its scene UNDO: this one's (V2 MAN p.271).
+            console.loadSceneBytes (console.undoScene);
         }
         else if (ev.kind == 2 && ev.value >= 1 && ! isEmptyScene (show, ev.value))
         {
@@ -177,7 +204,13 @@ void Y02RMidi::flush()
         }
         if (n <= 0)
             break;
-        send (out[0] == 0xf0 ? juce::MidiMessage::createSysExMessage (out.data() + 1, n - 2) : juce::MidiMessage (out.data(), n));
+        const auto m = out[0] == 0xf0 ? juce::MidiMessage::createSysExMessage (out.data() + 1, n - 2) : juce::MidiMessage (out.data(), n);
+        // A bulk dump (F0 43 0n 7E) waits its turn under Insert Tx Bulk Wait.
+        const bool bulk = out[0] == 0xf0 && n > 4 && out[1] == 0x43 && (out[2] & 0xf0) == 0 && out[3] == 0x7e;
+        if (bulk && pref2 (txBulkWaitBit))
+            held.push_back (m);
+        else
+            send (m);
     }
 }
 
@@ -201,6 +234,15 @@ void Y02RMidi::sendFeedback()
     }
     else
         faderUp.fill (-1);
+    // Insert Tx Bulk Wait: the next held dump (all of them once it is off).
+    while (! held.empty())
+    {
+        send (held.front());
+        held.pop_front();
+        if (pref2 (txBulkWaitBit))
+            break;
+    }
+    passPrefs();
     ld::ld_y02r_midi_poll (console.getHandle());
     // A scene recalled on the console: its program change (through the table).
     const int scene = show.getCurrentSceneIndex();

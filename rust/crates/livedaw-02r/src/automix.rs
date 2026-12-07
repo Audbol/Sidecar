@@ -957,6 +957,34 @@ impl Automix {
         true
     }
 
+    /// STORE as another console's link message asks (V2 MAN p.271): the current
+    /// mix into memory `n`, under the title it gives ("": as `store`).
+    pub fn store_titled(&mut self, n: usize, title: &str) -> bool {
+        if !self.store(n) {
+            return false;
+        }
+        if let Some(m) = self.memories[n].as_mut().filter(|_| !title.trim().is_empty()) {
+            m.title = title.trim_end().chars().take(16).collect();
+        }
+        true
+    }
+
+    /// A mix received in a bulk dump into memory `n`, titled `title`; false when
+    /// it doesn't fit ("Memory Full") or `n` is no memory.
+    pub fn put_memory(&mut self, n: usize, title: &str, mix: Mix) -> bool {
+        if n >= MEMORIES {
+            return false;
+        }
+        let was = self.memories[n].as_ref().map_or(0, |m| mix_bytes(&m.mix));
+        if self.used() - was + mix_bytes(&mix) > CAPACITY {
+            return false;
+        }
+        let title = if title.trim().is_empty() { format!("Automix {}", n + 1) } else { title.trim_end().chars().take(16).collect() };
+        self.memories[n] = Some(Memory { title, mix });
+        self.dirty = true;
+        true
+    }
+
     /// RECALL memory `n` into the current mix (the current one to UNDO); false if it is empty.
     pub fn recall(&mut self, n: usize) -> bool {
         let Some(m) = self.memories.get(n).cloned().flatten() else { return false };
