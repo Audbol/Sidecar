@@ -98,12 +98,52 @@ public:
         juce::Rectangle<int> toCaption;
     };
 
+    /** The oscillators (the OSC source group, a channel's input like any other source): OSC 1 and OSC 2 by their
+        tabs, each ON (its source's mute, as on the console), its MODE (sine, pink or white noise, a band of noise),
+        LEVEL and FREQ, and where it is patched. A pair (ROUTING's STEREO) runs on OSC 1's settings. */
+    class Oscillator final : public juce::Component
+    {
+    public:
+        Oscillator (UiContext&, const Theme&);
+
+        ToggleKey tab1, tab2, on;
+        ChoiceBar mode;
+        ValueBar level, frequency;
+        /** 440 Hz, 1 kHz, 10 kHz: the usual tones in one tap. */
+        ToggleKey tone440, tone1k, tone10k;
+
+        void showOscillator (int n);
+        int getShown() const noexcept { return shown; }
+        /** Its settings (OSC 1's for a pair). */
+        ld::OscParams* settings() const;
+        /** The source whose mute is its ON (OSC 1's for a pair). */
+        ld::SourceParams* source() const;
+        /** The strips whose input is the oscillator shown ("CH 32, AUX 2"; empty: none). */
+        juce::String patchedTo() const;
+        int preferredHeight() const;
+        void refresh();
+        void paint (juce::Graphics&) override;
+        void resized() override;
+
+    private:
+        void bind();
+
+        UiContext& ctx;
+        const Theme& theme;
+        int shown = 0;
+        juce::String patched;
+        juce::Rectangle<int> patchedArea;
+    };
+
     Path speakers, phones;
     /** The paths' scrollers (a small window scrolls them rather than squash the EQ). */
     juce::Viewport speakersView, phonesView;
     ChoiceBar soloBus, soloMode;
     ToggleKey aflChannels, aflBuses, aflMains, aflMatrices, clearSolo;
     Talkback talkback;
+    Oscillator oscillator;
+    /** TALKBACK over OSCILLATOR, in one scroller (talkbackView). */
+    juce::Component sideStack;
     juce::Viewport talkbackView;
 
     /** Takes the values again (the timer does this 20 times a second). */

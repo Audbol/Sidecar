@@ -1750,9 +1750,25 @@ pictures): SETUP's tabs share the width, REMOTE scrolls when the window is too s
 fit. A theme change (the skin made again) keeps the view, each view's page (ROUTING, SCENES, LIBRARY's filter, RECORDER, SETUP, the
 inspector's, CC EDIT shown), the MIXER's user layer and the strips' scroll (`UiContext::UniversalMemory`).
 
-Still to do: pop-ups from a view in a window of its own (a section window) stay in the WING's colours; the hosted pages' own type follows
-the WING screen's size, not the window's, so the USB page's PAUSE and NEW FILE keys still cut their words beside the inspector at
-1280 x 720 (as on the WING's 800 px screen).
+Still to do: the hosted pages' own type follows the WING screen's size, not the window's, so the USB page's PAUSE and NEW FILE keys
+still cut their words beside the inspector at 1280 x 720 (as on the WING's 800 px screen).
+
+December 2026: a section window has a `PopupLayer` of its own (in its `Holder`), so the WING pop-ups from a view in a window of its
+own open over that window in the skin's theme. `UniversalPicturesTests` (category `UniversalPictures`, not in the default run)
+renders every view and page with a band's show (dark at 1920 x 1080, light at 1280 x 720, high contrast at 1500 x 900) and checks
+nothing is cut off; `LIVEDAW_UI_SNAPSHOTS` keeps the pictures to look at. Added the same month, as a professional console has them:
+
+- COPY FROM's window (`CopyFromPanel`, over SETUP): the source, a tick-list of the sections with presets, the strip kinds, a channel
+  range onto other channels here (`CopyPlan::onto`, through `ld_show_copy_from`'s `kinds` bits 16-31), FIT TO THIS CONSOLE or KEEP
+  THEIRS, a line saying what COPY will do, the report and UNDO COPY in the window; a channel's STRIP page opens it for that channel.
+- The oscillators on MONITORING (`MonitorView::Oscillator`): OSC 1 and 2, on (the source's mute), mode, level, frequency and tone
+  keys, and the channels that take it.
+- The console lock (MENU, Ctrl+L): an overlay over the skin and every section window; UNLOCK held two seconds (`HoldKey`).
+- The layer editor's ADD: a range of strips (by eights, or sixteens past 64) or a DCA.
+- A block's PRESETS in the block editor (a strip's own gate, EQ and dynamics): a channel preset with that section alone, saved in the
+  Library folder; loading takes that section of any channel preset of the same family.
+- The MIXER's gang (`MixerView::toggleGang`): Ctrl or Shift and a tap on name tabs, or the strip's menu; faders by the same travel
+  (`FaderControl::onUserMove`), MUTE and SOLO to the same state.
 
 ## Still open from the WING work
 

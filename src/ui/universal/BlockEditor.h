@@ -43,6 +43,11 @@ struct BlockTarget
     /** A plugin block's ON flag (the plugin itself is FxSlots': strip + uid). */
     std::atomic<bool>* pluginOn = nullptr;
     Strip* strip = nullptr;
+    /** The strip whose block it is. */
+    Strip* owner = nullptr;
+    /** The section of the strip's settings a preset of this block holds (state::Gate, Eq or
+        Dynamics: a strip's own gate, EQ and dynamics); 0: it has no presets. */
+    juce::uint32 presetSection = 0;
 
     /** Its model table and how to load a model with its defaults (EQ, dynamics, the filter's tool). */
     models::Table table = models::Dynamics;
@@ -86,10 +91,25 @@ public:
     /** A dynamics block's transfer curve (nullptr for other blocks). */
     TransferView* getTransfer() const noexcept { return transfer; }
 
+    /** PRESETS (a strip's own gate, EQ or dynamics): SAVE AS A PRESET... and the presets in the
+        Library folder that hold this block (channel presets whose scope has its section, saved from
+        a strip of the same family: channels and aux, or buses, mains and matrices). */
+    ToggleKey presetsKey;
+    juce::Array<juce::File> getPresets() const;
+    /** Saves the block as a preset of its own (a channel preset with its section alone) in the
+        Library folder, named `name` (another name when that file is there). */
+    juce::Result savePreset (const juce::String& name);
+    /** Loads this block's section of `preset` onto the block's strip. */
+    juce::Result loadPreset (const juce::File& preset);
+    /** What SAVE or a preset did last (shown beside the title for a few seconds). */
+    juce::String getPresetStatus() const { return presetStatus; }
+
     void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
+    void showPresets();
+    juce::String presetWord() const;
     void build();
     template <typename C>
     C& add (std::unique_ptr<C>, int height);
@@ -122,6 +142,8 @@ private:
     std::vector<std::function<void()>> refreshers;
     ResponseView* response = nullptr; // one of the rows
     TransferView* transfer = nullptr;
+    juce::String presetStatus;
+    juce::uint32 presetStatusAt = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BlockEditor)
 };

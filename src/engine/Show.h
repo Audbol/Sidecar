@@ -195,8 +195,9 @@ public:
     static constexpr uint32_t copyKeepTheirs = 1u << 8;
     /** Copies `sections` (state::Section bits) of the console in the show file `file`; `kinds` bit i
         is the i-th of channels, aux channels, buses, mains, matrices; channels `firstChannel` to
-        `lastChannel` only when `firstChannel` > 0. UNDO (undoRecall) takes it back. */
-    CopyResult copyFrom (const juce::File& file, uint32_t sections, uint32_t kinds, int firstChannel = 0, int lastChannel = 0);
+        `lastChannel` only when `firstChannel` > 0, onto channel `ontoChannel` here and on when it is
+        > 0 (else each onto the same number). UNDO (undoRecall) takes it back. */
+    CopyResult copyFrom (const juce::File& file, uint32_t sections, uint32_t kinds, int firstChannel = 0, int lastChannel = 0, int ontoChannel = 0);
 
     //==============================================================================
     // Show items (manual 5.6 p. 52): ADD ITEM TO SHOW and SAVE + ADD

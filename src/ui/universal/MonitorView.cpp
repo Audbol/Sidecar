@@ -517,10 +517,186 @@ void MonitorView::Talkback::resized()
 }
 
 //==============================================================================
+MonitorView::Oscillator::Oscillator (UiContext& c, const Theme& t)
+    : tab1 ("OSC 1", t.accent, t), tab2 ("OSC 2", t.accent, t), on ("ON", t.solo, t), mode (t), level (t), frequency (t), tone440 ("440 Hz", t.accent, t),
+      tone1k ("1 kHz", t.accent, t), tone10k ("10 kHz", t.accent, t), ctx (c), theme (t)
+{
+    for (int n = 0; n < 2; ++n)
+    {
+        auto& tab = n == 0 ? tab1 : tab2;
+        tab.tab = true;
+        tab.isOn = [this, n] { return shown == n; };
+        tab.onClick = [this, n] { showOscillator (n); };
+    }
+    on.isOn = [this]
+    {
+        auto* src = source();
+        return src != nullptr && ! src->mute.load();
+    };
+    on.onClick = [this]
+    {
+        if (auto* src = source())
+            src->mute = ! src->mute.load();
+    };
+    on.setTooltip ("The oscillator's signal on or off (its source's mute, as on the console)");
+    mode.caption = "MODE";
+    // The band of noise is the SQ's oscillator; the Universal Mixer has every console's.
+    mode.items = [] { return juce::StringArray { "SINE", "PINK NOISE", "WHITE NOISE", "BAND OF NOISE" }; };
+    mode.current = [this]
+    {
+        auto* o = settings();
+        return o != nullptr ? o->mode.load() : -1;
+    };
+    mode.choose = [this] (int i)
+    {
+        if (auto* o = settings())
+            o->mode = juce::jlimit ((int) ld::kOscSine, (int) ld::kOscBandPass, i);
+    };
+    const std::pair<ToggleKey*, float> tones[] = { { &tone440, 440.0f }, { &tone1k, 1000.0f }, { &tone10k, 10000.0f } };
+    for (auto [key, hz] : tones)
+    {
+        key->isOn = [this, hz = hz]
+        {
+            auto* o = settings();
+            return o != nullptr && o->mode.load() != ld::kOscPink && o->mode.load() != ld::kOscWhite && std::abs (o->freqHz.load() - hz) < 0.5f;
+        };
+        key->onClick = [this, hz = hz]
+        {
+            if (auto* o = settings())
+                o->freqHz = hz;
+        };
+    }
+    bind();
+    for (auto* child : std::initializer_list<juce::Component*> { &tab1, &tab2, &on, &mode, &level, &frequency, &tone440, &tone1k, &tone10k })
+        addAndMakeVisible (child);
+}
+
+ld::SourceParams* MonitorView::Oscillator::source() const
+{
+    auto& e = ctx.engine;
+    auto* first = e.getSource (MixerEngine::sourceIndex (MixerEngine::oscSource (0)));
+    // A pair (STEREO, MID-SIDE) shares OSC 1's settings, its mute too.
+    const bool pair = first != nullptr && first->mode.load() != ld::kSourceMono;
+    return e.getSource (MixerEngine::sourceIndex (MixerEngine::oscSource (pair ? 0 : shown)));
+}
+
+ld::OscParams* MonitorView::Oscillator::settings() const
+{
+    auto& e = ctx.engine;
+    const auto* first = e.getSource (MixerEngine::sourceIndex (MixerEngine::oscSource (0)));
+    return e.getOscillator (first != nullptr && first->mode.load() != ld::kSourceMono ? 0 : shown);
+}
+
+void MonitorView::Oscillator::bind()
+{
+    if (auto* o = settings())
+    {
+        level.bind (ValueBar::linear ("LEVEL", o->levelDb, -40.0f, -6.0f, -20.0f, " dBFS", 0));
+        frequency.bind (ValueBar::frequency ("FREQ", o->freqHz, 20.0f, 20000.0f, 1000.0f));
+    }
+    else
+    {
+        level.unbind();
+        frequency.unbind();
+    }
+}
+
+void MonitorView::Oscillator::showOscillator (int n)
+{
+    shown = juce::jlimit (0, ld::kNumOscillators - 1, n);
+    bind();
+    refresh();
+    repaint();
+}
+
+juce::String MonitorView::Oscillator::patchedTo() const
+{
+    auto& e = ctx.engine;
+    const int port = MixerEngine::oscSource (shown);
+    juce::StringArray labels;
+    for (auto* list : { &e.getChannels(), &e.getAux() })
+        for (auto& s : *list)
+            if (s->getInputLeft() == port || s->params.inputRight.load() == port)
+                labels.add (s->getLabel());
+    if (labels.size() > 6)
+    {
+        const int more = labels.size() - 6;
+        labels.removeRange (6, more);
+        labels.add ("and " + juce::String (more) + " more");
+    }
+    return labels.joinIntoString (", ");
+}
+
+void MonitorView::Oscillator::refresh()
+{
+    mode.refresh();
+    level.refresh();
+    frequency.refresh();
+    // FREQ and its tones mean nothing to pink and white noise.
+    const auto* o = settings();
+    const bool tonal = o != nullptr && o->mode.load() != ld::kOscPink && o->mode.load() != ld::kOscWhite;
+    for (auto* c : std::initializer_list<juce::Component*> { &frequency, &tone440, &tone1k, &tone10k })
+        c->setEnabled (tonal);
+    for (auto* k : { &tab1, &tab2, &on, &tone440, &tone1k, &tone10k })
+        k->refresh();
+    if (const auto text = patchedTo(); text != patched)
+    {
+        patched = text;
+        repaint (patchedArea);
+    }
+}
+
+void MonitorView::Oscillator::paint (juce::Graphics& g)
+{
+    g.setColour (theme.panel);
+    g.fillRoundedRectangle (getLocalBounds().toFloat(), sizes::kRadius);
+    g.setColour (theme.text);
+    g.setFont (type::font (type::kHeading, true));
+    g.drawText ("OSCILLATOR", getLocalBounds().removeFromTop (kTitle).reduced (sizes::kGap + 4, 0), juce::Justification::centredLeft);
+    g.setColour (patched.isEmpty() ? theme.textDim : theme.text);
+    g.setFont (type::font (type::kCaption));
+    g.drawFittedText (patched.isEmpty() ? juce::String ("Not patched: a channel's input takes it (ROUTING > INPUTS, the OSC group)") : "Patched to " + patched,
+                      patchedArea, juce::Justification::centredLeft, 2, 0.85f);
+}
+
+int MonitorView::Oscillator::preferredHeight() const
+{
+    return sizes::kGap + (kTitle - sizes::kGap) + (sizes::kTouch - 8) + sizes::kGapSmall + sizes::kTouch + sizes::kGapSmall + 3 * (kRow + sizes::kGapSmall)
+           + sizes::kTouch + sizes::kGapSmall + 2 * kCaption + sizes::kGap;
+}
+
+void MonitorView::Oscillator::resized()
+{
+    auto area = getLocalBounds().reduced (sizes::kGap);
+    area.removeFromTop (kTitle - sizes::kGap);
+    auto tabs = area.removeFromTop (sizes::kTouch - 8);
+    tab1.setBounds (tabs.removeFromLeft (tabs.getWidth() / 2).withTrimmedRight (sizes::kGapSmall / 2));
+    tab2.setBounds (tabs.withTrimmedLeft (sizes::kGapSmall / 2));
+    area.removeFromTop (sizes::kGapSmall);
+    on.setBounds (area.removeFromTop (sizes::kTouch));
+    area.removeFromTop (sizes::kGapSmall);
+    mode.setBounds (area.removeFromTop (kRow));
+    area.removeFromTop (sizes::kGapSmall);
+    level.setBounds (area.removeFromTop (kRow));
+    area.removeFromTop (sizes::kGapSmall);
+    frequency.setBounds (area.removeFromTop (kRow));
+    area.removeFromTop (sizes::kGapSmall);
+    auto tones = area.removeFromTop (sizes::kTouch);
+    const int w = (tones.getWidth() - 2 * sizes::kGapSmall) / 3;
+    for (auto* k : { &tone440, &tone1k, &tone10k })
+    {
+        k->setBounds (tones.removeFromLeft (w));
+        tones.removeFromLeft (sizes::kGapSmall);
+    }
+    area.removeFromTop (sizes::kGapSmall);
+    patchedArea = area.removeFromTop (2 * kCaption);
+}
+
+//==============================================================================
 MonitorView::MonitorView (UiContext& c, const Theme& t)
     : speakers (c, t, false), phones (c, t, true), soloBus (t), soloMode (t), aflChannels ("AFL CHANNELS", t.accent, t),
       aflBuses ("AFL BUSES", t.accent, t), aflMains ("AFL MAINS", t.accent, t), aflMatrices ("AFL MATRICES", t.accent, t),
-      clearSolo ("CLEAR SOLO", t.solo, t), talkback (c, t), ctx (c), theme (t)
+      clearSolo ("CLEAR SOLO", t.solo, t), talkback (c, t), oscillator (c, t), ctx (c), theme (t)
 {
     auto& e = ctx.engine;
     soloBus.caption = "SOLO TO";
@@ -552,7 +728,9 @@ MonitorView::MonitorView (UiContext& c, const Theme& t)
         view->getVerticalScrollBar().setColour (juce::ScrollBar::thumbColourId, theme.outline);
         addAndMakeVisible (view);
     }
-    talkbackView.setViewedComponent (&talkback, false);
+    sideStack.addAndMakeVisible (talkback);
+    sideStack.addAndMakeVisible (oscillator);
+    talkbackView.setViewedComponent (&sideStack, false);
     talkbackView.setScrollBarsShown (true, false);
     talkbackView.setScrollOnDragMode (juce::Viewport::ScrollOnDragMode::nonHover);
     talkbackView.getVerticalScrollBar().setColour (juce::ScrollBar::thumbColourId, theme.outline);
@@ -587,6 +765,7 @@ void MonitorView::refresh()
     for (auto* k : { &aflChannels, &aflBuses, &aflMains, &aflMatrices, &clearSolo })
         k->refresh();
     talkback.refresh();
+    oscillator.refresh();
 }
 
 void MonitorView::paint (juce::Graphics& g)
@@ -618,9 +797,15 @@ void MonitorView::resized()
     soloPanel = column.removeFromTop (soloH);
     column.removeFromTop (sizes::kGap);
     talkbackView.setBounds (column);
-    const int needed = talkback.preferredHeight (column.getWidth());
+    // TALKBACK, then the OSCILLATOR under it, scrolled together when the column is too short.
+    const int talkNeeded = talkback.preferredHeight (column.getWidth()), oscNeeded = oscillator.preferredHeight();
+    const int needed = talkNeeded + sizes::kGap + oscNeeded;
     const bool scrolls = needed > column.getHeight();
-    talkback.setSize (column.getWidth() - (scrolls ? talkbackView.getScrollBarThickness() : 0), juce::jmax (column.getHeight(), needed));
+    const int stackW = column.getWidth() - (scrolls ? talkbackView.getScrollBarThickness() : 0);
+    sideStack.setSize (stackW, juce::jmax (column.getHeight(), needed));
+    // Talkback takes what the oscillator leaves when there is room to spare.
+    talkback.setBounds (0, 0, stackW, sideStack.getHeight() - sizes::kGap - oscNeeded);
+    oscillator.setBounds (0, talkback.getBottom() + sizes::kGap, stackW, oscNeeded);
     auto solo = soloPanel.reduced (sizes::kGap);
     solo.removeFromTop (kTitle - sizes::kGap);
     layoutRows (solo, { { &soloBus, kRow }, { &soloMode, kRow }, { &aflChannels, sizes::kTouch }, { &aflBuses, sizes::kTouch },

@@ -721,11 +721,13 @@ void Show::markRecallUndo()
     ld::ld_show_mark_recall_undo (handle, engine.getHandle());
 }
 
-Show::CopyResult Show::copyFrom (const juce::File& file, uint32_t sections, uint32_t kinds, int firstChannel, int lastChannel)
+Show::CopyResult Show::copyFrom (const juce::File& file, uint32_t sections, uint32_t kinds, int firstChannel, int lastChannel, int ontoChannel)
 {
     const Utf8 p (file.getFullPathName());
     ld::LdString* message = nullptr;
     CopyResult r;
+    // The channel the copy goes onto rides in `kinds`' top half (ld_show_copy_from).
+    kinds = (kinds & 0xffffu) | ((uint32_t) juce::jlimit (0, 0xffff, ontoChannel) << 16);
     r.strips = ld::ld_show_copy_from (handle, engine.getHandle(), p.data, p.size, sections, kinds, firstChannel, lastChannel, &message);
     const auto text = takeString (message);
     if (r.strips < 0)

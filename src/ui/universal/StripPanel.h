@@ -35,10 +35,20 @@ public:
     /** COPY: remembers this strip; PASTE: its settings onto the strip shown, by CopySection bits
         (the X32's and dLive's channel copy; strips of different kinds copy what they share). */
     void copyStrip();
-    void paste (juce::uint32 sections);
+    /** Onto the strip shown, or, when it is in the MIXER's gang, onto every strip of the gang. Returns
+        how many strips it went onto. */
+    int paste (juce::uint32 sections);
     bool hasCopy() const noexcept { return copied.has_value(); }
+    /** The MIXER's gang (MixerView::getGang; unset or empty: none). */
+    std::function<std::vector<Strip*>()> getGang;
+    /** What PASTE goes onto now: the gang the strip shown is in, else that strip. */
+    std::vector<Strip*> pasteTargets() const;
 
     ToggleKey renameKey, savePresetKey, loadPresetKey, copyKey, pasteKey;
+    /** COPY FROM ANOTHER CONSOLE... on a channel: one channel of another console onto this one
+        (docs/COPY_BETWEEN_CONSOLES.md); calls onCopyFrom with the channel's number. */
+    ToggleKey copyFromKey;
+    std::function<void (int channel)> onCopyFrom;
     GroupGrid dcas, muteGroups;
     /** A dLive mix's Ext In (its socket, trim, polarity) and, on its Groups, Aux and FX
         sends, Mix Source. Hidden on anything else. */
@@ -50,6 +60,8 @@ public:
     ToggleKey ammOn, ammChair, ammSolo;
     ValueBar ammPriority;
     bool showsAmm() const;
+    /** COPY FROM ANOTHER CONSOLE... shows on a channel (with somewhere to send it). */
+    bool showsCopyFrom() const;
 
     /** The height the page needs at a width (its scroller sizes it so). */
     int heightFor (int width) const;

@@ -442,6 +442,7 @@ set(LIVEDAW_UI_SOURCES
     src/ui/universal/RecorderView.cpp
     src/ui/universal/ScreenTheme.cpp
     src/ui/universal/SetupView.cpp
+    src/ui/universal/CopyFromPanel.cpp
     src/ui/universal/BenchmarkPanel.cpp
     src/ui/universal/MixerConfigPanel.cpp
     src/ui/MidiRemoteUi.cpp

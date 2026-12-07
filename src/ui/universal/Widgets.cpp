@@ -369,10 +369,13 @@ float FaderControl::fromPosition (double p) const noexcept
 
 void FaderControl::setPositionFromUser (double newPosition)
 {
+    const double before = position;
     position = juce::jlimit (0.0, 1.0, newPosition);
     if (value != nullptr)
         value->store (fromPosition (position));
     repaint();
+    if (onUserMove && value != nullptr && position != before)
+        onUserMove (before, position);
 }
 
 void FaderControl::refresh()

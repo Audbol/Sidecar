@@ -105,6 +105,9 @@ public:
     double getPosition() const noexcept { return position; }
     /** Moves the fader as the user would: writes the value. */
     void setPositionFromUser (double newPosition);
+    /** After the user moved it (a drag, the wheel, a double-click, setPositionFromUser): where it was
+        and where it is, 0 to 1 (the MIXER's gang moves the others by as much). */
+    std::function<void (double from, double to)> onUserMove;
     void refresh();
 
     void paint (juce::Graphics&) override;

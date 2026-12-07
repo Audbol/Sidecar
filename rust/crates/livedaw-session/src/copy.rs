@@ -47,6 +47,9 @@ pub struct CopyPlan {
     pub kinds: Vec<StripKind>,
     /// Only these channels (1-based numbers, both included); `None`: all of them.
     pub channels: Option<(usize, usize)>,
+    /// The channel here the first copied channel goes onto (1-based), the others after it in
+    /// order (the WING's 1-40 onto a DM2000's 41-80); `None`: each onto the same number.
+    pub onto: Option<usize>,
     /// FIT TO THIS CONSOLE: an EQ of another console's model becomes this console's own EQ,
     /// set to the closest curve, and a gate or compressor this console's own of its kind.
     /// Off: KEEP THEIRS, the other console's models as they were.
@@ -55,7 +58,7 @@ pub struct CopyPlan {
 
 impl Default for CopyPlan {
     fn default() -> Self {
-        Self { sections: DEFAULT_SECTIONS, kinds: KINDS.to_vec(), channels: None, fit: true }
+        Self { sections: DEFAULT_SECTIONS, kinds: KINDS.to_vec(), channels: None, onto: None, fit: true }
     }
 }
 
@@ -118,29 +121,36 @@ pub fn copy_console(engine: &Engine, source: &Engine, plan: &CopyPlan, bridge: &
     let mut report = CopyReport { source: source.profile().spec().name.to_owned(), ..CopyReport::default() };
     let mut left = LeftOut::default();
 
-    // Each of the other console's strips onto this console's at the same place.
+    // Each of the other console's strips onto this console's at the same place (channels
+    // moved along by `onto`, when asked).
     let mut targets: HashMap<StripRef, Strip2> = HashMap::new();
+    let first_channel = plan.channels.map_or(1, |(a, _)| a.max(1));
+    let shift = plan.onto.map_or(0, |onto| onto.max(1) as isize - first_channel as isize);
     for kind in KINDS {
         let (from, to) = (source.strips(kind), engine.strips(kind));
         let wanted = plan.kinds.contains(&kind);
+        let mut missing = false;
         for (i, s) in from.iter().enumerate() {
             let number = i + 1;
             if !wanted || (kind == StripKind::Channel && plan.channels.is_some_and(|(a, b)| !(a..=b).contains(&number))) {
                 continue;
             }
-            match to.get(i) {
+            let at = if kind == StripKind::Channel { i.checked_add_signed(shift) } else { Some(i) };
+            match at.and_then(|at| to.get(at)) {
                 Some(t) => {
                     targets.insert(StripRef::of(s), Strip2 { to: StripRef::of(t), strip: t.clone(), from: s.clone() });
                 }
                 None => {
                     left.strips.entry(kind_index(kind)).or_default().insert(number);
+                    missing = true;
                 }
             }
         }
-        if wanted && to.len() < from.len() {
+        if missing {
             left.counts.insert(kind_index(kind), to.len());
         }
     }
+    left.channels_moved = shift != 0;
 
     // This console's buses (by slot), mains and matrices: the only sends kept.
     let bus_slots: BTreeSet<usize> = engine.strips(StripKind::Bus).iter().filter_map(|b| usize::try_from(b.id()).ok()).collect();
@@ -364,6 +374,8 @@ struct LeftOut {
     strips: HashMap<usize, BTreeSet<usize>>,
     /// By kind: how many this console has, where it has fewer.
     counts: HashMap<usize, usize>,
+    /// The channels went onto other numbers here (`CopyPlan::onto`).
+    channels_moved: bool,
     buses: BTreeSet<usize>,
     mains: BTreeSet<usize>,
     matrices: BTreeSet<usize>,
@@ -394,7 +406,12 @@ impl LeftOut {
                 0 => format!("{}: this console has none", capitalise(many)),
                 _ => {
                     let label = if numbers.len() == 1 { (*one).to_owned() } else { capitalise(many) };
-                    format!("{label} {}: this console has {have}", ranges(numbers))
+                    if k == 0 && self.channels_moved {
+                        let it = if numbers.len() == 1 { "it" } else { "they" };
+                        format!("{label} {}: {it} would go past this console's {have}", ranges(numbers))
+                    } else {
+                        format!("{label} {}: this console has {have}", ranges(numbers))
+                    }
                 }
             });
         }

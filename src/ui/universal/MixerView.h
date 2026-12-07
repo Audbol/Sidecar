@@ -126,6 +126,11 @@ public:
     std::function<void (Strip&, int stepKind, int uid)> onOpenStep;
     void setSelected (bool shouldBeSelected);
     bool isSelected() const noexcept { return selected; }
+    /** In the MIXER's gang: its name tab ringed and marked GANG. */
+    void setGanged (bool);
+    bool isGanged() const noexcept { return ganged; }
+    /** Ctrl or Shift and a tap on the name tab (the view's gang). */
+    std::function<void (Strip&)> onGangClick;
 
     ToggleKey muteKey, soloKey;
     PanControl pan;
@@ -161,7 +166,7 @@ private:
     juce::String name;
     int colour = 0;
     float shownDb = 0.0f;
-    bool selected = false, faderShown = true, knobsForced = false;
+    bool selected = false, ganged = false, faderShown = true, knobsForced = false;
     Strip* sendDestination = nullptr;
     std::atomic<float>* sendLevel = nullptr;
     std::atomic<bool>* sendOn = nullptr;
@@ -338,6 +343,17 @@ public:
     void chooseJumpRow();
     /** The strip before (-1) or after (1) the selected one, among the columns shown. */
     void selectNeighbour (int delta);
+
+    //==============================================================================
+    // The gang: strips whose faders, MUTE and SOLO move together (a fader by as much travel as the one moved,
+    // MUTE and SOLO to the same state as the one pressed). Ctrl or Shift and a tap on a strip's name tab puts it
+    // in, with the selected strip, or takes it out; so does the strip's menu (a right-click or a long press). It
+    // lasts until Esc or the menu's End the gang (selecting another strip keeps it, so a long press can add to it).
+    void toggleGang (Strip&);
+    void clearGang();
+    bool isGanged (const Strip&) const;
+    /** The gang's strips, in the order they joined (empty: no gang). */
+    std::vector<Strip*> getGang() const;
     /** The view's keys (see above); true if used. */
     bool handleKey (const juce::KeyPress&);
     ToggleKey& getJumpKey() noexcept { return jumpKey; }
@@ -359,6 +375,13 @@ private:
     void showSofMenu();
     void showFaderMenu();
     void connect (StripColumn&);
+    /** The gang follows a fader moved by `delta` (0 to 1 travel) or a MUTE or SOLO pressed on `strip`. */
+    void gangFader (const Strip&, double delta);
+    void gangSwitch (const Strip&, bool mute);
+    void showGang();
+    StripColumn* columnOf (const Strip&) const;
+    std::vector<state::StripRef> gang;
+    bool ganging = false;
     /** Scrolls the selected strip into view when the selection moved. */
     void revealSelection();
 
