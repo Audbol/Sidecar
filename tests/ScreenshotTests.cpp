@@ -6535,14 +6535,15 @@ private:
         display.setFunction (F::MemoryStore);
         display.enter();
         expectEquals (display.getMessage(), juce::String ("Scene memory 00\nis read only."));
-        rig.settings.setValue (ui::ProMixSurface::protectKey, "0 1");
+        display.setProtected (1, true);
         skin.setMemory (30);
         display.setFunction (F::MemoryStore);
         display.enter();
         expect (display.getMessage().startsWith ("Scene memories 26-50"));
         skin.pressFunction (F::Meter);
         expect (display.getMessage().isEmpty(), "a message is its page's");
-        rig.settings.setValue (ui::ProMixSurface::protectKey, "0 0");
+        display.setProtected (1, false);
+        expectEquals (rig.settings.getValue (ui::ProMixSurface::protectKey), juce::String ("0 0"), "kept in the settings as before");
         skin.setMemory (1);
         // COMP's EDIT comes back if it wasn't left; ENTER twice on a parameter leaves it (pp.72, 76).
         skin.pressFunction (F::Comp);

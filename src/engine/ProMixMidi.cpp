@@ -39,6 +39,17 @@ void ProMixMidi::loadMemory (ProMix& pm, juce::PropertiesFile& p)
     pm.setCcText (p.getValue (ccKey));
     pm.setPanelText (p.getValue (panelKey));
     pm.setLibraryText (p.getValue (libraryKey));
+    if (const auto backup = p.getValue (backupKey); backup.isNotEmpty())
+    {
+        pm.setBackupText (backup);
+    }
+    else
+    {
+        juce::StringArray v;
+        v.addTokens (p.getValue (protectKey, "0 0"), " ", "");
+        pm.setProtected (0, v[0] == "1");
+        pm.setProtected (1, v[1] == "1");
+    }
 }
 
 void ProMixMidi::saveMemory (const ProMix& pm, juce::PropertiesFile& p)
@@ -48,6 +59,13 @@ void ProMixMidi::saveMemory (const ProMix& pm, juce::PropertiesFile& p)
     p.setValue (ccKey, pm.getCcText());
     p.setValue (panelKey, pm.getPanelText());
     p.setValue (libraryKey, pm.getLibraryText());
+    saveBackup (pm, p);
+}
+
+void ProMixMidi::saveBackup (const ProMix& pm, juce::PropertiesFile& p)
+{
+    p.setValue (backupKey, pm.getBackupText());
+    p.setValue (protectKey, juce::String (pm.isProtected (0) ? "1" : "0") + (pm.isProtected (1) ? " 1" : " 0"));
 }
 
 juce::String ProMixMidi::getSetupText() const
@@ -174,6 +192,7 @@ juce::String ProMixMidi::blockName (const juce::MidiMessage& m)
     {
         case 'M': return number == 127 ? juce::String ("EDIT BUFFER") : "SCENE " + juce::String (number).paddedLeft ('0', 2);
         case 'S': return "SETUP MEMORY";
+        case 'B': return "BACKUP MEMORY";
         case 'C': return "CONTROL";
         case 'P': return "PROGRAM";
         case 'A': return "ALL";

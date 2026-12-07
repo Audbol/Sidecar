@@ -301,8 +301,8 @@ namespace promix
         void runCcOut();
         /** Saves what the app settings keep of the Setup Memory (ProMixMidi::panelKey). */
         void savePanel();
-        /** The EQ program last recalled on each EQ strip (-1 none): the LIBRARY list's current one (p.22). */
-        std::array<int, 20> eqRecalled;
+        /** Saves the Backup Memory (PEAK HOLD, the EQ strips' current programs, MEMORY PROTECT). */
+        void saveBackup();
         /** BULK DUMP/REQUEST going out INTERVAL TIME apart (p.85), and what it says when done. */
         bool bulkRunning = false;
         juce::String bulkDone;
@@ -333,8 +333,8 @@ namespace promix
         void leavingPage();
         /** PAN's and PHASE's cursor on SEL CH's control (pp.20, 26). */
         void followStrip();
-        /** METER's PEAK HOLD (p.19), and the peaks it holds (cleared when the page goes). */
-        bool peakHold = false;
+        /** METER's PEAK HOLD (p.19; the console's Backup Memory), and the peaks it holds (cleared when the page goes). */
+        bool peakHold() const;
         mutable std::array<int, 16> peaks {};
         std::array<int, 15> titleChars {};
         /** What TITLE EDIT names: a memory (-1), or a program of library 0-2 (its number, its target), and where it came from. */
@@ -400,7 +400,8 @@ public:
     static constexpr const char* protectKey = "promix.memoryProtect";
     static constexpr const char* libraryKey = "promix.library"; // ProMixMidi::libraryKey
     int getMemory() const noexcept { return memory; }
-    void setMemory (int m) { memory = juce::jlimit (0, 50, m); repaint(); }
+    /** The memory shown (0-50), kept in the console's Backup Memory. */
+    void setMemory (int m);
     void store();
     void recall();
 

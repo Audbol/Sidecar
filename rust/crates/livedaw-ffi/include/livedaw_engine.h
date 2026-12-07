@@ -2425,6 +2425,11 @@ extern "C"
     void ld_promix_set_local_level (LdProMix*, int32_t fader, int32_t value);
     int32_t ld_promix_cc_out_settings (const LdProMix*);
     void ld_promix_set_cc_out_settings (LdProMix*, int32_t memory, int32_t mask);
+    /** The Backup Memory (Sidecar's 72 bytes: MEMORY PROTECT 01-25 and 26-50, the
+        memory shown, PEAK HOLD, the 20 EQ strips' current EQ programs, 0x7f none):
+        copied into `out` (at most `max`), its count; and set (too short: nothing). */
+    int32_t ld_promix_backup (const LdProMix*, uint8_t* out, size_t max);
+    void ld_promix_set_backup (LdProMix*, const uint8_t* data, size_t len);
     /** Bumped when received MIDI, a RESET or an initialization changes the setup, the
         tables or the panel's settings: the host saves them again. */
     uint64_t ld_promix_memory_version (const LdProMix*);

@@ -29,7 +29,8 @@ class ProMix;
     MIDI SETUP (Tx / Rx channels, TX, RX, OMNI, ECHO per kind, the mode) is
     kept in the app settings (`promixmidi.setup`), the tables in `.pc` / `.cc`,
     the rest of the Setup Memory (MEMORY CONTROL CHANGE OUT's choices, LOCAL's
-    fader levels) in `.panel`, the user programs in `promix.library`, saved
+    fader levels) in `.panel`, the Backup Memory in `.backup`, the user
+    programs in `promix.library`, saved
     again whenever MIDI changes them (a dump, a RESET); the
     devices in `promixmidi.input` / `.output`. Bulk blocks (dumps and requests)
     go out INTERVAL TIME apart (p.85). Console changes go out (feedback),
@@ -78,9 +79,15 @@ public:
     static constexpr const char* panelKey = "promixmidi.panel";
     /** The user programs (ProMix::getLibraryText; the surface's STORE keeps them there too). */
     static constexpr const char* libraryKey = "promix.library";
+    /** The Backup Memory (ProMix::getBackupText), and MEMORY PROTECT ("lo hi", as
+        earlier versions kept it alone: read when there's no backup yet, written too). */
+    static constexpr const char* backupKey = "promixmidi.backup";
+    static constexpr const char* protectKey = "promix.memoryProtect";
     /** Loads what the app settings keep of the console's MIDI into it, and saves it. */
     static void loadMemory (ProMix&, juce::PropertiesFile&);
     static void saveMemory (const ProMix&, juce::PropertiesFile&);
+    /** Saves the Backup Memory alone (the panel changed it). */
+    static void saveBackup (const ProMix&, juce::PropertiesFile&);
 
 private:
     void timerCallback() override { sendFeedback(); }

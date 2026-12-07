@@ -509,7 +509,6 @@ namespace promix
     //==========================================================================
     Display::Display (UiContext& c, const Theme& t) : ctx (c), theme (t), pm (c.engine.getProMix())
     {
-        eqRecalled.fill (-1);
         build();
     }
 
@@ -556,6 +555,16 @@ namespace promix
     void Display::savePanel()
     {
         ctx.settings.setValue (ProMixMidi::panelKey, pm.getPanelText());
+    }
+
+    void Display::saveBackup()
+    {
+        ProMixMidi::saveBackup (pm, ctx.settings);
+    }
+
+    bool Display::peakHold() const
+    {
+        return pm.peakHold();
     }
 
     void Display::setFunction (Function f)
@@ -913,10 +922,15 @@ namespace promix
                 // PEAK HOLD: ENTER switches it.
                 Field f;
                 f.label = "PEAK HOLD";
-                f.get = [this] { return peakHold ? 1 : 0; };
+                f.get = [this] { return peakHold() ? 1 : 0; };
                 f.steps = [] { return 2; };
-                f.set = [this] (int v) { peakHold = v != 0; peaks.fill (0); };
-                f.text = [this] { return juce::String (peakHold ? "ON" : "OFF"); };
+                f.set = [this] (int v)
+                {
+                    pm.setPeakHold (v != 0);
+                    peaks.fill (0);
+                    saveBackup();
+                };
+                f.text = [this] { return juce::String (peakHold() ? "ON" : "OFF"); };
                 f.box = { 0.25f, 0.78f, 0.47f, 0.17f };
                 f.style = Field::Style::Inline;
                 fields.push_back (std::move (f));
@@ -1005,20 +1019,21 @@ namespace promix
                 auto& p = pm;
                 f.text = [] { return juce::String(); };
                 // The program last recalled or stored on the strip is the current one (its "=").
-                f.get = [this] { return eqRecalled[(size_t) eqStrip]; };
+                f.get = [this] { return pm.eqCurrent (eqStrip); };
                 f.steps = [] { return 50; };
                 f.set = [&p, this] (int n)
                 {
                     p.recallEq (eqStrip, n);
-                    eqRecalled[(size_t) eqStrip] = n;
+                    p.setEqCurrent (eqStrip, n);
                     if (eqStrip < 16 && p.get (kPairFlag + eqStrip / 2) == 1)
-                        eqRecalled[(size_t) (eqStrip ^ 1)] = n; // a pair's partner too
+                        p.setEqCurrent (eqStrip ^ 1, n); // a pair's partner too
+                    saveBackup();
                 };
                 f.onEnter = true;
                 f.item = [&p] (int i) { return juce::String (i + 1) + "." + p.programName (ProMix::Eq, i); };
                 f.box = { 0.0f, 0.0f, 0.64f, 0.76f };
                 f.rows = 4;
-                f.pending = juce::jmax (0, eqRecalled[(size_t) eqStrip]);
+                f.pending = juce::jmax (0, pm.eqCurrent (eqStrip));
                 const int list = (int) fields.size();
                 fields.push_back (std::move (f));
                 fields.push_back (storeField (ProMix::Eq, 30, 20, eqStrip, { 0.0f, 0.8f, 0.18f, 0.2f }));
@@ -1434,8 +1449,7 @@ namespace promix
                             askConfirm ("All data will be lost.\nAre you sure?", [this]
                             {
                                 if (initializeAll)
-                                    initializeAll();
-                                eqRecalled.fill (-1);
+                                    initializeAll(); // no EQ program current any more (the console's)
                                 showMessage ("Initializing Memory");
                             });
                         });
@@ -2125,7 +2139,10 @@ namespace promix
                 if (pm.storeProgram (nameLibrary, nameProgram, nameTarget, title.trimEnd()))
                 {
                     if (nameLibrary == ProMix::Eq)
-                        eqRecalled[(size_t) juce::jlimit (0, 19, nameTarget)] = nameProgram;
+                    {
+                        pm.setEqCurrent (juce::jlimit (0, 19, nameTarget), nameProgram);
+                        saveBackup();
+                    }
                     else // recalling what was just stored changes nothing on the slot or processor
                         pm.set ((nameLibrary == ProMix::Effects ? kFxType : kCompType) + nameTarget, nameProgram);
                 }
@@ -2749,7 +2766,7 @@ namespace promix
             const float db = juce::Decibels::gainToDecibels (bars[i].second, -100.0f);
             const int lit = meterBands (db);
             if (i < peaks.size())
-                peaks[i] = peakHold ? juce::jmax (peaks[i], lit) : 0;
+                peaks[i] = peakHold() ? juce::jmax (peaks[i], lit) : 0;
             const int held = i < peaks.size() ? peaks[i] : 0;
             const auto cell = [&rows, rowH, barW, cx] (int band)
             {
@@ -2758,7 +2775,7 @@ namespace promix
             g.setColour (kPixel);
             for (int b = 0; b < lit; ++b)
                 g.fillRect (cell (b).reduced (0.0f, dy * 0.5f));
-            if (peakHold && held > lit)
+            if (peakHold() && held > lit)
                 g.drawRect (cell (held - 1).reduced (0.0f, rowH * 0.2f), 1.0f);
             // The numbers: 1-9 in the 5 x 7, 10-16 squeezed into the 3 x 5.
             g.setFont (lcdFont (page == 0 && i < 9 ? type::kValue : type::kCaption, true));
@@ -3063,9 +3080,9 @@ namespace promix
                     dotRect (g, cx, 6 + 8 * r, 1, 1);
                 const float level = i < (int) chs.size() ? ctx.meters.get (chs[(size_t) i].get(), MeterPoint::Input, 0) : 0.0f;
                 const int lit = meterBands (juce::Decibels::gainToDecibels (level, -100.0f));
-                peaks[(size_t) i] = peakHold ? juce::jmax (peaks[(size_t) i], lit) : 0;
+                peaks[(size_t) i] = peakHold() ? juce::jmax (peaks[(size_t) i], lit) : 0;
                 bands (cx - 2, 39, 4, lit);
-                if (peakHold && peaks[(size_t) i] > lit)
+                if (peakHold() && peaks[(size_t) i] > lit)
                     dotFrame (g, cx - 2, 33 - 8 * (peaks[(size_t) i] - 1), 4, 4);
             }
             dotLabel (g, "PEAK HOLD:", 104, 53);
@@ -4234,18 +4251,15 @@ ProMixSurface::ProMixSurface (UiContext& c)
     display.isProtected = [this] (int half) { return isProtected (half); };
     display.setProtected = [this] (int half, bool on)
     {
-        juce::StringArray v;
-        v.addTokens (ctx.settings.getValue (protectKey, "0 0"), " ", "");
-        while (v.size() < 2)
-            v.add ("0");
-        v.set (half, on ? "1" : "0");
-        ctx.settings.setValue (protectKey, v.joinIntoString (" "));
+        pm.setProtected (half, on);
+        ProMixMidi::saveBackup (pm, ctx.settings);
     };
     display.rtnSendShown = [this] { return rtnSend; };
     // The user programs and the Setup Memory (MIDI SETUP, the tables, MEMORY CONTROL
     // CHANGE OUT's choices, LOCAL's levels): the console's memory, kept in the app
     // settings, with MIDI running or not.
     ProMixMidi::loadMemory (pm, ctx.settings);
+    memory = pm.shownMemory(); // the Backup Memory's
     display.libraryChanged = [this] { ctx.settings.setValue (libraryKey, pm.getLibraryText()); };
     display.initializeAll = [this]
     {
@@ -4398,9 +4412,18 @@ void ProMixSurface::pressSel (int i)
 
 bool ProMixSurface::isProtected (int half) const
 {
-    juce::StringArray v;
-    v.addTokens (ctx.settings.getValue (protectKey, "0 0"), " ", "");
-    return v[juce::jlimit (0, 1, half)] == "1";
+    return pm.isProtected (half); // the Backup Memory's
+}
+
+void ProMixSurface::setMemory (int m)
+{
+    memory = juce::jlimit (0, 50, m);
+    if (pm.shownMemory() != memory)
+    {
+        pm.setShownMemory (memory);
+        ProMixMidi::saveBackup (pm, ctx.settings);
+    }
+    repaint();
 }
 
 void ProMixSurface::pressStore()
@@ -4480,6 +4503,12 @@ void ProMixSurface::timerCallback()
     }
     for (auto& [f, key] : functionKeys)
         key->refresh();
+    // A received Backup Memory dump shows its memory.
+    if (const int shown = pm.shownMemory(); shown != memory)
+    {
+        memory = shown;
+        repaint();
+    }
     // SEND3-4 stereo: RTN / SEND's SEND4 is SEND3-4's (p.14).
     if (rtnSend == 3 && pm.get (kSend34Flag) == 1)
     {

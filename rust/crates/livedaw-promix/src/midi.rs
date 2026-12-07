@@ -17,7 +17,9 @@
 //!   and requests `F0 43 2n 7E`, an ASCII header "LM  8A41" and a type letter,
 //!   data bytes sent as two hex digits, a checksum. Sidecar sends and takes
 //!   the Edit Buffer (`M`, memory 127), the program change table (`P`), the
-//!   control change table (`C`), the MIDI setup (`S`) and the effects, dynamics
+//!   control change table (`C`), the Setup Memory (`S`: the MIDI setup, LOCAL
+//!   and its fader levels, MEMORY CONTROL CHANGE OUT's settings), the Backup
+//!   Memory (`B`, `Backup`) and the effects, dynamics
 //!   and EQ user programs (`E`, `O`, `Q`: received ones through
 //!   `Midi::take_program` for the library's owner); scenes 1-50 come with the
 //!   scene memories (`Event::SceneDumpRequest`, `SceneDump`), and a Memory
@@ -195,6 +197,60 @@ pub enum CcOut {
 /// The type letters of the bulk formats (Add-19 to Add-27).
 const HEADER: &[u8; 8] = b"LM  8A41";
 
+/// The Backup Memory's data bytes (Add-21, note 7).
+pub const BACKUP_LEN: usize = 72;
+
+/// The Backup Memory (Add-21, Add-26): the guide gives its size, not what it
+/// holds. Sidecar's: what the console keeps through power off that no other
+/// dump carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Backup {
+    /// MEMORY PROTECT of memories 01-25 and 26-50 (p.65).
+    pub protect: [bool; 2],
+    /// The scene memory number shown (0-50, p.62).
+    pub memory: u8,
+    /// METER's PEAK HOLD (p.19).
+    pub peak_hold: bool,
+    /// EQ LIBRARY's current program on each EQ strip (CH1-16, ST IN, RTN1-2,
+    /// ST OUT): the one last recalled or stored there (0-49, p.22).
+    pub eq_current: [Option<u8>; 20],
+}
+
+impl Default for Backup {
+    fn default() -> Self {
+        Backup { protect: [false; 2], memory: 1, peak_hold: false, eq_current: [None; 20] }
+    }
+}
+
+impl Backup {
+    /// Its 72 bytes (Sidecar's layout): D0-D1 MEMORY PROTECT (1 ON), D2 the
+    /// memory shown, D3 PEAK HOLD (1 ON), D4-D23 the EQ strips' current
+    /// programs (0x7f none), the rest 0.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = vec![0; BACKUP_LEN];
+        out[0] = self.protect[0] as u8;
+        out[1] = self.protect[1] as u8;
+        out[2] = self.memory.min(50);
+        out[3] = self.peak_hold as u8;
+        for (o, e) in out[4..24].iter_mut().zip(&self.eq_current) {
+            *o = e.unwrap_or(0x7f);
+        }
+        out
+    }
+
+    /// Back from `to_bytes`' layout (None: too short).
+    pub fn of_bytes(d: &[u8]) -> Option<Backup> {
+        if d.len() < 24 {
+            return None;
+        }
+        let mut eq_current = [None; 20];
+        for (e, &b) in eq_current.iter_mut().zip(&d[4..24]) {
+            *e = (b < 50).then_some(b);
+        }
+        Some(Backup { protect: [d[0] != 0, d[1] != 0], memory: d[2].min(50), peak_hold: d[3] != 0, eq_current })
+    }
+}
+
 /// The data bytes of a dump type (Add-29's D0..De).
 fn data_len(kind: u8) -> Option<usize> {
     Some(match kind {
@@ -202,6 +258,7 @@ fn data_len(kind: u8) -> Option<usize> {
         b'P' => 128,
         b'C' => 1152,
         b'S' => 26,
+        b'B' => BACKUP_LEN,
         b'E' => 36,
         b'O' => 22,
         b'Q' => 24,
@@ -457,6 +514,8 @@ pub struct Midi {
     pub local_levels: [u8; 16],
     pub cc_out_memory: u8,
     pub cc_out_mask: u8,
+    /// The Backup Memory (Sidecar's contents: `Backup`), the host's to keep.
+    pub backup: Backup,
     /// Bumped whenever a received dump, a RESET or an initialization changes
     /// the setup, the tables or the panel's settings (the host keeps them).
     pub memory_version: u64,
@@ -505,6 +564,7 @@ impl Default for Midi {
             cc_out_memory: 0,
             // Every data type OFF, as p.87's picture of a new console.
             cc_out_mask: 0,
+            backup: Backup::default(),
             memory_version: 0,
             rx_bank: 0,
             last: vec![None; COUNT as usize],
@@ -758,11 +818,15 @@ impl Midi {
     }
 
     /// Initialization (p.92): both tables as a new console's. The MIDI setup,
-    /// LOCAL's levels and MEMORY CONTROL CHANGE OUT's settings stay; Local is ON.
+    /// LOCAL's levels, MEMORY CONTROL CHANGE OUT's settings, MEMORY PROTECT and
+    /// PEAK HOLD stay; Local is ON, memory 01 shows, no EQ program is current
+    /// (the user programs are cleared).
     pub fn initialize(&mut self) {
         self.pc_table = PcTable::default();
         self.cc_map = CcMap::default();
         self.local_off = false;
+        self.backup.memory = 1;
+        self.backup.eq_current = [None; 20];
         self.memory_changed();
     }
 
@@ -808,13 +872,14 @@ impl Midi {
                 self.memory_changed();
             }
             b'S' => {
-                self.setup = setup_of(&data, self.setup);
-                if let [local, memory, mask, ..] = data[16..] {
-                    self.local_off = local != 0;
-                    self.cc_out_memory = memory.min(50);
-                    self.cc_out_mask = mask;
-                }
+                self.take_setup_memory(&data);
                 self.memory_changed();
+            }
+            b'B' => {
+                if let Some(b) = Backup::of_bytes(&data) {
+                    self.backup = b;
+                    self.memory_changed();
+                }
             }
             b'K' => {
                 if let [key, value, ..] = data[..] {
@@ -829,10 +894,11 @@ impl Midi {
     }
 
     /// ALL's data (Add-29, note 18), in the order it goes: the scene memories,
-    /// the Edit Buffer, the two tables, the setup, then the user programs.
+    /// the Edit Buffer, the two tables, the Setup and Backup Memories, then the
+    /// user programs.
     fn all_items() -> Vec<(u8, u8)> {
         let mut items: Vec<(u8, u8)> = (1..=50).map(|n| (b'M', n)).collect();
-        items.extend([(b'M', 127), (b'P', 0), (b'C', 0), (b'S', 0)]);
+        items.extend([(b'M', 127), (b'P', 0), (b'C', 0), (b'S', 0), (b'B', 0)]);
         items.extend((0..10).map(|n| (b'E', n)));
         items.extend((0..10).map(|n| (b'O', n)));
         items.extend((0..20).map(|n| (b'Q', n)));
@@ -851,6 +917,7 @@ impl Midi {
             }
             b'C' => self.out.push_back(dump(tx, b'C', 0, &self.cc_table_bytes())),
             b'S' => self.out.push_back(dump(tx, b'S', 0, &self.setup_memory_bytes())),
+            b'B' => self.out.push_back(dump(tx, b'B', 0, &self.backup.to_bytes())),
             b'E' => {
                 if let Some(p) = c.library.fx_program(30 + number as usize) {
                     self.out.push_back(dump(tx, b'E', number, &fx_program_bytes(&p)));
@@ -877,16 +944,56 @@ impl Midi {
         }
     }
 
-    /// The Setup Memory's 26 bytes (Sidecar's layout): the MIDI setup
-    /// (`setup_bytes`), then LOCAL ON/OFF (1 OFF), MEMORY CONTROL CHANGE OUT's
-    /// memory and data types. LOCAL's sixteen fader levels don't fit the
-    /// guide's 26 bytes: the host keeps them (`local_levels`).
+    /// The Setup Memory's 26 bytes (Sidecar's layout; p.99's items in its
+    /// order, the switches as bits so that LOCAL's fader levels fit):
+    ///
+    /// * D0, D1: the Tx and Rx channels (0-15);
+    /// * D2: control change TX, RX, OMNI, ECHO (bits 0-3), Register mode (bit 4);
+    /// * D3, D4: program change's and bulk's TX, RX, OMNI, ECHO (bits 0-3);
+    /// * D5: INTERVAL TIME (0-10, 100 ms steps);
+    /// * D6: LOCAL (1 OFF); D7-D22: LOCAL's fader levels CH1-16 (0-127);
+    /// * D23, D24: MEMORY CONTROL CHANGE OUT's memory (0 the Edit Buffer,
+    ///   1-50) and data types (bits of `CC_OUT_CATEGORIES`);
+    /// * D25: the layout (1). Sidecar's earlier one (0: a byte per switch, no
+    ///   fader levels) is still read.
     pub fn setup_memory_bytes(&self) -> Vec<u8> {
-        let mut out = setup_bytes(&self.setup);
-        out[16] = self.local_off as u8;
-        out[17] = self.cc_out_memory;
-        out[18] = self.cc_out_mask;
+        let s = &self.setup;
+        let bits = |sw: Switches| sw.tx as u8 | (sw.rx as u8) << 1 | (sw.omni as u8) << 2 | (sw.echo as u8) << 3;
+        let mut out = vec![s.tx_channel, s.rx_channel, bits(s.control) | (s.register_mode as u8) << 4];
+        out.extend([bits(s.program), bits(s.bulk), s.interval, self.local_off as u8]);
+        out.extend(self.local_levels);
+        out.extend([self.cc_out_memory, self.cc_out_mask, SETUP_LAYOUT]);
         out
+    }
+
+    /// A received Setup Memory (`setup_memory_bytes`' layout, or the earlier one).
+    fn take_setup_memory(&mut self, d: &[u8]) {
+        if d.len() < 26 {
+            return;
+        }
+        if d[25] != SETUP_LAYOUT {
+            self.setup = setup_of(d, self.setup);
+            self.local_off = d[16] != 0;
+            self.cc_out_memory = d[17].min(50);
+            self.cc_out_mask = d[18];
+            return;
+        }
+        let sw = |b: u8| Switches { tx: b & 1 != 0, rx: b & 2 != 0, omni: b & 4 != 0, echo: b & 8 != 0 };
+        self.setup = Setup {
+            tx_channel: d[0] & 0xf,
+            rx_channel: d[1] & 0xf,
+            control: sw(d[2]),
+            register_mode: d[2] & 0x10 != 0,
+            program: sw(d[3]),
+            bulk: sw(d[4]),
+            interval: d[5].min(10),
+        };
+        self.local_off = d[6] != 0;
+        for (l, &v) in self.local_levels.iter_mut().zip(&d[7..23]) {
+            *l = v.min(127);
+        }
+        self.cc_out_memory = d[23].min(50);
+        self.cc_out_mask = d[24];
     }
 
     /// BULK DUMP/REQUEST from the panel (p.85): data type `kind` (an index of
@@ -969,8 +1076,13 @@ impl Midi {
     }
 }
 
-/// MIDI SETUP as 26 bytes (Sidecar's layout): Tx and Rx channels; TX, RX,
-/// OMNI, ECHO of program, control and bulk; the mode; the interval.
+/// The Setup Memory's layout (`Midi::setup_memory_bytes`' D25).
+const SETUP_LAYOUT: u8 = 1;
+
+/// MIDI SETUP as 26 bytes (Sidecar's earlier Setup Memory layout, still read):
+/// Tx and Rx channels; TX, RX, OMNI, ECHO of program, control and bulk; the
+/// mode; the interval; D16-D18 LOCAL, MEMORY CONTROL CHANGE OUT's memory and
+/// data types.
 pub fn setup_bytes(s: &Setup) -> Vec<u8> {
     let mut out = vec![s.tx_channel, s.rx_channel];
     for sw in [s.program, s.control, s.bulk] {
@@ -1308,15 +1420,32 @@ mod tests {
         m.local_off = true;
         m.cc_out_memory = 7;
         m.cc_out_mask = 0b1010_0101;
+        m.local_levels[15] = 127;
+        m.setup.control.omni = true;
+        m.setup.register_mode = true;
+        m.setup.bulk.omni = true;
+        m.setup.program.echo = true;
+        m.setup.interval = 10;
         m.receive(&mut c, &request(0, b'S', 0));
         let setup_dump = m.take_out().unwrap();
         let (_, kind, _, data) = parse_dump(&setup_dump).unwrap();
-        assert_eq!((kind, data.len(), data[16], data[17], data[18]), (b'S', 26, 1, 7, 0b1010_0101));
+        assert_eq!((kind, data.len()), (b'S', 26), "Add-20's 26 bytes");
+        assert_eq!((data[6], data[11], data[22], data[23], data[24]), (1, 0x55, 127, 7, 0b1010_0101));
         let mut m2 = Midi::default();
         m2.receive(&mut c, &setup_dump);
         assert!(m2.local_off);
+        assert_eq!(m2.setup, m.setup, "the MIDI setup");
+        assert_eq!(m2.local_levels, m.local_levels, "LOCAL's fader levels (p.99)");
         assert_eq!((m2.cc_out_memory, m2.cc_out_mask), (7, 0b1010_0101));
         assert_eq!(m2.memory_version, 1, "the host saves it");
+        // Sidecar's earlier layout (a byte per switch, no fader levels) is still read.
+        let mut old = setup_bytes(&m.setup);
+        (old[16], old[17], old[18]) = (1, 9, 0x0f);
+        let mut m3 = Midi::default();
+        m3.local_levels[0] = 33;
+        m3.receive(&mut c, &dump(0, b'S', 0, &old));
+        assert_eq!((m3.setup, m3.local_off, m3.cc_out_memory, m3.cc_out_mask), (m.setup, true, 9, 0x0f));
+        assert_eq!(m3.local_levels[0], 33, "kept");
         // A table received, a RESET, an initialization: noted too.
         m2.receive(&mut c, &dump(0, b'P', 0, &[3; 128]));
         assert_eq!((m2.pc_table.scenes[0], m2.memory_version), (Some(3), 2));
@@ -1326,6 +1455,40 @@ mod tests {
         assert_eq!((m2.pc_table.scenes[0], m2.cc_map.of(0), m2.local_off), (Some(1), Some((0, 0)), false));
         assert_eq!(m2.memory_version, 4);
         assert_eq!((m2.cc_out_memory, m2.setup.register_mode), (7, m.setup.register_mode), "the setup stays");
+    }
+
+    #[test]
+    fn the_backup_memory_dump() {
+        let e = promix();
+        let (mut s, lib) = (State::default(), Library::default());
+        let mut c = Console::new(&e, &mut s, &lib);
+        let mut m = Midi::default();
+        assert_eq!(m.backup, Backup { protect: [false; 2], memory: 1, peak_hold: false, eq_current: [None; 20] });
+        m.backup.protect[1] = true;
+        m.backup.memory = 37;
+        m.backup.peak_hold = true;
+        m.backup.eq_current[3] = Some(42);
+        m.backup.eq_current[19] = Some(0);
+        // Its request (Add-26) answered with Add-21's 154 bytes of count (72 x 2 + 10).
+        m.receive(&mut c, &request(0, b'B', 0));
+        let d = m.take_out().unwrap();
+        assert_eq!((d[4], d[5]), (0x01, 0x1a));
+        let (_, kind, number, data) = parse_dump(&d).unwrap();
+        assert_eq!((kind, number, data.len()), (b'B', b' ', 72));
+        assert_eq!(&data[..5], [0, 1, 37, 1, 0x7f]);
+        // Into another console, which saves it.
+        let mut m2 = Midi::default();
+        m2.receive(&mut c, &d);
+        assert_eq!((m2.backup, m2.memory_version), (m.backup, 1));
+        // Initialization: memory 01, no EQ program current; PROTECT and PEAK HOLD stay.
+        m2.initialize();
+        assert_eq!(m2.backup, Backup { protect: [false, true], peak_hold: true, ..Backup::default() });
+        // Out of range values come back in range.
+        let mut wild = m.backup.to_bytes();
+        (wild[2], wild[4]) = (99, 60);
+        let b = Backup::of_bytes(&wild).unwrap();
+        assert_eq!((b.memory, b.eq_current[0]), (50, None));
+        assert_eq!(Backup::of_bytes(&[0; 10]), None);
     }
 
     #[test]
@@ -1422,13 +1585,13 @@ mod tests {
         }
         assert_eq!(asked, (5..=15).collect::<Vec<u8>>());
         // ALL (Add-29, note 18): the 50 scenes, then the Edit Buffer, the tables,
-        // the setup and the 40 user programs.
+        // the Setup and Backup Memories and the 40 user programs.
         assert!(m.panel_bulk(&c, false, 0, 0, 0));
         assert_eq!(std::iter::from_fn(|| m.take_event()).count(), 50);
         let all = kinds(&mut m);
-        assert_eq!(all.len(), 44);
-        assert_eq!(&all[..5], [(b'M', 127), (b'P', b' '), (b'C', b' '), (b'S', b' '), (b'E', 0)]);
-        assert_eq!(all[43], (b'Q', 19));
+        assert_eq!(all.len(), 45);
+        assert_eq!(&all[..6], [(b'M', 127), (b'P', b' '), (b'C', b' '), (b'S', b' '), (b'B', b' '), (b'E', 0)]);
+        assert_eq!(all[44], (b'Q', 19));
         // BULK REQUEST: the requests; ALL as the All request.
         assert!(m.panel_bulk(&c, true, 1, 3, 4));
         assert!(m.panel_bulk(&c, true, 0, 0, 0));
