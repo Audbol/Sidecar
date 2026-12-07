@@ -145,9 +145,7 @@ private:
         touch (d, "Scene Name");
         for (int i = 0; i < 6; ++i)
             touch (d, "Keyboard Backspace");
-        d.mouseUp (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), {}, {}, {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &d, &d,
-                                     juce::Time::getCurrentTime(), {}, juce::Time::getCurrentTime() - juce::RelativeTime::milliseconds (700), 1, false));
-        touch (d, "Keyboard Shift");
+        d.holdField (d.findField ("Keyboard Shift"));
         type (d, "ab");
         touch (d, "Keyboard Shift");
         type (d, "c");

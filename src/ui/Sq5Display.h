@@ -353,6 +353,13 @@ public:
     int findField (const juce::String& title) const;
     /** Presses a field as a touch would. */
     void touchField (int index);
+    /** Presses a field as a touch held for a second would (Shift's caps lock, sequential patching). */
+    void holdField (int index)
+    {
+        lastPressMs = 1000;
+        touchField (index);
+        lastPressMs = 0;
+    }
     int getSelectedField() const noexcept { return selected; }
     /** What the touchscreen rotary adjusts (invalid: nothing selected). */
     KnobBinding getRotaryBinding() const;
