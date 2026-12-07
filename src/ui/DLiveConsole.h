@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <vector>
 
 namespace livedaw::ui::dl
@@ -118,11 +119,27 @@ namespace console
         void setSides (const Mix&, int sides);
     };
 
+    /** A Source Selector member's own name and colour (the guide's 9.9: apart from the source's
+        own, for the operators); colour: a palette index (1-based), 0 the source's. */
+    struct MemberLabel
+    {
+        juce::String name;
+        int colour = 0;
+        bool operator== (const MemberLabel& o) const noexcept { return name == o.name && colour == o.colour; }
+        bool operator!= (const MemberLabel& o) const noexcept { return ! operator== (o); }
+        bool isEmpty() const noexcept { return name.isEmpty() && colour <= 0; }
+    };
+    constexpr int kSelectors = 20, kSelectorMembers = 20;
+
     struct State
     {
         // Scene memories (the console text).
         gang::Set gangs;
         std::array<TalkGroup, kTalkGroups> talkGroups;
+        /** Source Selector members' labels, by selector * kSelectorMembers + member. */
+        std::map<int, MemberLabel> memberLabels;
+        MemberLabel memberLabel (int selector, int member) const;
+        void setMemberLabel (int selector, int member, const MemberLabel&);
         // The show alone (the console data).
         SigGen sigGen;
         std::array<bool, kTalkGroups> talkSelected {};

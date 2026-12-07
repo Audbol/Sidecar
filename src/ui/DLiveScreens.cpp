@@ -5875,6 +5875,8 @@ bool MixRackScreen::toggleSelectorSource (Strip* s)
         ld::ld_selector_set_source (e, selector, m, -1, 0);
         if (selectorTouched == m)
             selectorTouched = -1;
+        if (! getMemberLabel (m).isEmpty())
+            setMemberLabel (m, {}, 0); // the next source in its place starts with its own
         repaint();
         return true;
     }
@@ -5951,6 +5953,56 @@ void MixRackScreen::playSelectorMember (int member)
     repaint();
 }
 
+console::MemberLabel MixRackScreen::getMemberLabel (int member) const
+{
+    return console::read (ctx.engine).memberLabel (selector, member);
+}
+
+void MixRackScreen::setMemberLabel (int member, const juce::String& name, int colour)
+{
+    auto state = console::read (ctx.engine);
+    state.setMemberLabel (selector, member, { name.trim().substring (0, 16), juce::jmax (0, colour) });
+    console::write (ctx.engine, state);
+    repaint();
+}
+
+void MixRackScreen::showMemberMenu (int member)
+{
+    auto* source = selectorStrip (member);
+    if (source == nullptr)
+        return;
+    const auto label = getMemberLabel (member);
+    juce::PopupMenu menu, colours;
+    menu.addSectionHeader ("Member " + juce::String (member + 1) + ": " + nameOf (*source));
+    menu.addItem (1, "Name...");
+    for (int i = 1; i <= palette::count(); ++i)
+        colours.addColouredItem (100 + i, consoleColourName (i), consoleColour (i), true, label.colour == i);
+    menu.addSubMenu ("Colour", colours);
+    menu.addItem (2, "The source's own name and colour", ! label.isEmpty());
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withTargetScreenArea (localAreaToGlobal (selectorSlot (member).toNearestInt())),
+                        [safe = juce::Component::SafePointer<MixRackScreen> (this), member] (int r)
+                        {
+                            if (safe == nullptr || r <= 0)
+                                return;
+                            const auto now = safe->getMemberLabel (member);
+                            if (r == 2)
+                                safe->setMemberLabel (member, {}, 0);
+                            else if (r >= 100)
+                                safe->setMemberLabel (member, now.name, r - 100);
+                            else if (r == 1)
+                            {
+                                popups::TextOptions options;
+                                options.maxLength = 16;
+                                auto* src = safe->selectorStrip (member);
+                                popups::editText (*safe, "MEMBER NAME", now.name.isNotEmpty() || src == nullptr ? now.name : nameOf (*src), [safe, member] (const juce::String& name)
+                                {
+                                    if (safe != nullptr)
+                                        safe->setMemberLabel (member, name, safe->getMemberLabel (member).colour);
+                                }, options);
+                            }
+                        });
+}
+
 Strip* MixRackScreen::getSelectorOutput() const
 {
     return selectorOutputOf (ctx.engine, selector);
@@ -5976,8 +6028,8 @@ void MixRackScreen::buildSourceSelector()
     // The guide's 9.9, on the photographed page. Where a mouse and Sidecar differ from the
     // console, this is Sidecar's reading: a touch on a source of the top pane puts it in the
     // selector or takes it out (the console drags them down); a touch on a member plays it and
-    // puts its on-level on the data rotary (the console's IP controllers choose the source; its
-    // members' own names and colours aren't kept).
+    // puts its on-level on the data rotary (the console's IP controllers choose the source), and
+    // a second touch offers its own name and colour.
     auto* e = ctx.engine.getHandle();
     areas.push_back ({ at (480, 345, 1510, 715).toFloat(), {} });
     areas.push_back ({ at (430, 730, 1215, 1010).toFloat(), {} });
@@ -6975,12 +7027,14 @@ void MixRackScreen::paint (juce::Graphics& g)
             }
         }
         const int active = ld::ld_selector_active (ctx.engine.getHandle(), selector);
+        const auto labels = console::read (ctx.engine);
         for (int m = 0; m < kSelectorSources; ++m)
         {
             const auto slot = selectorSlot (m);
             float db = 0.0f;
             auto* st = selectorStrip (m, &db);
-            g.setColour (juce::Colour (0xff7d97a9));
+            const auto own = st != nullptr ? labels.memberLabel (selector, m) : console::MemberLabel {};
+            g.setColour (own.colour > 0 ? consoleColour (own.colour).interpolatedWith (juce::Colour (0xff7d97a9), 0.35f) : juce::Colour (0xff7d97a9));
             g.fillRect (slot);
             const auto head = slot.withHeight (slot.getHeight() * 0.36f);
             g.setColour (st != nullptr && m == active ? kGreen : juce::Colour (0xff35485a));
@@ -6992,7 +7046,7 @@ void MixRackScreen::paint (juce::Graphics& g)
             text (g, head, st->getKind() == StripKind::Channel ? "Ip " + juce::String (st->getNumber()) : st->getLabel(), 10.5f, juce::Colours::white, juce::Justification::centred);
             auto body = slot.withTrimmedTop (head.getHeight());
             const auto bar = body.removeFromBottom (5.0f).reduced (4.0f, 1.0f);
-            text (g, body, nameOf (*st).substring (0, 12), 11.5f, juce::Colours::white, juce::Justification::centred, true);
+            text (g, body, (own.name.isNotEmpty() ? own.name : nameOf (*st)).substring (0, 12), 11.5f, juce::Colours::white, juce::Justification::centred, true);
             g.setColour (juce::Colour (0xff070914));
             g.fillRect (bar);
             g.setColour (juce::Colour (0xffd8e6ee));
@@ -7177,7 +7231,10 @@ void MixRackScreen::mouseDown (const juce::MouseEvent& e)
         for (int m = 0; m < kSelectorSources; ++m)
             if (selectorSlot (m).contains (p))
             {
-                playSelectorMember (m);
+                if (m == selectorTouched && selectorStrip (m) != nullptr)
+                    showMemberMenu (m); // a second touch: its own name and colour
+                else
+                    playSelectorMember (m);
                 return;
             }
     }
@@ -11198,7 +11255,7 @@ juce::String screenHelp (const juce::String& key)
         { "Scenes/Import", "Select Show opens another show of this console. Touch its scenes to choose them, then drag them into Local Scenes: they go in where they are dropped, and the scenes there move down. The console stays as it is." },
         { "Scenes/Safes", "Make kinds of settings, or whole strips, safe from every scene recall. The ALL column's rows make a whole strip safe. Other: Ganging and the Talkback Groups, each safe as a whole." },
         { "Ganging", "Sixteen gangs (the numbers at the top; yellow when one has members). Choose Ip or Mix, touch the members (a strip is in one gang at most, mixes of one kind), then the attributes they share, and Apply. A change on one member goes to the others. Gangs are stored in scenes and the show; a scene recall brings its gangs back, unless Ganging is safe in Global Scene Safes (its Other column)." },
-        { "MixRack", "How the console is laid out: mixes and stereos (Apply resets the mixes only), names and colours, AMM. Network has the MIDI channel of MIDI over TCP and who is connected. Audio's Source Selector: touch a source to put it in the selector or take it out, touch a member to play it (the others fade out) and turn its on-level; Off plays none. Talkback: Groups has twelve Talkback Groups; with Assign, touch a group, then the mixes it talks to (touch the group again to name it); with Select, touch the groups that are on (one at a time unless Additive Mode is on). Settings: Latching (a short press of a talk key latches it), Dim PAFL while talking, the talkback channel (Apply) and its preamp; Trim is the talkback level. Mute Groups: the eight groups, the strips in each by type (touch one to put it in or take it out) and the group's Mute. SigGen: touch the mixes it plays into (each half of a stereo mix's key a side), its signal, level and Mute; it stops while talkback talks. Controllers: Sidecar has none to manage. Dimmed parts have nothing behind them yet." },
+        { "MixRack", "How the console is laid out: mixes and stereos (Apply resets the mixes only), names and colours, AMM. Network has the MIDI channel of MIDI over TCP and who is connected. Audio's Source Selector: touch a source to put it in the selector or take it out, touch a member to play it (the others fade out) and turn its on-level, touch it again for a name and colour of its own (scenes keep them); Off plays none. Talkback: Groups has twelve Talkback Groups; with Assign, touch a group, then the mixes it talks to (touch the group again to name it); with Select, touch the groups that are on (one at a time unless Additive Mode is on). Settings: Latching (a short press of a talk key latches it), Dim PAFL while talking, the talkback channel (Apply) and its preamp; Trim is the talkback level. Mute Groups: the eight groups, the strips in each by type (touch one to put it in or take it out) and the group's Mute. SigGen: touch the mixes it plays into (each half of a stereo mix's key a side), its signal, level and Mute; it stops while talkback talks. Controllers: Sidecar has none to manage. Dimmed parts have nothing behind them yet." },
         { "Surface", "What this surface does: which strips sit on each layer, the SoftKeys and the four custom rotaries. All of it stays in Sidecar's settings, one set for each surface." },
         { "Util", "Memory: the Show Manager lists the console's shows (Sidecar's Library folder; the four templates at the top) and the USB shows (a folder you choose). Recall, Store Show, Overwrite, Info, Delete and Rename; the middle keys copy between the two. A template's Recall lays the mixes out as it has them. Library Manager does the same for presets. Utility: History is Sidecar's event log; Firmware its version. Control: the MIDI channel." },
         { "Library", "The presets of the kind the page works on: a whole input or mix channel, its gate, PEQ or compressor, or an FX unit. Touch one in User (Sidecar's Library folder) or USB, then Recall; Store New keeps what is set now, Overwrite replaces the one chosen, Delete moves it to the bin." },

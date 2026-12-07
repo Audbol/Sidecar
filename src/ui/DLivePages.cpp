@@ -979,17 +979,44 @@ namespace console
                 mixes.add (mixText (m));
             lines.add ("talk " + juce::String (i + 1) + " " + escaped (t.name) + "|" + mixes.joinIntoString (" "));
         }
+        // Source Selector members' own labels ("member selector member colour|name").
+        for (const auto& [key, label] : memberLabels)
+            if (! label.isEmpty())
+                lines.add ("member " + juce::String (key / kSelectorMembers + 1) + " " + juce::String (key % kSelectorMembers + 1) + " " + juce::String (label.colour) + "|" + escaped (label.name));
         return lines.joinIntoString ("\n");
+    }
+
+    MemberLabel State::memberLabel (int selector, int member) const
+    {
+        const auto it = memberLabels.find (selector * kSelectorMembers + member);
+        return it != memberLabels.end() ? it->second : MemberLabel {};
+    }
+
+    void State::setMemberLabel (int selector, int member, const MemberLabel& label)
+    {
+        if (! juce::isPositiveAndBelow (selector, kSelectors) || ! juce::isPositiveAndBelow (member, kSelectorMembers))
+            return;
+        if (label.isEmpty())
+            memberLabels.erase (selector * kSelectorMembers + member);
+        else
+            memberLabels[selector * kSelectorMembers + member] = label;
     }
 
     void State::readScene (const juce::String& text)
     {
         gangs = {};
         talkGroups = {};
+        memberLabels.clear();
         for (const auto& line : juce::StringArray::fromLines (text))
         {
             if (line.startsWith ("gangs "))
                 gangs = gang::fromText (line.substring (6));
+            else if (line.startsWith ("member "))
+            {
+                const auto f = juce::StringArray::fromTokens (line.upToFirstOccurrenceOf ("|", false, false), " ", {});
+                if (f.size() >= 4)
+                    setMemberLabel (f[1].getIntValue() - 1, f[2].getIntValue() - 1, { unescaped (line.fromFirstOccurrenceOf ("|", false, false)), juce::jmax (0, f[3].getIntValue()) });
+            }
             else if (line.startsWith ("talk "))
             {
                 const auto rest = line.substring (5);

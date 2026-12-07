@@ -592,6 +592,10 @@ public:
     /** A member touched: it plays (the others fade out) and its on-level goes to the rotary.
         -1: Off. */
     void playSelectorMember (int member);
+    /** A member's own name and colour (empty and 0: the source's), kept in scenes. A second
+        touch on a member offers them. */
+    void setMemberLabel (int member, const juce::String& name, int colour);
+    console::MemberLabel getMemberLabel (int member) const;
     /** Set Output: a mono or stereo Aux or Matrix, nullptr: unassigned. */
     void setSelectorOutput (Strip*);
     Strip* getSelectorOutput() const;
@@ -681,6 +685,7 @@ private:
     juce::Rectangle<float> selectorSlot (int member) const;
     KnobBinding selectorFade (bool out);
     KnobBinding selectorLevel (int member);
+    void showMemberMenu (int member);
 
     void buildMixerConfig();
     void buildInputStereos();
