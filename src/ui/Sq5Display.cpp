@@ -611,6 +611,13 @@ void Display::rebuild()
     fields.clear();
     lists.clear();
     popupFrom = -1;
+    if (screen != Screen::Io)
+    {
+        // Leaving I/O turns the Patch switch off (p.24).
+        ioPatch = false;
+        ioRun = {};
+        ioSocketPopup = -1;
+    }
     const int was = selected;
     selected = -1;
     if (! hasLibrary())
@@ -2283,7 +2290,10 @@ void Display::paint (juce::Graphics& g)
         paintSceneMarks (g);
     if (popupFrom >= 0)
     {
-        paintKeyboard (g);
+        if (naming.open)
+            paintKeyboard (g);
+        else
+            paintSocketPopup (g);
         for (int i = popupFrom; i < (int) fields.size(); ++i)
             paintField (g, fields[(size_t) i], i == selected);
     }
@@ -2303,6 +2313,7 @@ void Display::mouseDown (const juce::MouseEvent& e)
     pressed = -1;
     dragStartBank = bankFirst;
     dragStartOther = screen == Screen::Scenes ? sceneFirst : screen == Screen::Io ? ioFirst : screen == Screen::Meters ? meterFirst : sendFirst;
+    dragStartSocket = ioSocketFirst;
     dragList = nullptr;
     if (locked)
     {
@@ -2378,10 +2389,16 @@ void Display::mouseDrag (const juce::MouseEvent& e)
         sceneFirst = dragStartOther - stepY;
         rebuild();
     }
-    else if (screen == Screen::Io && ioFirst != dragStartOther - stepY)
+    else if (screen == Screen::Io)
     {
-        ioFirst = dragStartOther - stepY;
-        rebuild();
+        // Up and down through the rows, left and right through the sockets (p.23).
+        const int stepSocket = juce::roundToInt ((float) e.getDistanceFromDragStartX() / (matrixArea().getWidth() / (float) kIoCols));
+        if (ioFirst != dragStartOther - stepY || ioSocketFirst != dragStartSocket - stepSocket)
+        {
+            ioFirst = dragStartOther - stepY;
+            ioSocketFirst = dragStartSocket - stepSocket;
+            rebuild();
+        }
     }
 }
 

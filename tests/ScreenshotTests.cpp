@@ -4753,19 +4753,12 @@ public:
             skin.findKey (key)->onClick();
             shot (name);
         }
-        // I/O's Inputs: socket 3 to Ip1, the first crosspoint under the side tabs.
+        // I/O's Inputs: socket 3 to Ip1, with the Patch switch on.
         skin.findKey ("I/O")->onClick();
-        const auto crosspoint = [&display] (int row, int col)
-        {
-            int area = 0;
-            for (int i = 0; i < (int) display.getFields().size(); ++i)
-                if (display.getFields()[(size_t) i].kind == Field::Area && area++ == row * 14 + col)
-                    return i;
-            return -1;
-        };
-        display.touchField (crosspoint (0, 2));
+        display.touchField (display.findField ("Patch"));
+        display.touchField (display.findField ("Block 1 3"));
         expectEquals (channels[0]->params.inputLeft.load(), 2, "patched");
-        display.touchField (crosspoint (0, 0));
+        display.touchField (display.findField ("Block 1 1"));
         expectEquals (channels[0]->params.inputLeft.load(), 0, "patched back");
         // Routing's details: the Sends and DCA assignment work.
         display.showBlock (Block::Sends);

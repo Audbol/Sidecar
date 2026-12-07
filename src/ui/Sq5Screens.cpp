@@ -9,6 +9,7 @@
 #include "engine/MixerEngine.h"
 #include "engine/Models.h"
 #include "engine/SqMidi.h"
+#include "engine/UsbRecorder.h"
 #include "ui/MeterBank.h"
 
 #include <algorithm>
@@ -26,27 +27,6 @@ namespace
     const juce::Colour kWell (0xff071019), kLine (0xff8fbcd9), kColumn (0xff3f82b3), kColumnSelected (0xff4aa56f), kPink (0xffe05cc8), kGreenBar (0xff7ee02e),
         kCurrent (0xff8fd14f), kNext (0xffb4c24a), kOffCell (0xff3a5a82), kOnCell (0xffe4ebf2);
     constexpr float kTabWidth = 70.0f;
-    /** I/O's Outputs: LR's sides, Mix 1-12 (their first side), then the 48 input channels'
-        Direct Outs (p.23). */
-    constexpr int kDirectOutRows = 48;
-    constexpr int outputRows = 2 + kMixes + kDirectOutRows;
-    int outputRowSource (MixerEngine& e, int row)
-    {
-        if (row < 2 + kMixes)
-            return row < 2 ? MixerEngine::stripSource (StripKind::Main, 0, row) : MixerEngine::stripSource (StripKind::Bus, row - 2, 0);
-        // A stereo pair's even channel is its odd channel's right side (Input Stereo, p.86).
-        const int ch = row - 2 - kMixes;
-        const auto& channels = e.getChannels();
-        const bool right = ch % 2 == 1 && ch - 1 < (int) channels.size() && channels[(size_t) (ch - 1)]->params.stereo.load();
-        return DirectOut { StripKind::Channel, (right ? ch - 1 : ch) + 1, right ? 1 : 0, false }.code();
-    }
-    juce::String outputRowName (MixerEngine& e, int row)
-    {
-        if (row >= 2 + kMixes)
-            return "Ip" + juce::String (row - 1 - kMixes) + " DO";
-        return row < 2 ? juce::String (row == 0 ? "LR L" : "LR R") : e.getBuses()[(size_t) (row - 2)]->getName();
-    }
-
     void text (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& t, float size, juce::Colour c,
                juce::Justification j = juce::Justification::centred, bool bold = false)
     {
@@ -1908,8 +1888,9 @@ void Display::buildAudioSetup()
     }
     if (audioTab == 1)
     {
-        // As p.96. Sidecar's talkback comes from a channel, so Gain and 48V are that
-        // channel's socket (as when a socket is shared, p.96); Trim is the talkback's own.
+        // As p.96. Sidecar's talkback comes from a channel, so Gain, Pad and 48V are that
+        // channel's socket (as when a socket is shared, p.96); Trim is the talkback's own. The
+        // HPF is the talkback's own on the console, apart from any channel's: none here.
         auto& talk = e.talk;
         const float px = body.getX(), pw = 336.0f;
         add (Field::Header, { px, top, pw, 18 }, "Source Select");
@@ -1946,7 +1927,11 @@ void Display::buildAudioSetup()
             add (Field::Button, { px + 18, top + 100, 66, 30 }, "48V").enabled = false;
             add (Field::Value, { px + 240, top + 92, 80, 44 }, "Gain").enabled = false;
         }
-        add (Field::Button, { px + 112, top + 100, 66, 30 }, "Pad").enabled = false;
+        // The socket's pad, as the channel's Preamp page has it (p.96: the same settings).
+        if (src != nullptr)
+            addPad ({ px + 112, top + 100, 66, 30 }, [strip] { return strip->params.inputLeft.load(); });
+        else
+            add (Field::Button, { px + 112, top + 100, 66, 30 }, "Pad").enabled = false;
         const float y = top + 146.0f;
         add (Field::Header, { px, y, 106, 34 }, "HPF");
         add (Field::Value, { px + 14, y + 40, 80, 44 }, "Frequency").enabled = false; // an HPF of the talkback's own: none
@@ -2073,7 +2058,7 @@ void Display::buildSurfaceSetup()
         };
         cell (0, 0, "Confirm Scene Operations", "sq5.prefs.confirmScene", true, false);
         cell (1, 0, "Preamp On Surface", prefs::preampOnSurface, true, true);
-        cell (2, 0, "Safe I/O Patching", "sq5.prefs.safePatch", true, false);
+        cell (2, 0, "Safe I/O Patching", prefs::safePatch, true, true);
         cell (0, 1, "Processing Screens Follow Surface", "sq5.prefs.followSurface", false, false);
         cell (1, 1, "PEQ Band Follow Screen", "sq5.prefs.peqFollow", true, false);
         cell (2, 1, "FX Screen Follow Sel", prefs::fxFollowSel, true, true);
@@ -3844,94 +3829,490 @@ void Display::paintUtility (juce::Graphics& g)
 //==============================================================================
 // I/O
 
+namespace
+{
+    /** I/O's sockets (pp.23-26): Sidecar's local ones are the audio device's first inputs and
+        outputs; its USB ones the USB player's channels (inputs) and the USB recorder's ports
+        (outputs). SLink, ME and I/O Port have nothing behind them here. */
+    constexpr int kLocalOutputs = 16;
+    constexpr float kIoSubX = 76.0f, kIoSubW = 44.0f, kIoLabelX = 124.0f, kIoLabelW = 66.0f;
+    const juce::Colour kRunCell (0xff3d8fe0);
+
+    /** A row of the I/O matrix: Inputs' destination (a channel's input, a mix's Ext In), or a
+        source (Outputs', Tie Lines'): an engine source or PAFL's side, and the USB recorder's
+        tap of it. */
+    struct IoRow
+    {
+        juce::String name;
+        Strip* dest = nullptr;
+        bool ext = false;
+        int source = -1;
+        Strip* strip = nullptr; // a mix's, LR's or a matrix's own output, which may feed a socket too
+        int side = 0;
+        int pafl = -1;
+        UsbRecorder::Tap tap;
+    };
+
+    UsbRecorder::Tap directTap (int code)
+    {
+        UsbRecorder::Tap t;
+        t.kind = UsbRecorder::Tap::Kind::Direct;
+        t.direct = code;
+        return t;
+    }
+
+    UsbRecorder::Tap sourceTap (int source)
+    {
+        UsbRecorder::Tap t;
+        t.kind = UsbRecorder::Tap::Kind::Source;
+        t.source = source;
+        return t;
+    }
+
+    std::vector<IoRow> ioRowsOf (MixerEngine& e, int tab, int sub)
+    {
+        std::vector<IoRow> rows;
+        const auto at = [] (const MixerEngine::StripList& l, int i) { return i < (int) l.size() ? l[(size_t) i].get() : nullptr; };
+        if (tab == 0)
+        {
+            // Inputs: the 48 input channels, or the mixes' Ext Ins (LR, the mixes, the matrices).
+            if (sub == 0)
+            {
+                for (int i = 0; i < 48; ++i)
+                    if (auto* s = at (e.getChannels(), i))
+                        rows.push_back ({ s->getName(), s });
+                return rows;
+            }
+            if (auto* lr = at (e.getMains(), 0))
+                rows.push_back ({ "LR", lr, true });
+            for (int i = 0; i < kMixes; ++i)
+                if (auto* s = at (e.getBuses(), i))
+                    rows.push_back ({ s->getName(), s, true });
+            for (int i = 0; i < 3; ++i)
+                if (auto* s = at (e.getMatrices(), i))
+                    rows.push_back ({ s->getName(), s, true });
+            return rows;
+        }
+        if (tab == 2)
+        {
+            // Tie Lines: the input sockets.
+            for (int i = 0; i < (sub == 0 ? kLocalSockets : UsbRecorder::kNumChannels); ++i)
+            {
+                IoRow r;
+                r.source = sub == 0 ? i : UsbRecorder::playerSource (i);
+                r.name = (sub == 0 ? "Local " : "USB ") + juce::String (i + 1);
+                r.tap = sourceTap (r.source);
+                rows.push_back (r);
+            }
+            return rows;
+        }
+        if (sub == 0)
+        {
+            // Direct Outs: a stereo pair's even channel is its odd channel's right side (p.86).
+            const auto& channels = e.getChannels();
+            for (int ch = 0; ch < 48 && ch < (int) channels.size(); ++ch)
+            {
+                const bool right = ch % 2 == 1 && channels[(size_t) (ch - 1)]->params.stereo.load();
+                IoRow r;
+                r.name = "Ip" + juce::String (ch + 1) + " DO";
+                r.source = DirectOut { StripKind::Channel, (right ? ch - 1 : ch) + 1, right ? 1 : 0, false }.code();
+                r.tap = directTap (r.source);
+                rows.push_back (r);
+            }
+            return rows;
+        }
+        if (sub == 1)
+        {
+            // Mix Outs: LR, the mixes and the matrices, each side of a stereo one.
+            const auto mix = [&rows] (Strip* s, StripKind kind, int index, const juce::String& name)
+            {
+                if (s == nullptr)
+                    return;
+                const int sides = kind == StripKind::Main || s->getNumChannels() > 1 ? 2 : 1;
+                for (int side = 0; side < sides; ++side)
+                {
+                    IoRow r;
+                    r.name = sides > 1 ? name + (side == 0 ? " L" : " R") : name;
+                    r.source = MixerEngine::stripSource (kind, index, side);
+                    r.strip = s;
+                    r.side = side;
+                    r.tap.kind = UsbRecorder::Tap::Kind::Strip;
+                    r.tap.stripKind = kind;
+                    r.tap.stripNumber = index + 1;
+                    r.tap.channel = side;
+                    rows.push_back (r);
+                }
+            };
+            mix (at (e.getMains(), 0), StripKind::Main, 0, "LR");
+            for (int i = 0; i < kMixes; ++i)
+                mix (at (e.getBuses(), i), StripKind::Bus, i, at (e.getBuses(), i) != nullptr ? at (e.getBuses(), i)->getName() : juce::String());
+            for (int i = 0; i < 3; ++i)
+                mix (at (e.getMatrices(), i), StripKind::Matrix, i, "Mtx" + juce::String (i + 1));
+            return rows;
+        }
+        if (sub == 2)
+        {
+            // Rack FX: the FX engines' outputs, their returns' inputs (Sidecar's reading of the
+            // wet signal: before the return's own processing).
+            for (int fx = 0; fx < 8; ++fx)
+                for (int side = 0; side < 2; ++side)
+                {
+                    IoRow r;
+                    r.name = "FX" + juce::String (fx + 1) + (side == 0 ? " L" : " R");
+                    DirectOut d { StripKind::Aux, fx + 1, side, false };
+                    d.tap = ld::kTapIn;
+                    r.source = d.code();
+                    r.tap = directTap (r.source);
+                    rows.push_back (r);
+                }
+            return rows;
+        }
+        // Listen Out: PAFL's sides (the monitor path's outputs). The talkback and the Listen
+        // outputs have nothing of their own here.
+        for (int side = 0; side < 2; ++side)
+        {
+            IoRow r;
+            r.name = side == 0 ? "PAFL L" : "PAFL R";
+            r.pafl = side;
+            rows.push_back (r);
+        }
+        return rows;
+    }
+} // namespace
+
+int Display::ioRowCount() const { return (int) ioRowsOf (ctx.engine, ioTab, ioSub[(size_t) ioTab]).size(); }
+
+juce::String Display::ioRowName (int row) const
+{
+    const auto rows = ioRowsOf (ctx.engine, ioTab, ioSub[(size_t) ioTab]);
+    return juce::isPositiveAndBelow (row, (int) rows.size()) ? rows[(size_t) row].name : juce::String();
+}
+
+int Display::ioColumnCount() const
+{
+    const bool usb = ioSocketType[ioTab == 0 ? 0 : 1] == 1;
+    return usb ? UsbRecorder::kNumChannels : ioTab == 0 ? kLocalSockets : kLocalOutputs;
+}
+
+juce::String Display::ioColumnName (int col) const
+{
+    return (ioSocketType[ioTab == 0 ? 0 : 1] == 1 ? "USB " : "Local ") + juce::String (col + 1);
+}
+
+int Display::ioBlock (int row, int col) const
+{
+    const auto rows = ioRowsOf (ctx.engine, ioTab, ioSub[(size_t) ioTab]);
+    if (! juce::isPositiveAndBelow (row, (int) rows.size()) || ! juce::isPositiveAndBelow (col, ioColumnCount()))
+        return -1;
+    const auto& r = rows[(size_t) row];
+    auto& e = ctx.engine;
+    if (ioTab == 0)
+    {
+        const int input = ioSocketType[0] == 1 ? UsbRecorder::playerSource (col) : col;
+        return (r.ext ? r.dest->mixInput().extSource.load() : r.dest->params.inputLeft.load()) == input ? 1 : 0;
+    }
+    if (ioSocketType[1] == 1)
+    {
+        // The USB recorder's ports: what a tap can take (not the monitor path).
+        if (r.pafl >= 0)
+            return -1;
+        return e.getUsbRecorder().getTap (col) == r.tap ? 1 : 0;
+    }
+    if (r.pafl >= 0)
+        return (r.pafl == 0 ? e.monitorOutputLeft : e.monitorOutputRight).load() == col ? 1 : 0;
+    if (r.source < 0)
+        return -1;
+    if (e.getOutputSource (col) == r.source)
+        return 1;
+    if (r.strip != nullptr)
+        return (r.side == 0 ? r.strip->params.outputLeft : r.strip->params.outputRight).load() == col ? 1 : 0;
+    return 0;
+}
+
+void Display::ioSet (int row, int col, bool on)
+{
+    const auto rows = ioRowsOf (ctx.engine, ioTab, ioSub[(size_t) ioTab]);
+    if (ioBlock (row, col) < 0 || (ioBlock (row, col) == 1) == on)
+        return;
+    const auto& r = rows[(size_t) row];
+    auto& e = ctx.engine;
+    if (ioTab == 0)
+    {
+        const int input = ioSocketType[0] == 1 ? UsbRecorder::playerSource (col) : col;
+        (r.ext ? r.dest->mixInput().extSource : r.dest->params.inputLeft) = on ? input : -1;
+    }
+    else if (ioSocketType[1] == 1)
+        e.getUsbRecorder().setTap (col, on ? r.tap : UsbRecorder::Tap {});
+    else if (! on)
+    {
+        if (r.pafl >= 0)
+            (r.pafl == 0 ? e.monitorOutputLeft : e.monitorOutputRight) = -1;
+        else
+            e.clearOutput (col);
+    }
+    else if (r.pafl >= 0)
+    {
+        e.clearOutput (col);
+        (r.pafl == 0 ? e.monitorOutputLeft : e.monitorOutputRight) = col;
+    }
+    else if (MixerEngine::isStripSource (r.source))
+    {
+        // In the patch itself, so that a mix can feed several sockets (p.23).
+        e.clearOutput (col);
+        e.setOutputSource (col, r.source);
+    }
+    else
+        e.routeOutputSource (col, r.source);
+    repaint();
+}
+
+bool Display::ioSocketInUse (int col) const
+{
+    auto& e = ctx.engine;
+    if (ioTab == 0)
+    {
+        const int input = ioSocketType[0] == 1 ? UsbRecorder::playerSource (col) : col;
+        for (const auto& s : e.getChannels())
+            if (s->params.inputLeft.load() == input || s->params.inputRight.load() == input)
+                return true;
+        for (auto kind : { StripKind::Bus, StripKind::Main, StripKind::Matrix })
+            for (const auto& s : e.getStrips (kind))
+                if (s->mixInput().extSource.load() == input)
+                    return true;
+        return false;
+    }
+    if (ioSocketType[1] == 1)
+        return e.getUsbRecorder().getTap (col).kind != UsbRecorder::Tap::Kind::Off;
+    if (e.getOutputSource (col) >= 0 || e.monitorOutputLeft.load() == col || e.monitorOutputRight.load() == col)
+        return true;
+    for (auto kind : { StripKind::Channel, StripKind::Aux, StripKind::Bus, StripKind::Main, StripKind::Matrix })
+        for (const auto& s : e.getStrips (kind))
+            if (s->params.outputLeft.load() == col || s->params.outputRight.load() == col)
+                return true;
+    return false;
+}
+
+bool Display::ioPatching() const { return ioPatch || ! prefs::get (ctx.settings, prefs::safePatch, true); }
+
 void Display::buildIo()
 {
     addSideTabs ({ "Inputs", "Outputs", "Tie Lines" }, ioTab);
-    fields[2].enabled = false;
+    auto& sub = ioSub[(size_t) ioTab];
+    {
+        // The second column of tabs (p.23); Tie Lines' are its input socket types (p.26).
+        const juce::StringArray names = ioTab == 0 ? juce::StringArray { "Input Channel", "Mix Ext In" }
+                                      : ioTab == 1 ? juce::StringArray { "Direct Outs", "Mix Outs", "Rack FX", "Listen Out" }
+                                                   : juce::StringArray { "Local", "SLink", "USB", "I/O Port" };
+        const float top = (float) kTitleBar + 4.0f, h = ((float) kHeight - top - 4.0f) / (float) names.size();
+        for (int i = 0; i < names.size(); ++i)
+        {
+            const int value = ioTab == 2 ? (i == 0 ? 0 : i == 2 ? 1 : -1) : i;
+            auto& f = value >= 0 ? addTab ({ kIoSubX, top + (float) i * h, kIoSubW, h - 3.0f }, "IO " + names[i], sub, value)
+                                 : add (Field::Tab, { kIoSubX, top + (float) i * h, kIoSubW, h - 3.0f }, "IO " + names[i]);
+            f.caption = names[i];
+            f.enabled = value >= 0; // no SLink, no option card
+        }
+    }
+    {
+        // The socket types along the top: Local and USB; SLink, ME and I/O Port dim (p.24).
+        const juce::StringArray types = ioTab == 0 ? juce::StringArray { "Local", "SLink", "USB", "I/O Port" } : juce::StringArray { "Local", "SLink", "ME", "USB", "I/O Port" };
+        auto& type = ioSocketType[ioTab == 0 ? 0 : 1];
+        const auto body = bodyArea();
+        const float x0 = kIoSubX + kIoSubW + 4.0f, tw = (body.getRight() - x0) / (float) types.size();
+        for (int t = 0; t < types.size(); ++t)
+        {
+            const int value = t == 0 ? 0 : types[t] == "USB" ? 1 : -1;
+            const juce::Rectangle<float> cell (x0 + (float) t * tw + 1.0f, body.getY(), tw - 2.0f, 22.0f);
+            auto& f = value >= 0 ? addTab (cell, "Sockets " + types[t], type, value) : add (Field::Tab, cell, "Sockets " + types[t]);
+            f.caption = types[t];
+            f.enabled = value >= 0;
+        }
+    }
 
-    // A grid of crosspoints: 14 sockets across, 11 rows, drag the rows up and down (p.23).
     const auto r = matrixArea();
-    const int rows = ioTab == 0 ? 48 : outputRows, cols = ioTab == 0 ? 22 : 16;
+    const int rows = ioRowCount(), cols = ioColumnCount();
     ioFirst = juce::jlimit (0, juce::jmax (0, rows - kIoRows), ioFirst);
     ioSocketFirst = juce::jlimit (0, juce::jmax (0, cols - kIoCols), ioSocketFirst);
     const float cw = r.getWidth() / (float) kIoCols, ch = r.getHeight() / (float) kIoRows;
+    if (ioRun.row >= 0 && (ioRun.row >= rows || ioRun.col >= cols))
+        ioRun = {};
+
+    // The Patch switch at the matrix's corner (none with Safe I/O Patching off, p.92); while a
+    // sequential patch is set up, how many blocks it takes (the touchscreen rotary's).
+    const juce::Rectangle<float> corner (kIoLabelX, r.getY() - 22.0f, kIoLabelW, 20.0f);
+    if (ioRun.row >= 0)
+    {
+        KnobBinding b;
+        b.label = "Sequential Patch";
+        const int most = juce::jmax (1, juce::jmin (rows - ioRun.row, cols - ioRun.col));
+        b.steps = (float) most;
+        b.get = [this, most] { return most > 1 ? (float) (ioRun.count - 1) / (float) (most - 1) : 0.0f; };
+        b.set = [this, most] (float v)
+        {
+            ioRun.count = 1 + juce::roundToInt (juce::jlimit (0.0f, 1.0f, v) * (float) (most - 1));
+            repaint();
+        };
+        b.text = [this] { return juce::String (ioRun.count) + " ch"; };
+        addValue (corner, "Sequential Patch", std::move (b)).hideTitle = true;
+        selected = (int) fields.size() - 1;
+    }
+    else if (prefs::get (ctx.settings, prefs::safePatch, true))
+    {
+        auto& patch = add (Field::Button, corner, "Patch");
+        patch.colour = juce::Colours::white;
+        patch.lit = [this] { return ioPatch; };
+        patch.press = [this]
+        {
+            ioPatch = ! ioPatch;
+            rebuild();
+        };
+    }
+
+    // A local input socket's number opens its pop-up: 48V, Pad and Gain (p.26).
+    for (int col = 0; col < kIoCols && ioSocketFirst + col < cols; ++col)
+        if (ioTab == 0 && ioSocketType[0] == 0)
+        {
+            const int x = ioSocketFirst + col;
+            add (Field::Area, { r.getX() + (float) col * cw, r.getY() - 22.0f, cw, 20.0f }, "Socket " + juce::String (x + 1)).press = [this, x]
+            {
+                ioSocketPopup = x;
+                rebuild();
+            };
+        }
+
     for (int row = 0; row < kIoRows && ioFirst + row < rows; ++row)
         for (int col = 0; col < kIoCols && ioSocketFirst + col < cols; ++col)
         {
             const int y = ioFirst + row, x = ioSocketFirst + col;
-            auto& f = add (Field::Area, { r.getX() + (float) col * cw, r.getY() + (float) row * ch, cw, ch }, {});
+            auto& f = add (Field::Area, { r.getX() + (float) col * cw, r.getY() + (float) row * ch, cw, ch }, "Block " + juce::String (y + 1) + " " + juce::String (x + 1));
             f.press = [this, x, y]
             {
-                if (ioTab == 0)
+                if (! ioPatching())
+                    return;
+                if (ioRun.row >= 0)
                 {
-                    auto* s = ctx.engine.getChannels()[(size_t) y].get();
-                    s->params.inputLeft = s->params.inputLeft.load() == x ? -1 : x;
+                    // The run's first block again: patched, one to one (p.24); elsewhere: let go.
+                    if (ioRun.row == y && ioRun.col == x)
+                        for (int i = 0; i < ioRun.count; ++i)
+                            if (ioBlock (y + i, x + i) == 0)
+                                ioSet (y + i, x + i, true);
+                    ioRun = {};
+                    rebuild();
+                    return;
                 }
-                else
+                const int state = ioBlock (y, x);
+                if (state < 0)
+                    return;
+                if (lastPressMs >= 500 && state == 0)
                 {
-                    const int source = outputRowSource (ctx.engine, y);
-                    if (ctx.engine.getOutputSource (x) == source)
-                        ctx.engine.clearOutput (x);
-                    else
-                        ctx.engine.routeOutputSource (x, source);
+                    // Held on an open block: a sequential patch from it, as long as the rotary says.
+                    ioRun = { y, x, 1 };
+                    rebuild();
+                    return;
                 }
+                ioSet (y, x, state == 0);
             };
         }
+
+    if (ioSocketPopup >= 0 && ! naming.open)
+    {
+        // Nothing under the pop-up can be touched or scrolled.
+        popupFrom = (int) fields.size();
+        lists.clear();
+        selected = -1;
+        add (Field::Area, getLocalBounds().toFloat().withTrimmedTop ((float) kTitleBar), "Socket Pop-up");
+        add (Field::Area, { 486.0f, 140.0f, 28.0f, 28.0f }, "Socket Close").press = [this]
+        {
+            ioSocketPopup = -1;
+            rebuild();
+        };
+        const int port = ioSocketPopup;
+        auto* src = port < 128 ? ctx.engine.getSource (port) : nullptr;
+        auto& phantom = add (Field::Button, { 222.0f, 202.0f, 62.0f, 32.0f }, "Socket 48V");
+        phantom.caption = "48V";
+        phantom.colour = juce::Colours::red;
+        phantom.lit = [src] { return src != nullptr && src->phantom.load(); };
+        phantom.press = [this, src]
+        {
+            // Held, as the screen asks (p.26).
+            if (src != nullptr && lastPressMs >= 500)
+                src->phantom = ! src->phantom.load();
+        };
+        phantom.enabled = src != nullptr;
+        addPad ({ 310.0f, 202.0f, 62.0f, 32.0f }, [port] { return port; });
+        addValue ({ 396.0f, 186.0f, 70.0f, 48.0f }, "Socket Gain", socketGainBinding (ctx.engine, [port] { return port; })).caption = "Gain";
+    }
 }
 
 juce::Rectangle<float> Display::matrixArea() const
 {
     const auto body = bodyArea();
-    return { body.getX() + 76.0f, body.getY() + 46.0f, body.getWidth() - 76.0f, body.getHeight() - 46.0f };
+    const float x = kIoLabelX + kIoLabelW + 2.0f;
+    return { x, body.getY() + 50.0f, body.getRight() - x, body.getHeight() - 50.0f };
 }
 
 void Display::paintIo (juce::Graphics& g)
 {
     const auto r = matrixArea();
     const float cw = r.getWidth() / (float) kIoCols, ch = r.getHeight() / (float) kIoRows;
-    const auto body = bodyArea();
-    // The socket types along the top: Local chosen, the others not modelled (p.24), and
-    // the Patch key at the matrix's corner.
-    {
-        const juce::StringArray types = ioTab == 0 ? juce::StringArray { "Local", "SLink", "USB", "I/O Port" } : juce::StringArray { "Local", "SLink", "ME", "USB", "I/O Port" };
-        const float tw = (r.getWidth() + 76.0f) / (float) types.size();
-        for (int t = 0; t < types.size(); ++t)
-        {
-            juce::Rectangle<float> cell (body.getX() + (float) t * tw + 1.0f, body.getY(), tw - 2.0f, 20.0f);
-            g.setColour (t == 0 ? juce::Colours::white : juce::Colour (0xff24598a).withAlpha (0.8f));
-            g.fillRoundedRectangle (cell, 3.0f);
-            text (g, cell, types[t], 12.0f, t == 0 ? juce::Colours::black : juce::Colours::white.withAlpha (0.45f), juce::Justification::centred, true);
-        }
-        juce::Rectangle<float> patch (body.getX(), r.getY() - 22.0f, 74.0f, 20.0f);
-        g.setColour (kWell);
-        g.fillRoundedRectangle (patch, 3.0f);
-        text (g, patch, "Patch", 11.0f, juce::Colours::white.withAlpha (0.8f), juce::Justification::centred, true);
-    }
-    const int rows = ioTab == 0 ? 48 : outputRows;
-    const int cols = ioTab == 0 ? 22 : 16;
+    const int rows = ioRowCount(), cols = ioColumnCount();
+    // The socket numbers: dark when in use, light when free (p.24).
     for (int col = 0; col < kIoCols && ioSocketFirst + col < cols; ++col)
     {
-        juce::Rectangle<float> head (r.getX() + (float) col * cw, r.getY() - 22.0f, cw, 20.0f);
-        text (g, head, juce::String (ioSocketFirst + col + 1), 11.0f, juce::Colours::white, juce::Justification::centred, true);
+        const juce::Rectangle<float> head (r.getX() + (float) col * cw + 0.7f, r.getY() - 22.0f, cw - 1.4f, 20.0f);
+        const bool used = ioSocketInUse (ioSocketFirst + col);
+        g.setColour (used ? juce::Colour (0xff2b3746) : juce::Colour (0xff5b6b80));
+        g.fillRect (head);
+        text (g, head, juce::String (ioSocketFirst + col + 1), 11.0f, juce::Colours::white.withAlpha (used ? 0.6f : 1.0f), juce::Justification::centred, true);
     }
+    const auto names = ioRowsOf (ctx.engine, ioTab, ioSub[(size_t) ioTab]);
     for (int row = 0; row < kIoRows && ioFirst + row < rows; ++row)
     {
         const int y = ioFirst + row;
-        juce::Rectangle<float> label (body.getX(), r.getY() + (float) row * ch, 74.0f, ch);
+        const juce::Rectangle<float> label (kIoLabelX, r.getY() + (float) row * ch, kIoLabelW, ch);
         g.setColour (juce::Colour (0xff7d96bf));
         g.fillRect (label.reduced (0.0f, 0.6f));
-        const auto name = ioTab == 0 ? ctx.engine.getChannels()[(size_t) y]->getName() : outputRowName (ctx.engine, y);
-        text (g, label, name, 11.0f, juce::Colours::white, juce::Justification::centred, true);
-        const int source = ioTab == 1 ? outputRowSource (ctx.engine, y) : -1;
+        text (g, label, names[(size_t) y].name, 11.0f, juce::Colours::white, juce::Justification::centred, true);
         for (int col = 0; col < kIoCols && ioSocketFirst + col < cols; ++col)
         {
             const int x = ioSocketFirst + col;
-            const bool on = ioTab == 0 ? ctx.engine.getChannels()[(size_t) y]->params.inputLeft.load() == x : ctx.engine.getOutputSource (x) == source;
-            juce::Rectangle<float> cell (r.getX() + (float) col * cw, r.getY() + (float) row * ch, cw, ch);
-            g.setColour (on ? kOnCell : kOffCell);
+            const int state = ioBlock (y, x);
+            const bool run = ioRun.row >= 0 && y - ioRun.row == x - ioRun.col && y - ioRun.row >= 0 && y - ioRun.row < ioRun.count;
+            const juce::Rectangle<float> cell (r.getX() + (float) col * cw, r.getY() + (float) row * ch, cw, ch);
+            // Open blocks grey-blue, patched ones light; ones that can't be patched dark (p.24);
+            // a sequential patch's blue.
+            g.setColour (run ? kRunCell : state < 0 ? juce::Colour (0xff1c2633) : state > 0 ? kOnCell : kOffCell);
             g.fillRect (cell.reduced (0.7f));
         }
     }
+    if (! ioPatching() && ioRun.row < 0)
+    {
+        // Patching off: the matrix only shows (p.24).
+        g.setColour (juce::Colours::black.withAlpha (0.25f));
+        g.fillRect (r);
+    }
+}
+
+void Display::paintSocketPopup (juce::Graphics& g)
+{
+    // A local input socket's pop-up (p.26): the screen darkened, the panel, its title, X.
+    g.setColour (juce::Colours::black.withAlpha (0.35f));
+    g.fillRect (getLocalBounds().toFloat().withTrimmedTop ((float) kTitleBar));
+    const juce::Rectangle<float> panel (176.0f, 140.0f, 304.0f, 108.0f), inner (190.0f, 168.0f, 276.0f, 72.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1f4772), 0.0f, panel.getY(), juce::Colour (0xff4a93c6), 0.0f, panel.getBottom(), false));
+    g.fillRoundedRectangle (panel, 5.0f);
+    g.setColour (kLine.withAlpha (0.7f));
+    g.drawRoundedRectangle (panel, 5.0f, 1.0f);
+    g.setColour (juce::Colour (0xff163250));
+    g.fillRoundedRectangle (inner, 4.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.6f));
+    g.drawRoundedRectangle (inner, 4.0f, 1.0f);
+    text (g, { panel.getX(), panel.getY() + 4.0f, panel.getWidth(), 20.0f }, "Local Input " + juce::String (ioSocketPopup + 1), 12.0f, juce::Colours::white, juce::Justification::centred, true);
+    text (g, { 214.0f, 184.0f, 78.0f, 16.0f }, "(Hold)", 10.5f, juce::Colours::white, juce::Justification::centred, true);
+    const juce::Rectangle<float> x (493.0f, 147.0f, 14.0f, 14.0f);
+    g.setColour (juce::Colours::white);
+    g.drawLine ({ x.getTopLeft(), x.getBottomRight() }, 2.2f);
+    g.drawLine ({ x.getTopRight(), x.getBottomLeft() }, 2.2f);
 }
 
 } // namespace livedaw::ui::sq5

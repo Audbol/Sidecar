@@ -223,6 +223,8 @@ namespace prefs
     constexpr const char* overrideMix = "sq5.pafl.overrideMix";
     constexpr const char* preampOnSurface = "sq5.prefs.preampOnSurface";
     constexpr const char* fxFollowSel = "sq5.prefs.fxFollowSel";
+    /** Safe I/O Patching (p.92): the I/O screen's Patch switch; off, no switch and patching on. */
+    constexpr const char* safePatch = "sq5.prefs.safePatch";
     /** Master Fader Mode: Listen Level, not Mix Master (p.103). */
     constexpr const char* listen = "sq5.masterListen";
     bool get (juce::PropertiesFile&, const char* key, bool fallback);
@@ -532,6 +534,19 @@ private:
     void paintDrive (juce::Graphics&);
     void paintIo (juce::Graphics&);
     juce::Rectangle<float> matrixArea() const;
+    /** The I/O matrix as now shown: its rows, its socket columns, a block's state (-1: it can't
+        be patched, 0 open, 1 patched) and a block patched or not. */
+    int ioRowCount() const;
+    juce::String ioRowName (int row) const;
+    int ioColumnCount() const;
+    juce::String ioColumnName (int col) const;
+    int ioBlock (int row, int col) const;
+    void ioSet (int row, int col, bool on);
+    /** A socket of the top row in use (dark): patched to anything, insert points included. */
+    bool ioSocketInUse (int col) const;
+    /** Patching takes touches: the Patch switch on, or Safe I/O Patching off (p.92). */
+    bool ioPatching() const;
+    void paintSocketPopup (juce::Graphics&);
 
     // Their pictures.
     void paintTitleBar (juce::Graphics&);
@@ -588,7 +603,7 @@ private:
     std::vector<Field> fields;
     int selected = -1, pressed = -1;
     float dragStartValue = 0.0f;
-    int dragStartBank = 0, dragStartOther = 0;
+    int dragStartBank = 0, dragStartOther = 0, dragStartSocket = 0;
     bool dragged = false, locked = false;
     /** The level and gain reduction drawn in the history (newest last). */
     static constexpr int kHistory = 120;
@@ -598,6 +613,19 @@ private:
     RepaintOnChange onChange; // the screen, repainted when its look changed
     // Where each screen was left.
     static constexpr int kIoRows = 12, kIoCols = 14;
+    /** I/O (pp.23-26): each tab's sub-tab (Inputs: Input Channel, Mix Ext In; Outputs: Direct
+        Outs, Mix Outs, Rack FX, Listen Out; Tie Lines: its input sockets, Local or USB), the
+        socket type along the top for inputs and for outputs (0 Local, 1 USB), the Patch switch
+        (off whenever the screen is left), a sequential patch being set up (its first block and
+        how many) and the local input socket whose pop-up is up (-1 none). */
+    std::array<int, 3> ioSub {};
+    std::array<int, 2> ioSocketType {};
+    bool ioPatch = false;
+    struct IoRun
+    {
+        int row = -1, col = -1, count = 1;
+    } ioRun;
+    int ioSocketPopup = -1;
     int meterTab = 0, sceneTab = 0, safesTab = 0, setupTab = 1, surfaceTab = 0, utilityTab = 0, generalTab = 0, ioTab = 0, fxSlot = 0;
     int audioTab = 1, configTab = 0, ammTab = 0, ammPick = 0, softKeySelected = 0, addonSelected = 0, pendingGroups = -1, resetRoleChoice = 0, fxPage = 0;
     bool softPicking = false, stereoPendingValid = false, resetArmed = false;

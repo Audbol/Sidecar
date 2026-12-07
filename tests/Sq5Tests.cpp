@@ -2,9 +2,11 @@
 // as a hand would (Display::touchField). The renders are in ScreenshotTests.cpp's sq5Surface.
 
 #include "TestHelpers.h"
+#include "engine/DirectOut.h"
 #include "engine/EventLog.h"
 #include "engine/PluginHost.h"
 #include "engine/Show.h"
+#include "engine/UsbRecorder.h"
 #include "ui/Sq5Surface.h"
 
 using namespace livedaw;
@@ -65,6 +67,7 @@ public:
         crossfadeTime();
         sceneSurface();
         rtaStereo();
+        ioPatching();
     }
 
 private:
@@ -355,6 +358,123 @@ private:
         touch (d, "RTA");
         d.timerCallbackForTest();
         expect (d.isRtaStereo(), "kept");
+        rig.surface = nullptr;
+    }
+
+    void ioPatching()
+    {
+        beginTest ("I/O: the Patch switch, its tabs and socket types, Tie Lines, sequential patching, the socket pop-up");
+        using namespace ui::sq5;
+        Sq5Rig rig;
+        ui::Sq5Surface skin (rig.ctx);
+        rig.surface = &skin;
+        skin.setSize (1920, 1080);
+        auto& d = skin.getDisplay();
+        auto& e = rig.engine;
+        auto* ip1 = e.getChannels()[0].get();
+        d.showScreen (Screen::Io);
+        const int was = ip1->params.inputLeft.load();
+
+        // Safe I/O Patching: touches patch only with the Patch switch on, which leaving I/O turns off.
+        touch (d, "Block 1 3");
+        expectEquals (ip1->params.inputLeft.load(), was, "Patch off: nothing");
+        touch (d, "Patch");
+        touch (d, "Block 1 3");
+        expectEquals (ip1->params.inputLeft.load(), 2, "patched");
+        touch (d, "Block 1 3");
+        expectEquals (ip1->params.inputLeft.load(), -1, "touched again: unpatched");
+        d.showScreen (Screen::Home);
+        d.showScreen (Screen::Io);
+        touch (d, "Block 1 1");
+        expectEquals (ip1->params.inputLeft.load(), -1, "the switch went off with the screen");
+        prefs::set (rig.settings, prefs::safePatch, false);
+        d.showScreen (Screen::Io);
+        expect (d.findField ("Patch") < 0, "Safe I/O Patching off: no switch");
+        touch (d, "Block 1 1");
+        expectEquals (ip1->params.inputLeft.load(), 0, "and patching is on");
+
+        // Mix Ext In, and a sequential patch: held on an open block, the rotary says how many.
+        touch (d, "IO Mix Ext In");
+        auto* mix1 = e.getBuses()[0].get();
+        d.holdField (d.findField ("Block 2 1"));
+        expect (d.findField ("Sequential Patch") >= 0 && d.getSelectedField() == d.findField ("Sequential Patch"), "the rotary takes the run");
+        auto run = d.getRotaryBinding();
+        expect (run.isValid());
+        run.set (2.0f / (run.steps - 1.0f));
+        expectEquals (run.text(), juce::String ("3 ch"));
+        touch (d, "Block 2 1");
+        for (int m = 0; m < 3; ++m)
+            expectEquals (e.getBuses()[(size_t) m]->mixInput().extSource.load(), m, "one to one");
+        expectEquals (e.getBuses()[3]->mixInput().extSource.load(), -1, "no further");
+        touch (d, "Block 2 1");
+        expectEquals (mix1->mixInput().extSource.load(), -1);
+
+        // Outputs: Direct Outs, Mix Outs (one mix to several sockets), Rack FX, Listen Out.
+        touch (d, "Outputs");
+        touch (d, "IO Direct Outs");
+        touch (d, "Block 1 5");
+        expectEquals (e.getOutputSource (4), DirectOut { StripKind::Channel, 1, 0, false }.code(), "Ip1's direct out");
+        touch (d, "IO Mix Outs");
+        touch (d, "Block 1 3");
+        touch (d, "Block 1 4");
+        const int lrLeft = MixerEngine::stripSource (StripKind::Main, 0, 0);
+        expect (e.getOutputSource (2) == lrLeft && e.getOutputSource (3) == lrLeft, "LR L on two sockets");
+        touch (d, "Block 1 4");
+        expect (e.getOutputSource (3) != lrLeft && e.getOutputSource (2) == lrLeft, "one taken off");
+        touch (d, "IO Rack FX");
+        touch (d, "Block 1 6");
+        DirectOut fx1 { StripKind::Aux, 1, 0, false };
+        fx1.tap = ld::kTapIn;
+        expectEquals (e.getOutputSource (5), fx1.code(), "FX1's output");
+        touch (d, "IO Listen Out");
+        touch (d, "Block 2 8");
+        expectEquals (e.monitorOutputRight.load(), 7, "PAFL R");
+
+        // USB: the recorder's ports; the monitor path can't go there.
+        touch (d, "Sockets USB");
+        expectEquals (d.findField ("Block 1 5"), -1, "four ports");
+        const auto port1 = e.getUsbRecorder().getTap (0);
+        touch (d, "Block 1 1");
+        expect (e.getUsbRecorder().getTap (0) == port1, "PAFL: not a tap");
+        touch (d, "IO Mix Outs");
+        touch (d, "Block 3 2");
+        const auto tap = e.getUsbRecorder().getTap (1);
+        expect (tap.kind == UsbRecorder::Tap::Kind::Strip && tap.stripKind == StripKind::Bus && tap.stripNumber == 1, "Mix 1 to USB 2");
+
+        // Tie Lines: an input socket straight to an output socket, local or USB.
+        touch (d, "Tie Lines");
+        touch (d, "Sockets Local");
+        touch (d, "IO Local");
+        touch (d, "Block 3 9");
+        expectEquals (e.getOutputSource (8), 2, "Local 3 to output 9");
+        touch (d, "IO USB");
+        touch (d, "Block 1 10");
+        expectEquals (e.getOutputSource (9), UsbRecorder::playerSource (0), "USB 1 to output 10");
+        touch (d, "Sockets USB");
+        touch (d, "Block 2 4");
+        expect (e.getUsbRecorder().getTap (3).kind == UsbRecorder::Tap::Kind::Source && e.getUsbRecorder().getTap (3).source == UsbRecorder::playerSource (1), "USB in to USB out");
+
+        // A local input socket's pop-up: 48V (held), Pad and Gain.
+        touch (d, "Inputs");
+        touch (d, "IO Input Channel");
+        touch (d, "Sockets Local");
+        touch (d, "Socket 4");
+        auto* socket4 = e.getSource (3);
+        expect (socket4 != nullptr && d.findField ("Socket 48V") >= 0);
+        const bool phantom = socket4->phantom.load();
+        touch (d, "Socket 48V");
+        expect (socket4->phantom.load() == phantom, "a touch isn't enough");
+        d.holdField (d.findField ("Socket 48V"));
+        expect (socket4->phantom.load() != phantom, "held");
+        const bool pad = ld::ld_engine_source_pad (e.getHandle(), ld::ld_source_index (3));
+        touch (d, "Pad");
+        expect (ld::ld_engine_source_pad (e.getHandle(), ld::ld_source_index (3)) != pad, "Pad");
+        touch (d, "Socket Gain");
+        auto gain = d.getRotaryBinding();
+        gain.set (0.5f);
+        expectWithinAbsoluteError (socket4->gainDb.load(), 30.0f, 1.0f);
+        touch (d, "Socket Close");
+        expectEquals (d.findField ("Socket 48V"), -1, "closed");
         rig.surface = nullptr;
     }
 };
