@@ -143,6 +143,14 @@ public:
     bool syncShowLayers() { return pullShowLayers(); }
     const std::vector<sq5::Slot>& getLayerSlots (int l) const { return layers[(size_t) juce::jlimit (0, kLayers - 1, l)]; }
 
+    /** What an SQ's scene holds of the surface (Reference Guide 11.3's Control and Output Sockets
+        filters): the SoftKeys, Strip Assign, the Footswitches, Ganging and the USB patch (Sidecar's
+        USB recorder's four inputs), as text the show keeps with the scene (Show::captureSurface). */
+    juce::String captureSceneSurface() const;
+    /** After scene `scene`'s recall: what it holds of those, but what its Recall Filter or the
+        Global Filter blocks. A scene without any (stored on another surface) leaves them. */
+    void recallSceneSurface (int scene);
+
 private:
     friend class sq5::FaderStrip;
 

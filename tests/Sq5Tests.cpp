@@ -63,6 +63,7 @@ public:
         keyboardAndSceneNames();
         channelNames();
         crossfadeTime();
+        sceneSurface();
     }
 
 private:
@@ -246,6 +247,86 @@ private:
         b.set (1.0f);
         expectEquals (rig.show.getScene (1)->fadeSeconds, 20.0);
         expectEquals (rig.show.getScene (0)->fadeSeconds, 0.0, "the other scene's own");
+        rig.surface = nullptr;
+    }
+
+    void sceneSurface()
+    {
+        beginTest ("An SQ's scenes hold its SoftKeys, Strip Assign, Footswitches, Ganging and USB patch, through its filters");
+        using namespace ui::sq5;
+        Sq5Rig rig;
+        ui::Sq5Surface skin (rig.ctx);
+        rig.surface = &skin;
+        skin.setSize (1920, 1080);
+        auto& d = skin.getDisplay();
+        auto& usb = rig.engine.getUsbRecorder();
+        UsbRecorder::Tap mix3;
+        mix3.kind = UsbRecorder::Tap::Kind::Strip;
+        mix3.stripKind = StripKind::Bus;
+        mix3.stripNumber = 3;
+        const auto set = [&] (int softType, const Slot& slot, int gangMembers, bool tap)
+        {
+            soft::set (rig.settings, 0, { softType, 2, 0 });
+            soft::setFootswitch (rig.settings, 1, { softType, 4, 0 });
+            gangs::Set g;
+            for (int m = 0; m < gangMembers; ++m)
+                g[0].members.push_back (m);
+            g[0].attributes = 1 << gangs::Fader;
+            gangs::save (rig.settings, g);
+            d.assignSlot (0, 3, slot);
+            usb.setTap (1, tap ? mix3 : UsbRecorder::Tap {});
+        };
+        const auto check = [&] (const juce::String& what, int softType, const Slot& slot, int gangMembers, bool tap)
+        {
+            expectEquals (soft::get (rig.settings, 0).type, softType, what + ": a SoftKey");
+            expectEquals (soft::getFootswitch (rig.settings, 1).type, softType, what + ": a footswitch");
+            expectEquals ((int) gangs::load (rig.settings)[0].members.size(), gangMembers, what + ": a gang");
+            expectEquals ((int) d.getGangs()[0].members.size(), gangMembers, what + ": the Ganging page's");
+            expect (skin.getLayerSlots (0)[3] == slot, what + ": Strip Assign");
+            expect ((usb.getTap (1) == mix3) == tap, what + ": the USB patch");
+        };
+
+        set (soft::ChannelMute, { Slot::Input, 30 }, 3, true);
+        rig.show.addScene ("A");
+        expect (rig.show.getSceneSurface (0).isNotEmpty(), "stored with the scene");
+        set (soft::DcaMute, { Slot::Input, 5 }, 2, false);
+        rig.show.recallScene (0);
+        check ("recalled", soft::ChannelMute, { Slot::Input, 30 }, 3, true);
+
+        // The scene's Recall Filter blocks the SoftKeys and Strip Assign, the Global Filter the USB patch.
+        set (soft::DcaMute, { Slot::Input, 5 }, 2, false);
+        rig.show.setSqFilter (0, sqfilter::Control, sqfilter::SoftKeys | sqfilter::StripAssign);
+        rig.show.setSqFilter (-1, sqfilter::OutputSockets, sqfilter::UsbPatch);
+        rig.show.recallScene (0);
+        expectEquals (soft::get (rig.settings, 0).type, (int) soft::DcaMute, "blocked: a SoftKey stays");
+        expect (skin.getLayerSlots (0)[3] == Slot { Slot::Input, 5 }, "blocked: Strip Assign stays");
+        expect (! (usb.getTap (1) == mix3), "blocked: the USB patch stays");
+        expectEquals (soft::getFootswitch (rig.settings, 1).type, (int) soft::ChannelMute, "allowed: the footswitch");
+        expectEquals ((int) d.getGangs()[0].members.size(), 3, "allowed: Ganging");
+
+        // Store takes the surface as it is now; a scene from another surface holds none and leaves it.
+        rig.show.setSqFilter (0, sqfilter::Control, 0);
+        rig.show.setSqFilter (-1, sqfilter::OutputSockets, 0);
+        set (soft::Talk, { Slot::Matrix, 1 }, 4, false);
+        rig.show.storeScene (0);
+        set (soft::DcaMute, { Slot::Input, 5 }, 2, true);
+        rig.show.recallScene (0);
+        check ("stored again", soft::Talk, { Slot::Matrix, 1 }, 4, false);
+        rig.show.setSceneSurface (0, {});
+        set (soft::DcaMute, { Slot::Input, 5 }, 2, true);
+        rig.show.recallScene (0);
+        check ("none held", soft::DcaMute, { Slot::Input, 5 }, 2, true);
+
+        // The filter pop-up: these items act now; Soft Rotaries, SQ-Control and the ME patch stay dim.
+        d.showScreen (Screen::Scenes);
+        touch (d, "Global Filter");
+        touch (d, "Filter Other");
+        for (auto [name, on] : { std::pair ("Control SoftKeys", true), std::pair ("Control Ganging", true), std::pair ("Output Sockets USB Patch", true),
+                                 std::pair ("Control Soft Rotaries", false), std::pair ("Control SQ-Control", false), std::pair ("Output Sockets ME Patch", false) })
+        {
+            const int i = d.findField (name);
+            expect (i >= 0 && d.getFields()[(size_t) i].enabled == on, name);
+        }
         rig.surface = nullptr;
     }
 };

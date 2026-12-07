@@ -251,6 +251,9 @@ namespace sqfilter
     // The channel types' items.
     constexpr juce::uint32 Patch = 1u << 0, Preamp = 1u << 1, NameColour = 1u << 2, Insert = 1u << 3, Eq = 1u << 4, Dynamics = 1u << 5,
                            Other = 1u << 6, Fader = 1u << 7, Pan = 1u << 8, Mute = 1u << 9, Sends = 1u << 10, Parameters = 1u << 11, Amm = 1u << 12;
+    // Control's items, and Output Sockets' USB and ME patches.
+    constexpr juce::uint32 SoftKeys = 1u << 0, StripAssign = 1u << 1, SoftRotaries = 1u << 2, Footswitches = 1u << 3, Ganging = 1u << 4, SqControl = 1u << 5;
+    constexpr juce::uint32 UsbPatch = 1u << 2, MePatch = 1u << 3;
     /** A type's name and its items (bit, words), in the guide's order. */
     struct Column
     {
@@ -388,6 +391,9 @@ public:
 
     bool isLocked() const noexcept { return locked; }
     void setLocked (bool);
+    /** A scene recall brought back SoftKeys, Footswitches or Ganging (the app settings): the
+        pages read them again. */
+    void settingsRecalled();
 
     /** The on-screen keyboard (Operational Overview, "Keyboard"): up over the screen while a
         name is typed. Its Apply sets it; X and Cancel leave it as it was. */

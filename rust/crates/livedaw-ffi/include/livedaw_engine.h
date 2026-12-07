@@ -1770,6 +1770,10 @@ extern "C"
     /** SEND MIDI: the MIDI data (EDIT MIDI TEXT STRING) the scene sends when recalled. */
     LdString* ld_scene_midi (Show*, int32_t scene);
     void ld_scene_set_midi (Show*, int32_t scene, const char* utf8, size_t len);
+    /** What the console's surface keeps in the scene of its own (an SQ's SoftKeys, Strip Assign,
+        Footswitches, Ganging and USB patch): the application's text, saved with the scene. */
+    LdString* ld_scene_surface (Show*, int32_t scene);
+    void ld_scene_set_surface (Show*, int32_t scene, const char* utf8, size_t len);
     /** EMBEDDED RECALL (a dLive's): the scene's other scenes and their delays in ms (up to `capacity`
         of each); returns how many it has. Setting holds delays to four minutes and drops the scene itself. */
     int32_t ld_scene_embedded (Show*, int32_t scene, int32_t* scenes, uint32_t* delaysMs, int32_t capacity);

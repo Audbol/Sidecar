@@ -312,6 +312,10 @@ pub struct Scene {
     pub pro2_scope: Pro2Scope,
     /// An SQ's Recall Filter (`sq_scenes`, Reference Guide 11.1): what recalling it leaves.
     pub sq_filter: SqFilter,
+    /// What a console's surface keeps in a scene of its own (the application's text, stored with
+    /// the scene and handed back after its recall): an SQ's SoftKeys, Strip Assign, Footswitches,
+    /// Ganging and USB patch, which its Control and Output Sockets filters can block. Empty: none.
+    pub surface: String,
 }
 
 impl Default for Scene {
@@ -340,6 +344,7 @@ impl Default for Scene {
             number: 0,
             pro2_scope: Pro2Scope::default(),
             sq_filter: SqFilter::default(),
+            surface: String::new(),
         }
     }
 }
@@ -1996,6 +2001,9 @@ pub(crate) fn scene_to_xml(scene: &Scene) -> Element {
     if !scene.sq_filter.is_empty() {
         sx.set("sqFilter", scene.sq_filter.to_attr());
     }
+    if !scene.surface.is_empty() {
+        sx.set("surface", &scene.surface);
+    }
     if let Some(st) = &scene.state {
         sx.add(st.clone());
     }
@@ -2073,6 +2081,7 @@ pub(crate) fn read_scene(
         number: sx.int_or("number", 0).clamp(0, crate::pro2_scenes::MAX_NUMBER),
         pro2_scope: sx.child("Pro2Scope").map(Pro2Scope::from_xml).unwrap_or_default(),
         sq_filter: SqFilter::from_attr(sx.str_or("sqFilter", "")),
+        surface: sx.str_or("surface", "").to_owned(),
     };
     if let Some(x) = sx.child("Item") {
         scene.item = SceneItem::read(x, state_of, refs_of);

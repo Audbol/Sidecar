@@ -15,9 +15,11 @@
 //! Sidecar's readings, where the guide's lists name what Sidecar keeps elsewhere: an input's
 //! polarity goes with Processing/Other (its trim and delay's `In`), a mix's Ext In trim and
 //! polarity with Ext In Preamp, an Aux's, Main's and Matrix's balance with their Fader (the
-//! guide's "output balance"), a Group's LR assign with its Fader. The Control filters (SoftKeys,
-//! Strip Assign, Soft Rotaries, Footswitches, Ganging, SQ-Control) and the USB and ME patches have
-//! nothing to block: Sidecar's scenes don't hold those.
+//! guide's "output balance"), a Group's LR assign with its Fader. The Control filters' SoftKeys,
+//! Strip Assign, Footswitches and Ganging and the USB patch (Sidecar's USB recorder's inputs) are
+//! the surface's, in the scene's `surface` text: the application recalls them through these
+//! filters. Soft Rotaries and SQ-Control (an SQ-5 has neither) and the ME patch (no ME system
+//! here) have nothing to block.
 
 use crate::console::{self, FadeParam, NoPlugins, StripIndex};
 use crate::refs::StripRef;
@@ -118,8 +120,8 @@ pub fn items(kind: usize) -> &'static [u32] {
 /// Whether blocking an item changes anything here (false: Sidecar's scenes don't hold it).
 pub fn is_modelled(kind: usize, it: u32) -> bool {
     match kind {
-        kind::CONTROL => false,
-        kind::OUTPUT_SOCKETS => it & (item::USB_PATCH | item::ME_PATCH) == 0,
+        kind::CONTROL => it & (item::SOFT_ROTARIES | item::SQ_CONTROL) == 0 && items(kind).contains(&it),
+        kind::OUTPUT_SOCKETS => it & item::ME_PATCH == 0 && items(kind).contains(&it),
         _ => items(kind).contains(&it),
     }
 }
@@ -697,7 +699,10 @@ mod tests {
         let mut g = Filter::default();
         g.set(kind::INPUTS, item::PAN);
         assert_eq!(f.union(&g).get(kind::INPUTS), item::FADER | item::MUTE | item::PAN);
-        assert!(!is_modelled(kind::CONTROL, item::SOFTKEYS) && !is_modelled(kind::OUTPUT_SOCKETS, item::USB_PATCH));
+        assert!(!is_modelled(kind::CONTROL, item::SOFT_ROTARIES) && !is_modelled(kind::CONTROL, item::SQ_CONTROL));
+        assert!(!is_modelled(kind::OUTPUT_SOCKETS, item::ME_PATCH));
+        assert!(is_modelled(kind::CONTROL, item::SOFTKEYS) && is_modelled(kind::CONTROL, item::GANGING));
+        assert!(is_modelled(kind::OUTPUT_SOCKETS, item::USB_PATCH));
         assert!(is_modelled(kind::OUTPUT_SOCKETS, item::LOCAL_PATCH) && is_modelled(kind::FX, item::PARAMETERS));
     }
 

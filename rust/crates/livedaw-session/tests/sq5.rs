@@ -226,6 +226,9 @@ fn the_cue_list_mode_and_filters_are_saved_with_the_show() {
     show.sq.cue_mode = true;
     show.sq.global.set(kind::GROUP, item::NAME | item::PAN);
     show.scene_mut(1).unwrap().sq_filter.set(kind::CONTROL, item::SOFTKEYS);
+    // The surface's own text (its SoftKeys, Strip Assign... : the application's).
+    let surface = r#"<SqSurface softkeys="1:2:0,0:0:0" usb="-1,5"/>"#;
+    show.scene_mut(1).unwrap().surface = surface.into();
     let text = show.to_xml(&engine, &mut NoPlugins).to_document();
 
     let other = sq5();
@@ -237,6 +240,8 @@ fn the_cue_list_mode_and_filters_are_saved_with_the_show() {
     assert_eq!(loaded.sq.global.get(kind::GROUP), item::NAME | item::PAN);
     assert_eq!(loaded.scene(1).unwrap().sq_filter.get(kind::CONTROL), item::SOFTKEYS);
     assert!(loaded.scene(0).unwrap().sq_filter.is_empty());
+    assert_eq!(loaded.scene(1).unwrap().surface, surface);
+    assert!(loaded.scene(0).unwrap().surface.is_empty());
     let cues = &loaded.cue_lists[0].cues;
     assert_eq!(cues.iter().map(|c| (c.scene, c.number)).collect::<Vec<_>>(), vec![(1, 100), (1, 110), (0, 200)]);
 

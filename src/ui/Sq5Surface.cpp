@@ -6,6 +6,7 @@
 #include "engine/MixerEngine.h"
 #include "engine/Models.h"
 #include "engine/SqMidi.h"
+#include "engine/UsbRecorder.h"
 #include "ui/HardwareLook.h"
 #include "ui/MeterBank.h"
 
@@ -387,6 +388,9 @@ Sq5Surface::Sq5Surface (UiContext& c)
     };
     loadLayers();
     pullShowLayers();
+    // An SQ's scenes hold its SoftKeys, Strip Assign, Footswitches, Ganging and USB patch too.
+    ctx.show.captureSurface = [this] { return captureSceneSurface(); };
+    ctx.show.onSceneRecalled = [this] (int scene) { recallSceneSurface (scene); };
 
     for (int i = 0; i < kStrips; ++i)
     {
@@ -588,6 +592,65 @@ Sq5Surface::Sq5Surface (UiContext& c)
 Sq5Surface::~Sq5Surface()
 {
     SqMidi::onSoftKey = nullptr;
+    ctx.show.captureSurface = nullptr;
+    ctx.show.onSceneRecalled = nullptr;
+}
+
+namespace
+{
+    constexpr const char* kSceneSurfaceTag = "SqSurface";
+    constexpr const char* kLayersKey = "sq5.layers";
+} // namespace
+
+juce::String Sq5Surface::captureSceneSurface() const
+{
+    juce::XmlElement x (kSceneSurfaceTag);
+    x.setAttribute ("softkeys", ctx.settings.getValue (sq5::soft::settingsKey));
+    x.setAttribute ("footswitch", ctx.settings.getValue (sq5::soft::footswitchKey));
+    x.setAttribute ("gangs", ctx.settings.getValue (sq5::gangs::settingsKey));
+    juce::StringArray slots;
+    for (const auto& l : layers)
+        for (const auto& s : l)
+            slots.add (juce::String ((int) s.kind) + ":" + juce::String (s.index));
+    x.setAttribute ("layers", slots.joinIntoString (","));
+    juce::StringArray usb;
+    for (int port = 0; port < UsbRecorder::kNumChannels; ++port)
+        usb.add (juce::String (ctx.engine.getUsbRecorder().getTap (port).code()));
+    x.setAttribute ("usb", usb.joinIntoString (","));
+    return x.toString (juce::XmlElement::TextFormat().singleLine().withoutHeader());
+}
+
+void Sq5Surface::recallSceneSurface (int scene)
+{
+    const auto xml = juce::parseXML (ctx.show.getSceneSurface (scene));
+    if (xml == nullptr || ! xml->hasTagName (kSceneSurfaceTag))
+        return;
+    const auto blocked = [this, scene] (int kind) { return ctx.show.getSqFilter (-1, kind) | ctx.show.getSqFilter (scene, kind); };
+    const auto control = blocked (sq5::sqfilter::Control), sockets = blocked (sq5::sqfilter::OutputSockets);
+    const auto take = [&] (juce::uint32 mask, juce::uint32 bit, const char* attribute) { return (mask & bit) == 0 && xml->hasAttribute (attribute); };
+    if (take (control, sq5::sqfilter::SoftKeys, "softkeys"))
+        ctx.settings.setValue (sq5::soft::settingsKey, xml->getStringAttribute ("softkeys"));
+    if (take (control, sq5::sqfilter::Footswitches, "footswitch"))
+        ctx.settings.setValue (sq5::soft::footswitchKey, xml->getStringAttribute ("footswitch"));
+    if (take (control, sq5::sqfilter::Ganging, "gangs"))
+        ctx.settings.setValue (sq5::gangs::settingsKey, xml->getStringAttribute ("gangs"));
+    if (take (control, sq5::sqfilter::StripAssign, "layers"))
+    {
+        ctx.settings.setValue (kLayersKey, xml->getStringAttribute ("layers"));
+        loadLayers();
+        for (int l = 0; l < kLayers; ++l)
+            pushShowLayer (l);
+    }
+    if (take (sockets, sq5::sqfilter::UsbPatch, "usb"))
+    {
+        const auto codes = juce::StringArray::fromTokens (xml->getStringAttribute ("usb"), ",", {});
+        for (int port = 0; port < juce::jmin (codes.size(), UsbRecorder::kNumChannels); ++port)
+            ctx.engine.getUsbRecorder().setTap (port, UsbRecorder::Tap::fromCode (codes[port].getIntValue()));
+    }
+    display.settingsRecalled();
+    bindStrips();
+    for (auto& k : keys)
+        k->refresh();
 }
 
 ToggleKey& Sq5Surface::panelKey (const juce::String& name, juce::Colour colour, juce::Rectangle<int> r, bool labelAbove, juce::Colour face)

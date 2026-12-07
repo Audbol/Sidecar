@@ -537,6 +537,19 @@ pub unsafe extern "C" fn ld_scene_set_midi(s: *mut LdShow, scene: i32, utf8: *co
     }
 }
 
+/// What the console's surface keeps in the scene of its own (`Scene::surface`): its text.
+#[no_mangle]
+pub unsafe extern "C" fn ld_scene_surface(s: *mut LdShow, scene: i32) -> *mut LdString {
+    LdString::new(show(s).and_then(|s| s.show.scene(scene)).map(|sc| sc.surface.clone()).unwrap_or_default())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ld_scene_set_surface(s: *mut LdShow, scene: i32, utf8: *const u8, len: usize) {
+    if let Some(sc) = show(s).and_then(|s| s.show.scene_mut(scene)) {
+        sc.surface = str_arg(utf8, len).into_owned();
+    }
+}
+
 /// Embedded recalls into `scenes` and `delays_ms` (up to `capacity` of each).
 unsafe fn write_embedded(list: &[EmbeddedRecall], scenes: *mut i32, delays_ms: *mut u32, capacity: i32) -> i32 {
     let n = list.len().min(usize::try_from(capacity).unwrap_or(0));

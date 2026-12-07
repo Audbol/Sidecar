@@ -493,6 +493,18 @@ void Display::refreshStrip()
     rebuild();
 }
 
+void Display::settingsRecalled()
+{
+    gangSet = gangs::load (ctx.settings);
+    gangPendingValid = false;
+    gangFollower.reset();
+    if (assignEditing >= 100)
+        softEdit = soft::getFootswitch (ctx.settings, assignEditing - 100);
+    else if (assignEditing >= 0)
+        softEdit = soft::get (ctx.settings, assignEditing);
+    rebuild();
+}
+
 void Display::setLocked (bool l)
 {
     locked = l;
