@@ -1706,6 +1706,10 @@ extern "C"
     /** Message thread: the RTA bands (dB) and peak holds (either may be null); returns the bands
         written. Starts the analysis thread while rtaOn. `frame` (may be null) moves on new bands. */
     int32_t ld_rta_read (const Engine*, float* levels, float* peaks, int32_t count, uint32_t* frame);
+    /** Stereo RTA (an SQ's Stereo view): left and right analysed apart, ld_rta_read giving the
+        left and ld_rta_read_right the right. Off (the default): one RTA of their sum. */
+    void ld_rta_set_stereo (const Engine*, bool stereo);
+    int32_t ld_rta_read_right (const Engine*, float* levels, float* peaks, int32_t count, uint32_t* frame);
     /** The newest L/R pairs of the LR vector scope (interleaved); returns how many. */
     int32_t ld_scope_read (const Engine*, float* lr, int32_t maxPairs);
     /** Scope pairs per second. */

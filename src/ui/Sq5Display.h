@@ -406,6 +406,11 @@ public:
     /** The keyboard for DCA `dca`'s name and colour (a touch on its name: a DCA isn't selected). */
     void openDcaNaming (int dca);
 
+    /** The Meters RTA's Stereo view is up: the engine analyses left and right apart. */
+    bool isRtaStereo() const noexcept { return rtaStereo; }
+    /** One tick of the screen's timer (the RTA, gang following, the signal generator). */
+    void timerCallbackForTest() { timerCallback(); }
+
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -539,8 +544,9 @@ private:
     void updateRta();
     /** The bands as bars (or the Channel RTA's line), `per` of the engine's semitone bands to a
         bar (2: the SQ's 1/6th octave), the loudest in red, the peaks over them; `relative`:
-        scaled to the loudest (the PEQ's AGC). `which` RTA's settings: 0 Meters, 1 Channel. */
-    void paintRta (juce::Graphics&, juce::Rectangle<float>, int per, bool relative, int which);
+        scaled to the loudest (the PEQ's AGC). `which` RTA's settings: 0 Meters, 1 Channel.
+        `right`: the right side's bands (the Meters RTA's Stereo view). */
+    void paintRta (juce::Graphics&, juce::Rectangle<float>, int per, bool relative, int which, bool right = false);
     /** An RTA's settings (pp.55-58), kept in the app settings: `which` 0 the Meters RTA's, 1 the
         Channel RTA's. `name`: trim (dB), average and peak (0 Slow, 1 Medium, 2 Fast), mop
         (Max-Off-Peak: 0 Max, 1 Off, 2 Peak), lf (LF Damping), opacity (%), line (Bar-Line),
@@ -625,6 +631,11 @@ private:
     bool peqRta = false, rtaShowing = false;
     int rtaSource = 0;
     Analysis::Bands rtaBands;
+    /** The Meters RTA's Stereo view (p.55): the engine analysing left and right apart, the right
+        side's bands, as shown and their peaks. */
+    bool rtaStereo = false;
+    Analysis::Bands rtaBandsRight;
+    std::array<float, ld::kRtaBands> rtaShownRight {}, rtaPeakRight {};
     /** The Channel RTA's settings page in place of the PEQ's controls (p.56); the bands as shown
         (LF Damping's smoothing) and their peaks, both dB; the channel selected last tick. */
     bool peqRtaPage = false;

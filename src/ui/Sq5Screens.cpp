@@ -812,7 +812,8 @@ void Display::buildMeters()
     if (meterTab == 4)
     {
         // As p.55: the Source, PAFL or a fixed channel (any input or mix), then its settings,
-        // over the bars. Sidecar's is the mono 1/6th octave view.
+        // over the bars: Mono, 1/6th octave bars of left and right summed, or Stereo, 1/3rd octave
+        // bars of each side, the left above the right.
         const auto body = bodyArea();
         buildRtaSettings ({ body.getX() + 120.0f, body.getY(), body.getWidth() - 120.0f, 44.0f }, 0);
         addValue ({ body.getX(), body.getY(), 114, 44 }, "RTA Source",
@@ -839,22 +840,41 @@ void Display::paintMeters (juce::Graphics& g)
     auto body = bodyArea();
     if (meterTab == 4)
     {
-        // The bars from 20 Hz to 20 kHz, its octaves marked under them (p.55).
+        // The bars from 20 Hz to 20 kHz, its octaves marked under them (p.55); Stereo: the left
+        // side's above the right's.
         auto area = body.withTrimmedTop (52.0f);
         auto scale = area.removeFromBottom (16.0f);
-        g.setColour (kWell);
-        g.fillRect (area);
+        const bool stereo = rtaSetting (0, "stereo") != 0;
+        std::vector<juce::Rectangle<float>> rows;
+        if (stereo)
+        {
+            auto upper = area.removeFromTop ((area.getHeight() - 4.0f) * 0.5f);
+            area.removeFromTop (4.0f);
+            rows = { upper, area };
+        }
+        else
+            rows = { area };
         // The bars run evenly in semitones from the engine's first band.
         const float first = Analysis::bandHz (0);
-        for (auto [hz, name] : { std::pair (31.5f, "31.5"), std::pair (63.0f, "63"), std::pair (125.0f, "125"), std::pair (250.0f, "250"), std::pair (500.0f, "500"),
-                                 std::pair (1000.0f, "1k"), std::pair (2000.0f, "2k"), std::pair (4000.0f, "4k"), std::pair (8000.0f, "8k"), std::pair (16000.0f, "16k") })
+        for (size_t row = 0; row < rows.size(); ++row)
         {
-            const float x = area.getX() + area.getWidth() * (12.0f * std::log2 (hz / first) + 0.5f) / (float) ld::kRtaBands;
-            g.setColour (kLine.withAlpha (0.25f));
-            g.drawVerticalLine ((int) x, area.getY(), area.getBottom());
-            text (g, { x - 24.0f, scale.getY(), 48.0f, 14.0f }, name, 9.0f, juce::Colours::white.withAlpha (0.8f));
+            const auto r = rows[row];
+            g.setColour (kWell);
+            g.fillRect (r);
+            for (auto [hz, name] : { std::pair (31.5f, "31.5"), std::pair (63.0f, "63"), std::pair (125.0f, "125"), std::pair (250.0f, "250"), std::pair (500.0f, "500"),
+                                     std::pair (1000.0f, "1k"), std::pair (2000.0f, "2k"), std::pair (4000.0f, "4k"), std::pair (8000.0f, "8k"), std::pair (16000.0f, "16k") })
+            {
+                const float x = r.getX() + r.getWidth() * (12.0f * std::log2 (hz / first) + 0.5f) / (float) ld::kRtaBands;
+                g.setColour (kLine.withAlpha (0.25f));
+                g.drawVerticalLine ((int) x, r.getY(), r.getBottom());
+                if (row + 1 == rows.size())
+                    text (g, { x - 24.0f, scale.getY(), 48.0f, 14.0f }, name, 9.0f, juce::Colours::white.withAlpha (0.8f));
+            }
+            // Stereo: 1/3rd octave bars (four of the engine's semitone bands each), L and R named.
+            paintRta (g, r.reduced (2.0f, 2.0f), stereo ? 4 : 2, false, 0, row == 1);
+            if (stereo)
+                text (g, r.withSize (18.0f, 16.0f).translated (3.0f, 2.0f), row == 0 ? "L" : "R", 11.0f, juce::Colours::white, juce::Justification::centredLeft, true);
         }
-        paintRta (g, area.reduced (2.0f, 2.0f), 2, false, 0);
         return;
     }
     if (meterTab == 0 || meterTab == 2)

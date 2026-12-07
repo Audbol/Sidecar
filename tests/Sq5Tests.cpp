@@ -64,6 +64,7 @@ public:
         channelNames();
         crossfadeTime();
         sceneSurface();
+        rtaStereo();
     }
 
 private:
@@ -327,6 +328,35 @@ private:
             const int i = d.findField (name);
             expect (i >= 0 && d.getFields()[(size_t) i].enabled == on, name);
         }
+        rig.surface = nullptr;
+    }
+
+    void rtaStereo()
+    {
+        beginTest ("The Meters RTA's Stereo view analyses left and right apart while it shows");
+        Sq5Rig rig;
+        ui::Sq5Surface skin (rig.ctx);
+        rig.surface = &skin;
+        skin.setSize (1920, 1080);
+        auto& d = skin.getDisplay();
+        d.showScreen (ui::sq5::Screen::Meters);
+        touch (d, "RTA");
+        d.timerCallbackForTest();
+        expect (! d.isRtaStereo(), "Mono to begin with");
+        expect (touch (d, "Mono/Stereo"), "no longer dim");
+        auto b = d.getRotaryBinding();
+        expect (b.isValid());
+        b.set (1.0f);
+        expectEquals (b.text(), juce::String ("Stereo"));
+        d.timerCallbackForTest();
+        expect (d.isRtaStereo());
+        // Another page: the engine's RTA is one of the sum again.
+        touch (d, "Input Meters");
+        d.timerCallbackForTest();
+        expect (! d.isRtaStereo(), "off with the page");
+        touch (d, "RTA");
+        d.timerCallbackForTest();
+        expect (d.isRtaStereo(), "kept");
         rig.surface = nullptr;
     }
 };

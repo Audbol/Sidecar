@@ -372,6 +372,8 @@ Display::~Display()
 {
     if (rtaShowing)
         Analysis (ctx.engine.getHandle()).hideRta();
+    if (rtaStereo)
+        Analysis (ctx.engine.getHandle()).setStereo (false);
     // Off with the surface: another console's surface uses it its own way.
     ld::ld_engine_console_osc_set (ctx.engine.getHandle(), false, ld::kOscSine, 1000.0f, -96.0f, false, false);
 }
@@ -1173,7 +1175,8 @@ void Display::buildRtaSettings (juce::Rectangle<float> area, int which)
 {
     // The settings of pp.55-58. The ballistics' three steps are the engine's RTA decay (Average)
     // and the display's peak fall (Max/Peak); Trim, Opacity, Bar-Line, Max-Off-Peak and LF
-    // Damping are the display's. Sidecar's RTA is mono: Stereo is dim.
+    // Damping are the display's. Mono/Stereo: the engine's RTA of left and right summed, or of
+    // each apart.
     const auto choice = [this, which] (juce::Rectangle<float> r, const juce::String& title, const char* name, juce::StringArray words) -> Field&
     {
         KnobBinding b;
@@ -1208,9 +1211,7 @@ void Display::buildRtaSettings (juce::Rectangle<float> area, int which)
     if (which == 0)
     {
         // The Meters RTA's row, after its Source (p.55).
-        auto& mono = add (Field::Value, { x, y, 70, 44 }, "Mono/Stereo");
-        mono.live = [] { return juce::String ("Mono"); };
-        mono.enabled = false;
+        choice ({ x, y, 70, 44 }, "Mono/Stereo", "stereo", { "Mono", "Stereo" });
         range ({ x + 76, y, 64, 44 }, "RTA Trim", "trim", -24, 24, " dB").caption = "Trim";
         choice ({ x + 146, y, 72, 44 }, "Average", "average", speeds);
         choice ({ x + 224, y, 72, 44 }, "Max/Peak", "peak", speeds);
@@ -1930,11 +1931,19 @@ void Display::updateRta()
     const bool meters = screen == Screen::Meters && meterTab == 4;
     const bool peq = screen == Screen::Processing && block == Block::Peq && peqRta && ! libraryOpen;
     Analysis analysis (ctx.engine.getHandle());
+    // Stereo (p.55): left and right apart, only while the Meters RTA shows them.
+    const auto setStereo = [&] (bool stereo)
+    {
+        if (stereo != rtaStereo)
+            analysis.setStereo (stereo);
+        rtaStereo = stereo;
+    };
     const auto off = [&]
     {
         if (rtaShowing)
             analysis.hideRta();
         rtaShowing = false;
+        setStereo (false);
     };
     if (! meters && ! peq)
         return off();
@@ -1962,41 +1971,51 @@ void Display::updateRta()
             analysis.showRta (s, ld::kRtaViewEq);
     }
     const int which = meters ? 0 : 1;
+    const bool stereo = meters && rtaSetting (0, "stereo") != 0;
     // Average: the engine's decay (Slow, Medium, Fast).
     analysis.settings (ld::kRtaViewEq).decay = juce::jlimit (0, 2, rtaSetting (which, "average"));
-    if (! rtaShowing)
-    {
-        rtaShown.fill (-120.0f);
-        rtaPeak.fill (-120.0f);
-    }
+    if (! rtaShowing || stereo != rtaStereo)
+        for (auto* a : { &rtaShown, &rtaPeak, &rtaShownRight, &rtaPeakRight })
+            a->fill (-120.0f);
+    setStereo (stereo);
     rtaShowing = true;
     analysis.read (rtaBands);
+    if (stereo)
+        analysis.readRight (rtaBandsRight);
     // LF Damping: the bands below 250 Hz settle more slowly the lower they are (Sidecar's
     // reading: up to 0.6 s at 20 Hz). Max/Peak: the peaks fall 3, 10 or 30 dB a second.
     constexpr float dt = 1.0f / 20.0f;
     const bool damp = rtaSetting (which, "lf") != 0;
     const float fall = std::array<float, 3> { 3.0f, 10.0f, 30.0f }[(size_t) juce::jlimit (0, 2, rtaSetting (which, "peak"))] * dt;
-    for (int b = 0; b < ld::kRtaBands; ++b)
+    const auto follow = [&] (const Analysis::Bands& bands, std::array<float, ld::kRtaBands>& shownBands, std::array<float, ld::kRtaBands>& peakBands)
     {
-        const float level = juce::jmax (-120.0f, rtaBands.levels[(size_t) b]);
-        const float hz = Analysis::bandHz (b);
-        float& shown = rtaShown[(size_t) b];
-        if (damp && hz < 250.0f)
+        for (int b = 0; b < ld::kRtaBands; ++b)
         {
-            const float tau = 0.05f + 0.55f * juce::jlimit (0.0f, 1.0f, std::log2 (250.0f / hz) / std::log2 (250.0f / 20.0f));
-            const float k = std::exp (-dt / tau);
-            shown = k * shown + (1.0f - k) * level;
+            const float level = juce::jmax (-120.0f, bands.levels[(size_t) b]);
+            const float hz = Analysis::bandHz (b);
+            float& shown = shownBands[(size_t) b];
+            if (damp && hz < 250.0f)
+            {
+                const float tau = 0.05f + 0.55f * juce::jlimit (0.0f, 1.0f, std::log2 (250.0f / hz) / std::log2 (250.0f / 20.0f));
+                const float k = std::exp (-dt / tau);
+                shown = k * shown + (1.0f - k) * level;
+            }
+            else
+                shown = level;
+            peakBands[(size_t) b] = juce::jmax (shown, peakBands[(size_t) b] - fall);
         }
-        else
-            shown = level;
-        rtaPeak[(size_t) b] = juce::jmax (shown, rtaPeak[(size_t) b] - fall);
-    }
+    };
+    follow (rtaBands, rtaShown, rtaPeak);
+    if (stereo)
+        follow (rtaBandsRight, rtaShownRight, rtaPeakRight);
 }
 
-void Display::paintRta (juce::Graphics& g, juce::Rectangle<float> r, int per, bool relative, int which)
+void Display::paintRta (juce::Graphics& g, juce::Rectangle<float> r, int per, bool relative, int which, bool right)
 {
     if (! rtaShowing)
         return;
+    const auto& shownBands = right ? rtaShownRight : rtaShown;
+    const auto& peakBands = right ? rtaPeakRight : rtaPeak;
     const int bars = ld::kRtaBands / per;
     std::array<float, ld::kRtaBands> level {}, peak {};
     float top = -200.0f;
@@ -2008,8 +2027,8 @@ void Display::paintRta (juce::Graphics& g, juce::Rectangle<float> r, int per, bo
         double power = 0.0, peakPower = 0.0;
         for (int k = b * per; k < (b + 1) * per; ++k)
         {
-            power += std::pow (10.0, rtaShown[(size_t) k] / 10.0);
-            peakPower += std::pow (10.0, rtaPeak[(size_t) k] / 10.0);
+            power += std::pow (10.0, shownBands[(size_t) k] / 10.0);
+            peakPower += std::pow (10.0, peakBands[(size_t) k] / 10.0);
         }
         level[(size_t) b] = (float) (10.0 * std::log10 (juce::jmax (1.0e-20, power))) + trim;
         peak[(size_t) b] = (float) (10.0 * std::log10 (juce::jmax (1.0e-20, peakPower))) + trim;
