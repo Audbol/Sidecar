@@ -5,6 +5,7 @@
 #include "ui/universal/PatchGrid.h"
 #include "ui/universal/RoutingView.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace livedaw::ui
@@ -63,21 +64,27 @@ namespace
                             [] (float db) { return fader::text (db) + " dB"; }, 0.0f);
     }
 
-    /** The MAIN MIX fader's law (`livedaw_dsp::fader::FaderLaw::XENYX1202`: the panel's printed scale). */
-    const FaderLaw& mainLaw()
+    /** The MAIN MIX fader on `law` (the engine's: `livedaw_dsp::xenyx1202::CAL.main_law`, the panel's printed scale). */
+    KnobBinding mainBinding (const juce::String& label, FloatRef ref, const FaderLaw& law)
     {
-        static const FaderLaw l { { { 0.0f, -90.0f }, { 0.05f, -60.0f }, { 0.103f, -40.0f }, { 0.182f, -30.0f }, { 0.361f, -20.0f }, { 0.572f, -10.0f },
-                                    { 0.786f, 0.0f }, { 1.0f, 10.0f } },
-                                  0 };
-        return l;
-    }
-
-    KnobBinding mainBinding (const juce::String& label, FloatRef ref)
-    {
-        return makeBinding (label, ref, [] (float db) { return mainLaw().toPosition (db); }, [] (float p) { return mainLaw().toDb (p); },
+        return makeBinding (label, ref, [law] (float db) { return law.toPosition (db); }, [law] (float p) { return law.toDb (p); },
                             [] (float db) { return fader::text (db) + " dB"; }, 0.0f);
     }
 
+    /** Where each patch jack sits (the photograph's coordinates) and its radius: the outputs, then the inputs. */
+    struct JackPlace
+    {
+        const char* id;
+        int x, y, r;
+    };
+    const JackPlace kJacks[] = {
+        { "MAIN OUT L JACK", 1325, 1282, 36 },   { "MAIN OUT R JACK", 1325, 1392, 36 },   { "FX SEND JACK", 1325, 1062, 36 },
+        { "PHONES JACK", 1325, 1172, 36 },       { "CTRL ROOM L JACK", 1290, 1500, 36 },  { "CTRL ROOM R JACK", 1290, 1575, 36 },
+        { "2-TRACK OUT L JACK", 1195, 1500, 24 }, { "2-TRACK OUT R JACK", 1195, 1575, 24 }, { "CH5 LINE L JACK", 1210, 1062, 36 },
+        { "CH5 LINE R JACK", 1100, 1062, 36 },   { "CH6 LINE L JACK", 1210, 1172, 36 },   { "CH6 LINE R JACK", 1100, 1172, 36 },
+        { "CH7 LINE L JACK", 1210, 1282, 36 },   { "CH7 LINE R JACK", 1100, 1282, 36 },   { "CH8 LINE L JACK", 1210, 1392, 36 },
+        { "CH8 LINE R JACK", 1100, 1392, 36 },   { "2-TRACK IN L JACK", 1105, 1500, 24 }, { "2-TRACK IN R JACK", 1105, 1575, 24 },
+    };
     juce::Rectangle<int> centred (int cx, int cy, int w, int h)
     {
         return juce::Rectangle<int> (w, h).withCentre ({ cy - kOy, kTop - cx });
@@ -167,6 +174,9 @@ AnalogRoutingSpec Xenyx1202Surface::routingSpec()
     spec.signals.push_back ({ "PHONES R", &e.phones.outputRight });
     if (auto* b = bus (0))
         spec.signals.push_back ({ "FX SEND", &b->params.outputLeft });
+    // The recording send (2-TRACK OUT and USB, wired in parallel): a copy of MAIN MIX, muted by USB/2-TR TO MAIN MIX.
+    for (int side = 0; side < 2; ++side)
+        spec.signals.push_back ({ side == 0 ? "2-TR/USB L" : "2-TR/USB R", nullptr, recordSource (side, false), recordSource (side, true), [this] { return isRecordMuted(); } });
     spec.inputsHint = "The interface's inputs (across) to the channels, the stereo pairs and 2-TRACK (down)";
     spec.outputsHint = "The interface's outputs (down) fed by the mixer's (across)";
     return spec;
@@ -224,6 +234,17 @@ void Xenyx1202Surface::build()
     addKey ("PHANTOM", kPhantom, juce::Colour (0xffff5a4a), centred (812, 1384, 64, 40));
     addFader ("MAIN FADER", juce::Colour (0xff9fa3a5), centred (418, 1540, 64, 420));
 
+    for (const auto& j : kJacks)
+    {
+        auto h = std::make_unique<xy::Hotspot>();
+        const juce::String id (j.id);
+        h->setComponentID (id);
+        h->setBounds (centred (j.x, j.y, 2 * j.r + 8, 2 * j.r + 8));
+        h->onClick = [this, id] { showJackMenu (id); };
+        getPanel().addAndMakeVisible (*h);
+        patchJacks.push_back (std::move (h));
+    }
+
     for (int i = 0; i < 4; ++i)
     {
         micJacks[(size_t) i].onClick = [this, i] { if (auto* s = channel (i)) { const float pos = gainPosition (s->params.input.trimDb.load(), lineOf (*s)); s->params.led = true; s->params.input.trimDb = gainOf (pos, false); } };
@@ -277,24 +298,35 @@ void Xenyx1202Surface::bindControls()
 
     knobOf ("FX SEND")->setBinding (levelBinding ("FX SEND", [this] { auto* s = bus (0); return s != nullptr ? &s->params.faderDb : nullptr; }, 15.0f, 0.0f));
 
-    // What PHONES / CTRL ROOM listen to: the main mix, or (Sidecar's reading of the keys) USB/2-TRACK or the FX send, one at a time.
-    const int idxUsb = MixerEngine::monitorSourceIndex (StripKind::Aux, 0), idxFx = MixerEngine::monitorSourceIndex (StripKind::Bus, 0),
-              idxMain = MixerEngine::monitorSourceIndex (StripKind::Main, 0);
-    const auto source = [this, keyOf, idxMain] (const juce::String& id, int index)
+    // What PHONES and CTRL ROOM listen to (the guide): the main mix; FX TO CTRL RM puts the FX send there instead
+    // (neither the main mix nor the 2-track stays there); USB/2-TR TO PHONES/CTRL RM adds the 2-track
+    // return (each monitor path's DIRECT IN). USB/2-TR TO MAIN MIX puts it on the main mix and mutes the
+    // recording send (2-TRACK OUT, USB).
+    const int idxFx = MixerEngine::monitorSourceIndex (StripKind::Bus, 0), idxMain = MixerEngine::monitorSourceIndex (StripKind::Main, 0),
+              dirUsb = MixerEngine::directSourceIndex (StripKind::Aux, 0);
+    keyOf ("FX TO CTRL")->isOn = [this, idxFx] { return ctx.engine.speakers.source.load() == idxFx; };
+    keyOf ("FX TO CTRL")->onClick = [this, idxFx, idxMain]
     {
-        auto* k = keyOf (id);
-        k->isOn = [this, index] { return ctx.engine.phones.source.source.load() == index; };
-        k->onClick = [this, index, idxMain]
-        {
-            const int to = ctx.engine.phones.source.source.load() == index ? idxMain : index;
-            ctx.engine.phones.source.source = to;
-            ctx.engine.speakers.source = to;
-        };
+        const int to = ctx.engine.speakers.source.load() == idxFx ? idxMain : idxFx;
+        ctx.engine.speakers.source = to;
+        ctx.engine.phones.source.source = to;
+        applyMonitorKeys();
     };
-    source ("USB TO PHONES", idxUsb);
-    source ("FX TO CTRL", idxFx);
-    keyOf ("USB TO MAIN")->isOn = [this] { auto* s = aux (0); return s != nullptr && s->mains[0].on.load(); };
-    keyOf ("USB TO MAIN")->onClick = [this] { if (auto* s = aux (0)) s->mains[0].on = ! s->mains[0].on.load(); };
+    keyOf ("USB TO PHONES")->isOn = [this, dirUsb] { return ctx.engine.monitorPath (false).directSource.load() == dirUsb; };
+    keyOf ("USB TO PHONES")->onClick = [this, dirUsb]
+    {
+        const int to = ctx.engine.monitorPath (false).directSource.load() == dirUsb ? -1 : dirUsb;
+        for (const bool phonesPath : { false, true })
+            ctx.engine.monitorPath (phonesPath).directSource = to;
+        applyMonitorKeys();
+    };
+    keyOf ("USB TO MAIN")->isOn = [this] { return isRecordMuted(); };
+    keyOf ("USB TO MAIN")->onClick = [this]
+    {
+        if (auto* s = aux (0))
+            s->mains[0].on = ! s->mains[0].on.load();
+        syncRecordMute();
+    };
     // +48 V is stored only: nothing is switched; the show keeps it with the mic sources.
     keyOf ("PHANTOM")->isOn = [this] { return phantom; };
     keyOf ("PHANTOM")->onClick = [this]
@@ -308,7 +340,9 @@ void Xenyx1202Surface::bindControls()
     phones.set = [this, inner = phones.set] (float p) { inner (p); ctx.engine.monitorLevelDb = ctx.engine.phones.levelDb.load(); };
     knobOf ("PHONES LEVEL")->setBinding (std::move (phones));
 
-    static_cast<xy::Fader*> (findControl ("MAIN FADER"))->setBinding (mainBinding ("MAIN MIX", [this] { auto* s = main(); return s != nullptr ? &s->params.faderDb : nullptr; }));
+    static_cast<xy::Fader*> (findControl ("MAIN FADER"))
+        ->setBinding (mainBinding ("MAIN MIX", [this] { auto* s = main(); return s != nullptr ? &s->params.faderDb : nullptr; },
+                                   ctx.engine.getFaderLaw ((int) StripKind::Main)));
 
     phantom = false;
     for (int i = 0; i < 4; ++i)
@@ -350,6 +384,240 @@ void Xenyx1202Surface::ensureRouting()
         ctx.engine.speakers.source = ctx.engine.phones.source.source.load();
         m->params.led = false;
     }
+    upgradeRouting();
+    syncRecordMute();
+}
+
+void Xenyx1202Surface::upgradeRouting()
+{
+    auto& e = ctx.engine;
+    const int mainL = MixerEngine::stripSource (StripKind::Main, 0, 0), mainR = MixerEngine::stripSource (StripKind::Main, 0, 1);
+    const auto movePair = [&e, mainL, mainR] (int first, std::atomic<int32_t>& left, std::atomic<int32_t>& right)
+    {
+        if (left.load() >= 0 || right.load() >= 0 || e.getOutputSource (first) != mainL || e.getOutputSource (first + 1) != mainR)
+            return;
+        e.setOutputSource (first, -1);
+        e.setOutputSource (first + 1, -1);
+        left = first;
+        right = first + 1;
+    };
+    if (auto* m = main())
+        movePair (kMainOut, m->params.outputLeft, m->params.outputRight);
+    movePair (kCtrlOut, e.monitorOutputLeft, e.monitorOutputRight);
+    if (auto* b = bus (0); b != nullptr && b->params.outputLeft.load() < 0 && e.getOutputSource (kFxOut) == MixerEngine::stripSource (StripKind::Bus, 0, 0))
+    {
+        e.setOutputSource (kFxOut, -1);
+        b->params.outputLeft = kFxOut;
+    }
+    // USB/2-TR TO PHONES/CTRL RM was the monitor's source, in place of the main mix: now beside it.
+    const int idxUsb = MixerEngine::monitorSourceIndex (StripKind::Aux, 0), idxMain = MixerEngine::monitorSourceIndex (StripKind::Main, 0);
+    if (e.speakers.source.load() == idxUsb || e.phones.source.source.load() == idxUsb)
+    {
+        e.speakers.source = idxMain;
+        e.phones.source.source = idxMain;
+        for (const bool phonesPath : { false, true })
+            e.monitorPath (phonesPath).directSource = MixerEngine::directSourceIndex (StripKind::Aux, 0);
+        applyMonitorKeys();
+    }
+}
+
+void Xenyx1202Surface::applyMonitorKeys()
+{
+    const bool fx = ctx.engine.speakers.source.load() == MixerEngine::monitorSourceIndex (StripKind::Bus, 0);
+    for (const bool phonesPath : { false, true })
+        ctx.engine.monitorPath (phonesPath).directLevelDb = fx ? -144.0f : 0.0f;
+}
+
+bool Xenyx1202Surface::isRecordMuted() const
+{
+    auto* s = aux (0);
+    return s != nullptr && s->mains[0].on.load();
+}
+
+int Xenyx1202Surface::recordSource (int side, bool muted) noexcept
+{
+    // Muted, the copy names a second main, which this console hasn't: it plays nothing, and keeps its port.
+    return MixerEngine::stripSource (StripKind::Main, muted ? 1 : 0, side);
+}
+
+int Xenyx1202Surface::recordSide (const juce::String& id) noexcept
+{
+    return id == "2-TRACK OUT L JACK" ? 0 : id == "2-TRACK OUT R JACK" ? 1 : -1;
+}
+
+namespace
+{
+    /** The output ports a recording send's copy may be on: the routing page's and the console's own 2-TR
+        outputs, with or without its USB outputs (the USB send is no jack: the 2-TRACK OUT jacks leave it be). */
+    std::vector<int> recordPorts (std::vector<int> ports, bool usb)
+    {
+        using X = Xenyx1202Surface;
+        for (const int p : { X::kTwoTrOut, X::kTwoTrOut + 1, X::kUsbOut, X::kUsbOut + 1 })
+        {
+            const bool want = usb || (p != X::kUsbOut && p != X::kUsbOut + 1);
+            const auto at = std::find (ports.begin(), ports.end(), p);
+            if (want && at == ports.end())
+                ports.push_back (p);
+            else if (! want && at != ports.end())
+                ports.erase (at);
+        }
+        return ports;
+    }
+} // namespace
+
+void Xenyx1202Surface::syncRecordMute()
+{
+    auto& e = ctx.engine;
+    const bool muted = isRecordMuted();
+    recordMuteShown = muted;
+    for (const int port : recordPorts (interfaceOutputs(), true))
+        for (int side = 0; side < 2; ++side)
+            if (e.getOutputSource (port) == recordSource (side, ! muted))
+                e.setOutputSource (port, recordSource (side, muted));
+}
+
+juce::StringArray Xenyx1202Surface::jackIds()
+{
+    juce::StringArray ids;
+    for (const auto& j : kJacks)
+        ids.add (j.id);
+    return ids;
+}
+
+bool Xenyx1202Surface::isInputJack (const juce::String& id) const noexcept { return id.contains (" LINE ") || id.startsWith ("2-TRACK IN"); }
+
+std::atomic<int32_t>* Xenyx1202Surface::jackAtomic (const juce::String& id) const
+{
+    auto& e = ctx.engine;
+    const bool right = id.endsWith (" R JACK");
+    if (id.startsWith ("MAIN OUT"))
+        return main() != nullptr ? (right ? &main()->params.outputRight : &main()->params.outputLeft) : nullptr;
+    if (id == "FX SEND JACK")
+        return bus (0) != nullptr ? &bus (0)->params.outputLeft : nullptr;
+    if (id.startsWith ("CTRL ROOM"))
+        return right ? &e.monitorOutputRight : &e.monitorOutputLeft;
+    if (id == "PHONES JACK")
+        return &e.phones.outputLeft;
+    Strip* s = id.startsWith ("2-TRACK IN") ? aux (0) : id.contains (" LINE ") ? channel (id.fromFirstOccurrenceOf ("CH", false, false).getIntValue() - 1) : nullptr;
+    return s != nullptr ? (right ? &s->params.inputRight : &s->params.inputLeft) : nullptr;
+}
+
+int Xenyx1202Surface::jackPort (const juce::String& id) const
+{
+    auto& e = ctx.engine;
+    if (const int side = recordSide (id); side >= 0)
+    {
+        for (const int port : recordPorts (interfaceOutputs(), false))
+            if (const int src = e.getOutputSource (port); src == recordSource (side, false) || src == recordSource (side, true))
+                return port;
+        return -1;
+    }
+    auto* a = jackAtomic (id);
+    if (a == nullptr)
+        return -1;
+    if (isInputJack (id) && id.endsWith (" R JACK"))
+    {
+        // R: unplugged is the channel mono from L (both sides on L's input); none set is L's neighbour.
+        auto* l = jackAtomic (id.replace (" R JACK", " L JACK"));
+        const int right = a->load(), left = l != nullptr ? l->load() : -1;
+        if (right >= 0)
+            return right == left ? -1 : right;
+        return left >= 0 ? left + 1 : -1;
+    }
+    return a->load();
+}
+
+void Xenyx1202Surface::plugJack (const juce::String& id, int port)
+{
+    auto& e = ctx.engine;
+    if (const int side = recordSide (id); side >= 0)
+    {
+        if (port < 0)
+        {
+            for (const int p : recordPorts (interfaceOutputs(), false))
+                if (const int src = e.getOutputSource (p); src == recordSource (side, false) || src == recordSource (side, true))
+                    e.setOutputSource (p, -1);
+            return;
+        }
+        if (const int src = e.getOutputSource (port); src == recordSource (side, false) || src == recordSource (side, true))
+            return; // already there
+        e.clearOutput (port);
+        e.setOutputSource (port, recordSource (side, isRecordMuted()));
+        return;
+    }
+    auto* a = jackAtomic (id);
+    if (a == nullptr)
+        return;
+    if (isInputJack (id))
+    {
+        auto* left = jackAtomic (id.replace (" R JACK", " L JACK"));
+        auto* right = jackAtomic (id.replace (" L JACK", " R JACK"));
+        if (a == right)
+        {
+            *right = port >= 0 ? port : left->load(); // pulled: mono from L
+            return;
+        }
+        const bool mono = right->load() >= 0 && right->load() == left->load();
+        *left = juce::jmax (-1, port);
+        if (mono)
+            *right = left->load();
+        return;
+    }
+    const bool phones = id == "PHONES JACK";
+    if (port >= 0)
+    {
+        e.clearOutput (port); // a jack per output: what fed it stops
+        if (phones)
+            e.clearOutput (port + 1);
+    }
+    *a = juce::jmax (-1, port);
+    if (phones)
+        e.phones.outputRight = port >= 0 ? port + 1 : -1;
+}
+
+void Xenyx1202Surface::showJackMenu (const juce::String& id)
+{
+    const bool input = isInputJack (id), phones = id == "PHONES JACK";
+    const int side = recordSide (id), now = jackPort (id);
+    const auto ports = input ? interfaceInputs() : side >= 0 ? recordPorts (interfaceOutputs(), false) : interfaceOutputs();
+    const auto carries = [this, side] (int port)
+    {
+        const int src = ctx.engine.getOutputSource (port);
+        return src == recordSource (side, false) || src == recordSource (side, true);
+    };
+    juce::PopupMenu menu;
+    menu.addSectionHeader (id.upToLastOccurrenceOf (" JACK", false, false));
+    menu.addItem (1, input && id.endsWith (" R JACK") ? "Not connected (mono from L)" : "Not connected", true, now < 0);
+    menu.addSeparator();
+    for (size_t i = 0; i < ports.size(); ++i)
+    {
+        const int p = ports[i];
+        auto name = input ? routing::sourceLabel (p) : universal::outputPortName (p);
+        if (phones)
+            name << " + " << universal::outputPortName (p + 1);
+        menu.addItem (100 + (int) i, name, true, side >= 0 ? carries (p) : p == now);
+    }
+    juce::Component* target = nullptr;
+    for (auto& j : patchJacks)
+        if (j->getComponentID() == id)
+            target = j.get();
+    juce::Component::SafePointer<Xenyx1202Surface> self (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target),
+                        [self, id, ports, side, carries] (int result)
+                        {
+                            if (self == nullptr || result == 0)
+                                return;
+                            if (result == 1)
+                                self->plugJack (id, -1);
+                            else if (const int i = result - 100; i >= 0 && i < (int) ports.size())
+                            {
+                                if (side >= 0 && carries (ports[(size_t) i]))
+                                    self->ctx.engine.setOutputSource (ports[(size_t) i], -1); // a copy off this port
+                                else
+                                    self->plugJack (id, ports[(size_t) i]);
+                            }
+                            self->getPanel().repaint();
+                        });
 }
 
 Xenyx1202Surface::Lamps Xenyx1202Surface::readLamps() const
@@ -377,6 +645,8 @@ void Xenyx1202Surface::repaintLive()
 {
     // A rectangle in the photograph's coordinates, in the panel's.
     const auto area = [] (int px, int py, int w, int hh) { return juce::Rectangle<int> (py - kOy, kTop - (px + w), hh, w); };
+    if (isRecordMuted() != recordMuteShown)
+        syncRecordMute();
     const auto now = readLamps();
     for (int i = 0; i < 4; ++i)
     {
@@ -540,6 +810,14 @@ void Xenyx1202Surface::paintPanel (juce::Graphics& g)
     text ("XENYX Q1202USB", 1412.0f, 1012.0f, 260.0f, 26.0f, false, 90.0f);
     g.setColour (juce::Colour (0xff131415));
     g.drawRoundedRectangle (972.0f, 386.0f, 478.0f, 1268.0f, 10.0f, 1.5f);
+    // A green ring round each patch jack plugged to an interface port (the MIC/LINE jacks show theirs above).
+    for (const auto& j : kJacks)
+        if (jackPort (j.id) >= 0)
+        {
+            const float r = (float) j.r + 3.0f;
+            g.setColour (juce::Colour (0xff7bd88f));
+            g.drawEllipse ((float) j.x - r, (float) j.y - r, 2 * r, 2 * r, 2.0f);
+        }
 
     // ---- the mono channels ------------------------------------------------------------------------
     for (int row = 0; row < 6; ++row)
@@ -627,9 +905,10 @@ void Xenyx1202Surface::paintPanel (juce::Graphics& g)
                                                             { "20", -20.0f }, { "15", -15.0f }, { "10", -10.0f }, { "5", -5.0f }, { "0", 0.0f }, { "+5", 5.0f }, { "+10", 10.0f } };
     {
         constexpr float x0 = 418.0f - 210.0f + 44.0f, x1 = 418.0f + 210.0f - 44.0f;
+        const auto law = ctx.engine.getFaderLaw ((int) StripKind::Main);
         for (const auto& [label, db] : scale)
         {
-            const float x = x0 + mainLaw().toPosition (db) * (x1 - x0);
+            const float x = x0 + law.toPosition (db) * (x1 - x0);
             g.setColour (kInk);
             g.drawVerticalLine ((int) x, 1500.0f, 1512.0f);
             text (label, x, 1494.0f, 26.0f, 8.5f, true);
@@ -668,10 +947,17 @@ void Xenyx1202Surface::paintPanelLive (juce::Graphics& g)
 
 juce::int64 Xenyx1202Surface::panelArtKey() const
 {
-    juce::int64 key = 0; // the jacks' rings: the plug in MIC or LINE
+    juce::int64 key = 0; // the jacks' rings: the plug in MIC or LINE, then each patch jack plugged or not
     for (int i = 0; i < 4; ++i)
         if (auto* s = channel (i); s != nullptr && lineOf (*s))
             key |= juce::int64 (1) << i;
+    int bit = 8;
+    for (const auto& j : kJacks)
+    {
+        if (jackPort (j.id) >= 0)
+            key |= juce::int64 (1) << bit;
+        ++bit;
+    }
     return key;
 }
 

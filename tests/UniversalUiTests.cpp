@@ -4637,6 +4637,189 @@ public:
             setShownProfile (ld::kProfileUniversal);
         }
 
+        beginTest ("The Q1202USB's jacks: MAIN OUT, FX SEND, CTRL ROOM and PHONES on outputs of their own, 2-TRACK OUT on the recording send; its monitor keys; older routing upgraded");
+        {
+            using X = ui::Xenyx1202Surface;
+            auto engineOwner = std::make_unique<MixerEngine> (0);
+            auto& engine = *engineOwner;
+            engine.configureProfile (ld::kProfileXenyx1202);
+            setShownProfile (ld::kProfileXenyx1202);
+            ui::routing::setProfile (ld::kProfileXenyx1202); // as the app does: the console's own port groups
+            ui::fader::setLaw (engine.getFaderLaw());
+            auto rigOwner = std::make_unique<UiRig> (engine);
+            auto skinOwner = std::make_unique<X> (rigOwner->ctx);
+            auto& skin = *skinOwner;
+            skin.setSize (1920, 1080);
+            const auto keyOf = [&skin] (const juce::String& id) { return dynamic_cast<ui::xy::Key*> (skin.findControl (id)); };
+            auto& mainOut = engine.getMain().params;
+            auto& fx = engine.getBuses()[0]->params;
+            auto& usb = *engine.getAux()[0];
+            const int mainL = MixerEngine::stripSource (StripKind::Main, 0, 0), mainR = MixerEngine::stripSource (StripKind::Main, 0, 1);
+            const int mutedL = MixerEngine::stripSource (StripKind::Main, 1, 0), mutedR = MixerEngine::stripSource (StripKind::Main, 1, 1);
+
+            // As it comes: each output jack on the console's own port; CTRL ROOM plays the monitor path, not a copy of the main mix.
+            expectEquals (X::jackIds().size(), 18);
+            for (const auto& id : X::jackIds())
+                expect (skin.getPanel().findChildWithID (id) != nullptr, id + " is on the panel");
+            expectEquals (skin.jackPort ("MAIN OUT L JACK"), X::kMainOut);
+            expectEquals (skin.jackPort ("MAIN OUT R JACK"), X::kMainOut + 1);
+            expectEquals (skin.jackPort ("FX SEND JACK"), X::kFxOut);
+            expectEquals (skin.jackPort ("CTRL ROOM L JACK"), X::kCtrlOut);
+            expectEquals (skin.jackPort ("CTRL ROOM R JACK"), X::kCtrlOut + 1);
+            expectEquals (skin.jackPort ("PHONES JACK"), X::kPhonesOut);
+            expectEquals (engine.phones.outputRight.load(), X::kPhonesOut + 1);
+            expectEquals (skin.jackPort ("2-TRACK OUT L JACK"), X::kTwoTrOut);
+            expectEquals (skin.jackPort ("2-TRACK OUT R JACK"), X::kTwoTrOut + 1);
+            for (const int port : { X::kMainOut, X::kMainOut + 1, X::kFxOut, X::kCtrlOut, X::kCtrlOut + 1, X::kPhonesOut })
+                expectEquals (engine.getOutputSource (port), -1, "no copy in the patch on port " + juce::String (port));
+            expectEquals (engine.getOutputSource (X::kUsbOut), mainL);
+            expectEquals (engine.getOutputSource (X::kUsbOut + 1), mainR);
+
+            // A port takes one jack: FX SEND on MAIN OUT L's port pulls MAIN OUT L out.
+            skin.plugJack ("FX SEND JACK", X::kMainOut);
+            expectEquals (fx.outputLeft.load(), X::kMainOut);
+            expectEquals (skin.jackPort ("MAIN OUT L JACK"), -1);
+            skin.plugJack ("MAIN OUT L JACK", X::kMainOut);
+            skin.plugJack ("FX SEND JACK", X::kFxOut);
+            expectEquals (mainOut.outputLeft.load(), X::kMainOut);
+            expectEquals (fx.outputLeft.load(), X::kFxOut);
+            // PHONES is a stereo jack: a pair of ports.
+            skin.plugJack ("PHONES JACK", X::kCtrlOut);
+            expectEquals (engine.phones.outputLeft.load(), X::kCtrlOut);
+            expectEquals (engine.phones.outputRight.load(), X::kCtrlOut + 1);
+            expect (engine.monitorOutputLeft.load() < 0 && engine.monitorOutputRight.load() < 0, "CTRL ROOM came out");
+            skin.plugJack ("PHONES JACK", -1);
+            expect (engine.phones.outputLeft.load() < 0 && engine.phones.outputRight.load() < 0);
+            skin.plugJack ("CTRL ROOM L JACK", X::kCtrlOut);
+            skin.plugJack ("CTRL ROOM R JACK", X::kCtrlOut + 1);
+            skin.plugJack ("PHONES JACK", X::kPhonesOut);
+            expectEquals (engine.monitorOutputRight.load(), X::kCtrlOut + 1);
+            expectEquals (engine.phones.outputRight.load(), X::kPhonesOut + 1);
+
+            // A stereo input: R pulled, the channel is mono from L.
+            auto& ch5 = engine.getChannels()[4]->params;
+            const int left = skin.jackPort ("CH5 LINE L JACK");
+            expect (left >= 0 && left == ch5.inputLeft.load());
+            expectEquals (skin.jackPort ("CH5 LINE R JACK"), left + 1);
+            skin.plugJack ("CH5 LINE R JACK", -1);
+            expectEquals (ch5.inputRight.load(), left, "mono from L");
+            expectEquals (skin.jackPort ("CH5 LINE R JACK"), -1);
+            skin.plugJack ("CH5 LINE R JACK", left + 1);
+            expectEquals (skin.jackPort ("CH5 LINE R JACK"), left + 1);
+            expectEquals (skin.jackPort ("2-TRACK IN L JACK"), usb.params.inputLeft.load());
+
+            // 2-TRACK OUT is wired with the USB send: a second port gets a copy; pulled, the USB send stays.
+            skin.plugJack ("2-TRACK OUT L JACK", X::kMainOut + 1);
+            expectEquals (engine.getOutputSource (X::kMainOut + 1), mainL);
+            expectEquals (engine.getOutputSource (X::kTwoTrOut), mainL);
+            expect (mainOut.outputRight.load() < 0, "the port's own jack came out");
+            skin.plugJack ("2-TRACK OUT L JACK", -1);
+            expectEquals (engine.getOutputSource (X::kMainOut + 1), -1);
+            expectEquals (engine.getOutputSource (X::kTwoTrOut), -1);
+            expectEquals (engine.getOutputSource (X::kUsbOut), mainL, "the USB send is no jack");
+            expectEquals (skin.jackPort ("2-TRACK OUT L JACK"), -1);
+            skin.plugJack ("2-TRACK OUT L JACK", X::kTwoTrOut);
+            skin.plugJack ("MAIN OUT R JACK", X::kMainOut + 1);
+            expectEquals (engine.getOutputSource (X::kTwoTrOut), mainL);
+
+            // USB/2-TR TO MAIN MIX mutes the recording send; its copies keep their ports.
+            keyOf ("USB TO MAIN")->onClick();
+            expect (skin.isRecordMuted() && usb.mains[0].on.load());
+            expectEquals (engine.getOutputSource (X::kTwoTrOut), mutedL);
+            expectEquals (engine.getOutputSource (X::kUsbOut + 1), mutedR);
+            expectEquals (skin.jackPort ("2-TRACK OUT L JACK"), X::kTwoTrOut, "muted, the jack stays in");
+            skin.plugJack ("2-TRACK OUT R JACK", X::kFxOut);
+            expectEquals (engine.getOutputSource (X::kFxOut), mutedR, "a new copy starts muted");
+            skin.plugJack ("2-TRACK OUT R JACK", -1);
+            skin.plugJack ("2-TRACK OUT R JACK", X::kTwoTrOut + 1);
+            skin.plugJack ("FX SEND JACK", X::kFxOut);
+            keyOf ("USB TO MAIN")->onClick();
+            expectEquals (engine.getOutputSource (X::kTwoTrOut + 1), mainR);
+            expectEquals (engine.getOutputSource (X::kUsbOut), mainL);
+            // A scene may change the key under the surface: the surface follows.
+            usb.mains[0].on = true;
+            skin.refreshAll();
+            expectEquals (engine.getOutputSource (X::kUsbOut), mutedL);
+            usb.mains[0].on = false;
+            skin.refreshAll();
+            expectEquals (engine.getOutputSource (X::kUsbOut), mainL);
+
+            // The routing page has the recording send's columns; a tap patches a copy.
+            {
+                auto& outputs = skin.getRoutingGrid (true);
+                expectEquals (outputs.getNumColumns(), 9);
+                expect (outputs.getNumRows() > X::kPhonesOut + 1, "the console's own ports at least: a row each, port n on row n");
+                const int row = X::kTwoTrOut;
+                if (row >= 0)
+                {
+                    expect (outputs.getState (row, 7) == ui::universal::PatchGrid::On);
+                    outputs.tap (row, 7);
+                    expectEquals (engine.getOutputSource (X::kTwoTrOut), -1);
+                    keyOf ("USB TO MAIN")->onClick();
+                    outputs.tap (row, 7);
+                    expectEquals (engine.getOutputSource (X::kTwoTrOut), mutedL, "patched while muted: muted");
+                    keyOf ("USB TO MAIN")->onClick();
+                    expectEquals (engine.getOutputSource (X::kTwoTrOut), mainL);
+                }
+                skin.showRouting (false);
+            }
+
+            // The monitor keys: USB/2-TR TO PHONES/CTRL RM adds the 2-track beside the main mix (DIRECT IN);
+            // FX TO CTRL RM puts the FX send in place of both.
+            const int dirUsb = MixerEngine::directSourceIndex (StripKind::Aux, 0);
+            const int idxMain = MixerEngine::monitorSourceIndex (StripKind::Main, 0), idxFx = MixerEngine::monitorSourceIndex (StripKind::Bus, 0);
+            expect (! keyOf ("USB TO PHONES")->isOn());
+            keyOf ("USB TO PHONES")->onClick();
+            expect (keyOf ("USB TO PHONES")->isOn());
+            for (const bool phonesPath : { false, true })
+            {
+                expectEquals (engine.monitorPath (phonesPath).directSource.load(), dirUsb);
+                expectWithinAbsoluteError (engine.monitorPath (phonesPath).directLevelDb.load(), 0.0f, 0.01f);
+            }
+            expectEquals (engine.phones.source.source.load(), idxMain, "beside the main mix, not in its place");
+            expectEquals (engine.speakers.source.load(), idxMain);
+            keyOf ("FX TO CTRL")->onClick();
+            expectEquals (engine.speakers.source.load(), idxFx);
+            expectEquals (engine.phones.source.source.load(), idxFx);
+            for (const bool phonesPath : { false, true })
+                expect (engine.monitorPath (phonesPath).directLevelDb.load() < -100.0f, "the FX send alone");
+            keyOf ("FX TO CTRL")->onClick();
+            expectEquals (engine.speakers.source.load(), idxMain);
+            expectWithinAbsoluteError (engine.monitorPath (true).directLevelDb.load(), 0.0f, 0.01f);
+            keyOf ("USB TO PHONES")->onClick();
+            expectEquals (engine.monitorPath (true).directSource.load(), -1);
+
+            // An older show: MAIN OUT and CTRL ROOM as copies of the main mix, FX SEND a copy of the bus,
+            // USB/2-TR TO PHONES as the monitors' source. The surface moves them to the jacks.
+            for (const auto* id : { "MAIN OUT L JACK", "MAIN OUT R JACK", "FX SEND JACK", "CTRL ROOM L JACK", "CTRL ROOM R JACK" })
+                skin.plugJack (id, -1);
+            engine.setOutputSource (X::kMainOut, mainL);
+            engine.setOutputSource (X::kMainOut + 1, mainR);
+            engine.setOutputSource (X::kCtrlOut, mainL);
+            engine.setOutputSource (X::kCtrlOut + 1, mainR);
+            engine.setOutputSource (X::kFxOut, MixerEngine::stripSource (StripKind::Bus, 0, 0));
+            engine.speakers.source = MixerEngine::monitorSourceIndex (StripKind::Aux, 0);
+            engine.phones.source.source = MixerEngine::monitorSourceIndex (StripKind::Aux, 0);
+            skin.refreshAll();
+            expectEquals (mainOut.outputLeft.load(), X::kMainOut);
+            expectEquals (mainOut.outputRight.load(), X::kMainOut + 1);
+            expectEquals (engine.monitorOutputLeft.load(), X::kCtrlOut);
+            expectEquals (engine.monitorOutputRight.load(), X::kCtrlOut + 1);
+            expectEquals (fx.outputLeft.load(), X::kFxOut);
+            for (const int port : { X::kMainOut, X::kMainOut + 1, X::kFxOut, X::kCtrlOut, X::kCtrlOut + 1 })
+                expectEquals (engine.getOutputSource (port), -1, "the copy on port " + juce::String (port) + " is gone");
+            expectEquals (engine.speakers.source.load(), idxMain);
+            expectEquals (engine.phones.source.source.load(), idxMain);
+            expectEquals (engine.monitorPath (true).directSource.load(), dirUsb);
+            expect (keyOf ("USB TO PHONES")->isOn());
+
+            // The panel draws with the jacks plugged and pulled.
+            skin.plugJack ("CH6 LINE L JACK", -1);
+            expect (skin.createComponentSnapshot (skin.getLocalBounds(), true, 1.0f).isValid());
+            ui::routing::setProfile (ld::kProfileWing);
+            setShownProfile (ld::kProfileUniversal);
+        }
+
         beginTest ("A console's display maximises with F10 or a double-click and restores; the PRO2's trackball moves a cursor and clicks; its knobs jump to a new binding");
         {
             // The helper on a plain host.

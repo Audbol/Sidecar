@@ -925,6 +925,11 @@ impl Engine {
             }
             outputs(spec, &self.output_patch);
         }
+        // The Q1202USB's jacks that carry a strip or a monitor path (MAIN OUT, FX SEND, CTRL
+        // ROOM, PHONES).
+        if st.profile == Profile::Xenyx1202 {
+            crate::profile::xenyx1202_factory_jacks(&self.controls, &st.mains, &st.buses);
+        }
         let mut names = self.names.lock().unwrap_or_else(|e| e.into_inner());
         *names = GroupNames::default();
         // A console's own factory DCAs (an X32's "DCA 1"... at 0 dB).

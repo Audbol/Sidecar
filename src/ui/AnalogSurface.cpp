@@ -252,16 +252,9 @@ public:
 
     void build()
     {
-        auto& e = owner.ctx.engine;
         spec = owner.routingSpec();
-        sources.clear();
-        for (int i = 0; i < routing::tileCount (routing::Group::LocalIn, e.getHardwareInputNames().size()); ++i)
-            if (const int src = routing::sourceAt (routing::Group::LocalIn, i); src >= 0)
-                sources.push_back (src);
-        ports.clear();
-        for (int i = 0; i < routing::tileCount (routing::Group::LocalOut, e.getHardwareOutputNames().size()); ++i)
-            if (const int port = routing::outputAt (routing::Group::LocalOut, i); port >= 0)
-                ports.push_back (port);
+        sources = owner.interfaceInputs();
+        ports = owner.interfaceOutputs();
         universal::PatchGrid::Model in;
         in.numRows = [this] { return (int) spec.rows.size(); };
         in.numColumns = [this] { return (int) sources.size(); };
@@ -299,20 +292,47 @@ public:
         out.columnName = [this] (int c) { return spec.signals[(size_t) c].name; };
         out.state = [this] (int r, int c)
         {
-            return spec.signals[(size_t) c].out->load() == ports[(size_t) r] ? universal::PatchGrid::On : universal::PatchGrid::Off;
+            return plays (spec.signals[(size_t) c], ports[(size_t) r]) ? universal::PatchGrid::On : universal::PatchGrid::Off;
         };
         out.toggle = [this] (int r, int c)
         {
-            auto* o = spec.signals[(size_t) c].out;
-            if (o->load() == ports[(size_t) r])
+            const auto& sig = spec.signals[(size_t) c];
+            const int port = ports[(size_t) r];
+            auto& e = owner.ctx.engine;
+            if (plays (sig, port))
             {
-                o->store (-1);
+                if (sig.out != nullptr)
+                    sig.out->store (-1);
+                else
+                    e.setOutputSource (port, -1);
                 return;
             }
-            owner.ctx.engine.clearOutput (ports[(size_t) r]); // one signal per port
-            o->store (ports[(size_t) r]);
+            const int was = sig.source >= 0 ? e.getOutputSource (port) : -1;
+            e.clearOutput (port); // one signal per port
+            if (sig.out != nullptr)
+                sig.out->store (port);
+            else // a copy: muted or not as the signal's others are
+                e.setOutputSource (port, (sig.mutedNow ? sig.mutedNow() : isMuted (sig) || was == sig.muted) ? sig.muted : sig.source);
         };
         outGrid.setModel (std::move (out));
+    }
+
+    /** Whether `port` plays `sig` (a copy muted or not). */
+    bool plays (const AnalogRoutingSpec::Signal& sig, int port) const
+    {
+        if (sig.out != nullptr)
+            return sig.out->load() == port;
+        const int src = owner.ctx.engine.getOutputSource (port);
+        return src >= 0 && (src == sig.source || src == sig.muted);
+    }
+
+    /** A copy's other ports play it muted. */
+    bool isMuted (const AnalogRoutingSpec::Signal& sig) const
+    {
+        for (const int port : ports)
+            if (sig.muted >= 0 && owner.ctx.engine.getOutputSource (port) == sig.muted)
+                return true;
+        return false;
     }
 
     void paint (juce::Graphics& g) override
@@ -379,6 +399,28 @@ universal::PatchGrid& AnalogSurface::getRoutingGrid (bool outputs)
         showRouting (true);
     return outputs ? routingOverlay->outputsGrid() : routingOverlay->inputsGrid();
 }
+
+namespace
+{
+    /** Ports 0 to n-1: on an analog mixer port n is the interface's channel n. As many as the interface has,
+        and at least the console's own (its profile's port groups in the first block); the WING's groups'
+        places (LOCAL IN, LOCAL OUT) mean other groups on another profile. */
+    std::vector<int> plainPorts (int hardware, bool outputs)
+    {
+        int n = hardware;
+        for (const auto& g : routing::portGroups())
+            if ((outputs ? g.output : g.input) != 0 && g.first >= 0 && g.first < routing::kBlock)
+                n = juce::jmax (n, g.first + g.size);
+        std::vector<int> ports;
+        for (int p = 0; p < juce::jmin (n, routing::kBlock); ++p)
+            ports.push_back (p);
+        return ports;
+    }
+} // namespace
+
+std::vector<int> AnalogSurface::interfaceOutputs() const { return plainPorts (ctx.engine.getHardwareOutputNames().size(), true); }
+
+std::vector<int> AnalogSurface::interfaceInputs() const { return plainPorts (ctx.engine.getHardwareInputNames().size(), false); }
 
 Strip* AnalogSurface::channel (int i) const
 {
