@@ -615,6 +615,8 @@ public:
     ScreenButton* findButton (const juce::String& text) const;
     /** A mix's (or strip's) key of the tab showing, by its label (St Aux 1; nullptr: none). */
     MixKey* findMixKey (const juce::String& label) const;
+    /** The help note for the tab showing (MixRack, MixRack/Talkback...). */
+    juce::String helpKey() const;
 
     /** Talkback, Groups (the guide's 9.11): Select (touching a group turns it on and the others
         off, or with Additive Mode on only toggles it) or Assign (touching a group chooses it, a

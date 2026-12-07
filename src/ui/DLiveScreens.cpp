@@ -6282,6 +6282,19 @@ MixRackScreen::GridKey MixRackScreen::mixGridKey (const Strip& s, bool sides, st
     return k;
 }
 
+juce::String MixRackScreen::helpKey() const
+{
+    if (isTalkSub())
+        return "MixRack/Talkback";
+    switch (sub)
+    {
+        case Sub::MuteGroups:  return "MixRack/MuteGroups";
+        case Sub::SigGen:      return "MixRack/SigGen";
+        case Sub::Controllers: return "MixRack/Controllers";
+        default:               return "MixRack";
+    }
+}
+
 MixKey* MixRackScreen::findMixKey (const juce::String& label) const
 {
     for (auto& i : items)
@@ -11300,7 +11313,11 @@ juce::String screenHelp (const juce::String& key)
         { "Scenes/Import", "Select Show opens another show of this console. Touch its scenes to choose them, then drag them into Local Scenes: they go in where they are dropped, and the scenes there move down. The console stays as it is." },
         { "Scenes/Safes", "Make kinds of settings, or whole strips, safe from every scene recall. The ALL column's rows make a whole strip safe. Other: Ganging and the Talkback Groups, each safe as a whole." },
         { "Ganging", "Sixteen gangs (the numbers at the top; yellow when one has members). Choose Ip or Mix, touch the members (a strip is in one gang at most, mixes of one kind), then the attributes they share, and Apply. A change on one member goes to the others. Gangs are stored in scenes and the show; a scene recall brings its gangs back, unless Ganging is safe in Global Scene Safes (its Other column)." },
-        { "MixRack", "How the console is laid out: mixes and stereos (Apply resets the mixes only), names and colours, AMM. Network has the MIDI channel of MIDI over TCP and who is connected. Audio's Source Selector: touch a source to put it in the selector or take it out, touch a member to play it (the others fade out) and turn its on-level, touch it again for a name and colour of its own (scenes keep them); Off plays none. Talkback: Groups has twelve Talkback Groups; with Assign, touch a group, then the mixes it talks to (touch the group again to name it); with Select, touch the groups that are on (one at a time unless Additive Mode is on). Settings: Latching (a short press of a talk key latches it), Dim PAFL while talking, the talkback channel (Apply) and its preamp; Trim is the talkback level. Mute Groups: the eight groups, the strips in each by type (touch one to put it in or take it out) and the group's Mute. SigGen: touch the mixes it plays into (each half of a stereo mix's key a side), its signal, level and Mute; it stops while talkback talks. Controllers: Sidecar has none to manage. Dimmed parts have nothing behind them yet." },
+        { "MixRack", "How the console is laid out: mixes and stereos (Apply resets the mixes only), names and colours, AMM. Network has the MIDI channel of MIDI over TCP and who is connected. Audio's Source Selector: touch a source to put it in the selector or take it out, touch a member to play it (the others fade out) and turn its on-level, touch it again for a name and colour of its own (scenes keep them); Off plays none. Dimmed parts have nothing behind them yet." },
+        { "MixRack/Talkback", "Groups: twelve Talkback Groups. With Assign, touch a group, then the mixes it talks to (touch the group again to name it). With Select, touch the groups that are on: one at a time, or as many as you like with Additive Mode on. Scenes keep the groups. Settings: Latching (a short press of a talk key latches it), Dim PAFL while talking, the talkback channel (Apply) and its socket's preamp; Trim is the talkback level." },
+        { "MixRack/MuteGroups", "The eight mute groups along the top; under them the group's Mute and its members, by strip type. Touch a strip to put it in the group or take it out." },
+        { "MixRack/SigGen", "Touch the mixes the signal generator plays into: each half of a stereo mix's key is a side. Below: the signal (sine, white or pink noise, or band-pass noise round its frequency), its level (0 dB is the console's reference, up to +18 dB) and Mute. It stops while talkback talks; the show keeps its settings." },
+        { "MixRack/Controllers", "IP and GPIO controllers' Device Manager. Sidecar has none to manage, so the page is drawn only." },
         { "Surface", "What this surface does: which strips sit on each layer, the SoftKeys and the four custom rotaries. All of it stays in Sidecar's settings, one set for each surface." },
         { "Util", "Memory: the Show Manager lists the console's shows (Sidecar's Library folder; the four templates at the top) and the USB shows (a folder you choose). Recall, Store Show, Overwrite, Info, Delete and Rename; the middle keys copy between the two. A template's Recall lays the mixes out as it has them. Library Manager does the same for presets. Utility: History is Sidecar's event log; Firmware its version. Control: the MIDI channel." },
         { "Library", "The presets of the kind the page works on: a whole input or mix channel, its gate, PEQ or compressor, or an FX unit. Touch one in User (Sidecar's Library folder) or USB, then Recall; Store New keeps what is set now, Overwrite replaces the one chosen, Delete moves it to the bin." },

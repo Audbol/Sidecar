@@ -1904,7 +1904,7 @@ juce::String DLiveSurface::helpKey() const
             return subs[juce::jlimit (0, 4, scenes->getSub())];
         }
         case Page::Ganging:    return "Ganging";
-        case Page::MixRack:    return "MixRack";
+        case Page::MixRack:    return mixRack->helpKey();
         case Page::Surface:    return "Surface";
         case Page::Util:       return "Util";
         case Page::Routing:    return "Routing";
