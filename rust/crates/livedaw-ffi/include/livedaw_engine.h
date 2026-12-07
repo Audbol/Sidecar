@@ -461,6 +461,44 @@ constexpr int32_t kPro2StoreInsertBefore = 0, kPro2StoreToEmpty = 1, kPro2StoreT
 /** A PRO2's copy and paste areas (livedaw_session::pro2_copy::area). */
 constexpr int32_t kPro2AreaConfig = 1, kPro2AreaComp = 2, kPro2AreaGate = 4, kPro2AreaEq = 8, kPro2AreaSends = 16, kPro2AreaMaster = 32,
                   kPro2AreaAll = 63;
+/** A PRO2's events (livedaw_session::pro2_events): kinds, when an outgoing one goes, what one does,
+    an incoming MIDI message's type and what a crossfade takes. */
+constexpr int32_t kPro2EventMidi = 0, kPro2EventGpio = 1, kPro2EventInternal = 2, kPro2EventXfade = 3;
+constexpr int32_t kPro2WhenEntry = 0, kPro2WhenExit = 1, kPro2WhenRecall = 2, kPro2WhenEntryRecall = 3, kPro2WhenEntryExit = 4,
+                  kPro2WhenEntryExitRecall = 5;
+constexpr int32_t kPro2DoMidiTx = 0, kPro2DoGpioTx = 1, kPro2DoLast = 2, kPro2DoNext = 3, kPro2DoNow = 4, kPro2DoJump = 5, kPro2DoNotes = 6,
+                  kPro2DoXfade = 7;
+constexpr int32_t kPro2MsgNoteOff = 0, kPro2MsgNoteOn = 1, kPro2MsgAftertouch = 2, kPro2MsgPressure = 3, kPro2MsgControl = 4,
+                  kPro2MsgProgram = 5, kPro2MsgPitch = 6;
+constexpr int32_t kPro2XfadeFader = 0, kPro2XfadeMute = 1, kPro2XfadePan = 2;
+/** An event's MIDI message: io (IO box 1-18; 0 any, coming in), channel (1-16; 0 any, coming in), msg
+    kPro2Msg*, its data bytes and, coming in, whether each must match. */
+struct LdPro2Midi
+{
+    int32_t io, channel, msg, data1, data2, enable1, enable2;
+};
+static_assert (sizeof (LdPro2Midi) == 28);
+/** An event's settings but its name and notes (ld_show_pro2_event): disabled (missed out in a
+    rehearsal), incoming, when (kPro2When*, outgoing), offsetMs, action (kPro2Do*), the incoming
+    trigger, the outgoing midi, gpio (IO box 1-18, closure 1-8, high), jump (scene number in
+    hundredths), and a crossfade's group, parameter (kPro2Xfade*), fade down and up ms and their
+    % of travel and % of time (50 / 50: one rate). */
+struct LdPro2Event
+{
+    int32_t disabled, incoming, when, offsetMs, action;
+    LdPro2Midi trigger, midi;
+    int32_t gpioIo, gpioClosure, gpioHigh, jump;
+    int32_t xfGroup, xfParam, xfDownMs, xfUpMs, xfDownTravel, xfDownTime, xfUpTravel, xfUpTime;
+};
+static_assert (sizeof (LdPro2Event) == 124 && offsetof (LdPro2Event, trigger) == 20 && offsetof (LdPro2Event, gpioIo) == 76);
+/** The crossfade under way the Automation screen's graph shows: elapsed 0-1, % of travel and of time as
+    fractions, its time and whether it is a fade up. */
+struct LdPro2Progress
+{
+    float elapsed, travel, time, ms;
+    int32_t up;
+};
+static_assert (sizeof (LdPro2Progress) == 20);
 
 /** ABI 56: a dLive channel's Automatic Mic Mixer (ld_strip_amm). The settings are ignored on
     any other strip. gainDb and open are read-back, written by the audio thread each block. */
@@ -2927,6 +2965,53 @@ extern "C"
     bool ld_show_pro2_reorder (Show*, const int32_t* order, int32_t n);
     /** REHEARSAL: set 0 / 1, or -1 to ask; whether it is on (a PRO2 passes skipped scenes only then). */
     bool ld_show_pro2_rehearsal (Show*, int32_t set);
+    /** A PRO2's events (livedaw_session::pro2_events). `scene` is a scene's index, -1 the GLOBAL CROSSFADE
+        AND EVENTS scene. The count (-1: no such scene); an event's settings, set live as the Edit Event
+        window changes them; its name (which 0) or notes (1); ADD (kPro2Event*: its place, or -1); op 0
+        delete, 1 copy, 2 paste at the end (its place), 3 TEST EVENT (-1: couldn't). */
+    int32_t ld_show_pro2_event_count (Show*, int32_t scene);
+    bool ld_show_pro2_event (Show*, int32_t scene, int32_t i, LdPro2Event* out);
+    bool ld_show_pro2_set_event (Show*, int32_t scene, int32_t i, const LdPro2Event*);
+    LdString* ld_show_pro2_event_text (Show*, int32_t scene, int32_t i, int32_t which);
+    bool ld_show_pro2_set_event_text (Show*, int32_t scene, int32_t i, int32_t which, const char* utf8, size_t len);
+    int32_t ld_show_pro2_add_event (Show*, int32_t scene, int32_t kind);
+    int32_t ld_show_pro2_event_op (Show*, int32_t scene, int32_t op, int32_t i);
+    bool ld_show_pro2_has_copied_event (Show*);
+    /** A scene's lock (set 0 / 1, -1 to ask): its events and crossfades held. */
+    bool ld_show_pro2_lock (Show*, int32_t scene, int32_t set);
+    /** Crossfade groups, the example group first: count, name; op 0 New (returns it), 1 Rename, 2 Delete
+        (not the example group); -1: couldn't. Members: a strip (vca -1) or VCA vca (0-based); ALL / NONE. */
+    int32_t ld_show_pro2_xfade_groups (Show*);
+    LdString* ld_show_pro2_xfade_group_name (Show*, int32_t g);
+    int32_t ld_show_pro2_xfade_group_op (Show*, int32_t op, int32_t g, const char* utf8, size_t len);
+    bool ld_show_pro2_xfade_member (Show*, const Engine*, int32_t g, StripRefC strip, int32_t vca);
+    bool ld_show_pro2_set_xfade_member (Show*, const Engine*, int32_t g, StripRefC strip, int32_t vca, bool on);
+    bool ld_show_pro2_set_xfade_all (Show*, const Engine*, int32_t g, bool on);
+    /** Whether events wait or crossfades run (ld_show_tick moves them on); the next LAST, NEXT, NOW or
+        Jump due (kPro2Do*; Jump's scene index in `scene`), for the application to recall. */
+    bool ld_show_pro2_busy (Show*);
+    bool ld_show_pro2_next_recall (Show*, int32_t* action, int32_t* scene);
+    /** A MIDI message received (not SysEx): how many incoming events it triggered. */
+    int32_t ld_show_pro2_midi_in (Show*, const Engine*, const uint8_t* bytes, size_t len);
+    /** During a crossfade: key 0 CANCEL (pause; again: stop), 1 NOW (go on), 2 OK (to its end); false: did
+        nothing. State 0 none, 1 running, 2 paused; the graph's crossfade. */
+    bool ld_show_pro2_xfade_key (Show*, const Engine*, int32_t key);
+    int32_t ld_show_pro2_xfade_state (Show*);
+    bool ld_show_pro2_xfade_progress (Show*, LdPro2Progress* out);
+    /** Events waiting for their time offset, up to capacity: scene number (-1 GLOBAL), place, ms to go,
+        offset ms. How many wait. */
+    int32_t ld_show_pro2_waiting (Show*, int32_t* numbers, int32_t* events, int32_t* leftMs, int32_t* totalMs, int32_t capacity);
+    /** The last Notes event that came (false: none); clear it. */
+    bool ld_show_pro2_notes (Show*, LdString** name, LdString** notes);
+    void ld_show_pro2_clear_notes (Show*);
+    /** A GPIO closure as the events left it: 1 high, 0 low, -1 never set. */
+    int32_t ld_show_pro2_gpio (Show*, int32_t io, int32_t closure);
+    /** The safe scene, scene 0: mutes off, gains 0 dB, levels and faders off but the VCAs' at 0 dB, the
+        hardware safes kept; no scene current after it. Whether it was the last recalled. */
+    bool ld_show_pro2_recall_safe (Show*, const Engine*);
+    bool ld_show_pro2_safe_scene (Show*);
+    /** An event's outgoing MIDI message as hex text ("C2 05"). */
+    LdString* ld_pro2_midi_text (const LdPro2Midi*);
     /** A PRO2's copy: kPro2Area* bits of a channel (null: none of them). Free with ld_pro2_clip_free. */
     LdPro2Clip* ld_pro2_copy (const Engine*, StripRefC from, int32_t areas);
     void ld_pro2_clip_free (LdPro2Clip*);

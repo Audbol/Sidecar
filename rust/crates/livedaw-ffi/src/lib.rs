@@ -17,6 +17,7 @@ pub mod dm2000;
 pub mod models;
 pub mod monitor;
 pub mod promix;
+pub mod pro2;
 pub mod recorder;
 pub mod session;
 pub mod sq;

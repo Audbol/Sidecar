@@ -1725,34 +1725,22 @@ void Pro2Surface::buildMasters()
     silk (1596.0f, 566.0f, 50.0f, 8.0f, "storage", 7.0f, kSilk, juce::Justification::centred, true);
     silk (1654.0f, 566.0f, 140.0f, 8.0f, "automation", 7.0f, kSilk, juce::Justification::centred, true);
     auto& last = key ("LAST", kRed, Shape::Cap, { 1660, 577, 36, 16 }, "LAST");
-    last.onClick = [this]
-    {
-        logRecall (ctx, "LAST", ctx.show.recallPrevious());
-        screen.setCue (ctx.show.getCurrentSceneIndex());
-    };
+    last.onClick = [this] { lastPressed(); };
     auto& now = key ("NOW", kYellow, Shape::Cap, { 1702, 577, 36, 16 }, "NOW");
-    now.onClick = [this]
-    {
-        if (juce::isPositiveAndBelow (screen.getCue(), ctx.show.getNumScenes()))
-            logRecall (ctx, "NOW", ctx.show.recallScene (screen.getCue()));
-        screen.rebuild();
-    };
+    now.isOn = [this] { return ctx.show.getPro2XfadeState() == 2 && blink(); }; // a crossfade paused
+    now.onClick = [this] { nowPressed(); };
     auto& next = key ("NEXT", kGreen, Shape::Cap, { 1744, 575, 44, 20 }, "NEXT");
-    next.onClick = [this]
-    {
-        logRecall (ctx, "NEXT", ctx.show.recallNext());
-        screen.setCue (ctx.show.getCurrentSceneIndex());
-    };
+    next.onClick = [this] { nextPressed(); };
     auto& store = key ("STORE", kYellow, Shape::Cap, { 1664, 598, 28, 12 });
     store.isOn = [this] { return storePending; };
     store.onClick = [this] { storePressed(); };
     silk (1660.0f, 610.0f, 36.0f, 8.0f, "store", 6.5f, kSilk);
     auto& ok = key ("OK", kGreen, Shape::Cap, { 1706, 598, 28, 12 });
-    ok.isOn = [this] { return storePending && blink(); };
+    ok.isOn = [this] { return (storePending && blink()) || ctx.show.getPro2XfadeState() != 0; };
     ok.onClick = [this] { okPressed(); };
     silk (1702.0f, 610.0f, 36.0f, 8.0f, "ok", 6.5f, kSilk);
     auto& cancel = key ("CANCEL", kRed, Shape::Cap, { 1752, 598, 28, 12 });
-    cancel.isOn = [this] { return storePending; };
+    cancel.isOn = [this] { return storePending || ctx.show.getPro2XfadeState() != 0; };
     cancel.onClick = [this] { cancelPressed(); };
     silk (1748.0f, 610.0f, 36.0f, 8.0f, "cancel", 6.5f, kSilk);
 
@@ -2149,8 +2137,15 @@ void Pro2Surface::storePressed()
 
 void Pro2Surface::okPressed()
 {
-    // ok stores as the window's chosen option has it (p.85); with none chosen the window stays and asks.
-    if (storePending && screen.confirmStore())
+    // ok stores as the window's chosen option has it (p.85); with none chosen the window stays and asks. With no store
+    // pending, it takes a crossfade under way to its end (p.198).
+    if (! storePending)
+    {
+        if (ctx.show.pro2XfadeKey (2))
+            screen.rebuild();
+        return;
+    }
+    if (screen.confirmStore())
     {
         storePending = false;
         screen.rebuild();
@@ -2159,8 +2154,60 @@ void Pro2Surface::okPressed()
 
 void Pro2Surface::cancelPressed()
 {
+    // With no store pending: a crossfade under way pauses, and a paused one stops where it is (p.198).
+    if (! storePending && ctx.show.pro2XfadeKey (0))
+    {
+        screen.rebuild();
+        return;
+    }
     storePending = false;
     screen.closeStore();
+}
+
+void Pro2Surface::lastPressed()
+{
+    // From the first scene LAST goes to the safe scene, 0.00 (p.165); from that there is "no previous scene".
+    auto& show = ctx.show;
+    const int current = show.getCurrentSceneIndex();
+    const bool rehearsal = show.isPro2Rehearsal();
+    bool before = false;
+    for (int i = current - 1; i >= 0 && ! before; --i)
+        if (const auto sc = show.getScene (i); sc && ! (rehearsal && sc->skip))
+            before = true;
+    if (show.isPro2SafeScene())
+        screen.setAutomationMessage ("No previous scene");
+    else if (current >= 0 && ! before)
+    {
+        show.recallPro2Safe();
+        screen.setCueLine (2, -1);
+    }
+    else
+    {
+        logRecall (ctx, "LAST", show.recallPrevious());
+        screen.setCue (show.getCurrentSceneIndex());
+    }
+}
+
+void Pro2Surface::nowPressed()
+{
+    // A paused crossfade goes on (p.198); else the highlighted scene is recalled (the safe scene too).
+    auto& show = ctx.show;
+    if (show.getPro2XfadeState() == 2 && show.pro2XfadeKey (1))
+    {
+        screen.rebuild();
+        return;
+    }
+    if (screen.getCueExtra() == 2)
+        show.recallPro2Safe();
+    else if (juce::isPositiveAndBelow (screen.getCue(), show.getNumScenes()) && screen.getCueExtra() == 0)
+        logRecall (ctx, "NOW", show.recallScene (screen.getCue()));
+    screen.rebuild();
+}
+
+void Pro2Surface::nextPressed()
+{
+    logRecall (ctx, "NEXT", ctx.show.recallNext());
+    screen.setCue (ctx.show.getCurrentSceneIndex());
 }
 
 //==============================================================================

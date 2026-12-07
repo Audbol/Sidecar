@@ -43,6 +43,7 @@ use crate::layers::LayerSet;
 use crate::legacy::{self, Converter};
 use crate::library;
 use crate::presets;
+use crate::pro2_events::Pro2SceneEvents;
 use crate::pro2_scenes::Pro2Automation;
 use crate::pro2_scope::{self, Pro2Scope};
 use crate::refs::{refs_from_string, refs_to_string, StripRef};
@@ -310,6 +311,8 @@ pub struct Scene {
     /// A PRO2's recall scope saved with the scene: what a recall of it leaves as it is
     /// (`pro2_scope`).
     pub pro2_scope: Pro2Scope,
+    /// A PRO2's events and lock (`pro2_events`).
+    pub pro2_events: Pro2SceneEvents,
     /// An SQ's Recall Filter (`sq_scenes`, Reference Guide 11.1): what recalling it leaves.
     pub sq_filter: SqFilter,
 }
@@ -339,6 +342,7 @@ impl Default for Scene {
             file: None,
             number: 0,
             pro2_scope: Pro2Scope::default(),
+            pro2_events: Pro2SceneEvents::default(),
             sq_filter: SqFilter::default(),
         }
     }
@@ -1024,9 +1028,15 @@ impl Show {
         self.pending_clips.clear();
         let chain = self.recall_chain(engine, index);
         let parts = chain.iter().flat_map(|&i| self.recall_parts(engine, i)).collect();
+        // A PRO2's events: what the recall triggers, and its crossfades' controls before it.
+        let pro2 = crate::pro2_events::before_recall(self, engine, index);
         self.mark_undo(engine, bridge, parts);
         for i in chain {
             result.merge(self.recall_one(engine, bridge, i));
+        }
+        if let Some(triggered) = pro2 {
+            self.pro2.safe_scene = false;
+            crate::pro2_events::after_recall(self, engine, triggered, Instant::now());
         }
         self.fader_recall.clear();
         result
@@ -1747,8 +1757,10 @@ impl Show {
     /// the surface, the UI, MIDI or a remote) is taken out of the fade: the
     /// fade notices that the value is no longer the one it wrote and leaves it.
     pub fn tick_at(&mut self, engine: &Engine, now: Instant) -> bool {
+        // A PRO2's events waiting for their time offset, and its crossfades.
+        let events = self.pro2.events.is_busy() && crate::pro2_events::tick(self, engine, now);
         if self.fades.is_empty() {
-            return false;
+            return events;
         }
         let elapsed = now.saturating_duration_since(self.fade_start).as_secs_f64();
         let spec = engine.profile().spec();
@@ -1777,7 +1789,20 @@ impl Show {
             // Each ends at its own time.
             t < 1.0
         });
-        !self.fades.is_empty()
+        !self.fades.is_empty() || events
+    }
+
+    /// MIDI data to send as a scene's SEND MIDI is (a PRO2's MIDI events), with the next
+    /// [`Show::take_pending_midi`].
+    pub(crate) fn push_midi(&mut self, text: String) {
+        if !text.trim().is_empty() {
+            self.pending_midi.push(text);
+        }
+    }
+
+    /// No scene is the current one: a PRO2's safe scene (scene 0) was recalled.
+    pub(crate) fn clear_current_scene(&mut self) {
+        self.current_scene = -1;
     }
 
     // ---- files -----------------------------------------------------------------------
@@ -2008,6 +2033,9 @@ pub(crate) fn scene_to_xml(scene: &Scene) -> Element {
     if !scene.pro2_scope.is_empty() {
         sx.add(scene.pro2_scope.to_xml("Pro2Scope"));
     }
+    if let Some(events) = scene.pro2_events.to_xml() {
+        sx.add(events);
+    }
     let snippets = sx.add_new("Snippets");
     for sn in &scene.snippets {
         snippets.add(snippet_to_xml(sn));
@@ -2069,6 +2097,7 @@ pub(crate) fn read_scene(
         file: Some(sx.str_or("file", "")).filter(|f| !f.is_empty()).map(PathBuf::from),
         number: sx.int_or("number", 0).clamp(0, crate::pro2_scenes::MAX_NUMBER),
         pro2_scope: sx.child("Pro2Scope").map(Pro2Scope::from_xml).unwrap_or_default(),
+        pro2_events: Pro2SceneEvents::from_xml(sx.child("Pro2Events")),
         sq_filter: SqFilter::from_attr(sx.str_or("sqFilter", "")),
     };
     if let Some(x) = sx.child("Item") {

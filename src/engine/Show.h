@@ -360,6 +360,52 @@ public:
     int getScenePro2Scope (int index, const state::StripRef& r) const noexcept { return ld::ld_scene_pro2_scope (handle, index, r.toC()); }
 
     //==============================================================================
+    // A PRO2's events, crossfades and safe scene (livedaw_session::pro2_events). `scene` is a scene's
+    // index, -1 the cue list's GLOBAL CROSSFADE AND EVENTS scene. The edits are live.
+    int getPro2EventCount (int scene) const noexcept { return ld::ld_show_pro2_event_count (handle, scene); }
+    std::optional<ld::LdPro2Event> getPro2Event (int scene, int i) const;
+    bool setPro2Event (int scene, int i, const ld::LdPro2Event&);
+    /** Its name (notes false) or notes. */
+    juce::String getPro2EventText (int scene, int i, bool notes) const;
+    bool setPro2EventText (int scene, int i, bool notes, const juce::String&);
+    /** ADD MIDI / GPIO / INTERNAL / CROSSFADE (ld::kPro2Event*): its place, or -1. */
+    int addPro2Event (int scene, int kind);
+    /** op 0 delete, 1 copy, 2 paste (its place), 3 TEST EVENT; -1: couldn't. */
+    int pro2EventOp (int scene, int op, int i);
+    bool hasPro2CopiedEvent() const noexcept { return ld::ld_show_pro2_has_copied_event (handle); }
+    bool isPro2Locked (int scene) const noexcept { return ld::ld_show_pro2_lock (handle, scene, -1); }
+    void setPro2Locked (int scene, bool on);
+    /** Crossfade groups, the example group first; op 0 New (returns it), 1 Rename, 2 Delete. A member is a
+        strip (vca -1) or a VCA (0-based). */
+    int getPro2XfadeGroupCount() const noexcept { return ld::ld_show_pro2_xfade_groups (handle); }
+    juce::String getPro2XfadeGroupName (int g) const;
+    int pro2XfadeGroupOp (int op, int g, const juce::String& name);
+    bool isPro2XfadeMember (int g, const state::StripRef&, int vca) const noexcept;
+    bool setPro2XfadeMember (int g, const state::StripRef&, int vca, bool on);
+    bool setPro2XfadeAll (int g, bool on);
+    /** A MIDI message the external MIDI port received (not SysEx): the incoming events it triggers. */
+    void pro2MidiIn (const juce::uint8* data, int size);
+    /** CANCEL (0), NOW (1) or OK (2) during a crossfade; false: did nothing. State 0 none, 1 running,
+        2 paused; the graph's crossfade. */
+    bool pro2XfadeKey (int key);
+    int getPro2XfadeState() const noexcept { return ld::ld_show_pro2_xfade_state (handle); }
+    std::optional<ld::LdPro2Progress> getPro2XfadeProgress() const;
+    /** An event waiting for its time offset: its scene number (-1 GLOBAL), place, ms to go and offset. */
+    struct Pro2Waiting
+    {
+        int number = -1, event = 0, leftMs = 0, totalMs = 0;
+    };
+    std::vector<Pro2Waiting> getPro2Waiting() const;
+    /** The last Notes event that came: name and notes. */
+    std::optional<std::pair<juce::String, juce::String>> getPro2Notes() const;
+    void clearPro2Notes() { ld::ld_show_pro2_clear_notes (handle); }
+    /** A GPIO closure as the events left it: 1 high, 0 low, -1 never set. */
+    int getPro2Gpio (int io, int closure) const noexcept { return ld::ld_show_pro2_gpio (handle, io, closure); }
+    /** The safe scene, scene 0; whether it was the last recalled. */
+    bool recallPro2Safe();
+    bool isPro2SafeScene() const noexcept { return ld::ld_show_pro2_safe_scene (handle); }
+
+    //==============================================================================
     // Snippets
     const std::optional<Snippet> getSnippet (int sceneIndex, int snippetIndex) const;
     int addSnippet (int sceneIndex, const juce::String& snippetName, juce::uint32 sections,
@@ -574,6 +620,11 @@ private:
         an 02R's fader recall safe and fade times around it. */
     ld::ApplyResultC runRecall (int which, int index);
     juce::Result afterLoad (bool ok, ld::LdString* message);
+    /** The MIDI the events (or recalls) left to send, sent. */
+    void sendTakenMidi();
+    /** A PRO2's events: their MIDI, and one LAST, NEXT, NOW or Jump they ask for recalled. Whether they
+        still have something to do. */
+    bool runPro2Events();
 
     static bool captureFx (void* ctx, int32_t slot, ld::LdSink* description, ld::LdSink* state);
     static int32_t restoreFx (void* ctx, int32_t slot, int32_t mode, const char* description, size_t descriptionLen,

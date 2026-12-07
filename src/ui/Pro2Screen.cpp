@@ -95,10 +95,47 @@ namespace
     }
 
     const char* const kPageNames[] = { "", "Console Overview", "Automation", "Effects", "Graphic EQs", "Patching", "VCA Groups", "Hardware Safe", "Mute Groups",
-                                       "Recall Scope", "Store Scope", "Monitors" };
+                                       "Recall Scope", "Store Scope", "Monitors", "Crossfade Groups" };
     static_assert (std::size (kPageNames) == (size_t) Page::kCount);
 
     const juce::Colour kPink (0xffe86aa8);
+
+    // A PRO2's events (pp.185-194): the Edit Event window's choices.
+    const char* const kWhenNames[] = { "Scene Entry", "Scene Exit", "Scene Recall", "Entry And Recall", "Entry And Exit", "Entry, Exit And Recall" };
+    const char* const kActionNames[] = { "Midi TX", "GPIO TX", "Last", "Next", "Now", "Jump", "Notes Event", "X-Fade Event" };
+    const char* const kMessageNames[] = { "Note Off", "Note On", "Aftertouch", "Pressure", "Control Change", "Program Change", "Pitch Wheel" };
+    const char* const kXfadeParams[] = { "Fader", "Mute", "Pan" };
+
+    /** Its type, from what it does (ld::kPro2Event*). */
+    int eventKind (const ld::LdPro2Event& e)
+    {
+        switch (e.action)
+        {
+            case ld::kPro2DoMidiTx: return ld::kPro2EventMidi;
+            case ld::kPro2DoGpioTx: return ld::kPro2EventGpio;
+            case ld::kPro2DoXfade:  return ld::kPro2EventXfade;
+            default:                return ld::kPro2EventInternal;
+        }
+    }
+
+    /** A MIDI message type's data bytes. */
+    int dataBytes (int msg) { return msg == ld::kPro2MsgPressure || msg == ld::kPro2MsgProgram ? 1 : 2; }
+
+    juce::String pro2Seconds (int ms) { return juce::String ((double) ms / 1000.0, 1) + " s"; }
+
+    /** What an incoming event waits for: "Note On 60, any ch". */
+    juce::String triggerText (const ld::LdPro2Midi& m)
+    {
+        juce::String t (kMessageNames[juce::jlimit (0, 6, m.msg)]);
+        if (m.enable1 != 0)
+            t << " " << m.data1;
+        if (dataBytes (m.msg) > 1 && m.enable2 != 0)
+            t << " " << m.data2;
+        t << (m.channel > 0 ? ", ch " + juce::String (m.channel) : juce::String (", any ch"));
+        if (m.io > 0)
+            t << ", IO " << m.io;
+        return t;
+    }
 
     /** One past the console's last hardware input or output port (its profile's port groups). */
     int hardwarePorts (bool outputs)
@@ -205,11 +242,17 @@ Screen::Screen (UiContext& c, Pro2Surface& s) : ctx (c), surface (s)
     {
         if (editing == 2 && getCue() >= 0)
             ctx.show.setSceneName (getCue(), nameEditor.getText());
+        else if (editing == 3 && cueEvent >= 0)
+            ctx.show.setPro2EventText (getEventScene(), cueEvent, false, nameEditor.getText());
+        else if (editing == 4)
+            ctx.show.pro2XfadeGroupOp (1, xfadeGroup, nameEditor.getText());
     };
     notesEditor.onTextChange = [this]
     {
         if (editing == 2 && getCue() >= 0)
             ctx.show.setSceneNotes (getCue(), notesEditor.getText());
+        else if (editing == 3 && cueEvent >= 0)
+            ctx.show.setPro2EventText (getEventScene(), cueEvent, true, notesEditor.getText());
     };
 }
 
@@ -288,6 +331,8 @@ void Screen::setCue (int scene)
 void Screen::setCueRow (int row)
 {
     cueRow = juce::jlimit (0, juce::jmax (0, (int) ctx.show.getPro2Rows().size() - 1), row);
+    cueExtra = 0;
+    cueEvent = -1;
     rebuild();
 }
 
@@ -956,6 +1001,7 @@ void Screen::render()
         case Page::RecallScope: pageScope (false); break;
         case Page::StoreScope: pageScope (true); break;
         case Page::Monitors:   pageMonitors(); break;
+        case Page::XfadeGroups: pageXfadeGroups(); break;
         case Page::kCount:     break;
     }
     if (surface.isStorePending())
@@ -1674,13 +1720,14 @@ void Screen::pageOverview()
 
 void Screen::pageAutomation()
 {
-    // The scene cue list (pp.163-170): its rows are the scenes and point scenes in number order, the empty point scenes
-    // of the expanded ones and an empty scene after each; the current scene in yellow, the next in green, the last in
-    // red (in a rehearsal, past the skipped ones), the highlighted row framed. The function buttons down the left.
+    // The scene cue list (pp.163-170, 188): the GLOBAL CROSSFADE AND EVENTS scene, the safe scene 0.00, then the scenes and
+    // point scenes in number order, the empty point scenes of the expanded ones and an empty scene after each; each scene's
+    // events under it. The current scene in yellow, the next in green, the last in red (in a rehearsal, past the skipped
+    // ones), the highlighted line framed. The function buttons down the left.
     auto& show = ctx.show;
     const auto rows = show.getPro2Rows();
     const int count = show.getNumScenes(), current = show.getCurrentSceneIndex();
-    const bool rehearsal = show.isPro2Rehearsal();
+    const bool rehearsal = show.isPro2Rehearsal(), safeNow = show.isPro2SafeScene();
     cueRow = juce::jlimit (0, juce::jmax (0, (int) rows.size() - 1), cueRow);
     const auto highlighted = rows.empty() ? Show::Pro2Row {} : rows[(size_t) cueRow];
     const auto passes = [&show, rehearsal] (int i)
@@ -1700,30 +1747,21 @@ void Screen::pageAutomation()
     fill (head, kTile, 3.0f);
     const auto now = current >= 0 ? show.getScene (current) : std::optional<Show::Scene>();
     fill ({ 12.0f, 56.0f, 360.0f, 66.0f }, juce::Colour (0xfff5e88a), 2.0f);
-    text ({ 20.0f, 58.0f, 344.0f, 22.0f }, now ? Show::pro2NumberText (show.getPro2Number (current)) + "   " + now->name : juce::String ("no scene recalled"), kInk, 16.0f,
-          juce::Justification::centredLeft, true);
+    text ({ 20.0f, 58.0f, 344.0f, 22.0f },
+          now       ? Show::pro2NumberText (show.getPro2Number (current)) + "   " + now->name
+          : safeNow ? juce::String ("0.00   Safe Scene")
+                    : juce::String ("no scene recalled"),
+          kInk, 16.0f, juce::Justification::centredLeft, true);
     text ({ 20.0f, 82.0f, 344.0f, 36.0f }, now ? now->notes : juce::String(), kInk, 11.0f, juce::Justification::topLeft);
     fill ({ 380.0f, 56.0f, 184.0f, 66.0f }, juce::Colour (0xff04050f), 2.0f);
     text ({ 380.0f, 56.0f, 184.0f, 40.0f }, juce::Time::getCurrentTime().formatted ("%H:%M:%S"), juce::Colour (0xff5cf0e0), 24.0f, juce::Justification::centred, true);
-    button ({ 386.0f, 100.0f, 54.0f, 18.0f }, "LAST", "LAST", true, kRed, [this]
-    {
-        ctx.show.recallPrevious();
-        setCue (ctx.show.getCurrentSceneIndex());
-    });
-    button ({ 445.0f, 100.0f, 54.0f, 18.0f }, "NOW", "NOW", true, kYellow, [this]
-    {
-        if (const int sc = getCue(); sc >= 0)
-            ctx.show.recallScene (sc);
-        rebuild();
-    });
-    button ({ 504.0f, 100.0f, 54.0f, 18.0f }, "NEXT", "NEXT", true, kGreen, [this]
-    {
-        ctx.show.recallNext();
-        setCue (ctx.show.getCurrentSceneIndex());
-    });
+    button ({ 386.0f, 100.0f, 54.0f, 18.0f }, "LAST", "LAST", true, kRed, [this] { surface.lastPressed(); });
+    button ({ 445.0f, 100.0f, 54.0f, 18.0f }, "NOW", "NOW", true, kYellow, [this] { surface.nowPressed(); });
+    button ({ 504.0f, 100.0f, 54.0f, 18.0f }, "NEXT", "NEXT", true, kGreen, [this] { surface.nextPressed(); });
+    const int xfade = show.getPro2XfadeState();
     button ({ 574.0f, 62.0f, 116.0f, 24.0f }, "STORE SCENE", "STORE SCENE", surface.isStorePending(), kYellow, [this] { surface.storePressed(); });
-    button ({ 574.0f, 94.0f, 54.0f, 22.0f }, "OK", "OK", surface.isStorePending(), kGreen, [this] { surface.okPressed(); });
-    button ({ 636.0f, 94.0f, 54.0f, 22.0f }, "CANCEL", "CANCEL", surface.isStorePending(), kRed, [this] { surface.cancelPressed(); });
+    button ({ 574.0f, 94.0f, 54.0f, 22.0f }, "OK", "OK", surface.isStorePending() || xfade != 0, kGreen, [this] { surface.okPressed(); });
+    button ({ 636.0f, 94.0f, 54.0f, 22.0f }, "CANCEL", "CANCEL", surface.isStorePending() || xfade != 0, kRed, [this] { surface.cancelPressed(); });
     // REHEARSAL (p.173), and the scope screens (p.163).
     button ({ 702.0f, 62.0f, 104.0f, 24.0f }, "REHEARSAL", "REHEARSAL", rehearsal, kOrange, [this]
     {
@@ -1732,20 +1770,53 @@ void Screen::pageAutomation()
     });
     button ({ 818.0f, 62.0f, 94.0f, 24.0f }, "RECALL SCOPE", "RECALL SCOPE", false, kLilac, [this] { showPage (Page::RecallScope); });
     button ({ 918.0f, 62.0f, 94.0f, 24.0f }, "STORE SCOPE", "STORE SCOPE", false, kLilac, [this] { showPage (Page::StoreScope); });
-    const auto info = automationMessage.isNotEmpty() ? automationMessage
-                      : rehearsal                    ? juce::String ("Rehearsal: the skipped scenes are missed out")
-                                                     : juce::String (count) + (count == 1 ? " scene" : " scenes") + " in " + (show.getName().isNotEmpty() ? show.getName() : juce::String ("the show"));
-    text ({ 702.0f, 94.0f, 312.0f, 22.0f }, info, automationMessage.isNotEmpty() ? kRed.brighter (0.4f) : rehearsal ? kOrange : kDim, 11.5f, juce::Justification::centredLeft,
-          automationMessage.isNotEmpty());
+    // A crossfade under way: its graph with a blue bar for its progress (p.194) and what the keys do (p.198); else the
+    // last Notes event (p.193), or the screen's message.
+    const juce::Rectangle<float> info (702.0f, 92.0f, 312.0f, 28.0f);
+    const auto notes = show.getPro2Notes();
+    if (const auto p = xfade != 0 ? show.getPro2XfadeProgress() : std::optional<ld::LdPro2Progress>())
+    {
+        xfadeCurve (info.withWidth (60.0f), p->travel, p->time, p->up != 0, p->elapsed);
+        text (info.withTrimmedLeft (66.0f), xfade == 2 ? juce::String ("Crossfade paused: NOW goes on, CANCEL stops it")
+                                                       : "Crossfade " + pro2Seconds ((int) p->ms) + (p->up != 0 ? " up" : " down") + ": CANCEL pauses, OK ends",
+              juce::Colour (0xff5cf0e0), 11.0f, juce::Justification::centredLeft, true);
+    }
+    else if (automationMessage.isEmpty() && notes)
+    {
+        text (info, "Notes  " + notes->first + ":  " + notes->second.replaceCharacters ("\r\n", "  "), juce::Colour (0xff5cf0e0), 11.5f, juce::Justification::centredLeft, true);
+        spot ("notes clear", info, [this]
+        {
+            ctx.show.clearPro2Notes();
+            rebuild();
+        });
+    }
+    else
+    {
+        const auto message = automationMessage.isNotEmpty() ? automationMessage
+                             : rehearsal                    ? juce::String ("Rehearsal: the skipped scenes are missed out")
+                                                            : juce::String (count) + (count == 1 ? " scene" : " scenes") + " in " + (show.getName().isNotEmpty() ? show.getName() : juce::String ("the show"));
+        text (info, message, automationMessage.isNotEmpty() ? kRed.brighter (0.4f) : rehearsal ? kOrange : kDim, 11.5f, juce::Justification::centredLeft,
+              automationMessage.isNotEmpty());
+    }
 
-    // The function buttons (p.164): they work on the highlighted row.
-    const bool stored = highlighted.scene >= 0, copied = show.hasPro2CopiedScene();
+    // The function buttons (p.164): they work on the highlighted line, a scene or one of its events.
+    const int eventScene = getEventScene();
+    if (cueEvent >= show.getPro2EventCount (eventScene))
+        cueEvent = -1;
+    const bool onEvent = cueEvent >= 0 && eventScene >= -1;
+    const bool stored = highlighted.scene >= 0 && cueExtra == 0, copied = show.hasPro2CopiedScene();
+    const bool pasteEvent = show.hasPro2CopiedEvent() && eventScene >= -1 && (onEvent || cueExtra == 1 || ! copied || copiedEvent);
     const auto fn = [this] (float y, const juce::String& name, bool live, bool lit, std::function<void()> f)
     {
         button ({ 6.0f, y, 86.0f, 24.0f }, name, name, live && lit, live ? kLilac : kDim, live ? std::move (f) : std::function<void()> {});
     };
-    fn (160.0f, "EDIT", stored, true, [this]
+    fn (160.0f, "EDIT", stored || onEvent, true, [this, onEvent]
     {
+        if (onEvent)
+        {
+            openEventWindow (true);
+            return;
+        }
         sceneWindow = 1;
         editing = 2;
         const auto sc = ctx.show.getScene (getCue());
@@ -1753,15 +1824,44 @@ void Screen::pageAutomation()
         notesEditor.setText (sc ? sc->notes : juce::String(), false);
         rebuild();
     });
-    fn (190.0f, "COPY", stored, true, [this] { sceneOp (Show::Pro2Op::Copy, cueRow); });
-    fn (220.0f, "PASTE", copied, true, [this] { sceneOp (Show::Pro2Op::Paste, cueRow); });
-    fn (250.0f, "DELETE", stored, true, [this]
+    fn (190.0f, "COPY", stored || onEvent, true, [this, onEvent, eventScene]
     {
+        if (onEvent)
+        {
+            copiedEvent = ctx.show.pro2EventOp (eventScene, 1, cueEvent) >= 0;
+            rebuild();
+        }
+        else
+        {
+            copiedEvent = false;
+            sceneOp (Show::Pro2Op::Copy, cueRow);
+        }
+    });
+    fn (220.0f, "PASTE", pasteEvent || (copied && cueExtra == 0), true, [this, pasteEvent, eventScene]
+    {
+        if (pasteEvent)
+        {
+            if (const int k = ctx.show.pro2EventOp (eventScene, 2, -1); k >= 0)
+                cueEvent = k;
+            rebuild();
+        }
+        else
+            sceneOp (Show::Pro2Op::Paste, cueRow);
+    });
+    fn (250.0f, "DELETE", stored || onEvent, true, [this, onEvent, eventScene]
+    {
+        if (onEvent)
+        {
+            ctx.show.pro2EventOp (eventScene, 0, cueEvent);
+            cueEvent = juce::jmin (cueEvent, ctx.show.getPro2EventCount (eventScene) - 1);
+            rebuild();
+            return;
+        }
         sceneWindow = 2;
         rebuild();
     });
-    fn (292.0f, "EXPAND", highlighted.number % 10 == 0, true, [this] { sceneOp (Show::Pro2Op::Expand, cueRow); });
-    fn (322.0f, "UNEXPAND", true, true, [this] { sceneOp (Show::Pro2Op::Unexpand, cueRow); });
+    fn (292.0f, "EXPAND", cueExtra == 0 && highlighted.number % 10 == 0, true, [this] { sceneOp (Show::Pro2Op::Expand, cueRow); });
+    fn (322.0f, "UNEXPAND", cueExtra == 0, true, [this] { sceneOp (Show::Pro2Op::Unexpand, cueRow); });
     button ({ 6.0f, 364.0f, 86.0f, 36.0f }, "REORDER SCENES", "REORDER", reordering, kOrange, [this]
     {
         // Again with scenes picked: the message window asks (p.170); with none, the picking ends.
@@ -1780,73 +1880,206 @@ void Screen::pageAutomation()
         g->setFont (universal::type::font (9.5f, false));
         g->drawFittedText ("Pick the scenes in their new order, then REORDER again", juce::Rectangle<int> (6, 404, 86, 60), juce::Justification::centredTop, 5, 1.0f);
     }
+    // ADD MIDI, GPIO, INTERNAL and CROSSFADE (pp.185, 188): a new event at the end of the highlighted scene's, or GLOBAL's.
+    const std::pair<int, const char*> adds[] = { { ld::kPro2EventMidi, "ADD MIDI" }, { ld::kPro2EventGpio, "ADD GPIO" }, { ld::kPro2EventInternal, "ADD INTERNAL" },
+                                                 { ld::kPro2EventXfade, "ADD CROSSFADE" } };
+    for (size_t a = 0; a < std::size (adds); ++a)
+    {
+        const int kind = adds[a].first;
+        fn (470.0f + 30.0f * (float) a, adds[a].second, eventScene >= -1 && ! reordering, true, [this, kind, eventScene]
+        {
+            if (const int k = ctx.show.addPro2Event (eventScene, kind); k >= 0)
+            {
+                cueEvent = k;
+                openEventWindow (true);
+            }
+        });
+    }
+    // The Show window (the eye, p.167) and Zoom List.
+    fn (606.0f, "SHOW", true, cueHide != 0, [this]
+    {
+        showWindow = true;
+        rebuild();
+    });
+    button ({ 6.0f, 636.0f, 41.0f, 24.0f }, "ZOOM LIST -", "zoom -", false, kLilac, [this] { setCueZoom (cueZoom - 1); });
+    button ({ 51.0f, 636.0f, 41.0f, 24.0f }, "ZOOM LIST +", "zoom +", false, kLilac, [this] { setCueZoom (cueZoom + 1); });
 
-    // The cue list (pp.166-167): No., Skip, Name, Notes and the Edit column (the reorder picks).
+    // The cue list (pp.166-167): No., Skip, Lock, Type, Time, Name, Notes and the Edit column (the reorder picks).
     const juce::Rectangle<float> columns (96.0f, 134.0f, 922.0f, 20.0f);
     fill (columns, juce::Colour (0xff2c3070));
     text ({ 102.0f, 134.0f, 60.0f, 20.0f }, "No.", kText, 11.0f, juce::Justification::centredLeft, true);
-    text ({ 166.0f, 134.0f, 36.0f, 20.0f }, "Skip", kText, 11.0f, juce::Justification::centred, true);
-    text ({ 208.0f, 134.0f, 260.0f, 20.0f }, "Name", kText, 11.0f, juce::Justification::centredLeft, true);
-    text ({ 474.0f, 134.0f, 400.0f, 20.0f }, "Notes", kText, 11.0f, juce::Justification::centredLeft, true);
+    text ({ 164.0f, 134.0f, 30.0f, 20.0f }, "Skip", kText, 11.0f, juce::Justification::centred, true);
+    text ({ 196.0f, 134.0f, 32.0f, 20.0f }, "Lock", kText, 11.0f, juce::Justification::centred, true);
+    text ({ 230.0f, 134.0f, 56.0f, 20.0f }, "Type", kText, 11.0f, juce::Justification::centred, true);
+    text ({ 288.0f, 134.0f, 62.0f, 20.0f }, "Time", kText, 11.0f, juce::Justification::centred, true);
+    text ({ 356.0f, 134.0f, 226.0f, 20.0f }, "Name", kText, 11.0f, juce::Justification::centredLeft, true);
+    text ({ 586.0f, 134.0f, 370.0f, 20.0f }, "Notes", kText, 11.0f, juce::Justification::centredLeft, true);
     text ({ 962.0f, 134.0f, 52.0f, 20.0f }, "Edit", kText, 11.0f, juce::Justification::centred, true);
-    constexpr int shownRows = 23;
-    const int first = juce::jlimit (0, juce::jmax (0, (int) rows.size() - shownRows), cueRow - shownRows / 2);
+
+    struct Line
+    {
+        int extra = 0, row = -1, scene = -2, event = -1;
+    };
+    std::vector<Line> lines;
+    const auto addEvents = [&] (int scene, int extra, int row)
+    {
+        for (int k = 0; k < show.getPro2EventCount (scene); ++k)
+            if (const auto e = show.getPro2Event (scene, k))
+            {
+                const int kind = eventKind (*e);
+                const int bit = kind == ld::kPro2EventMidi ? kHideMidi : kind == ld::kPro2EventGpio ? kHideGpio : kind == ld::kPro2EventInternal ? kHideInternal : 0;
+                if ((cueHide & bit) == 0)
+                    lines.push_back ({ extra, row, scene, k });
+            }
+    };
+    lines.push_back ({ 1, -1, -1, -1 });
+    if ((cueHide & kHideGlobal) == 0)
+        addEvents (-1, 1, -1);
+    lines.push_back ({ 2, -1, -2, -1 });
+    for (int row = 0; row < (int) rows.size(); ++row)
+    {
+        const int i = rows[(size_t) row].scene;
+        if (i < 0 && (cueHide & kHideEmpty) != 0 && row != cueRow)
+            continue;
+        lines.push_back ({ 0, row, i < 0 ? -2 : i, -1 });
+        if (i >= 0)
+            addEvents (i, 0, row);
+    }
+    const auto lit = [this] (const Line& l, int event) { return l.extra == cueExtra && l.event == event && (cueExtra != 0 || l.row == cueRow); };
+    int at = -1;
+    for (int n = 0; n < (int) lines.size() && at < 0; ++n)
+        if (lit (lines[(size_t) n], cueEvent))
+            at = n;
+    for (int n = 0; n < (int) lines.size() && at < 0; ++n)
+        if (lit (lines[(size_t) n], -1))
+            at = n;
+
+    const float rowH = cueZoom < 0 ? 18.0f : cueZoom > 0 ? 34.0f : 24.0f, fs = cueZoom < 0 ? 10.5f : cueZoom > 0 ? 14.0f : 12.0f;
+    const int shownRows = (int) (600.0f / (rowH + 2.0f));
+    const int first = juce::jlimit (0, juce::jmax (0, (int) lines.size() - shownRows), at - shownRows / 2);
+    const auto waiting = show.getPro2Waiting();
+    const auto numberText = [&show] (int scene) { return scene < 0 ? juce::String ("GLOBAL") : Show::pro2NumberText (show.getPro2Number (scene)); };
     for (int line = 0; line < shownRows; ++line)
     {
-        const int row = first + line;
-        const juce::Rectangle<float> r (96.0f, 156.0f + (float) line * 26.0f, 922.0f, 24.0f);
-        if (row >= (int) rows.size())
+        const int n = first + line;
+        const juce::Rectangle<float> r (96.0f, 156.0f + (float) line * (rowH + 2.0f), 922.0f, rowH);
+        if (n >= (int) lines.size())
         {
             fill (r, juce::Colour (0xffe9f0ee).withAlpha (0.12f));
             continue;
         }
-        const auto& rw = rows[(size_t) row];
-        const int i = rw.scene;
-        const auto scene = i >= 0 ? show.getScene (i) : std::optional<Show::Scene>();
-        const auto ground = i >= 0 && i == current ? juce::Colour (0xfff5e88a)
-                            : i >= 0 && i == next  ? juce::Colour (0xffbfe9c4)
-                            : i >= 0 && i == last  ? juce::Colour (0xfff0c6c0)
-                            : line % 2 == 0        ? juce::Colour (0xffe9f0ee)
-                                                   : juce::Colour (0xffd6e4df);
-        fill (r, scene ? ground : ground.withAlpha (0.55f));
-        if (row == cueRow)
-            frame (r, juce::Colour (0xff1c3cc0), 0.0f, 2.0f);
-        // A point scene's number is set in by its level (2.10, then 2.11).
-        const int level = rw.number % 100 == 0 ? 0 : rw.number % 10 == 0 ? 1 : 2;
-        text ({ 102.0f + 12.0f * (float) level, r.getY(), 64.0f, r.getHeight() }, Show::pro2NumberText (rw.number), scene ? kInk : kInk.withAlpha (0.5f), 12.0f,
-              juce::Justification::centredLeft, level == 0);
-        text ({ 208.0f, r.getY(), 260.0f, r.getHeight() }, scene ? scene->name : juce::String (level == 0 ? "<empty scene>" : "<empty point scene>"),
-              scene ? kInk : kInk.withAlpha (0.45f), 12.0f, juce::Justification::centredLeft, scene.has_value());
-        text ({ 474.0f, r.getY(), 480.0f, r.getHeight() }, scene ? scene->notes : juce::String(), kInk, 11.0f, juce::Justification::centredLeft);
-        if (scene && scene->skip)
-            text ({ 166.0f, r.getY(), 36.0f, r.getHeight() }, juce::String::charToString ((juce::juce_wchar) 0x21b7), rehearsal ? kRed : kInk, 15.0f, juce::Justification::centred, true);
-        spot ("scene " + Show::pro2NumberText (rw.number), r, [this, row] { setCueRow (row); });
-        if (reordering && scene)
+        const auto ln = lines[(size_t) n];
+        const auto stripe = line % 2 == 0 ? juce::Colour (0xffe9f0ee) : juce::Colour (0xffd6e4df);
+        if (ln.event >= 0)
         {
-            // The Edit column's box: a double arrowhead, or its place in the new order.
-            const juce::Rectangle<float> box (976.0f, r.getY() + 3.0f, 24.0f, 18.0f);
-            fill (box, juce::Colours::white);
-            frame (box, kInk.withAlpha (0.6f));
-            const auto at = std::find (reorderPicks.begin(), reorderPicks.end(), i);
-            text (box, at != reorderPicks.end() ? juce::String ((int) (at - reorderPicks.begin()) + 1) : juce::String::charToString ((juce::juce_wchar) 0x00bb),
-                  at != reorderPicks.end() ? kRed : kInk.withAlpha (0.45f), 12.0f, juce::Justification::centred, true);
-            spot ("reorder " + Show::pro2NumberText (rw.number), box.expanded (2.0f), [this, i]
+            // An event (pp.185-188): its type, its time offset (a blue bar counting down while it waits), name, what it does.
+            const auto e = show.getPro2Event (ln.scene, ln.event);
+            if (! e)
+                continue;
+            fill (r, juce::Colour (0xffcfe0f7));
+            static const char* const kinds[] = { "MIDI", "GPIO", "INT", "X-FADE" };
+            text ({ 230.0f, r.getY(), 56.0f, rowH }, juce::String (kinds[juce::jlimit (0, 3, eventKind (*e))]) + (e->incoming != 0 ? " in" : ""), kInk, fs - 1.5f,
+                  juce::Justification::centred, true);
+            const juce::Rectangle<float> time (290.0f, r.getY() + 3.0f, 58.0f, rowH - 6.0f);
+            const int number = ln.scene < 0 ? -1 : show.getPro2Number (ln.scene);
+            const auto wait = std::find_if (waiting.begin(), waiting.end(), [&] (const Show::Pro2Waiting& w) { return w.number == number && w.event == ln.event; });
+            if (wait != waiting.end() && wait->totalMs > 0)
             {
-                const auto it = std::find (reorderPicks.begin(), reorderPicks.end(), i);
-                if (it != reorderPicks.end())
-                    reorderPicks.erase (it);
-                else
-                    reorderPicks.push_back (i);
-                rebuild();
+                fill (time, juce::Colours::white);
+                fill (time.withWidth (time.getWidth() * (float) wait->leftMs / (float) wait->totalMs), juce::Colour (0xff3a8bea));
+                text (time, pro2Seconds (wait->leftMs), kInk, fs - 1.5f, juce::Justification::centred, true);
+            }
+            else if (e->offsetMs > 0)
+                text (time, "+" + pro2Seconds (e->offsetMs), kInk, fs - 1.5f, juce::Justification::centred);
+            const auto ink = e->disabled != 0 ? kInk.withAlpha (0.4f) : kInk;
+            text ({ 368.0f, r.getY(), 214.0f, rowH }, show.getPro2EventText (ln.scene, ln.event, false), ink, fs, juce::Justification::centredLeft);
+            text ({ 586.0f, r.getY(), 370.0f, rowH }, eventSummary (ln.scene, ln.event, *e), ink, fs - 1.0f, juce::Justification::centredLeft);
+            spot ("event " + numberText (ln.scene) + " " + juce::String (ln.event + 1), r, [this, ln]
+            {
+                if (ln.extra == 0)
+                    cueRow = ln.row;
+                setCueLine (ln.extra, ln.event);
             });
         }
+        else if (ln.extra == 1)
+        {
+            // The GLOBAL CROSSFADE AND EVENTS scene (p.188): its events go with every recall; a scene's own crossfade of a
+            // control wins over its.
+            fill (r, juce::Colour (0xfff2c94c));
+            text ({ 102.0f, r.getY(), 60.0f, rowH }, "GLOBAL", kInk, fs - 1.0f, juce::Justification::centredLeft, true);
+            text ({ 356.0f, r.getY(), 226.0f, rowH }, "GLOBAL CROSSFADE AND EVENTS", kInk, fs, juce::Justification::centredLeft, true);
+            const int events = show.getPro2EventCount (-1);
+            text ({ 586.0f, r.getY(), 370.0f, rowH }, events > 0 ? juce::String (events) + (events == 1 ? " event" : " events") + " with every recall" : juce::String ("Events and crossfades of every recall"),
+                  kInk.withAlpha (0.7f), fs - 1.0f, juce::Justification::centredLeft);
+            spot ("scene GLOBAL", r, [this] { setCueLine (1, -1); });
+        }
+        else if (ln.extra == 2)
+        {
+            // The safe scene (p.165): nothing stored in it; NOW recalls it.
+            fill (r, safeNow ? juce::Colour (0xfff5e88a) : stripe);
+            text ({ 102.0f, r.getY(), 64.0f, rowH }, "0.00", kInk, fs, juce::Justification::centredLeft, true);
+            text ({ 356.0f, r.getY(), 226.0f, rowH }, "Safe Scene", kInk, fs, juce::Justification::centredLeft, true);
+            text ({ 586.0f, r.getY(), 370.0f, rowH }, "Mutes off, gains 0 dB, levels and faders off, VCAs at 0 dB", kInk.withAlpha (0.7f), fs - 1.0f,
+                  juce::Justification::centredLeft);
+            spot ("scene 0.00", r, [this] { setCueLine (2, -1); });
+        }
+        else
+        {
+            const auto& rw = rows[(size_t) ln.row];
+            const int i = rw.scene;
+            const auto scene = i >= 0 ? show.getScene (i) : std::optional<Show::Scene>();
+            const auto ground = i >= 0 && i == current ? juce::Colour (0xfff5e88a)
+                                : i >= 0 && i == next  ? juce::Colour (0xffbfe9c4)
+                                : i >= 0 && i == last  ? juce::Colour (0xfff0c6c0)
+                                                       : stripe;
+            fill (r, scene ? ground : ground.withAlpha (0.55f));
+            // A point scene's number is set in by its level (2.10, then 2.11).
+            const int level = rw.number % 100 == 0 ? 0 : rw.number % 10 == 0 ? 1 : 2;
+            text ({ 102.0f + 12.0f * (float) level, r.getY(), 64.0f, rowH }, Show::pro2NumberText (rw.number), scene ? kInk : kInk.withAlpha (0.5f), fs,
+                  juce::Justification::centredLeft, level == 0);
+            text ({ 356.0f, r.getY(), 226.0f, rowH }, scene ? scene->name : juce::String (level == 0 ? "<empty scene>" : "<empty point scene>"),
+                  scene ? kInk : kInk.withAlpha (0.45f), fs, juce::Justification::centredLeft, scene.has_value());
+            text ({ 586.0f, r.getY(), 370.0f, rowH }, scene ? scene->notes : juce::String(), kInk, fs - 1.0f, juce::Justification::centredLeft);
+            if (scene && scene->skip)
+                text ({ 164.0f, r.getY(), 30.0f, rowH }, juce::String::charToString ((juce::juce_wchar) 0x21b7), rehearsal ? kRed : kInk, fs + 3.0f, juce::Justification::centred, true);
+            if (scene && show.isPro2Locked (i))
+                text ({ 196.0f, r.getY(), 32.0f, rowH }, "LOCK", kRed, 9.5f, juce::Justification::centred, true);
+            const int row = ln.row;
+            spot ("scene " + Show::pro2NumberText (rw.number), r, [this, row] { setCueRow (row); });
+            if (reordering && scene)
+            {
+                // The Edit column's box: a double arrowhead, or its place in the new order.
+                const juce::Rectangle<float> box (976.0f, r.getCentreY() - 9.0f, 24.0f, 18.0f);
+                fill (box, juce::Colours::white);
+                frame (box, kInk.withAlpha (0.6f));
+                const auto atPick = std::find (reorderPicks.begin(), reorderPicks.end(), i);
+                text (box, atPick != reorderPicks.end() ? juce::String ((int) (atPick - reorderPicks.begin()) + 1) : juce::String::charToString ((juce::juce_wchar) 0x00bb),
+                      atPick != reorderPicks.end() ? kRed : kInk.withAlpha (0.45f), 12.0f, juce::Justification::centred, true);
+                spot ("reorder " + Show::pro2NumberText (rw.number), box.expanded (2.0f), [this, i]
+                {
+                    const auto it = std::find (reorderPicks.begin(), reorderPicks.end(), i);
+                    if (it != reorderPicks.end())
+                        reorderPicks.erase (it);
+                    else
+                        reorderPicks.push_back (i);
+                    rebuild();
+                });
+            }
+        }
+        if (n == at)
+            frame (r, juce::Colour (0xff1c3cc0), 0.0f, 2.0f);
     }
-    if (sceneWindow != 0 && (sceneWindow == 3 || stored))
+    if (eventWindow && onEvent)
+        eventWindowDraw();
+    else if (showWindow)
+        showWindowDraw();
+    else if (sceneWindow != 0 && (sceneWindow == 3 || stored))
         sceneProperties();
     else
     {
         sceneWindow = 0;
-        if (editing == 2)
+        eventWindow = false;
+        if (editing == 2 || editing == 3)
             editing = 0;
     }
 }
@@ -1912,12 +2145,538 @@ void Screen::sceneProperties()
     if (skip)
         text (box, "X", kRed, 15.0f, juce::Justification::centred, true);
     spot ("edit Skip", box.expanded (4.0f), [this, index, skip] { ctx.show.setSceneSkip (index, ! skip); });
+    // Lock (p.168): the scene's events and crossfades held, waiting ones ended (a loop of events broken).
+    const bool locked = show.isPro2Locked (index);
+    text ({ w.getRight() - 62.0f, w.getY() + 30.0f, 50.0f, 16.0f }, "Lock", kDim.darker (0.4f), 11.0f, juce::Justification::centred, true);
+    const juce::Rectangle<float> lockBox (w.getRight() - 46.0f, w.getY() + 50.0f, 18.0f, 18.0f);
+    fill (lockBox, juce::Colours::white);
+    frame (lockBox, kInk.withAlpha (0.6f));
+    if (locked)
+        text (lockBox, "X", kRed, 15.0f, juce::Justification::centred, true);
+    spot ("edit Lock", lockBox.expanded (4.0f), [this, index, locked]
+    {
+        ctx.show.setPro2Locked (index, ! locked);
+        rebuild();
+    });
     text ({ w.getX() + 16.0f, w.getY() + 78.0f, 100.0f, 16.0f }, "Notes", kDim.darker (0.4f), 11.0f, juce::Justification::centredLeft, true);
     notesArea = { w.getX() + 16.0f, w.getY() + 96.0f, w.getWidth() - 32.0f, 120.0f };
     fill (notesArea, juce::Colour (0xfffbf6c8));
     if (g != nullptr && ! notesEditor.isVisible())
         text (notesArea.reduced (6.0f), scene ? scene->notes : juce::String(), kInk, 11.0f, juce::Justification::topLeft);
     button ({ w.getCentreX() - 32.0f, w.getBottom() - 32.0f, 64.0f, 22.0f }, "edit CLOSE", "CLOSE", true, kGreen, close);
+}
+
+juce::String Screen::eventSummary (int scene, int event, const ld::LdPro2Event& e) const
+{
+    // The cue list's Notes column for an event: when it goes (or what it waits for), then what it does.
+    auto& show = ctx.show;
+    const auto when = e.incoming != 0 ? "On " + triggerText (e.trigger) : juce::String (kWhenNames[juce::jlimit (0, 5, e.when)]);
+    juce::String does;
+    switch (e.action)
+    {
+        case ld::kPro2DoMidiTx: does = "send " + takeString (ld::ld_pro2_midi_text (&e.midi)); break;
+        case ld::kPro2DoGpioTx: does = "GPIO " + juce::String (e.gpioIo) + "." + juce::String (e.gpioClosure) + (e.gpioHigh != 0 ? " high" : " low"); break;
+        case ld::kPro2DoLast:   does = "LAST"; break;
+        case ld::kPro2DoNext:   does = "NEXT"; break;
+        case ld::kPro2DoNow:    does = "NOW"; break;
+        case ld::kPro2DoJump:   does = "jump to " + Show::pro2NumberText (e.jump); break;
+        case ld::kPro2DoNotes:  does = show.getPro2EventText (scene, event, true).upToFirstOccurrenceOf ("\n", false, false); break;
+        default:
+            does = show.getPro2XfadeGroupName (e.xfGroup) + ", " + kXfadeParams[juce::jlimit (0, 2, e.xfParam)] + ": down " + pro2Seconds (e.xfDownMs) + ", up "
+                   + pro2Seconds (e.xfUpMs);
+            break;
+    }
+    return when + ": " + does + (e.disabled != 0 ? "  (disabled)" : "");
+}
+
+void Screen::stepper (juce::Rectangle<float> r, const juce::String& name, const juce::String& value, std::function<void (int)> step, bool coarse)
+{
+    const float b = 20.0f;
+    auto area = r;
+    const auto arrow = [&] (juce::Rectangle<float> a, const juce::String& suffix, const juce::String& label, int d)
+    {
+        fill (a.reduced (1.0f), juce::Colour (0xff2c3070), 2.0f);
+        text (a, label, kText, 11.0f, juce::Justification::centred, true);
+        spot (name + " " + suffix, a, [step, d] { step (d); });
+    };
+    if (coarse)
+        arrow (area.removeFromLeft (b), "<<", "<<", -10);
+    arrow (area.removeFromLeft (b), "<", "<", -1);
+    if (coarse)
+        arrow (area.removeFromRight (b), ">>", ">>", 10);
+    arrow (area.removeFromRight (b), ">", ">", 1);
+    fill (area.reduced (2.0f, 1.0f), juce::Colours::white);
+    text (area, value, kInk, 11.5f, juce::Justification::centred);
+}
+
+void Screen::xfadeCurve (juce::Rectangle<float> r, float travel, float time, bool up, float progress)
+{
+    // Two straight parts: the first `travel` of the way in the first `time` of the time, then the rest (p.192).
+    fill (r, juce::Colour (0xff04050f));
+    frame (r, kLilac.withAlpha (0.6f));
+    if (g == nullptr)
+        return;
+    const auto in = r.reduced (3.0f);
+    const auto at = [&] (float x, float y) { return juce::Point<float> (in.getX() + x * in.getWidth(), up ? in.getBottom() - y * in.getHeight() : in.getY() + y * in.getHeight()); };
+    juce::Path p;
+    p.startNewSubPath (at (0.0f, 0.0f));
+    p.lineTo (at (juce::jlimit (0.0f, 1.0f, time), juce::jlimit (0.0f, 1.0f, travel)));
+    p.lineTo (at (1.0f, 1.0f));
+    g->setColour (juce::Colour (0xff5cf0e0));
+    g->strokePath (p, juce::PathStrokeType (1.6f));
+    if (progress >= 0.0f)
+    {
+        g->setColour (juce::Colour (0xff3a8bea));
+        g->fillRect (juce::Rectangle<float> (in.getX() + juce::jlimit (0.0f, 1.0f, progress) * in.getWidth() - 1.0f, in.getY(), 2.0f, in.getHeight()));
+    }
+}
+
+void Screen::eventWindowDraw()
+{
+    // The Edit Event window (pp.186-194): its changes are live. The name, Disable Event (missed out in a rehearsal) and
+    // TEST EVENT (an outgoing MIDI or GPIO event sent now); Incoming or Outgoing; When... (the recall that triggers an
+    // outgoing one, or the MIDI message an incoming one waits for); Time Offset; Then do this... and its settings.
+    auto& show = ctx.show;
+    const int scene = getEventScene(), k = cueEvent;
+    const auto got = show.getPro2Event (scene, k);
+    if (! got)
+        return;
+    const auto e = *got;
+    spot ("event window close", { 0.0f, 44.0f, (float) kWidth, (float) kHeight - 44.0f }, [this] { openEventWindow (false); });
+    const juce::Rectangle<float> w (212.0f, 92.0f, 600.0f, 660.0f);
+    fill (w.expanded (2.0f), kLilac, 3.0f);
+    fill (w, juce::Colour (0xffeef0f6), 2.0f);
+    fill (w.withHeight (22.0f), juce::Colour (0xff3a48c8), 2.0f);
+    const auto owner = scene < 0 ? juce::String ("GLOBAL") : Show::pro2NumberText (show.getPro2Number (scene)) + "  " + (show.getScene (scene) ? show.getScene (scene)->name : juce::String());
+    text (w.withHeight (22.0f).reduced (8.0f, 0.0f), "Edit Event   " + owner, juce::Colours::white, 12.0f, juce::Justification::centredLeft, true);
+    spot ("event window", w, [] {});
+    const auto edit = [this, scene, k] (std::function<void (ld::LdPro2Event&)> f)
+    {
+        if (auto x = ctx.show.getPro2Event (scene, k))
+        {
+            f (*x);
+            ctx.show.setPro2Event (scene, k, *x);
+        }
+        rebuild();
+    };
+    const auto label = [this] (juce::Rectangle<float> r, const juce::String& t) { text (r, t, kDim.darker (0.4f), 11.0f, juce::Justification::centredLeft, true); };
+    const auto check = [this, &label] (juce::Rectangle<float> box, const juce::String& name, bool on, std::function<void()> press)
+    {
+        fill (box, juce::Colours::white);
+        frame (box, kInk.withAlpha (0.6f));
+        if (on)
+            text (box, "X", kRed, 13.0f, juce::Justification::centred, true);
+        label ({ box.getRight() + 6.0f, box.getY() - 2.0f, 150.0f, box.getHeight() + 4.0f }, name);
+        spot ("event " + name, box.withWidth (150.0f).expanded (2.0f), std::move (press));
+    };
+    const auto step = [] (int v, int d, int lo, int hi) { return juce::jlimit (lo, hi, v + d); };
+    const auto wrap = [] (int v, int d, int n) { return ((v + (d > 0 ? 1 : -1)) % n + n) % n; };
+    const float x0 = w.getX() + 16.0f, right = w.getRight() - 16.0f;
+    float y = w.getY() + 30.0f;
+
+    label ({ x0, y, 200.0f, 16.0f }, "Event Name");
+    nameArea = { x0, y + 18.0f, 290.0f, 22.0f };
+    fill (nameArea, juce::Colours::white);
+    check ({ x0 + 310.0f, y + 21.0f, 16.0f, 16.0f }, "Disable Event", e.disabled != 0, [edit] { edit ([] (auto& x) { x.disabled = x.disabled != 0 ? 0 : 1; }); });
+    const bool testable = e.incoming == 0 && (e.action == ld::kPro2DoMidiTx || e.action == ld::kPro2DoGpioTx);
+    button ({ right - 100.0f, y + 16.0f, 100.0f, 24.0f }, "TEST EVENT", "TEST EVENT", false, testable ? kGreen : kDim,
+            testable ? std::function<void()> ([this, scene, k]
+            {
+                ctx.show.pro2EventOp (scene, 3, k);
+                rebuild();
+            })
+                     : std::function<void()> {});
+    y += 52.0f;
+
+    // Outgoing (a recall triggers it) or Incoming (a MIDI message does).
+    check ({ x0, y + 3.0f, 16.0f, 16.0f }, "Outgoing", e.incoming == 0, [edit] { edit ([] (auto& x) { x.incoming = 0; }); });
+    check ({ x0 + 160.0f, y + 3.0f, 16.0f, 16.0f }, "Incoming", e.incoming != 0, [edit] { edit ([] (auto& x) { x.incoming = 1; }); });
+    y += 30.0f;
+    label ({ x0, y, 90.0f, 22.0f }, "When...");
+    if (e.incoming == 0)
+        stepper ({ x0 + 90.0f, y, 260.0f, 22.0f }, "event when", kWhenNames[juce::jlimit (0, 5, e.when)], [edit, wrap] (int d) { edit ([d, wrap] (auto& x) { x.when = wrap (x.when, d, 6); }); });
+    else
+    {
+        const auto& t = e.trigger;
+        stepper ({ x0 + 90.0f, y, 150.0f, 22.0f }, "event in io", t.io == 0 ? juce::String ("any IO box") : "IO box " + juce::String (t.io),
+                 [edit, step] (int d) { edit ([d, step] (auto& x) { x.trigger.io = step (x.trigger.io, d, 0, 18); }); });
+        stepper ({ x0 + 246.0f, y, 150.0f, 22.0f }, "event in channel", t.channel == 0 ? juce::String ("any channel") : "channel " + juce::String (t.channel),
+                 [edit, step] (int d) { edit ([d, step] (auto& x) { x.trigger.channel = step (x.trigger.channel, d, 0, 16); }); });
+        stepper ({ x0 + 402.0f, y, 166.0f, 22.0f }, "event in message", kMessageNames[juce::jlimit (0, 6, t.msg)],
+                 [edit, wrap] (int d) { edit ([d, wrap] (auto& x) { x.trigger.msg = wrap (x.trigger.msg, d, 7); }); });
+        y += 28.0f;
+        check ({ x0 + 90.0f, y + 3.0f, 16.0f, 16.0f }, "Enable MIDI Byte 1", t.enable1 != 0, [edit] { edit ([] (auto& x) { x.trigger.enable1 = x.trigger.enable1 != 0 ? 0 : 1; }); });
+        stepper ({ x0 + 230.0f, y, 110.0f, 22.0f }, "event in data 1", juce::String (t.data1), [edit, step] (int d) { edit ([d, step] (auto& x) { x.trigger.data1 = step (x.trigger.data1, d, 0, 127); }); }, true);
+        if (dataBytes (t.msg) > 1)
+        {
+            check ({ x0 + 350.0f, y + 3.0f, 16.0f, 16.0f }, "Byte 2", t.enable2 != 0, [edit] { edit ([] (auto& x) { x.trigger.enable2 = x.trigger.enable2 != 0 ? 0 : 1; }); });
+            stepper ({ x0 + 430.0f, y, 110.0f, 22.0f }, "event in data 2", juce::String (t.data2), [edit, step] (int d) { edit ([d, step] (auto& x) { x.trigger.data2 = step (x.trigger.data2, d, 0, 127); }); }, true);
+        }
+    }
+    y += 32.0f;
+    label ({ x0, y, 90.0f, 22.0f }, "Time Offset");
+    stepper ({ x0 + 90.0f, y, 200.0f, 22.0f }, "event offset", pro2Seconds (e.offsetMs),
+             [edit] (int d) { edit ([d] (auto& x) { x.offsetMs = juce::jlimit (0, 3600000, x.offsetMs + d * 100); }); }, true);
+    y += 32.0f;
+    label ({ x0, y, 100.0f, 22.0f }, "Then do this...");
+    stepper ({ x0 + 110.0f, y, 200.0f, 22.0f }, "event action", kActionNames[juce::jlimit (0, 7, e.action)],
+             [edit, wrap] (int d) { edit ([d, wrap] (auto& x) { x.action = wrap (x.action, d, 8); }); });
+    y += 34.0f;
+    fill ({ x0, y - 4.0f, right - x0, 1.0f }, kInk.withAlpha (0.25f));
+
+    switch (e.action)
+    {
+        case ld::kPro2DoMidiTx:
+        {
+            const auto& m = e.midi;
+            stepper ({ x0, y, 130.0f, 22.0f }, "event out io", "IO box " + juce::String (m.io), [edit, step] (int d) { edit ([d, step] (auto& x) { x.midi.io = step (x.midi.io, d, 1, 18); }); });
+            stepper ({ x0 + 136.0f, y, 130.0f, 22.0f }, "event out channel", "channel " + juce::String (m.channel),
+                     [edit, step] (int d) { edit ([d, step] (auto& x) { x.midi.channel = step (x.midi.channel, d, 1, 16); }); });
+            stepper ({ x0 + 272.0f, y, 170.0f, 22.0f }, "event out message", kMessageNames[juce::jlimit (0, 6, m.msg)],
+                     [edit, wrap] (int d) { edit ([d, wrap] (auto& x) { x.midi.msg = wrap (x.midi.msg, d, 7); }); });
+            y += 28.0f;
+            stepper ({ x0, y, 130.0f, 22.0f }, "event out data 1", juce::String (m.data1), [edit, step] (int d) { edit ([d, step] (auto& x) { x.midi.data1 = step (x.midi.data1, d, 0, 127); }); }, true);
+            if (dataBytes (m.msg) > 1)
+                stepper ({ x0 + 136.0f, y, 130.0f, 22.0f }, "event out data 2", juce::String (m.data2),
+                         [edit, step] (int d) { edit ([d, step] (auto& x) { x.midi.data2 = step (x.midi.data2, d, 0, 127); }); }, true);
+            text ({ x0 + 280.0f, y, 260.0f, 22.0f }, "Sends " + takeString (ld::ld_pro2_midi_text (&m)) + " (hex) from the MIDI out", kInk, 11.5f, juce::Justification::centredLeft);
+            break;
+        }
+        case ld::kPro2DoGpioTx:
+        {
+            stepper ({ x0, y, 130.0f, 22.0f }, "event gpio io", "IO box " + juce::String (e.gpioIo), [edit, step] (int d) { edit ([d, step] (auto& x) { x.gpioIo = step (x.gpioIo, d, 1, 18); }); });
+            stepper ({ x0 + 136.0f, y, 130.0f, 22.0f }, "event gpio closure", "closure " + juce::String (e.gpioClosure),
+                     [edit, step] (int d) { edit ([d, step] (auto& x) { x.gpioClosure = step (x.gpioClosure, d, 1, 8); }); });
+            check ({ x0 + 280.0f, y + 3.0f, 16.0f, 16.0f }, "High", e.gpioHigh != 0, [edit] { edit ([] (auto& x) { x.gpioHigh = 1; }); });
+            check ({ x0 + 360.0f, y + 3.0f, 16.0f, 16.0f }, "Low", e.gpioHigh == 0, [edit] { edit ([] (auto& x) { x.gpioHigh = 0; }); });
+            y += 28.0f;
+            const int state = show.getPro2Gpio (e.gpioIo, e.gpioClosure);
+            text ({ x0, y, right - x0, 20.0f }, "Sidecar has no GPIO hardware: the closure's state is kept and shown (now " + juce::String (state < 0 ? "not set" : state != 0 ? "high" : "low") + ")",
+                  kInk.withAlpha (0.7f), 11.0f, juce::Justification::centredLeft);
+            break;
+        }
+        case ld::kPro2DoLast:
+        case ld::kPro2DoNext:
+        case ld::kPro2DoNow:
+            text ({ x0, y, right - x0, 20.0f },
+                  e.action == ld::kPro2DoLast ? "Recalls the scene before the current one, as LAST does"
+                  : e.action == ld::kPro2DoNext ? "Recalls the scene after the current one, as NEXT does"
+                                                : "Recalls the current scene again",
+                  kInk, 12.0f, juce::Justification::centredLeft);
+            break;
+        case ld::kPro2DoJump:
+        {
+            // The scenes to jump to, by number.
+            std::vector<int> numbers;
+            for (const auto& r : show.getPro2Rows())
+                if (r.scene >= 0)
+                    numbers.push_back (r.number);
+            const auto target = std::find (numbers.begin(), numbers.end(), e.jump);
+            juce::String value = Show::pro2NumberText (e.jump);
+            for (const auto& r : show.getPro2Rows())
+                if (r.scene >= 0 && r.number == e.jump)
+                    if (const auto sc = show.getScene (r.scene))
+                        value << "  " << sc->name;
+            if (target == numbers.end())
+                value << "  (no such scene)";
+            stepper ({ x0, y, 300.0f, 22.0f }, "event jump", value, [edit, numbers] (int d)
+            {
+                if (numbers.empty())
+                    return;
+                edit ([d, &numbers] (auto& x)
+                {
+                    auto it = std::lower_bound (numbers.begin(), numbers.end(), x.jump);
+                    int i = (int) (it - numbers.begin());
+                    if (it == numbers.end() || *it != x.jump)
+                        i = d > 0 ? i - 1 : i; // between two: to the next one either way
+                    x.jump = numbers[(size_t) juce::jlimit (0, (int) numbers.size() - 1, i + (d > 0 ? 1 : -1))];
+                });
+            });
+            break;
+        }
+        case ld::kPro2DoNotes:
+            label ({ x0, y, 200.0f, 16.0f }, "Notes (shown on the Automation screen)");
+            notesArea = { x0, y + 18.0f, right - x0, 150.0f };
+            fill (notesArea, juce::Colour (0xfffbf6c8));
+            if (g != nullptr && ! notesEditor.isVisible())
+                text (notesArea.reduced (6.0f), show.getPro2EventText (scene, k, true), kInk, 11.0f, juce::Justification::topLeft);
+            break;
+        default:
+        {
+            // A crossfade (pp.189-194): of a group's faders, mutes or pans, at the fade up time when the scene's level is
+            // higher and the fade down time when lower.
+            const int groups = show.getPro2XfadeGroupCount();
+            label ({ x0, y, 110.0f, 22.0f }, "Crossfade Group");
+            stepper ({ x0 + 110.0f, y, 220.0f, 22.0f }, "event group", show.getPro2XfadeGroupName (e.xfGroup),
+                     [edit, wrap, groups] (int d) { edit ([d, wrap, groups] (auto& x) { x.xfGroup = wrap (x.xfGroup, d, juce::jmax (1, groups)); }); });
+            button ({ x0 + 340.0f, y, 60.0f, 22.0f }, "event group Edit", "Edit", false, kLilac, [this, e]
+            {
+                xfadeGroup = e.xfGroup;
+                openEventWindow (false);
+                showPage (Page::XfadeGroups);
+            });
+            y += 28.0f;
+            label ({ x0, y, 110.0f, 22.0f }, "Parameter");
+            stepper ({ x0 + 110.0f, y, 160.0f, 22.0f }, "event parameter", kXfadeParams[juce::jlimit (0, 2, e.xfParam)],
+                     [edit, wrap] (int d) { edit ([d, wrap] (auto& x) { x.xfParam = wrap (x.xfParam, d, 3); }); });
+            y += 34.0f;
+            const auto side = [&] (float x, bool up)
+            {
+                const auto tag = juce::String (up ? "up" : "down");
+                const int ms = up ? e.xfUpMs : e.xfDownMs, travel = up ? e.xfUpTravel : e.xfDownTravel, time = up ? e.xfUpTime : e.xfDownTime;
+                label ({ x, y, 260.0f, 18.0f }, up ? "Faders Up" : "Faders Down");
+                stepper ({ x, y + 20.0f, 250.0f, 22.0f }, "event " + tag + " ms", pro2Seconds (ms), [edit, up] (int d)
+                {
+                    edit ([d, up] (auto& v)
+                    {
+                        auto& m = up ? v.xfUpMs : v.xfDownMs;
+                        m = juce::jlimit (0, 600000, m + d * 100);
+                    });
+                }, true);
+                stepper ({ x, y + 46.0f, 122.0f, 22.0f }, "event " + tag + " travel", juce::String (travel) + "% travel", [edit, up] (int d)
+                {
+                    edit ([d, up] (auto& v)
+                    {
+                        auto& t = up ? v.xfUpTravel : v.xfDownTravel;
+                        t = juce::jlimit (0, 100, t + d * 5);
+                    });
+                });
+                stepper ({ x + 128.0f, y + 46.0f, 122.0f, 22.0f }, "event " + tag + " time", juce::String (time) + "% time", [edit, up] (int d)
+                {
+                    edit ([d, up] (auto& v)
+                    {
+                        auto& t = up ? v.xfUpTime : v.xfDownTime;
+                        t = juce::jlimit (0, 100, t + d * 5);
+                    });
+                });
+                const auto p = show.getPro2XfadeProgress();
+                xfadeCurve ({ x, y + 76.0f, 250.0f, 120.0f }, (float) travel / 100.0f, (float) time / 100.0f, up, p && (p->up != 0) == up ? p->elapsed : -1.0f);
+            };
+            side (x0, false);
+            side (x0 + 290.0f, true);
+            y += 200.0f;
+            text ({ x0, y, right - x0, 34.0f },
+                  e.xfParam == ld::kPro2XfadeMute ? "A mute comes on at the end of the down time and goes off as an up time starts" : "50 % of the travel in 50 % of the time: one rate all the way",
+                  kInk.withAlpha (0.7f), 11.0f, juce::Justification::topLeft);
+            break;
+        }
+    }
+    button ({ w.getCentreX() - 32.0f, w.getBottom() - 32.0f, 64.0f, 22.0f }, "event CLOSE", "CLOSE", true, kGreen, [this] { openEventWindow (false); });
+}
+
+void Screen::showWindowDraw()
+{
+    // The cue list's Show window (the eye, p.167): what the list shows.
+    const auto close = [this]
+    {
+        showWindow = false;
+        rebuild();
+    };
+    spot ("show window close", { 0.0f, 44.0f, (float) kWidth, (float) kHeight - 44.0f }, close);
+    const juce::Rectangle<float> w (362.0f, 240.0f, 300.0f, 220.0f);
+    fill (w.expanded (2.0f), kLilac, 3.0f);
+    fill (w, juce::Colour (0xffeef0f6), 2.0f);
+    fill (w.withHeight (22.0f), juce::Colour (0xff3a48c8), 2.0f);
+    text (w.withHeight (22.0f).reduced (8.0f, 0.0f), "Show", juce::Colours::white, 12.0f, juce::Justification::centredLeft, true);
+    spot ("show window", w, [] {});
+    const std::pair<int, const char*> items[] = { { kHideEmpty, "Empty scenes" }, { kHideGlobal, "Global events" }, { kHideMidi, "MIDI events" },
+                                                  { kHideGpio, "GPI/O events" }, { kHideInternal, "Internal events" } };
+    float y = w.getY() + 34.0f;
+    for (const auto& [bit, name] : items)
+    {
+        const juce::Rectangle<float> box (w.getX() + 20.0f, y, 16.0f, 16.0f);
+        fill (box, juce::Colours::white);
+        frame (box, kInk.withAlpha (0.6f));
+        if ((cueHide & bit) == 0)
+            text (box, "X", kRed, 13.0f, juce::Justification::centred, true);
+        text ({ box.getRight() + 8.0f, y - 2.0f, 200.0f, 20.0f }, name, kInk, 12.0f, juce::Justification::centredLeft);
+        const int b = bit;
+        spot (juce::String ("show ") + name, box.withWidth (200.0f).expanded (2.0f), [this, b] { setCueHide (cueHide ^ b); });
+        y += 28.0f;
+    }
+    button ({ w.getCentreX() - 32.0f, w.getBottom() - 32.0f, 64.0f, 22.0f }, "show CLOSE", "CLOSE", true, kGreen, close);
+}
+
+void Screen::pageXfadeGroups()
+{
+    // Crossfade Groups (pp.195-197): the groups down the left (New, Rename, Delete; the example group can be renamed and
+    // edited but not deleted), and the chosen one's members: every source in a panel by type, each panel with ALL,
+    // INVERT and NONE. Green is in the group.
+    auto& show = ctx.show;
+    auto& e = ctx.engine;
+    const int groups = show.getPro2XfadeGroupCount();
+    xfadeGroup = juce::jlimit (0, juce::jmax (0, groups - 1), xfadeGroup);
+    const int grp = xfadeGroup;
+    text ({ 8.0f, 50.0f, 200.0f, 24.0f }, "Crossfade Groups", kText, 14.0f, juce::Justification::centredLeft, true);
+    for (int i = 0; i < groups && i < 20; ++i)
+    {
+        const juce::Rectangle<float> r (8.0f, 80.0f + 28.0f * (float) i, 200.0f, 24.0f);
+        fill (r, i == grp ? juce::Colour (0xff3a48c8) : kStrip, 2.0f);
+        text (r.reduced (8.0f, 0.0f), show.getPro2XfadeGroupName (i), kText, 12.0f, juce::Justification::centredLeft, i == grp);
+        spot ("xfade group " + juce::String (i + 1), r, [this, i] { setXfadeGroup (i); });
+    }
+    button ({ 8.0f, 664.0f, 64.0f, 24.0f }, "group New", "New", false, kLilac, [this]
+    {
+        const int n = ctx.show.pro2XfadeGroupOp (0, -1, "Group " + juce::String (ctx.show.getPro2XfadeGroupCount()));
+        if (n >= 0)
+            xfadeGroup = n;
+        editing = 4;
+        nameEditor.setText (ctx.show.getPro2XfadeGroupName (xfadeGroup), false);
+        rebuild();
+    });
+    button ({ 76.0f, 664.0f, 64.0f, 24.0f }, "group Rename", "Rename", editing == 4, kLilac, [this]
+    {
+        editing = editing == 4 ? 0 : 4;
+        nameEditor.setText (ctx.show.getPro2XfadeGroupName (xfadeGroup), false);
+        rebuild();
+    });
+    button ({ 144.0f, 664.0f, 64.0f, 24.0f }, "group Delete", "Delete", false, grp > 0 ? kRed : kDim, grp > 0 ? std::function<void()> ([this, grp]
+    {
+        ctx.show.pro2XfadeGroupOp (2, grp, {});
+        xfadeGroup = grp - 1;
+        rebuild();
+    })
+                                                                                                                  : std::function<void()> {});
+    if (editing == 4)
+    {
+        text ({ 8.0f, 694.0f, 200.0f, 16.0f }, "Name", kDim, 11.0f, juce::Justification::centredLeft, true);
+        nameArea = { 8.0f, 712.0f, 200.0f, 22.0f };
+        fill (nameArea, juce::Colours::white);
+    }
+    button ({ 230.0f, 50.0f, 60.0f, 24.0f }, "ALL", "ALL", true, kGreen, [this, grp]
+    {
+        ctx.show.setPro2XfadeAll (grp, true);
+        rebuild();
+    });
+    button ({ 296.0f, 50.0f, 60.0f, 24.0f }, "NONE", "NONE", true, kRed, [this, grp]
+    {
+        ctx.show.setPro2XfadeAll (grp, false);
+        rebuild();
+    });
+    text ({ 370.0f, 50.0f, 640.0f, 24.0f },
+          grp == 0 ? juce::String ("The example group: every source until edited; it can be renamed, not deleted") : juce::String ("A crossfade event of this group takes its members"),
+          kDim, 11.0f, juce::Justification::centredLeft);
+
+    // The panels: inputs, aux returns, aux sends, matrices, masters, then the VCAs.
+    struct Source
+    {
+        juce::String id;
+        state::StripRef ref;
+        int vca = -1;
+    };
+    std::vector<std::pair<juce::String, std::vector<Source>>> panels;
+    for (const auto& [kind, title] : { std::pair { StripKind::Channel, "Inputs" }, std::pair { StripKind::Aux, "Aux Returns" }, std::pair { StripKind::Bus, "Aux Sends" },
+                                       std::pair { StripKind::Matrix, "Matrices" }, std::pair { StripKind::Main, "Masters" } })
+    {
+        std::vector<Source> list;
+        for (const auto& x : e.getStrips (kind))
+            list.push_back ({ x->getKind() == StripKind::Main ? "MST" + juce::String (x->getNumber()) : kindId (*x), state::StripRef::of (*x), -1 });
+        if (! list.empty())
+            panels.push_back ({ title, std::move (list) });
+    }
+    std::vector<Source> vcas;
+    for (int v = 0; v < e.getNumDcas(); ++v)
+        vcas.push_back ({ "VCA" + juce::String (v + 1), {}, v });
+    panels.push_back ({ "VCAs", std::move (vcas) });
+
+    constexpr float cell = 42.0f, cellH = 18.0f, x0 = 230.0f, width = 780.0f;
+    const int perRow = (int) (width / (cell + 2.0f));
+    float y = 84.0f;
+    for (const auto& panel : panels)
+    {
+        const auto& title = panel.first;
+        const auto& list = panel.second;
+        text ({ x0, y, 160.0f, 18.0f }, title, kText, 12.0f, juce::Justification::centredLeft, true);
+        const auto all = [this, grp, list] (int how) // 0 all, 1 invert, 2 none
+        {
+            for (const auto& s : list)
+            {
+                const bool in = ctx.show.isPro2XfadeMember (grp, s.ref, s.vca);
+                ctx.show.setPro2XfadeMember (grp, s.ref, s.vca, how == 0 ? true : how == 2 ? false : ! in);
+            }
+            rebuild();
+        };
+        const auto name = juce::String (title);
+        button ({ x0 + 170.0f, y, 44.0f, 18.0f }, name + " ALL", "ALL", false, kGreen, [all] { all (0); });
+        button ({ x0 + 218.0f, y, 52.0f, 18.0f }, name + " INVERT", "INVERT", false, kLilac, [all] { all (1); });
+        button ({ x0 + 274.0f, y, 48.0f, 18.0f }, name + " NONE", "NONE", false, kRed, [all] { all (2); });
+        y += 22.0f;
+        for (int i = 0; i < (int) list.size(); ++i)
+        {
+            const auto& s = list[(size_t) i];
+            const juce::Rectangle<float> r (x0 + (float) (i % perRow) * (cell + 2.0f), y + (float) (i / perRow) * (cellH + 2.0f), cell, cellH);
+            const bool in = show.isPro2XfadeMember (grp, s.ref, s.vca);
+            fill (r, in ? juce::Colour (0xff35c24d) : juce::Colour (0xff2b4da6), 2.0f);
+            text (r, s.id, kText, 10.0f, juce::Justification::centred, in);
+            const auto ref = s.ref;
+            const int vca = s.vca;
+            spot ("xf " + s.id, r, [this, grp, ref, vca, in]
+            {
+                ctx.show.setPro2XfadeMember (grp, ref, vca, ! in);
+                rebuild();
+            });
+        }
+        y += (float) ((list.size() + (size_t) perRow - 1) / (size_t) perRow) * (cellH + 2.0f) + 10.0f;
+    }
+}
+
+void Screen::setAutomationMessage (const juce::String& m)
+{
+    automationMessage = m;
+    rebuild();
+}
+
+void Screen::setCueLine (int extra, int event)
+{
+    cueExtra = juce::jlimit (0, 2, extra);
+    cueEvent = cueExtra == 2 ? -1 : juce::jmax (-1, event);
+    rebuild();
+}
+
+int Screen::getEventScene() const
+{
+    if (cueExtra == 1)
+        return -1;
+    if (cueExtra == 2)
+        return -2;
+    const int sc = getCue();
+    return sc >= 0 ? sc : -2;
+}
+
+void Screen::openEventWindow (bool open)
+{
+    eventWindow = open && cueEvent >= 0 && getEventScene() >= -1;
+    showWindow = false;
+    sceneWindow = 0;
+    if (eventWindow)
+    {
+        editing = 3;
+        nameEditor.setText (ctx.show.getPro2EventText (getEventScene(), cueEvent, false), false);
+        notesEditor.setText (ctx.show.getPro2EventText (getEventScene(), cueEvent, true), false);
+    }
+    else if (editing == 3)
+        editing = 0;
+    rebuild();
+}
+
+void Screen::setCueHide (int bits)
+{
+    cueHide = bits & (kHideEmpty | kHideGlobal | kHideMidi | kHideGpio | kHideInternal);
+    rebuild();
+}
+
+void Screen::setCueZoom (int zoom)
+{
+    cueZoom = juce::jlimit (-1, 1, zoom);
+    rebuild();
+}
+
+void Screen::setXfadeGroup (int grp)
+{
+    xfadeGroup = juce::jlimit (0, juce::jmax (0, ctx.show.getPro2XfadeGroupCount() - 1), grp);
+    if (editing == 4)
+        nameEditor.setText (ctx.show.getPro2XfadeGroupName (xfadeGroup), false);
+    rebuild();
 }
 
 void Screen::storeWindow()
@@ -3049,7 +3808,7 @@ void Screen::guiMenu()
         subs[1].push_back ({ surface.bankName (b).replace (" - ", "-"), bank (b) });
     subs[2] = { { "Group Sheet", {} }, { "VCA Groups", go (Page::Groups) }, { "Mute Groups", go (Page::MuteGroups) } };
     subs[3] = { { "Effects Sheet", {} }, { "Graphic EQs", go (Page::Geq) }, { "Effects", go (Page::Effects) } };
-    subs[4] = { { "Automation", go (Page::Automation) }, { "Show Editor", {} }, { "Crossfade Groups", {} }, { "Hardware Safe", go (Page::Safes) }, { "Store Scope", go (Page::StoreScope) }, { "Recall Scope", go (Page::RecallScope) } };
+    subs[4] = { { "Automation", go (Page::Automation) }, { "Show Editor", {} }, { "Crossfade Groups", go (Page::XfadeGroups) }, { "Hardware Safe", go (Page::Safes) }, { "Store Scope", go (Page::StoreScope) }, { "Recall Scope", go (Page::RecallScope) } };
     subs[5] = { { "General", {} }, { "Admin", {} }, { "Upgrade", {} }, { "Shutdown System", {} } };
     const std::vector<Option> options { { "Default", go (Page::Default) }, { "Files", {} }, { "Input Channels", {}, 0 }, { "Mix & Outputs", {}, 1 },
                                         { "Control Groups", {}, 2 }, { "Rack Units", {}, 3 }, { "Automation", {}, 4 }, { "Preset Manager", {} },
