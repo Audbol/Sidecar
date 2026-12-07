@@ -704,6 +704,43 @@ void Display::buildDcaMute (Strip& s)
 {
     // As p.49: a column per DCA and mute group, its name, Assign, then View.
     const float x0 = 88.0f, cw = 590.0f / 8.0f;
+    if (groupView >= 0)
+    {
+        // View: every channel that can be in it, its members lit; a touch assigns or unassigns
+        // (p.49). Drag up and down for the rest; Back returns to the selected channel's.
+        const bool dca = groupView < 8;
+        const int group = groupView % 8;
+        add (Field::Header, { x0, 40.0f, 500.0f, 20.0f }, (dca ? "DCA " : "Mute Group ") + juce::String (group + 1) + " Members");
+        auto& back = add (Field::Button, { x0 + 506.0f, 38.0f, 84.0f, 24.0f }, "View Back");
+        back.caption = "Back";
+        back.press = [this]
+        {
+            groupView = -1;
+            rebuild();
+        };
+        const juce::Rectangle<float> area (x0, 66.0f, 590.0f, 326.0f);
+        constexpr int across = 8;
+        constexpr float pitch = 34.0f;
+        const int rows = (soft::kChannels + across - 1) / across, visible = (int) (area.getHeight() / pitch);
+        groupViewFirst = juce::jlimit (0, juce::jmax (0, rows - visible), groupViewFirst);
+        lists.push_back ({ area, &groupViewFirst, false });
+        for (int r = 0; r < visible; ++r)
+            for (int c = 0; c < across; ++c)
+            {
+                const int index = (groupViewFirst + r) * across + c;
+                auto* member = index < soft::kChannels ? stripOf (ctx.engine, soft::channelAt (index)) : nullptr;
+                if (member == nullptr)
+                    continue;
+                auto* mask = dca ? &member->params.dcaMask : &member->params.muteGroupMask;
+                auto& f = add (Field::Button, { area.getX() + (float) c * cw + 2.0f, area.getY() + (float) r * pitch + 2.0f, cw - 4.0f, pitch - 4.0f },
+                               "Member " + juce::String (index + 1));
+                f.caption = member->getName();
+                f.colour = juce::Colours::white;
+                f.lit = [mask, group] { return mask->contains (group); };
+                f.press = [mask, group] { mask->set (group, ! mask->contains (group)); };
+            }
+        return;
+    }
     const auto row = [&] (ld::GroupMask& mask, float y, const juce::String& prefix, const juce::String& name)
     {
         for (int i = 0; i < 8; ++i)
@@ -718,7 +755,12 @@ void Display::buildDcaMute (Strip& s)
             f.press = [m, i] { m->set (i, ! m->contains (i)); };
             auto& view = add (Field::Button, { x + 3, y + 76, cw - 6, 32 }, prefix + juce::String (i + 1) + " View");
             view.caption = "View";
-            view.enabled = false;
+            view.press = [this, i, dca = prefix == "DCA"]
+            {
+                groupView = (dca ? 0 : 8) + i;
+                groupViewFirst = 0;
+                rebuild();
+            };
         }
     };
     row (s.params.dcaMask, 50.0f, "DCA", "DCA");

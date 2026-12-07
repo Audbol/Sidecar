@@ -670,6 +670,9 @@ private:
     /** The Scene Manager's key waiting for its second touch (Confirm Scene Operations): 0 none,
         1 Go, 2 Store, 3 Delete. */
     int sceneArmed = 0;
+    /** DCA/Mute Groups' View window (p.49): the DCA (0-7) or mute group (8-15) whose members
+        it shows, -1 none; its first row. */
+    int groupView = -1, groupViewFirst = 0;
     bool patchLibraryDeleteArmed = false;
     bool channelLibraryNames = true, channelLibraryDeleteArmed = false;
     /** The RTAs: the PEQ's overlay on, the Meters RTA's source (0 PAFL, else 1 + an

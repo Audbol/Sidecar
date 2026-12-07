@@ -72,6 +72,7 @@ public:
         showNames();
         patchLibrary();
         confirmScenes();
+        groupViews();
     }
 
 private:
@@ -635,6 +636,34 @@ private:
         touch (d, "Scene Row 1");
         touch (d, "Delete");
         expectEquals (rig.show.getNumScenes(), 0, "off: at once");
+        rig.surface = nullptr;
+    }
+
+    void groupViews()
+    {
+        beginTest ("DCA/Mute Groups' View: every channel, the members lit, assignable");
+        using namespace ui::sq5;
+        Sq5Rig rig;
+        ui::Sq5Surface skin (rig.ctx);
+        rig.surface = &skin;
+        skin.setSize (1920, 1080);
+        auto& d = skin.getDisplay();
+        const auto& channels = rig.engine.getChannels();
+        rig.ctx.selectStrip (channels[0].get());
+        d.showBlock (Block::DcaMute);
+        channels[4]->params.dcaMask.set (2, true);
+        expect (touch (d, "DCA3 View"), "no longer dim");
+        expect (d.findField ("Member 5") >= 0 && d.getFields()[(size_t) d.findField ("Member 5")].lit(), "a member, lit");
+        expectEquals (d.getFields()[(size_t) d.findField ("Member 5")].caption, channels[4]->getName());
+        touch (d, "Member 5");
+        expect (! channels[4]->params.dcaMask.contains (2), "unassigned");
+        touch (d, "Member 2");
+        expect (channels[1]->params.dcaMask.contains (2), "assigned");
+        touch (d, "View Back");
+        expect (d.findField ("DCA3 Assign") >= 0, "back to the selected channel's");
+        touch (d, "MGrp1 View");
+        touch (d, "Member 7");
+        expect (channels[6]->params.muteGroupMask.contains (0), "a mute group's");
         rig.surface = nullptr;
     }
 };

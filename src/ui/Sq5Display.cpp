@@ -416,6 +416,7 @@ void Display::showScreen (Screen s)
 void Display::showBlock (Block b)
 {
     libraryOpen = false;
+    groupView = -1;
     keyPicking = false;
     peqRtaPage = false;
     if (b != Block::Bank)
