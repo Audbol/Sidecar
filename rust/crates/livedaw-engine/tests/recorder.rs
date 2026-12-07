@@ -181,9 +181,12 @@ fn tracks_record_usb_player_and_oscillator_sources() {
         assert!(!rig.engine.can_record_input(port), "input {port}");
     }
     // A track on a device input the computer hasn't got says which, by name (not "Input 459265").
-    for (port, says) in [(INTERFACE_SOURCE_BASE + 5, "Track 3 records INTERFACE 6,"), (VIRGIL_SOURCE_BASE, "Track 3 records VIRGIL 1,")] {
+    for (port, says) in
+        [(INTERFACE_SOURCE_BASE + 5, "Track 3 records INTERFACE 6,"), (VIRGIL_SOURCE_BASE, "Track 3 records VIRGIL 1,")]
+    {
         let file = dir.join("missing.wav");
-        let err = rig.engine.record(&[RecordTrackSpec { track: 2, source: input_source(port), num_channels: 1, file }]).unwrap_err();
+        let err =
+            rig.engine.record(&[RecordTrackSpec { track: 2, source: input_source(port), num_channels: 1, file }]).unwrap_err();
         assert!(err.starts_with(says), "{err}");
     }
     let _ = std::fs::remove_dir_all(dir);
