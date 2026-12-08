@@ -2593,7 +2593,9 @@ extern "C"
        device number, the GM page's controller. */
     void ld_y02r_remote_set (LdY02R*, int32_t r, bool on, int32_t config, int32_t channel, int32_t device, int32_t gmCc);
     /* A panel control while REMOTE r has the panel: kind 0 fader, 1 encoder (to value 0-127),
-       2 a fader's ON, 3 an encoder's ON (pressed); false if the remote doesn't take it. */
+       2 a fader's ON, 3 an encoder's ON (pressed); false if the remote doesn't take it.
+       An automix take keeps it as a cue of kind 5 (the remote its channel, the control's
+       kind * 32 + i times 128 plus the value its number); ld_y02r_automix_tick sends those due. */
     bool ld_y02r_remote_operate (LdY02R*, int32_t r, int32_t kind, int32_t i, int32_t value);
     /* What that control shows (0-127, an ON's 1 or 0); -1 if the remote doesn't take it. */
     int32_t ld_y02r_remote_value (const LdY02R*, int32_t r, int32_t kind, int32_t i);
@@ -2664,7 +2666,8 @@ extern "C"
     bool ld_y02r_automix_edit (LdY02R*, int32_t op, const LdY02RAutomixRange*, float db, double fadeIn, double fadeOut);
     /** 3/7: channel ch's fader now and (true while a pass runs) the existing data's, steps. */
     bool ld_y02r_automix_fader (LdY02R*, int32_t ch, float* now, float* existing);
-    /** 5/7 and 6/7: an event (a move's channel, lane, value; a cue's kind, number, channel). */
+    /** 5/7 and 6/7: an event (a move's channel, lane, value; a cue's kind, number, channel;
+        kind 5 a MIDI Remote move, see ld_y02r_remote_operate). */
     struct LdY02RAutomixEvent
     {
         double t;

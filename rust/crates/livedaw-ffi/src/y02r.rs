@@ -701,17 +701,29 @@ pub unsafe extern "C" fn ld_y02r_remote_set(p: *mut LdY02R, r: i32, on: bool, co
 /// `p` is from `ld_y02r_create` (or null).
 #[no_mangle]
 pub unsafe extern "C" fn ld_y02r_remote_operate(p: *mut LdY02R, r: i32, kind: i32, i: i32, value: i32) -> bool {
-    use livedaw_02r::automix::Frames;
     use livedaw_02r::midi::remote::Control;
     let (Some(p), Ok(r), Ok(i)) = (p.as_mut(), usize::try_from(r), usize::try_from(i)) else { return false };
     let Some(c) = Control::of(kind, i) else { return false };
     if !p.midi.remotes.get(r).is_some_and(|x| x.on && x.handles(c)) {
         return false;
     }
-    // MMC's locate points are the automix's capture buffers, at its frame rate.
     p.automix_in();
-    let (frames, captures) = (p.automix.frames, p.automix.captures);
-    let locate = |k: usize| {
+    for msg in p.midi.remotes[r].operate(c, value, mmc_locate(&p.automix)) {
+        p.midi.push_out(msg);
+    }
+    // A take keeps it (V2 MAN p.147).
+    let kept = p.midi.remotes[r].recorded(c);
+    p.automix.remote_operated(r, c.code(), kept);
+    p.automix_out();
+    true
+}
+
+/// MMC's locate points (p.168): the automix's capture buffers at its frame
+/// rate, as (hours, minutes, seconds, frames, rate code).
+pub(crate) fn mmc_locate(a: &livedaw_02r::automix::Automix) -> impl Fn(usize) -> Option<[u8; 5]> {
+    use livedaw_02r::automix::Frames;
+    let (frames, captures) = (a.frames, a.captures);
+    move |k: usize| {
         let t = *captures.get(k)?;
         let (label, fps) = (frames.label(t), frames.nominal());
         let s = label / fps;
@@ -722,11 +734,7 @@ pub unsafe extern "C" fn ld_y02r_remote_operate(p: *mut LdY02R, r: i32, kind: i3
             Frames::F30 => 3,
         };
         Some([((s / 3600) % 24) as u8, ((s / 60) % 60) as u8, (s % 60) as u8, (label % fps) as u8, rate])
-    };
-    for msg in p.midi.remotes[r].operate(c, value, locate) {
-        p.midi.push_out(msg);
     }
-    true
 }
 
 /// What control `kind`/`i` shows while REMOTE `r` has the panel: a value

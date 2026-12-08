@@ -116,7 +116,16 @@ pub unsafe extern "C" fn ld_y02r_automix_tick(p: *mut LdY02R) -> i32 {
     if p.automix.idle(now) {
         return -1; // the console isn't touched while nothing runs
     }
-    guard(None, || p.with_automix(|a, c, lib| a.tick(c, lib, now))).flatten().map_or(-1, i32::from)
+    let scene = guard(None, || p.with_automix(|a, c, lib| a.tick(c, lib, now))).flatten().map_or(-1, i32::from);
+    // The remote moves it reached go out (p.165).
+    for q in std::mem::take(&mut p.automix.remote_due) {
+        let Some(r) = q.strip.filter(|&r| r < p.midi.remotes.len()) else { continue };
+        let locate = super::mmc_locate(&p.automix);
+        for msg in p.midi.remotes[r].replay(q.number >> 7, (q.number & 0x7f) as u8, locate) {
+            p.midi.push_out(msg);
+        }
+    }
+    scene
 }
 
 /// Scene memory `scene` (0-96) was recalled on the console (a take keeps it),
@@ -535,10 +544,14 @@ pub unsafe extern "C" fn ld_y02r_automix_set_event(p: *mut LdY02R, k: i32, e: *c
             let most = match q.kind {
                 am::cue::SCENE => 96,
                 am::cue::CH_LIB => 63,
+                am::cue::REMOTE => 0x3fff,
                 _ => 127,
             };
             q.number = e.number.clamp(0, most) as u16;
             q.strip = (q.kind != am::cue::SCENE).then(|| usize::try_from(e.channel).unwrap_or(0));
+            if q.kind == am::cue::REMOTE {
+                q.strip = q.strip.map(|r| r.min(3));
+            }
         } else {
             m.t = e.t.max(0.0);
             m.strip = usize::try_from(e.channel).unwrap_or(0).min(am::STRIPS - 1);

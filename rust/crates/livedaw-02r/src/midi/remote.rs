@@ -67,6 +67,22 @@ impl Control {
             _ => return None,
         })
     }
+
+    /// Its code in an automix REMOTE event: kind × 32 + number.
+    pub fn code(self) -> u16 {
+        let (kind, i) = match self {
+            Control::Fader(i) => (0, i),
+            Control::Encoder(i) => (1, i),
+            Control::On(i) => (2, i),
+            Control::EncoderOn(i) => (3, i),
+        };
+        kind * 32 + i as u16
+    }
+
+    /// The control with code `code`.
+    pub fn of_code(code: u16) -> Option<Control> {
+        Control::of(i32::from(code / 32), usize::from(code % 32))
+    }
 }
 
 pub const FADERS: usize = 21;
@@ -239,6 +255,29 @@ impl Remote {
         }
     }
 
+    /// What the automix keeps of control `c` just operated: the value it went
+    /// to, an [ON]'s new state, 1 for MMC's keys.
+    pub fn recorded(&self, c: Control) -> u8 {
+        match c {
+            _ if self.config == Config::Mmc => 1,
+            Control::On(i) => u8::from(self.ons[i]),
+            Control::EncoderOn(i) => u8::from(self.encoder_ons[i]),
+            Control::Fader(i) => self.faders[i],
+            Control::Encoder(i) => self.encoders[i],
+        }
+    }
+
+    /// An automix REMOTE event played back: control `code` to `value`; an [ON]
+    /// only pressed if it shows otherwise (MMC's keys always). Nothing while
+    /// the remote is off or the control isn't its configuration's.
+    pub fn replay(&mut self, code: u16, value: u8, locate: impl Fn(usize) -> Option<[u8; 5]>) -> Vec<Vec<u8>> {
+        let Some(c) = Control::of_code(code).filter(|&c| self.on && self.handles(c)) else { return Vec::new() };
+        if matches!(c, Control::On(_) | Control::EncoderOn(_)) && self.config != Config::Mmc && self.value(c) == i32::from(value != 0) {
+            return Vec::new();
+        }
+        self.operate(c, i32::from(value), locate)
+    }
+
     /// The panel's control showing target `t` of the remote console, if any.
     fn control_of(&self, t: CcTarget) -> Option<Control> {
         let all = (0..FADERS)
@@ -406,5 +445,21 @@ mod tests {
         assert_eq!(r.operate(Control::Encoder(2), 30, none), vec![vec![0xb2, 91, 30]], "TAPE 3: reverb, as assigned");
         assert_eq!(r.connect().len(), 32);
         assert!(r.recall(1).is_empty() && !r.handles(Control::Fader(16)));
+    }
+
+    #[test]
+    fn automix_codes_and_replays() {
+        let all = (0..FADERS).map(Control::Fader).chain((0..ENCODERS).map(Control::Encoder));
+        for c in all.chain((0..FADERS).map(Control::On)).chain((0..ENCODERS).map(Control::EncoderOn)) {
+            assert_eq!(Control::of_code(c.code()), Some(c));
+        }
+        let mut r = Remote::default();
+        r.configure(true, Config::Mmc, 0, 127, 10);
+        let play = Control::On(3);
+        assert_eq!(r.recorded(play), 1);
+        assert_eq!(r.replay(play.code(), 1, |_| None).len(), 1);
+        assert_eq!(r.replay(play.code(), 1, |_| None).len(), 1, "MMC's keys every time");
+        r.on = false;
+        assert!(r.replay(play.code(), 1, |_| None).is_empty(), "nothing while the remote is off");
     }
 }
