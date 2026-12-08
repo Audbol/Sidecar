@@ -280,6 +280,7 @@ private:
                 g[0].members.push_back (m);
             g[0].attributes = 1 << gangs::Fader;
             gangs::save (rig.settings, g);
+            d.settingsRecalled(); // as the Ganging page would hold it
             d.assignSlot (0, 3, slot);
             usb.setTap (1, tap ? mix3 : UsbRecorder::Tap {});
         };

@@ -1283,21 +1283,34 @@ mod tests {
         a.ensure_thread();
         let p = Probes { shared: Arc::as_ptr(&a.shared), ..Probes::NONE };
         let (fl, fr) = (rta_band_hz(band_of(300.0)), rta_band_hz(band_of(3000.0)));
-        let (left, right) = (sine(48000.0, fl, 0.5, 48000), sine(48000.0, fr, 0.5, 48000));
-        std::thread::sleep(Duration::from_millis(100));
-        let (mut l, mut lp, mut r, mut rp) = ([0.0; RTA_BANDS], [0.0; RTA_BANDS], [0.0; RTA_BANDS], [0.0; RTA_BANDS]);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            for (cl, cr) in left.chunks(512).zip(right.chunks(512)) {
-                p.push_rta([cl, cr], 2, cl.len());
+        let tone = |f: f32, t: u64, n: usize| -> Vec<f32> {
+            let w = std::f64::consts::TAU * f as f64 / 48000.0;
+            (0..n).map(|i| (0.5 * (w * (t + i as u64) as f64).sin()) as f32).collect()
+        };
+        let mut t = 0u64;
+        // Feeds the tones as audio arrives, each block read by a pass of the
+        // thread before the next (a thread far behind jumps ahead, which starts
+        // the low bands' long windows over), until `done` or a deadline.
+        // Returns the left (or the sum's) bands and the right's.
+        let mut run = |done: &dyn Fn(&[f32; RTA_BANDS], &[f32; RTA_BANDS]) -> bool| {
+            const BLOCK: usize = 2048;
+            let (mut l, mut lp, mut r, mut rp) = ([0.0; RTA_BANDS], [0.0; RTA_BANDS], [0.0; RTA_BANDS], [0.0; RTA_BANDS]);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let (cl, cr) = (tone(fl, t, BLOCK), tone(fr, t, BLOCK));
+                t += BLOCK as u64;
+                p.push_rta([&cl, &cr], 2, BLOCK);
+                let (_, before) = a.read_rta(&mut l, &mut lp);
+                while a.read_rta(&mut l, &mut lp).1.wrapping_sub(before) < 2 && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                a.read_rta_right(&mut r, &mut rp);
+                if done(&l, &r) || Instant::now() > deadline {
+                    return (l, r);
+                }
             }
-            std::thread::sleep(Duration::from_millis(30));
-            a.read_rta(&mut l, &mut lp);
-            a.read_rta_right(&mut r, &mut rp);
-            if (l[band_of(fl)] > -7.0 && r[band_of(fr)] > -7.0) || Instant::now() > deadline {
-                break;
-            }
-        }
+        };
+        let (l, r) = run(&|l, r| l[band_of(fl)] > -7.0 && r[band_of(fr)] > -7.0);
         assert!((l[band_of(fl)] + 6.0).abs() < 2.0, "left {}", l[band_of(fl)]);
         assert!((r[band_of(fr)] + 6.0).abs() < 2.0, "right {}", r[band_of(fr)]);
         // Each side holds only its own tone.
@@ -1305,19 +1318,7 @@ mod tests {
         assert!(r[band_of(fl)] < -40.0, "right at the left's tone {}", r[band_of(fl)]);
         // Mono again: one RTA of the sum, the right side at the floor.
         a.set_stereo(false);
-        std::thread::sleep(Duration::from_millis(100));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            for (cl, cr) in left.chunks(512).zip(right.chunks(512)) {
-                p.push_rta([cl, cr], 2, cl.len());
-            }
-            std::thread::sleep(Duration::from_millis(30));
-            a.read_rta(&mut l, &mut lp);
-            a.read_rta_right(&mut r, &mut rp);
-            if (l[band_of(fl)] > -14.0 && l[band_of(fr)] > -14.0) || Instant::now() > deadline {
-                break;
-            }
-        }
+        let (l, r) = run(&|l, _| l[band_of(fl)] > -14.0 && l[band_of(fr)] > -14.0);
         // Half of each tone: 6 dB down.
         assert!((l[band_of(fl)] + 12.0).abs() < 2.0, "sum at the left's tone {}", l[band_of(fl)]);
         assert!((l[band_of(fr)] + 12.0).abs() < 2.0, "sum at the right's tone {}", l[band_of(fr)]);
