@@ -340,6 +340,54 @@ fn node_text_and_sets_from_text() {
 }
 
 #[test]
+fn the_usb_recorders_trim_is_the_engines() {
+    let (e, server) = start();
+    let c = Client::new(&server);
+    // -6..+24 dB in 0.5 dB steps; 0 dB at first.
+    assert!((c.get_f("/config/tape/gainL") - 0.2).abs() < 1e-6);
+    c.set("/config/tape/gainL", vec![Arg::Float(0.4)]);
+    assert_eq!(e.usb().rec_trim(0), 6.0, "the recorder's left side");
+    assert_eq!(e.usb().rec_trim(1), 0.0);
+    c.set_text("/config/tape/gainR -3.5");
+    assert_eq!(e.usb().rec_trim(1), -3.5);
+    // Set around the server (the screen, a saved setting): read back from the engine.
+    e.usb().set_rec_trim(0, 12.0);
+    assert!((c.get_f("/config/tape/gainL") - 0.6).abs() < 1e-6);
+    assert_eq!(c.node("config/tape"), "/config/tape +12.0 -3.5 ON
+");
+}
+
+#[test]
+fn automix_on_channels_1_to_8_is_the_engines() {
+    let (e, server) = start();
+    let c = Client::new(&server);
+    let ch = |n: usize| e.channel_at(n).unwrap();
+    // The groups' enables.
+    assert_eq!(c.get_i("/config/amixenable/X"), 1);
+    c.set("/config/amixenable/Y", vec![s("OFF")]);
+    assert!(!e.controls.automix_enable[1].load(Relaxed));
+    assert!(e.controls.automix_enable[0].load(Relaxed));
+    // A channel's group is the engine's INS 2 in AUTO X / AUTO Y; its weight the insert's.
+    c.set("/ch/03/automix/group", vec![s("Y")]);
+    assert_eq!(ch(2).automix_group(), Some(1));
+    c.set_text("/ch/03/automix/weight 4.5");
+    assert_eq!(ch(2).params.post_insert().weight.load(), 4.5);
+    c.set("/ch/03/automix/group", vec![s("OFF")]);
+    assert_eq!(ch(2).automix_group(), None);
+    // Set around the server: read back from the engine.
+    let ch8 = ch(7);
+    let ins = ch8.params.post_insert();
+    ins.mode.store(1, Relaxed);
+    ins.on.store(true, Relaxed);
+    assert_eq!(c.node("ch/08/automix"), "/ch/08/automix X  +0.0
+");
+    // Channel 9 on: kept, not the engine's.
+    c.set("/ch/09/automix/group", vec![s("X")]);
+    assert_eq!(c.get_i("/ch/09/automix/group"), 1);
+    assert_eq!(ch(8).automix_group(), None);
+}
+
+#[test]
 fn values_without_an_engine_equivalent_answer_back() {
     let (e, server) = start();
     let c = Client::new(&server);
@@ -699,6 +747,40 @@ fn the_outputs_are_the_x32s_signals_through_its_output_blocks() {
     c.set_text("/outputs/p16/01 2 POST OFF");
     assert_eq!((patch(AUX_OUT + 1), patch(P16)), (bus(1), main(1)));
     assert_eq!(patch(AES50_A + 32), main(1), "AES50 A 33-40 carry P16 1-8");
+}
+
+#[test]
+fn an_output_signals_invert_and_delay_reach_every_output_that_plays_it() {
+    use livedaw_engine::profile::x32_ports::*;
+    let (engine, server) = start();
+    let c = Client::new(&server);
+    let io = &engine.console_io;
+    // Output 3 turned over: local output 3 and AES50 A 3 carry it; output 4 doesn't turn.
+    c.set_text("/outputs/main/03/invert ON");
+    assert!(io.output_inverted(LOCAL_OUT + 2) && io.output_inverted(AES50_A + 2));
+    assert!(!io.output_inverted(LOCAL_OUT + 3) && !io.output_inverted(AES50_A + 3));
+    // Its delay counts while on.
+    c.set_text("/outputs/main/03/delay/time 12.5");
+    assert_eq!(io.output_delay(LOCAL_OUT + 2), 0.0, "off: no delay");
+    c.set_text("/outputs/main/03/delay/on ON");
+    assert_eq!((io.output_delay(LOCAL_OUT + 2), io.output_delay(AES50_A + 2)), (12.5, 12.5));
+    assert!(c.node("outputs/main/03/delay").ends_with("ON  12.5
+"), "{}", c.node("outputs/main/03/delay"));
+    // Local outputs 1-4 moved to inputs 1-4: they play the inputs, not output 3.
+    c.set_text("/config/routing/OUT/1-4 AN1-4");
+    assert!(!io.output_inverted(LOCAL_OUT + 2));
+    assert_eq!(io.output_delay(LOCAL_OUT + 2), 0.0);
+    assert!(io.output_inverted(AES50_A + 2), "AES50 A still plays it");
+    // Aux out and P16 turn over too; the longest delay is the console's 500 ms.
+    c.set_text("/outputs/aux/06/invert ON");
+    c.set_text("/outputs/p16/05/invert ON");
+    assert!(io.output_inverted(AUX_OUT + 5) && io.output_inverted(P16 + 4));
+    c.set_text("/outputs/main/03/delay/time 500");
+    assert_eq!(io.output_delay(AES50_A + 2), 500.0);
+    c.set_text("/outputs/main/03/invert OFF");
+    c.set_text("/outputs/main/03/delay/on OFF");
+    assert!(!io.output_inverted(AES50_A + 2));
+    assert_eq!(io.output_delay(AES50_A + 2), 0.0);
 }
 
 #[test]

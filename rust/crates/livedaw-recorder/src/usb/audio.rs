@@ -469,8 +469,11 @@ impl DeckAudio {
     }
 
     pub(crate) fn write_rec(&self, s: &DeckShared, ch: usize, src: Option<&[f32]>, n: usize) {
+        // The port's input trim, before the meter and the file.
+        let trim = s.rec_trims.get(ch).map_or(0.0, |t| t.load());
+        let gain = if trim == 0.0 { 1.0 } else { 10f32.powf(trim / 20.0) };
         if let (Some(level), Some(x)) = (s.rec_levels.get(ch), src) {
-            level.fetch_max(x[..n.min(x.len())].iter().fold(0.0f32, |p, v| p.max(v.abs())));
+            level.fetch_max(x[..n.min(x.len())].iter().fold(0.0f32, |p, v| p.max(v.abs())) * gain);
         }
         if !self.chunk_recording {
             return;
@@ -482,7 +485,8 @@ impl DeckAudio {
         }
         let m = n.min(self.rec_space);
         match src {
-            Some(x) => unsafe { session.ring.write_lane(ch, 0, &x[..m.min(x.len())]) },
+            Some(x) if gain == 1.0 => unsafe { session.ring.write_lane(ch, 0, &x[..m.min(x.len())]) },
+            Some(x) => unsafe { session.ring.write_lane_scaled(ch, 0, &x[..m.min(x.len())], gain) },
             None => unsafe { session.ring.zero_lane(ch, 0, m) },
         }
     }

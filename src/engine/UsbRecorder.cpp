@@ -27,6 +27,7 @@ namespace
     constexpr const char* kFormatKey = "usb.recFormat"; // "wav", "flac", "aiff", "mp3"
     constexpr const char* kKbpsKey = "usb.recKbps";
     constexpr const char* kTapKey = "usb.tap";
+    constexpr const char* kTrimKey = "usb.trim"; // a port's input trim (dB)
     constexpr const char* kFullSpeedKey = "usb.hostSpeedFs";
     constexpr const char* kLibraryUsbKey = "library.usbFolder"; // LIBRARY's INT / USB browser
 
@@ -293,6 +294,17 @@ void UsbRecorder::setTap (int port, const Tap& tap)
         ld::ld_usb_set_rec_tap (engine, port, tap.code());
 }
 
+float UsbRecorder::getRecTrim (int port) const
+{
+    return juce::isPositiveAndBelow (port, kNumChannels) ? ld::ld_usb_rec_trim (engine, port) : 0.0f;
+}
+
+void UsbRecorder::setRecTrim (int port, float db)
+{
+    if (juce::isPositiveAndBelow (port, kNumChannels))
+        ld::ld_usb_set_rec_trim (engine, port, db);
+}
+
 //==============================================================================
 UsbRecorder::PlayState UsbRecorder::getPlayState() const { return static_cast<PlayState> (ld::ld_usb_play_state (engine)); }
 
@@ -490,6 +502,7 @@ void UsbRecorder::loadSettings (juce::PropertiesFile& settings)
         const auto key = kTapKey + juce::String (port + 1);
         if (settings.containsKey (key))
             ld::ld_usb_set_rec_tap (engine, port, settings.getIntValue (key, -1));
+        setRecTrim (port, (float) settings.getDoubleValue (kTrimKey + juce::String (port + 1), 0.0));
     }
 }
 
@@ -504,7 +517,10 @@ void UsbRecorder::saveSettings (juce::PropertiesFile& settings) const
     settings.setValue (kKbpsKey, recKbps);
     settings.setValue (kFullSpeedKey, fullSpeed);
     for (int port = 0; port < kNumChannels; ++port)
+    {
         settings.setValue (kTapKey + juce::String (port + 1), ld::ld_usb_rec_tap (engine, port));
+        settings.setValue (kTrimKey + juce::String (port + 1), (double) getRecTrim (port));
+    }
 }
 
 int UsbRecorder::getDropouts() const { return ld::ld_usb_dropouts (engine); }

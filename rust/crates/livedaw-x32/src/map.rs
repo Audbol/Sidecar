@@ -168,6 +168,15 @@ pub enum Bind {
     TalkDim(usize),
     TalkLatch(usize),
     TalkDest(usize),
+    /// `/config/tape/gainL`, `gainR`: the USB recorder's input trim, port 0 or
+    /// 1 of the engine's recorder (-6..+24 dB).
+    TapeGain(usize),
+    /// Automix (channels 1-8; MAN's METERS > automix): a channel's group (OFF,
+    /// X, Y: the engine's INS 2 in AUTO X / AUTO Y) and weight, and group `n`'s
+    /// enable (`/config/amixenable/X`, `Y`).
+    AutomixGroup,
+    AutomixWeight,
+    AutomixEnable(usize),
 }
 
 /// One address.
@@ -766,8 +775,9 @@ fn stat(b: &mut Builder) {
 }
 
 /// `/outputs`: the X32's output signals (main 1-16, aux 1-6, P16 1-16, AES/EBU
-/// and the recorder's 1-2): source, tap, invert; the outputs' delays, P16's
-/// iQ settings (kept). Factory: main 1-14 MixBus 1-14, 15-16 Main L / R.
+/// and the recorder's 1-2): source, tap, invert and main 1-16's delays, on
+/// every output that plays the signal (`Console::apply_outputs`); P16's iQ
+/// settings (kept). Factory: main 1-14 MixBus 1-14, 15-16 Main L / R.
 fn outputs(b: &mut Builder) {
     let t = Target::Config;
     for (group, count) in [("main", 16), ("aux", 6), ("p16", 16), ("aes", 2), ("rec", 2)] {
@@ -777,11 +787,11 @@ fn outputs(b: &mut Builder) {
             b.leaf(&p, "src", t, OUTPUT_SOURCE, Bind::Outputs, int(src));
             b.leaf(&p, "pos", t, OUTPUT_TAP, Bind::Outputs, int(8));
             if matches!(group, "main" | "aux" | "p16") {
-                b.leaf(&p, "invert", t, ONOFF, Bind::State, int(0));
+                b.leaf(&p, "invert", t, ONOFF, Bind::Outputs, int(0));
             }
             if group == "main" {
-                b.leaf(&format!("{p}/delay"), "on", t, ONOFF, Bind::State, int(0));
-                b.leaf(&format!("{p}/delay"), "time", t, DELAY, Bind::State, real(0.3));
+                b.leaf(&format!("{p}/delay"), "on", t, ONOFF, Bind::Outputs, int(0));
+                b.leaf(&format!("{p}/delay"), "time", t, DELAY, Bind::Outputs, real(0.3));
             }
             if group == "p16" {
                 let iq = format!("{p}/iQ");
@@ -995,6 +1005,15 @@ fn config(b: &mut Builder) {
     // dest 0-25 (`oscillator::DESTINATIONS`), a number as a real X32 answers it.
     b.leaf("/config/osc", "dest", t, Ty::Int(0, 25), Bind::Osc(6), int(0));
     b.leaf("/-stat/osc", "on", t, ONOFF, Bind::Osc(0), int(0));
+    // The USB recorder (OSC document p.18; MAN 7.11.2): its two sides' input
+    // trim, the recorder's own, and its play mode (single file or the folder;
+    // kept, the screen's FOLDER MODE, ON as Sidecar's player starts).
+    let tape = Ty::Float(Law::Lin(-6.0, 24.0, 61), num(1, true, 0));
+    b.leaf("/config/tape", "gainL", t, tape, Bind::TapeGain(0), real(0.0));
+    b.leaf("/config/tape", "gainR", t, tape, Bind::TapeGain(1), real(0.0));
+    b.leaf("/config/tape", "autoplay", t, ONOFF, Bind::State, int(1));
+    b.leaf("/config/amixenable", "X", t, ONOFF, Bind::AutomixEnable(0), int(1));
+    b.leaf("/config/amixenable", "Y", t, ONOFF, Bind::AutomixEnable(1), int(1));
 }
 
 fn strip(b: &mut Builder, p: &str, t: Target, kind: Kind) {
@@ -1136,9 +1155,11 @@ fn strip(b: &mut Builder, p: &str, t: Target, kind: Kind) {
         b.leaf(&g, "mute", t, Ty::Bits(6), Bind::MuteGroups, int(0));
     }
     if kind == Kind::Ch {
+        // The engine's automix on channels 1-8, as on the console; the others' kept.
         let a = format!("{p}/automix");
-        b.leaf(&a, "group", t, AUTOMIX, Bind::State, int(0));
-        b.leaf(&a, "weight", t, WEIGHT, Bind::State, real(0.0));
+        let engine = matches!(t, Target::Ch(i) if i < 8);
+        b.leaf(&a, "group", t, AUTOMIX, if engine { Bind::AutomixGroup } else { Bind::State }, int(0));
+        b.leaf(&a, "weight", t, WEIGHT, if engine { Bind::AutomixWeight } else { Bind::State }, real(0.0));
     }
 }
 
@@ -1411,9 +1432,25 @@ impl<'a> Console<'a> {
         }
     }
 
+    /// The output signal (group, 1-based number) a block choice puts on its
+    /// port `offset` (as `block_source`), if it is one.
+    fn block_signal(choice: i32, offset: i32, four: Option<bool>) -> Option<(&'static str, i32)> {
+        let (size, shift) = (8, if four == Some(true) { 4 } else { 0 });
+        match choice {
+            20 | 21 => Some(("main", (choice - 20) * size + shift + offset + 1)),
+            22 | 23 => Some(("p16", (choice - 22) * size + shift + offset + 1)),
+            // AES50 / card blocks: the aux outputs' signals.
+            24 if four.is_none() && offset < 6 => Some(("aux", offset + 1)),
+            _ => None,
+        }
+    }
+
     /// What a block choice of `list` (a list of the OSC document's, `four`:
     /// blocks of 4, the second half when `upper`) puts on its port `offset`.
     fn block_source(&self, choice: i32, offset: i32, four: Option<bool>) -> i32 {
+        if let Some((group, n)) = Self::block_signal(choice, offset, four) {
+            return self.output_signal(group, n);
+        }
         let (size, shift) = (8, if four == Some(true) { 4 } else { 0 });
         let at = |base: i32, first: i32| base + (choice - first) * size + shift + offset;
         match choice {
@@ -1421,13 +1458,28 @@ impl<'a> Console<'a> {
             4..=9 => at(ports::AES50_A, 4),
             10..=15 => at(ports::AES50_B, 10),
             16..=19 => at(ports::CARD, 16),
-            20 | 21 => self.output_signal("main", (choice - 20) * size + shift + offset + 1),
-            22 | 23 => self.output_signal("p16", (choice - 22) * size + shift + offset + 1),
-            // AES50 / card blocks: the aux outputs' signals, the aux inputs.
-            24 if four.is_none() && offset < 6 => self.output_signal("aux", offset + 1),
+            // AES50 / card blocks: the aux inputs.
             25 if four.is_none() && offset < 6 => ports::AUX_IN + offset,
             _ => -1, // the monitor, talkback and user routing (Sidecar's own)
         }
+    }
+
+    /// Output `port` plays output signal `signal` (or none): it turns over
+    /// with the signal's INVERT and waits its delay (main 1-16's).
+    fn apply_signal_settings(&self, port: i32, signal: Option<(&str, i32)>) {
+        let (mut inverted, mut ms) = (false, 0.0);
+        if let Some((group, n)) = signal {
+            let p = format!("/outputs/{group}/{n:02}");
+            inverted = group != "aes" && group != "rec" && self.value_at(&format!("{p}/invert")) == 1;
+            if group == "main" && self.value_at(&format!("{p}/delay/on")) == 1 {
+                if let Some(Found::Leaf(k)) = self.tree.find(&format!("{p}/delay/time")) {
+                    ms = self.get(k).real();
+                }
+            }
+        }
+        let io = &self.engine.console_io;
+        io.set_output_inverted(port, inverted);
+        io.set_output_delay(port, ms);
     }
 
     /// Sets the engine's output patch from the output blocks and signals: the
@@ -1438,18 +1490,24 @@ impl<'a> Console<'a> {
         let patch = self.engine.output_patch();
         for k in 0..16 {
             let choice = self.value_at(&format!("/config/routing/OUT/{}", ["1-4", "5-8", "9-12", "13-16"][(k / 4) as usize]));
-            patch.set(LOCAL_OUT + k, self.block_source(choice, k % 4, Some((k / 4) % 2 == 1)));
+            let four = Some((k / 4) % 2 == 1);
+            patch.set(LOCAL_OUT + k, self.block_source(choice, k % 4, four));
+            self.apply_signal_settings(LOCAL_OUT + k, Self::block_signal(choice, k % 4, four));
             patch.set(P16 + k, self.output_signal("p16", k + 1));
+            self.apply_signal_settings(P16 + k, Some(("p16", k + 1)));
         }
         for k in 0..6 {
             patch.set(AUX_OUT + k, self.output_signal("aux", k + 1));
+            self.apply_signal_settings(AUX_OUT + k, Some(("aux", k + 1)));
         }
         let names = ["1-8", "9-16", "17-24", "25-32", "33-40", "41-48"];
         for (group, base, blocks) in [("AES50A", AES50_A, 6), ("AES50B", AES50_B, 6), ("CARD", CARD, 4)] {
             for (b, name) in names.iter().enumerate().take(blocks) {
                 let choice = self.value_at(&format!("/config/routing/{group}/{name}"));
                 for k in 0..8 {
-                    patch.set(base + 8 * b as i32 + k, self.block_source(choice, k, None));
+                    let port = base + 8 * b as i32 + k;
+                    patch.set(port, self.block_source(choice, k, None));
+                    self.apply_signal_settings(port, Self::block_signal(choice, k, None));
                 }
             }
         }
@@ -1482,6 +1540,8 @@ impl<'a> Console<'a> {
                 let v = crate::oscillator::Oscillator::from_text(&self.engine.console_text().0).field(k);
                 return Some(Self::typed(e, v));
             }
+            Bind::TapeGain(port) => return Some(Val::Real(self.engine.usb().rec_trim(port).clamp(-6.0, 24.0))),
+            Bind::AutomixEnable(k) => return on(self.engine.controls.automix_enable.get(k)?.load(Relaxed)),
             Bind::TalkDim(k) | Bind::TalkLatch(k) | Bind::TalkDest(k) => {
                 let p = self.engine.controls.talk.paths.get(k)?;
                 return Some(Val::Int(match e.bind {
@@ -1549,6 +1609,12 @@ impl<'a> Console<'a> {
             Bind::On => return on(!p.mute.load(Relaxed)),
             Bind::Solo => return on(p.solo.load(Relaxed)),
             Bind::Pan => Val::Real(p.pan.load()),
+            Bind::AutomixGroup => {
+                let ins = p.post_insert();
+                let m = ins.mode.load(Relaxed);
+                Val::Int(if ins.on.load(Relaxed) && (1..=2).contains(&m) { m } else { 0 })
+            }
+            Bind::AutomixWeight => Val::Real(p.post_insert().weight.load()),
             Bind::MainOn(m) => return on(s.mains.get_or_create(m)?.on.load(Relaxed)),
             Bind::MainLevel(m) => Val::Real(s.mains.get_or_create(m)?.level_db.load()),
             Bind::SendOn(k) => return on(s.sends.get_or_create(k)?.enabled.load(Relaxed)),
@@ -1635,6 +1701,15 @@ impl<'a> Console<'a> {
                         }
                     }
                 }
+                return true;
+            }
+            Bind::TapeGain(port) => {
+                self.engine.usb().set_rec_trim(port, v.real().clamp(-6.0, 24.0));
+                return true;
+            }
+            Bind::AutomixEnable(k) => {
+                let Some(a) = self.engine.controls.automix_enable.get(k) else { return false };
+                a.store(v.on(), Relaxed);
                 return true;
             }
             Bind::Osc(k) => {
@@ -1755,6 +1830,13 @@ impl<'a> Console<'a> {
             Bind::On => p.mute.store(!v.on(), Relaxed),
             Bind::Solo => p.solo.store(v.on(), Relaxed),
             Bind::Pan => p.pan.store(v.real()),
+            Bind::AutomixGroup => {
+                // INS 2 in AUTO X / AUTO Y (the X32's channels insert on INS 1 only).
+                let (ins, g) = (p.post_insert(), v.int().clamp(0, 2));
+                ins.mode.store(g, Relaxed);
+                ins.on.store(g != 0, Relaxed);
+            }
+            Bind::AutomixWeight => p.post_insert().weight.store(v.real().clamp(-12.0, 12.0)),
             Bind::MainOn(m) | Bind::MainLevel(m) => {
                 let Some(send) = s.mains.get_or_create(m) else { return false };
                 match e.bind {

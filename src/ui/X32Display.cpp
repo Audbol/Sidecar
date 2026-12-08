@@ -11,6 +11,7 @@
 #include "ui/HomeScreens.h"
 #include "ui/Icons.h"
 #include "ui/ShowPanel.h"
+#include "ui/UpdateFlow.h"
 #include "ui/X32AssignSection.h"
 #include "ui/MeterBank.h"
 #include "ui/MidiRemoteUi.h"
@@ -495,6 +496,7 @@ Display::Display (UiContext& c, const Theme& t)
     refreshStrip();
     if (publishedSel < 0)
         publishedSel = x32Int ("/-stat/selidx", 0); // nothing selected yet: a remote's selection isn't a change
+    clockOffsetMs = ctx.settings.getValue (clockOffsetKey, "0").getLargeIntValue();
     startTimerHz (15);
 }
 
@@ -2184,24 +2186,35 @@ void Display::assignEncoders()
     }
     else if (screen == Screen::Setup && tab == 0)
     {
-        // GLOBAL (p.55): encoder 2 the sample rate, pushed to confirm (the audio
-        // interface's rates; it is the clock). The system controls, initialize
-        // and the brightness are the console's own, the time and date the computer's.
-        // Encoder 1 is Sidecar's: the surface, an X32 or an X32 COMPACT.
-        if (getModel && setModel)
+        // GLOBAL (manual 7.5.1; a real X32's screen, firmware 4.09): encoder 1 SYS
+        // CONTROL, its GO pushed twice (systemControl; Sidecar's last item, the surface's
+        // model, at once); 2 the sample rate, pushed to confirm (the audio interface's
+        // rates; it is the clock). INITIALIZE, the time and date and the brightness on the
+        // others (assignSetupGlobalEncoders).
         {
-            KnobBinding m;
-            m.label = "MODEL";
-            m.get = [this] { return (float) getModel(); };
-            m.set = [this] (float v)
+            const int last = systemControlItems().size() - 1;
+            KnobBinding sys;
+            sys.label = "Select";
+            sys.get = [this, last] { return (float) sysItem / (float) last; };
+            sys.set = [this, last] (float v)
             {
-                const int to = v < 0.5f ? 0 : 1;
-                if (to != getModel())
-                    setModel (to);
+                const int to = juce::jlimit (0, last, juce::roundToInt (juce::jlimit (0.0f, 1.0f, v) * (float) last));
+                if (to != sysItem)
+                {
+                    sysItem = to;
+                    sysArmedItem = -1;
+                    globalStatus = {};
+                }
+                repaint();
             };
-            m.text = [this] { return getModel() == 1 ? juce::String ("X32 COMPACT") : juce::String ("X32"); };
-            m.steps = 2.0f;
-            encoders[0] = encoder (m, "GO", [this] { setModel (1 - getModel()); }, [] { return false; });
+            sys.text = [this]
+            {
+                if (sysItem == 3)
+                    return juce::String (getModel && getModel() == 1 ? "To X32" : "To Compact");
+                return systemControlItems()[sysItem];
+            };
+            sys.steps = (float) (last + 1);
+            encoders[0] = encoder (sys, "GO", [this] { systemControl (sysItem); }, [this] { return sysArmedItem >= 0 && sysArmedItem == sysItem; });
         }
         assignSetupGlobalEncoders();
         auto* device = ctx.deviceManager.getCurrentAudioDevice();
@@ -2463,7 +2476,13 @@ void Display::assignEncoders()
                                                    repaint();
                                                });
             });
-            encoders[5] = encoder ({}, "FOLDER MODE", [this, &usb] { usbFolderMode = ! usbFolderMode; usb.setStopAll (! usbFolderMode); }, [this] { return usbFolderMode; });
+            // `/config/tape/autoplay`: on to the next file (ON) or one file at a time.
+            encoders[5] = encoder ({}, "FOLDER MODE", [this, &usb]
+            {
+                const bool folder = ! usbFolderMode();
+                x32Run (juce::String ("/config/tape/autoplay ") + (folder ? "ON" : "OFF"));
+                usb.setStopAll (! folder);
+            }, [this] { return usbFolderMode(); });
         }
     }
     else if (screen == Screen::Setup && tab == 2)
@@ -3037,6 +3056,7 @@ void Display::assignEncoders()
         key.setVisible (static_cast<bool> (encoders[(size_t) i].push));
         key.refresh();
     }
+    markOutsideKeys();
     const bool layers = numLayers() > 1 || (screen == Screen::Home && tab == 4); // HOME > eq: the band
     layerUp.setEnabled (layers);
     layerDown.setEnabled (layers);
@@ -3746,15 +3766,16 @@ void Display::paintUsb (juce::Graphics& g, juce::Rectangle<int> r)
         };
         row ("Record Folder", usb.getRecPath().getFullPathName());
         row ("Storage", usb.getStorageFolder().getFullPathName());
-        row ("Playback", usbFolderMode ? "Folder: on to the next file" : "Stop after the file");
+        row ("Playback", usbFolderMode() ? "Folder: on to the next file" : "Stop after the file");
         row ("Tracks / Bits", juce::String (usb.getRecChannels()) + " / " + juce::String (usb.getRecBits()));
         // The recorder's two inputs as `/outputs/rec` keeps them (OFF: as patched on Sidecar's routing).
         for (int side = 0; side < 2; ++side)
         {
             const juce::String p = "/outputs/rec/" + two (side + 1);
             const int source = juce::jlimit (0, outputSources().size() - 1, x32Int (p + "/src", 0));
+            const auto trim = x32Value (side == 0 ? "/config/tape/gainL" : "/config/tape/gainR") + " dB";
             row (juce::String (side == usbRecSide ? "> " : "") + (side == 0 ? "Input Left" : "Input Right"),
-                 source == 0 ? juce::String ("as patched on Sidecar's routing") : outputSources()[source] + "  " + x32Value (p + "/pos"));
+                 (source == 0 ? juce::String ("as patched on Sidecar's routing") : outputSources()[source] + "  " + x32Value (p + "/pos")) + "   trim " + trim);
         }
     }
 }
@@ -4349,13 +4370,22 @@ void Display::assignOutputEncoders()
     pick.text = [this, t] { return signalName (t, selectedOutput); };
     pick.steps = (float) t.count;
     encoders[0] = encoder (pick, "NEXT", [this, t] { selectedOutput = (selectedOutput + 1) % t.count; pendingOutputSource = -1; assignEncoders(); });
-    encoders[1] = dimmedEncoder (" ", " ", "INVERT"); // the polarity: nothing behind it in Sidecar
     if (juce::String (t.group) == "p16") // the sixth push: iQ SETUP (p.51)
         encoders[5] = encoder ({}, "EDIT IQ SETUP", [this] { iqSetup = true; assignEncoders(); });
 
-    // 3 the source's category, 4 the source in it (push: ASSIGN), 5 the tap
-    // point, 6 the delay of an analog output (push: on) (pp.52-53).
+    // 2 the signal's polarity (push: INVERT; the AES/EBU pair has none), 3 the
+    // source's category, 4 the source in it (push: ASSIGN), 5 the tap point, 6
+    // the delay of an analog output (push: on) (pp.52-53).
     const auto p = path (selectedOutput);
+    if (p.contains ("/aes/"))
+    {
+        encoders[1] = dimmedEncoder (" ", " ", "INVERT");
+    }
+    else
+    {
+        const auto inverted = [this, p] { return x32Value (p + "/invert") == "ON"; };
+        encoders[1] = encoder ({}, "INVERT", [run, p, inverted] { run (p + "/invert " + (inverted() ? "OFF" : "ON")); }, inverted);
+    }
     const auto shown = [this, p] { return pendingOutputSource >= 0 ? pendingOutputSource : x32Value (p + "/src").getIntValue(); };
     KnobBinding category;
     category.label = "Select";
@@ -4548,8 +4578,14 @@ void Display::paintPatch (juce::Graphics& g, juce::Rectangle<int> r)
         g.drawFittedText (sigName (actual), well.removeFromBottom (rowH + 2), juce::Justification::centred, 1, 0.7f);
         setting.removeFromTop (6);
         auto invert = setting.removeFromTop (rowH + 4);
+        const auto ring = invert.removeFromLeft (rowH).reduced (2).toFloat();
+        if (x32Value (p + "/invert") == "ON")
+        {
+            g.setColour (kCurve);
+            g.fillEllipse (ring);
+        }
         g.setColour (juce::Colours::white);
-        g.drawEllipse (invert.removeFromLeft (rowH).reduced (2).toFloat(), 1.3f);
+        g.drawEllipse (ring, 1.3f);
         g.setFont (type::font (11.0f, true));
         g.drawText ("INVERT", invert.reduced (4, 0), juce::Justification::centredLeft);
     }
@@ -4715,11 +4751,21 @@ void Display::paintSetupGlobal (juce::Graphics& g, juce::Rectangle<int> r)
     // The console's GLOBAL page: firmware, sample rate and clock, reset, backup, time and date, brightness.
     auto* device = ctx.deviceManager.getCurrentAudioDevice();
     auto area = r.reduced (8, 6);
-    if (globalStatus.isNotEmpty())
     {
-        g.setColour (kDeep);
-        g.setFont (type::font (10.0f, true));
-        g.drawFittedText (globalStatus, area.removeFromBottom (14), juce::Justification::centredLeft, 1, 0.7f);
+        // What a push did or asks; else how far the console's clock is from the computer's.
+        auto text = globalStatus;
+        if (text.isEmpty() && clockOffsetMs != 0)
+        {
+            const auto minutes = (std::abs (clockOffsetMs) + 30000) / 60000;
+            text = "The console's clock is " + (minutes >= 60 ? juce::String (minutes / 60) + " h " : juce::String())
+                 + juce::String (minutes % 60) + " min " + (clockOffsetMs > 0 ? "ahead of" : "behind") + " the computer's";
+        }
+        if (text.isNotEmpty())
+        {
+            g.setColour (kDeep);
+            g.setFont (type::font (10.0f, true));
+            g.drawFittedText (text, area.removeFromBottom (14), juce::Justification::centredLeft, 1, 0.7f);
+        }
     }
     const int w = area.getWidth();
     auto c1 = area.removeFromLeft (w * 17 / 100).reduced (2, 0);
@@ -4780,10 +4826,10 @@ void Display::paintSetupGlobal (juce::Graphics& g, juce::Rectangle<int> r)
             g.drawText (text, box.removeFromTop (rh), juce::Justification::centred);
     }
     c1.removeFromTop (4);
+    // SYS CONTROL: the item the first encoder points at in yellow, the one armed framed.
     drawBar (g, c1.removeFromTop (rh + 6), "SYS CONTROL");
-    item (c1, "SHUTDOWN", true);
-    item (c1, "REBOOT", false);
-    item (c1, "UPDATE FW", false);
+    for (int k = 0; k < systemControlItems().size(); ++k)
+        item (c1, systemControlItems()[k].toUpperCase(), k == sysItem, k == sysArmedItem);
     // AUDIO SETTINGS: the rate (the interface's rates) and the clock.
     drawBar (g, c2.removeFromTop (rh + 6), "AUDIO SETTINGS");
     sub (c2, "SAMPLE RATE");
@@ -4842,10 +4888,10 @@ void Display::paintSetupGlobal (juce::Graphics& g, juce::Rectangle<int> r)
     c3.removeFromTop (6);
     drawBar (g, c3.removeFromTop (rh + 6), "CUSTOM BOOT");
     item (c3, "CREATE", false);
-    // TIME | DATE: the computer's.
+    // TIME | DATE: the console's clock, the figure being edited framed.
     drawBar (g, c4.removeFromTop (rh + 6), "TIME | DATE");
     {
-        const auto now = juce::Time::getCurrentTime();
+        const auto now = consoleTime();
         const int h12 = now.getHours() % 12 == 0 ? 12 : now.getHours() % 12;
         const juce::String time[][2] = { { now.getHours() >= 12 ? "HOUR  PM" : "HOUR  AM", juce::String (h12).paddedLeft ('0', 2) },
                                          { "MIN", juce::String (now.getMinutes()).paddedLeft ('0', 2) },
@@ -4867,6 +4913,11 @@ void Display::paintSetupGlobal (juce::Graphics& g, juce::Rectangle<int> r)
                 const auto& cell = side == 0 ? time[k] : date[k];
                 g.setColour (juce::Colour (0xff3a4258));
                 g.fillRect (box);
+                if (k == (side == 0 ? timeField : dateField))
+                {
+                    g.setColour (kFrame);
+                    g.drawRect (box, 2);
+                }
                 g.setColour (juce::Colour (0xffc8d0ea));
                 g.setFont (type::font (8.5f, true));
                 g.drawText (cell[0], box.reduced (4, 0), juce::Justification::topLeft);
@@ -5670,8 +5721,9 @@ void Display::paintRta (juce::Graphics& g, juce::Rectangle<int> r)
 
 void Display::paintAutomix (juce::Graphics& g, juce::Rectangle<int> r)
 {
-    // METERS > automix: the information, and the eight strips it works on (the engine has no
-    // automix: the page is drawn, its groups OFF and its controls inert).
+    // METERS > automix (a real X32's page, firmware 4.09): the information, the groups'
+    // enables, and channels 1-8: their fader and meter, then their group and weight
+    // with the level reduction the engine's automix applies (`/ch/0N/automix`).
     auto area = r.reduced (8, 4);
     auto strips = area.removeFromRight (juce::jmin (300, area.getWidth() * 46 / 100));
     area.removeFromRight (6);
@@ -5687,11 +5739,19 @@ void Display::paintAutomix (juce::Graphics& g, juce::Rectangle<int> r)
                       info.withTrimmedLeft (18), juce::Justification::topLeft, 12, 0.8f);
     drawBar (g, area.removeFromTop (14).withWidth (juce::jmin (170, area.getWidth())), "AUTOMIX GROUP ENABLE", 8.5f);
     {
+        // X blue, Y cyan; a group switched off grey.
         auto keys = area.removeFromTop (14);
-        g.setColour (juce::Colour (0xff1c3be0));
-        g.fillRect (keys.removeFromLeft (30).translated (14, 0));
-        g.setColour (juce::Colour (0xff22d9d0));
-        g.fillRect (keys.withX (keys.getX() + 80).withWidth (30));
+        const auto key = [&g, this] (juce::Rectangle<int> k, const char* name, juce::Colour on)
+        {
+            const bool enabled = x32On (juce::String ("/config/amixenable/") + name);
+            g.setColour (enabled ? on : juce::Colour (0xff4a5068));
+            g.fillRect (k);
+            g.setColour (juce::Colours::white);
+            g.setFont (type::font (9.5f, true));
+            g.drawText (name, k, juce::Justification::centred);
+        };
+        key (keys.removeFromLeft (30).translated (14, 0), "X", juce::Colour (0xff1c3be0));
+        key (keys.withX (keys.getX() + 80).withWidth (30), "Y", juce::Colour (0xff22d9d0));
     }
     const int n = 8;
     const float w = (float) strips.getWidth() / (float) n;
@@ -5706,7 +5766,10 @@ void Display::paintAutomix (juce::Graphics& g, juce::Rectangle<int> r)
             auto* s = i < (int) channels.size() ? channels[(size_t) i].get() : nullptr;
             auto label = cell.removeFromBottom (12.0f);
             auto bar = cell.removeFromRight (cell.getWidth() * 0.45f).reduced (1.0f, 2.0f);
-            const float level = group ? 0.7f : s != nullptr ? juce::jlimit (0.0f, 1.0f, fader::dbToPos (juce::Decibels::gainToDecibels (ctx.meters.get (s, MeterPoint::Output, 0), -144.0f))) : 0.0f;
+            // The group row's meter: the gain automix leaves (full: no reduction; 40 dB its foot).
+            const juce::String node = "/ch/" + two (i + 1) + "/automix/";
+            const float level = group ? (s != nullptr && x32Value (node + "group") != "OFF" ? juce::jlimit (0.0f, 1.0f, 1.0f + s->meters.automixDb.load() / 40.0f) : 0.0f)
+                              : s != nullptr ? juce::jlimit (0.0f, 1.0f, fader::dbToPos (juce::Decibels::gainToDecibels (ctx.meters.get (s, MeterPoint::Output, 0), -144.0f))) : 0.0f;
             for (float yy = bar.getBottom(); yy > bar.getY() + 2.0f; yy -= 3.0f)
             {
                 const float up = (bar.getBottom() - yy) / bar.getHeight();
@@ -5715,13 +5778,15 @@ void Display::paintAutomix (juce::Graphics& g, juce::Rectangle<int> r)
                                                 : up < fader::dbToPos (-18.0f) ? juce::Colour (0xff3ddc5a) : up < 0.95f ? juce::Colour (0xfff2d51f) : juce::Colour (0xffff3b30));
                 g.fillRect (bar.getX(), yy - 2.0f, bar.getWidth(), 2.0f);
             }
-            const float pos = s != nullptr ? juce::jlimit (0.0f, 1.0f, fader::dbToPos (s->params.faderDb.load())) : 0.5f;
+            // Top row the fader, bottom row the weight (-12..+12 dB).
+            const float pos = group ? juce::jlimit (0.0f, 1.0f, (x32Value (node + "weight").getFloatValue() + 12.0f) / 24.0f)
+                            : s != nullptr ? juce::jlimit (0.0f, 1.0f, fader::dbToPos (s->params.faderDb.load())) : 0.5f;
             const float y = cell.getBottom() - cell.getHeight() * pos;
             g.setColour (juce::Colour (0xffdfe3ee));
             g.fillRect (cell.getX() + 2.0f, y - 3.0f, cell.getWidth() - 4.0f, 6.0f);
             g.setColour (juce::Colours::white);
             g.setFont (type::font (10.0f, true));
-            g.drawText (group ? juce::String ("OFF") : juce::String (i + 1), label.toNearestInt(), juce::Justification::centred);
+            g.drawText (group ? x32Value (node + "group") : juce::String (i + 1), label.toNearestInt(), juce::Justification::centred);
         }
     };
     drawBar (g, strips.removeFromTop (14), "INPUT CHANNELS", 9.0f);
@@ -5730,7 +5795,8 @@ void Display::paintAutomix (juce::Graphics& g, juce::Rectangle<int> r)
     drawBar (g, strips.removeFromTop (14), "AUTOMIX GROUP/WEIGHT", 9.0f);
     row (strips, true);
     g.setColour (kFrame);
-    g.drawRect (juce::Rectangle<float> ((float) strips.getX(), (float) strips.getY(), w * 4.0f, (float) strips.getHeight()), 1.5f);
+    // The four the weight encoders turn.
+    g.drawRect (juce::Rectangle<float> ((float) strips.getX() + w * (float) (overviewFirst >= 4 ? 4 : 0), (float) strips.getY(), w * 4.0f, (float) strips.getHeight()), 1.5f);
 }
 
 void Display::assignAutomixEncoders()
@@ -5738,13 +5804,40 @@ void Display::assignAutomixEncoders()
     KnobBinding scroll;
     scroll.label = "Scroll";
     scroll.get = [this] { return overviewFirst >= 4 ? 1.0f : 0.0f; };
-    scroll.set = [this] (float v) { overviewFirst = v >= 0.5f ? 4 : 0; repaint(); };
+    scroll.set = [this] (float v) { overviewFirst = v >= 0.5f ? 4 : 0; assignEncoders(); };
     scroll.text = [this] { return overviewFirst >= 4 ? juce::String ("5..8") : juce::String ("1..4"); };
     scroll.steps = 2.0f;
-    encoders[0] = encoder (scroll, "ACTIVE");
-    encoders[1] = dimmedEncoder (" ", " ", "ACTIVE");
+    // 1 the four channels the weight encoders turn, its push group X's enable; 2's push
+    // group Y's; 3-6 a channel's weight, its push the group (OFF, X, Y, OFF ...). The
+    // engine's automix (`/config/amixenable`, `/ch/0N/automix`).
+    const auto enable = [this] (const char* g)
+    {
+        const juce::String path = juce::String ("/config/amixenable/") + g;
+        return std::pair<std::function<void()>, std::function<bool()>> ([this, path] { x32Run (path + (x32On (path) ? " OFF" : " ON")); },
+                                                                         [this, path] { return x32On (path); });
+    };
+    const auto x = enable ("X"), y = enable ("Y");
+    encoders[0] = encoder (scroll, "ACTIVE", x.first, x.second);
+    encoders[1] = encoder ({}, "ACTIVE", y.first, y.second);
     for (int k = 2; k < 6; ++k)
-        encoders[(size_t) k] = dimmedEncoder ("Auto Weight", "+0.0 dB", "X / Y");
+    {
+        const juce::String node = "/ch/" + two ((overviewFirst >= 4 ? 4 : 0) + k - 1) + "/automix/";
+        KnobBinding weight;
+        weight.label = "Auto Weight";
+        weight.get = [this, node] { return juce::jlimit (0.0f, 1.0f, (x32Value (node + "weight").getFloatValue() + 12.0f) / 24.0f); };
+        weight.set = [this, node] (float v) { x32Run (node + "weight " + juce::String (-12.0f + 0.5f * (float) juce::roundToInt (juce::jlimit (0.0f, 1.0f, v) * 48.0f), 1)); };
+        weight.text = [this, node]
+        {
+            const float w = x32Value (node + "weight").getFloatValue();
+            return (w >= 0.0f ? "+" : "") + juce::String (w, 1) + " dB";
+        };
+        weight.steps = 49.0f;
+        encoders[(size_t) k] = encoder (weight, "X / Y", [this, node]
+        {
+            const auto group = x32Value (node + "group");
+            x32Run (node + "group " + (group == "OFF" ? "X" : group == "X" ? "Y" : "OFF"));
+        }, [this, node] { return x32Value (node + "group") != "OFF"; });
+    }
 }
 
 void Display::paintOverChildren (juce::Graphics& g)
@@ -5777,8 +5870,8 @@ void Display::paintOverChildren (juce::Graphics& g)
 
 void Display::assignSetupGlobalEncoders()
 {
-    // GLOBAL's right half (manual 7.5.1): 4 INITIALIZE, the item turned, pushed twice (the
-    // first push arms it); 5 the time and date, the computer's; 6 the brightness of the
+    // GLOBAL's right half (manual 7.5.1): 3 INITIALIZE, the item turned, pushed twice (the
+    // first push arms it); 4 and 5 the time and date, the console's clock; 6 the brightness of the
     // screen or of the LEDs (`/-prefs/bright`, `ledbright`), its push between the two.
     static const juce::StringArray initItems { "Console", "Show Data", "Libraries", "Factory Rst" };
     KnobBinding init;
@@ -5794,9 +5887,44 @@ void Display::assignSetupGlobalEncoders()
     init.text = [this] { return initItems[initItem]; };
     init.steps = 4.0f;
     encoders[2] = encoder (init, "SELECT", [this] { initialize (initItem); }, [this] { return initArmedItem == initItem; });
-    // The clock is the computer's: a readout, nothing to set.
-    encoders[3] = encoder (readout ("Time", [] { return juce::Time::getCurrentTime().formatted ("%H:%M"); }));
-    encoders[4] = encoder (readout ("Date", [] { return juce::Time::getCurrentTime().formatted ("%d.%m.%Y"); }));
+    // 4 the time, 5 the date: a push steps through HOUR, MIN, SEC (DAY, MONTH, YEAR) and
+    // back to none, a turn sets the figure framed. The console's clock (consoleTime).
+    const auto edit = [this] (bool date)
+    {
+        static const char* const names[] = { "Hour", "Min", "Sec", "Day", "Month", "Year" };
+        static const int lo[] = { 0, 0, 0, 1, 1, 2000 }, hi[] = { 23, 59, 59, 31, 12, 2099 };
+        int& field = date ? dateField : timeField;
+        const int id = field < 0 ? -1 : field + (date ? 3 : 0);
+        const auto valueOf = [this] (int f)
+        {
+            const auto t = consoleTime();
+            const int v[] = { t.getHours(), t.getMinutes(), t.getSeconds(), t.getDayOfMonth(), t.getMonth() + 1, t.getYear() };
+            return v[f];
+        };
+        KnobBinding k;
+        k.label = "Edit";
+        if (id < 0)
+        {
+            k.get = [] { return 0.0f; };
+            k.set = [] (float) {};
+            k.text = [this, date] { return consoleTime().formatted (date ? "%d.%m.%Y" : "%H:%M:%S"); };
+        }
+        else
+        {
+            const float span = (float) (hi[id] - lo[id]);
+            k.get = [valueOf, id, span] { return juce::jlimit (0.0f, 1.0f, (float) (valueOf (id) - lo[id]) / span); };
+            k.set = [this, id, span] (float v) { setConsoleTimeField (id, lo[id] + juce::roundToInt (juce::jlimit (0.0f, 1.0f, v) * span)); };
+            k.text = [valueOf, id] { return juce::String (names[id]) + " " + juce::String (valueOf (id)).paddedLeft ('0', id == 5 ? 4 : 2); };
+            k.steps = span + 1.0f;
+        }
+        return encoder (k, "SELECT", [this, &field]
+        {
+            field = field >= 2 ? -1 : field + 1;
+            assignEncoders();
+        }, [&field] { return field >= 0; });
+    };
+    encoders[3] = edit (false);
+    encoders[4] = edit (true);
     const auto path = [this] { return juce::String (brightnessLed ? "/-prefs/ledbright" : "/-prefs/bright"); };
     KnobBinding bright;
     bright.label = "Bright";
@@ -5807,8 +5935,134 @@ void Display::assignSetupGlobalEncoders()
     encoders[5] = encoder (bright, "SELECT", [this] { brightnessLed = ! brightnessLed; repaint(); }, [this] { return brightnessLed; });
 }
 
+const juce::StringArray& Display::systemControlItems()
+{
+    static const juce::StringArray items { "Shutdown", "Reboot", "Update FW", "Model" };
+    return items;
+}
+
+void Display::systemControl (int item)
+{
+    initArmedItem = -1;
+    watchingUpdate = false;
+    if (item == 3)
+    {
+        // Sidecar's: the surface's model, at once (nothing is lost).
+        sysArmedItem = -1;
+        globalStatus = {};
+        if (getModel && setModel)
+            setModel (1 - getModel());
+        repaint();
+        return;
+    }
+    if (! juce::isPositiveAndBelow (item, 3))
+        return;
+    if (sysArmedItem != item)
+    {
+        static const char* const asks[] = { "Push GO again to shut down: Sidecar saves its state and quits",
+                                            "Push GO again to reboot: the audio interface closes and opens again (the show stays)",
+                                            "Push GO again to look for a newer Sidecar" };
+        sysArmedItem = item;
+        globalStatus = asks[item];
+        repaint();
+        return;
+    }
+    sysArmedItem = -1;
+    if (item == 0)
+    {
+        // The console's safe shutdown stores its state and powers off: Sidecar's quit
+        // does both (the autosave), as when its window is closed.
+        globalStatus = "Shutting down";
+        ctx.log.info ("X32 SETUP > global: SHUTDOWN");
+        if (auto* app = juce::JUCEApplicationBase::getInstance())
+            app->systemRequestedQuit();
+    }
+    else if (item == 1)
+    {
+        // The console's reboot restarts its audio: here the interface closes and opens
+        // again with its settings, as the app's watchdog restarts one that stalls.
+        auto& dm = ctx.deviceManager;
+        const auto name = dm.getCurrentAudioDevice() != nullptr ? dm.getCurrentAudioDevice()->getName() : juce::String();
+        if (name.isEmpty())
+            globalStatus = "Reboot: no audio interface is open (choose one on Sidecar's SETUP > AUDIO)";
+        else
+        {
+            ctx.log.info ("X32 SETUP > global: REBOOT (" + name + " closes and opens again)");
+            dm.closeAudioDevice();
+            dm.restartLastAudioDevice();
+            globalStatus = dm.getCurrentAudioDevice() != nullptr ? "Rebooted: " + name + " is open again"
+                                                                 : name + " did not open again: choose it on Sidecar's SETUP > AUDIO";
+        }
+    }
+    else
+    {
+        // The console updates its firmware from a USB stick; Sidecar updates itself.
+        if (ctx.updater == nullptr)
+            globalStatus = "Update: no updater in this build";
+        else if (const auto found = ctx.updater->getFound())
+        {
+            globalStatus = "Sidecar " + found->version + " is available";
+            updateFlow::offer (*ctx.updater, *this, *found, true);
+        }
+        else
+        {
+            ctx.updater->checkNow();
+            watchingUpdate = true; // its offer comes up if it finds one (the timer)
+            globalStatus = "Looking for a newer Sidecar...";
+        }
+    }
+    repaint();
+}
+
+juce::Time Display::consoleTime() const
+{
+    return juce::Time::getCurrentTime() + juce::RelativeTime::milliseconds (clockOffsetMs);
+}
+
+void Display::setConsoleTimeField (int field, int value)
+{
+    const auto now = juce::Time::getCurrentTime();
+    const auto t = now + juce::RelativeTime::milliseconds (clockOffsetMs);
+    int f[] = { t.getHours(), t.getMinutes(), t.getSeconds(), t.getDayOfMonth(), t.getMonth() + 1, t.getYear() };
+    static const int lo[] = { 0, 0, 0, 1, 1, 2000 }, hi[] = { 23, 59, 59, 31, 12, 2099 };
+    if (! juce::isPositiveAndBelow (field, 6))
+        return;
+    f[field] = juce::jlimit (lo[field], hi[field], value);
+    const bool leap = (f[5] % 4 == 0 && f[5] % 100 != 0) || f[5] % 400 == 0;
+    static const int days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    f[3] = juce::jmin (f[3], f[4] == 2 && leap ? 29 : days[f[4] - 1]);
+    const juce::Time to (f[5], f[4] - 1, f[3], f[0], f[1], f[2], t.getMilliseconds(), true);
+    clockOffsetMs = to.toMilliseconds() - now.toMilliseconds();
+    // Within a second of the computer's: the computer's.
+    if (std::abs (clockOffsetMs) < 1000)
+        clockOffsetMs = 0;
+    ctx.settings.setValue (clockOffsetKey, juce::String (clockOffsetMs));
+    repaint();
+}
+
+void Display::markOutsideKeys()
+{
+    // SYS CONTROL's GO quits Sidecar, restarts the audio interface or looks for an
+    // update on the internet: the monkey (tests/MonkeyMain.cpp) never pushes it.
+    if (pushKeys.empty())
+        return;
+    const bool sys = screen == Screen::Setup && tab == 0;
+    auto& key = *pushKeys[0];
+    if (sys)
+    {
+        getProperties().set ("outsideKey", getEncoderCell (0).toString());
+        key.getProperties().set ("outsideKey", key.getLocalBounds().toString());
+    }
+    else
+    {
+        getProperties().remove ("outsideKey");
+        key.getProperties().remove ("outsideKey");
+    }
+}
+
 void Display::initialize (int item)
 {
+    sysArmedItem = -1;
     if (item == 3)
     {
         initArmedItem = -1;
@@ -5942,13 +6196,19 @@ void Display::paintIqSetup (juce::Graphics& g, juce::Rectangle<int> r)
 
 void Display::assignUsbConfigEncoders()
 {
-    // Manual 7.11.2: 2 the recorder's side, left or right (the X32's input trim has no
-    // counterpart in Sidecar's recorder); 3 the category and 4 the signal that side
-    // records; 5 its tap point. `/outputs/rec/01` and `02` keep them, and the app's
-    // recorder takes the signal (a monitor signal or the talkback: nothing).
+    // Manual 7.11.2: 2 the input trim of the recorder's side, pushed for the other side
+    // (`/config/tape/gainL`, `gainR`: the recorder's own trim, -6..+24 dB, before its
+    // meter and the file); 3 the category and 4 the signal that side records; 5 its tap
+    // point. `/outputs/rec/01` and `02` keep them, and the app's recorder takes the
+    // signal (a monitor signal or the talkback: nothing).
     const juce::String p = "/outputs/rec/" + two (usbRecSide + 1);
+    const juce::String gain = usbRecSide == 0 ? "/config/tape/gainL" : "/config/tape/gainR";
     KnobBinding side;
-    side.label = usbRecSide == 0 ? "INPUT LEFT" : "INPUT RIGHT";
+    side.label = usbRecSide == 0 ? "TRIM LEFT" : "TRIM RIGHT";
+    side.get = [this, gain] { return juce::jlimit (0.0f, 1.0f, (x32Value (gain).getFloatValue() + 6.0f) / 30.0f); };
+    side.set = [this, gain] (float v) { x32Run (gain + " " + juce::String (-6.0f + 0.5f * (float) juce::roundToInt (juce::jlimit (0.0f, 1.0f, v) * 60.0f), 1)); };
+    side.text = [this, gain] { return x32Value (gain) + " dB"; };
+    side.steps = 61.0f;
     encoders[1] = encoder (side, "L / R", [this] { usbRecSide = 1 - usbRecSide; assignEncoders(); }, [this] { return usbRecSide == 1; });
     const int last = outputSources().size() - 1;
     const auto shown = [this, p, last] { return juce::jlimit (0, last, x32Int (p + "/src", 0)); };
@@ -6475,6 +6735,29 @@ void Display::timerCallback()
     }
     if (screen == Screen::Setup && (tab == 0 || tab == 3))
         repaint (encoderRow); // the clock; the fields being edited
+    if (screen == Screen::Setup && tab == 0)
+    {
+        // GLOBAL's time and date, each second.
+        if (const int second = consoleTime().getSeconds(); second != shownSecond)
+        {
+            shownSecond = second;
+            repaint (contentArea);
+        }
+    }
+    if (watchingUpdate && ctx.updater != nullptr && ctx.updater->getStage() != updates::Updater::Stage::Checking)
+    {
+        // UPDATE FW's check answered: its offer, or what it found.
+        watchingUpdate = false;
+        const auto found = ctx.updater->getFound();
+        if (found && ctx.updater->getStage() == updates::Updater::Stage::Available)
+        {
+            globalStatus = "Sidecar " + found->version + " is available";
+            updateFlow::offer (*ctx.updater, *this, *found, true);
+        }
+        else
+            globalStatus = "Update: " + ctx.updater->describe();
+        repaint();
+    }
     // The spectrograph's rows (and the EQ's overlay redrawn).
     if (rtaShown)
     {
@@ -6749,7 +7032,7 @@ void Display::paintStatus (juce::Graphics& g, juce::Rectangle<int> area)
     // The clock on its orange tile, the seconds small.
     {
         auto clock = tileOf (r.getWidth(), kClockTile);
-        const auto now = juce::Time::getCurrentTime();
+        const auto now = consoleTime(); // SETUP > global's time and date
         g.setColour (juce::Colours::white);
         g.setFont (type::font (10.0f, true));
         g.drawText (now.formatted (":%S"), clock.removeFromRight (18.0f).withTrimmedTop (9.0f), juce::Justification::centredLeft);
@@ -7743,6 +8026,7 @@ void Display::resized()
         pushKeys[(size_t) i]->setBounds (cell.withTrimmedTop (cell.getHeight() - 26));
         knobs[(size_t) i].setBounds (cell.withSizeKeepingCentre (56, 56));
     }
+    markOutsideKeys();
 }
 
 } // namespace livedaw::ui::x32

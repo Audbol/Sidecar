@@ -165,6 +165,10 @@ public:
 
     Tap getTap (int port) const;
     void setTap (int port, const Tap&);
+    /** A RECORDER port's input trim in dB (-60..+24; 0 none), before its meter
+        and the file (an X32's USB recorder has one per side). */
+    float getRecTrim (int port) const;
+    void setRecTrim (int port, float db);
 
     //==============================================================================
     // Player

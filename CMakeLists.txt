@@ -619,6 +619,9 @@ if(LIVEDAW_BUILD_TESTS)
     # The WING surface's screens and pages.
     target_sources(LiveDAWTests PRIVATE tests/WingUiTests.cpp)
 
+    # The X32 surface's display (SETUP > global, the USB recorder).
+    target_sources(LiveDAWTests PRIVATE tests/X32UiTests.cpp)
+
     # The Universal Mixer's interface (src/ui/universal).
     target_sources(LiveDAWTests PRIVATE
         tests/UniversalUiTests.cpp

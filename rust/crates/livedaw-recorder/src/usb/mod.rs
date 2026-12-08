@@ -51,6 +51,9 @@ pub const USB_CHANNELS: usize = 4;
 /// Input index of USB PLAYER 1 (strip input and ALT input fields, record
 /// ports, RECORDER taps): USB PLAYER n is `USB_PLAYER_SOURCE_BASE + n - 1`.
 pub const USB_PLAYER_SOURCE_BASE: i32 = 0x20000;
+/// The range of a RECORDER port's input trim (dB).
+pub const REC_TRIM_MIN_DB: f32 = -60.0;
+pub const REC_TRIM_MAX_DB: f32 = 24.0;
 
 /// Frames of the playback ring (2.7 s at 48 kHz).
 pub const PLAY_RING_FRAMES: usize = 1 << 17;
@@ -354,6 +357,8 @@ pub(crate) struct DeckShared {
     pub rec_file_start: AtomicI64,
     pub rec_levels: [AtomicF32; USB_CHANNELS],
     pub taps: [AtomicI32; USB_CHANNELS],
+    /// Each RECORDER port's input trim in dB (0: none).
+    pub rec_trims: [AtomicF32; USB_CHANNELS],
 
     pub dropouts: AtomicU32,
     pub disk_busy: AtomicBool,
@@ -398,6 +403,7 @@ impl DeckShared {
             rec_file_start: AtomicI64::new(0),
             rec_levels: Default::default(),
             taps: [off(), off(), off(), off()],
+            rec_trims: Default::default(),
             dropouts: AtomicU32::new(0),
             disk_busy: AtomicBool::new(false),
             kick: AtomicU64::new(0),
@@ -794,6 +800,19 @@ impl UsbDeck {
     /// Linear peak of RECORDER port `ch` since the last call (also while not recording).
     pub fn rec_level(&self, ch: usize) -> f32 {
         self.shared.rec_levels.get(ch).map_or(0.0, |l| l.exchange(0.0))
+    }
+
+    /// RECORDER port `port`'s input trim in dB (an X32's recorder has one per side).
+    pub fn rec_trim(&self, port: usize) -> f32 {
+        self.shared.rec_trims.get(port).map_or(0.0, |t| t.load())
+    }
+
+    /// Sets RECORDER port `port`'s input trim (dB, kept within -60..+24); the
+    /// port's meter reads after it.
+    pub fn set_rec_trim(&self, port: usize, db: f32) {
+        if let Some(t) = self.shared.rec_trims.get(port) {
+            t.store(if db.is_finite() { db.clamp(REC_TRIM_MIN_DB, REC_TRIM_MAX_DB) } else { 0.0 });
+        }
     }
 
     /// What RECORDER port `port` (0-3) records.

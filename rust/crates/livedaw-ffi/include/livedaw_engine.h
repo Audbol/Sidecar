@@ -2083,6 +2083,9 @@ extern "C"
     /** What RECORDER port 0-3 records (kUsbTapStripBase codes). */
     int32_t ld_usb_rec_tap (const Engine*, int32_t port);
     void ld_usb_set_rec_tap (const Engine*, int32_t port, int32_t code);
+    /** RECORDER port 0-3's input trim in dB (-60..+24, 0 none), before its meter and the file. */
+    float ld_usb_rec_trim (const Engine*, int32_t port);
+    void ld_usb_set_rec_trim (const Engine*, int32_t port, float db);
     void ld_usb_play (const Engine*);
     void ld_usb_pause (const Engine*);
     void ld_usb_stop (const Engine*);

@@ -7710,9 +7710,11 @@ private:
         expectEquals (display.getEncoder (0).turn.text(), juce::String ("25-32"));
         expectEquals (display.getEncoder (1).turn.label, juce::String ("GAIN 29"));
         display.setLayer (0);
-        // The X32 COMPACT: 8 input faders in eight layers, chosen on SETUP.
+        // The X32 COMPACT: 8 input faders in eight layers, chosen on SETUP (SYS CONTROL's last item, Sidecar's).
         display.showScreen (ui::x32::Display::Screen::Setup);
-        expectEquals (display.getEncoder (0).turn.label, juce::String ("MODEL"));
+        expectEquals (display.getEncoder (0).turn.label, juce::String ("Select"));
+        display.getEncoder (0).turn.set (1.0f);
+        expectEquals (display.getEncoder (0).turn.text(), juce::String ("To Compact"));
         skin.setInputLayer (1); // CH 17-32
         display.pushEncoder (0);
         expect (skin.getModel() == ui::X32Surface::Model::Compact);
