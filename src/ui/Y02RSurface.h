@@ -124,6 +124,8 @@ namespace y02r
         juce::Colour capColour;
         /** The address it moves (-1: none) and whether it is STEREO's (its own law). */
         void bind (int address, bool stereo);
+        /** Bound to a MIDI 5/5 remote's control instead: its value, and where a move goes. */
+        void bindRemote (std::function<int()> get, std::function<void (int)> set);
         int getAddress() const noexcept { return addr; }
         /** Touched (a press or the wheel): TOUCH SENSE SELECT. */
         std::function<void()> onTouch;
@@ -143,6 +145,8 @@ namespace y02r
         const Theme& theme;
         int addr = -1, step = 0, dragStart = 0;
         bool stereoLaw = false;
+        std::function<int()> remoteGet;
+        std::function<void (int)> remoteSet;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Fader)
     };
@@ -512,11 +516,21 @@ namespace y02r
         {
             bool on = false;
             int type = 0, channel = 1;
+            /** MMC's DEVICE NO (127 all), GM's controller (pan), the mixers' PGM. */
+            int device = 127, gmCc = 10, pgm = 0;
         };
         std::array<Remote, 4> remotes;
         void buildRemote();
+        /** REMOTE r's settings to the engine. */
+        void syncRemote (int r);
 
     public:
+        /** The remote that has the panel (V2 MAN p.166): MIDI 5/5 showing, one on
+            that Sidecar drives (the cursor's, else the first); -1 none. Its faders,
+            encoders and [ON]s are local off meanwhile. */
+        int panelRemote() const;
+        /** REMOTE r's configuration (MIDI 5/5's list: 0 BUS/AUX MASTER ... 9 PRO TOOLS). */
+        int remoteConfig (int r) const { return remotes[(size_t) juce::jlimit (0, 3, r)].type; }
         /** MIDI 5/5 showing with a BUS/AUX MASTER remote on: the faders are the
             bus, aux and STEREO masters (V2 MAN p.167). */
         bool remoteMasters() const;
@@ -692,6 +706,9 @@ private:
     bool flip = false;
     /** The faders bound to the masters (MIDI 5/5's BUS/AUX MASTER). */
     bool mastersBound = false;
+    /** The MIDI 5/5 remote the faders are bound to and its configuration (-1 none). */
+    int remoteBound = -1;
+    int remoteKey() const { const int r = display.panelRemote(); return r < 0 ? -1 : r * 16 + display.remoteConfig (r); }
     bool wasRecording = false; // an AUTOMIX take was recording (Auto AUTOMIX Display)
     double wheelLast = 0.0;
 

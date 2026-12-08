@@ -2588,6 +2588,17 @@ extern "C"
     void ld_y02r_set_cc_target (LdY02R*, int32_t cc, int32_t code);
     /* MIDI 4/5's INITIALIZE: the map preset `which` (0 Programmable Mixer 01, 1 02R, 2 03D). */
     void ld_y02r_cc_preset (LdY02R*, int32_t which);
+    /* MIDI 5/5's REMOTE r (0-3): on, configuration (0 BUS/AUX MASTER, 1 MMC, 2 Programmable
+       Mixer 01, 3 02R, 4 03D, 5 GM, 6 XG, 7 ProR3, 8 REV500, 9 DAW), MIDI channel 0-15, MMC
+       device number, the GM page's controller. */
+    void ld_y02r_remote_set (LdY02R*, int32_t r, bool on, int32_t config, int32_t channel, int32_t device, int32_t gmCc);
+    /* A panel control while REMOTE r has the panel: kind 0 fader, 1 encoder (to value 0-127),
+       2 a fader's ON, 3 an encoder's ON (pressed); false if the remote doesn't take it. */
+    bool ld_y02r_remote_operate (LdY02R*, int32_t r, int32_t kind, int32_t i, int32_t value);
+    /* What that control shows (0-127, an ON's 1 or 0); -1 if the remote doesn't take it. */
+    int32_t ld_y02r_remote_value (const LdY02R*, int32_t r, int32_t kind, int32_t i);
+    /* REMOTE r's RCL (program change pgm 0-127) or, pgm -1, its CONNECT. */
+    void ld_y02r_remote_send (LdY02R*, int32_t r, int32_t pgm);
     void ld_y02r_set_library_text (LdY02R*, const char* text, size_t len);
     /** Recalls scene 0, the initial data. */
     void ld_y02r_recall_initial (LdY02R*);

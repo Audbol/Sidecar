@@ -675,6 +675,89 @@ pub unsafe extern "C" fn ld_y02r_cc_preset(p: *mut LdY02R, which: i32) {
     p.midi.cc_map = CcMap::preset(preset);
 }
 
+/// MIDI 5/5's REMOTE `r` (0-3): on or off, its configuration (`remote::Config`'s
+/// order: 0 BUS/AUX MASTER, 1 MMC, 2 Programmable Mixer 01, 3 02R, 4 03D, 5 GM,
+/// 6 XG, 7 ProR3, 8 REV500, 9 DAW), MIDI channel (0-15), MMC device number and
+/// the GM page's controller.
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_remote_set(p: *mut LdY02R, r: i32, on: bool, config: i32, channel: i32, device: i32, gm_cc: i32) {
+    use livedaw_02r::midi::remote::Config;
+    let (Some(p), Ok(r)) = (p.as_mut(), usize::try_from(r)) else { return };
+    if let Some(remote) = p.midi.remotes.get_mut(r) {
+        let config = Config::of_index(usize::try_from(config).unwrap_or(0));
+        remote.configure(on, config, channel.clamp(0, 15) as u8, device.clamp(0, 127) as u8, gm_cc.clamp(0, 127) as u8);
+    }
+}
+
+/// A panel control operated while REMOTE `r` has the panel: `kind` 0 a fader,
+/// 1 an encoder (to `value`, 0-127), 2 a fader's [ON], 3 an encoder's [ON]
+/// (pressed); `i` its number. Its messages go out; false if the remote
+/// doesn't take that control.
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_remote_operate(p: *mut LdY02R, r: i32, kind: i32, i: i32, value: i32) -> bool {
+    use livedaw_02r::automix::Frames;
+    use livedaw_02r::midi::remote::Control;
+    let (Some(p), Ok(r), Ok(i)) = (p.as_mut(), usize::try_from(r), usize::try_from(i)) else { return false };
+    let Some(c) = Control::of(kind, i) else { return false };
+    if !p.midi.remotes.get(r).is_some_and(|x| x.on && x.handles(c)) {
+        return false;
+    }
+    // MMC's locate points are the automix's capture buffers, at its frame rate.
+    p.automix_in();
+    let (frames, captures) = (p.automix.frames, p.automix.captures);
+    let locate = |k: usize| {
+        let t = *captures.get(k)?;
+        let (label, fps) = (frames.label(t), frames.nominal());
+        let s = label / fps;
+        let rate = match frames {
+            Frames::F24 => 0,
+            Frames::F25 => 1,
+            Frames::F30D => 2,
+            Frames::F30 => 3,
+        };
+        Some([((s / 3600) % 24) as u8, ((s / 60) % 60) as u8, (s % 60) as u8, (label % fps) as u8, rate])
+    };
+    for msg in p.midi.remotes[r].operate(c, value, locate) {
+        p.midi.push_out(msg);
+    }
+    true
+}
+
+/// What control `kind`/`i` shows while REMOTE `r` has the panel: a value
+/// (0-127), an [ON]'s 1 or 0; -1 if the remote doesn't take it.
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_remote_value(p: *const LdY02R, r: i32, kind: i32, i: i32) -> i32 {
+    use livedaw_02r::midi::remote::Control;
+    let (Some(p), Ok(r), Ok(i)) = (p.as_ref(), usize::try_from(r), usize::try_from(i)) else { return -1 };
+    match (p.midi.remotes.get(r), Control::of(kind, i)) {
+        (Some(x), Some(c)) if x.on => x.value(c),
+        _ => -1,
+    }
+}
+
+/// REMOTE `r`'s RCL (program change `pgm`, 0-127) or, `pgm` -1, its CONNECT.
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_remote_send(p: *mut LdY02R, r: i32, pgm: i32) {
+    let (Some(p), Ok(r)) = (p.as_mut(), usize::try_from(r)) else { return };
+    let Some(x) = p.midi.remotes.get(r).filter(|x| x.on) else { return };
+    let msgs = if pgm < 0 { x.connect() } else { x.recall(pgm.clamp(0, 127) as u8) };
+    for msg in msgs {
+        p.midi.push_out(msg);
+    }
+}
+
 /// Sets it (0: none).
 ///
 /// # Safety

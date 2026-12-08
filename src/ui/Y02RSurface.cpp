@@ -175,13 +175,24 @@ namespace y02r
     {
         addr = a;
         stereoLaw = stereo;
+        remoteGet = nullptr;
+        remoteSet = nullptr;
+        refresh();
+        repaint();
+    }
+
+    void Fader::bindRemote (std::function<int()> get, std::function<void (int)> set)
+    {
+        addr = -1;
+        remoteGet = std::move (get);
+        remoteSet = std::move (set);
         refresh();
         repaint();
     }
 
     void Fader::refresh()
     {
-        const int now = addr >= 0 ? juce::jmax (0, ctx.engine.getYamaha02R().get (addr)) : 0;
+        const int now = remoteGet ? juce::jmax (0, remoteGet()) : addr >= 0 ? juce::jmax (0, ctx.engine.getYamaha02R().get (addr)) : 0;
         if (now != step)
         {
             step = now;
@@ -198,6 +209,12 @@ namespace y02r
     void Fader::moveTo (int s)
     {
         s = juce::jlimit (0, 127, s);
+        if (remoteSet && s != step)
+        {
+            remoteSet (s);
+            refresh();
+            return;
+        }
         if (addr < 0 || s == step)
             return;
         ctx.engine.getYamaha02R().set (addr, s);
@@ -232,7 +249,7 @@ namespace y02r
             g.setColour (juce::Colour (0xff0d0e0f));
             g.fillRoundedRectangle (slot, 2.0f);
         }
-        if (addr < 0)
+        if (addr < 0 && ! remoteGet)
             return;
         const float y = t.getBottom() - t.getHeight() * (float) step / 127.0f;
         // Never over the printed numbers (they end 20 px from the strip's edge): a narrower cap on a narrow strip.
@@ -1932,11 +1949,15 @@ namespace y02r
 
     void Display::buildRemote()
     {
-        // MIDI 5/5 (V2 MAN pp.165-167): REMOTE 1-4, ENTER switching one on or off;
+        // MIDI 5/5 (V2 MAN pp.165-180): REMOTE 1-4, ENTER switching one on or off;
         // under each its configuration (the wheel) and MIDI channel, one MIDI
-        // 1/5 doesn't use. BUS/AUX MASTER puts the 02R's own masters on the
-        // faders; the others are chosen and kept but send nothing yet.
+        // 1/5 doesn't use, then MMC's DEVICE NO, GM's controller or a mixer's
+        // PGM (ENTER: RCL). BUS/AUX MASTER puts the 02R's own masters on the
+        // faders; MMC, the mixers and GM take the panel (livedaw_02r::midi::remote);
+        // XG, ProR3, REV500 and PRO TOOLS are kept but send nothing.
         auto* midi = dynamic_cast<Y02RMidi*> (ctx.consoleMidi);
+        for (int r = 0; r < 4; ++r)
+            syncRemote (r);
         const int own = midi != nullptr ? midi->getSetupText().upToFirstOccurrenceOf (" ", false, false).getIntValue() - 1 : -1;
         for (int r = 0; r < 4; ++r)
         {
@@ -1945,7 +1966,7 @@ namespace y02r
             Field on;
             on.label = "REMOTE " + juce::String (r + 1);
             on.get = [&remote] { return remote.on ? 1 : 0; };
-            on.set = [&remote] (int v) { remote.on = v != 0; };
+            on.set = [this, &remote, r] (int v) { remote.on = v != 0; syncRemote (r); };
             on.hi = 1;
             on.text = [r] (int) { return "REMOTE " + juce::String (r + 1); };
             on.look = Field::Look::Button;
@@ -1957,7 +1978,7 @@ namespace y02r
             type.set = [this, &remote] (int v)
             {
                 remote.type = v;
-                build();
+                build(); // syncs it
             };
             type.hi = (int) std::size (kRemoteNames) - 1;
             type.text = [] (int v) { return juce::String (kRemoteNames[juce::jlimit (0, (int) std::size (kRemoteNames) - 1, v)]); };
@@ -1966,21 +1987,94 @@ namespace y02r
             Field ch;
             ch.label = "MIDI CH";
             ch.get = [&remote] { return remote.channel; };
-            ch.set = [&remote, own] (int v)
+            ch.set = [this, &remote, own, r] (int v)
             {
                 if (v == own)
                     v += v > remote.channel ? 1 : -1; // not MIDI 1/5's channel
                 if (juce::isPositiveAndBelow (v, 16))
                     remote.channel = v;
+                syncRemote (r);
             };
             ch.hi = 15;
             ch.text = [] (int v) { return juce::String (v + 1); };
             fields.push_back (ch);
-            spots.push_back ({ x, 0.55f, 0.22f, 0.15f });
-            if (remote.type != 0)
-                marks.push_back ({ Mark::Caption, { x, 0.72f, 0.22f, 0.07f }, "not emulated" });
+            spots.push_back ({ x, 0.5f, 0.22f, 0.15f });
+            const juce::Rectangle<float> fourth { x, 0.69f, 0.22f, 0.12f };
+            if (remote.type == 1)
+            {
+                // MMC's DEVICE NO (p.168): the recorder's; 127 all.
+                fields.push_back ({ "DEVICE", [&remote] { return remote.device; },
+                                    [this, &remote, r] (int v) { remote.device = v; syncRemote (r); },
+                                    [] (int v) { return v == 127 ? juce::String ("ALL") : juce::String (v); }, 0, 127 });
+                spots.push_back (fourth);
+            }
+            else if (remote.type == 5)
+            {
+                // GM's CONTROLLER ASSIGN (p.175): what TAPE 1-16 send.
+                fields.push_back ({ "CC", [&remote] { return remote.gmCc; }, [this, &remote, r] (int v) { remote.gmCc = v; syncRemote (r); },
+                                    [] (int v) { return v == 10 ? juce::String ("PAN") : v == 91 ? juce::String ("REV") : v == 93 ? juce::String ("CHO") : "CC" + juce::String (v); },
+                                    0, 119 });
+                spots.push_back (fourth);
+            }
+            else if (remote.type >= 2 && remote.type <= 4)
+            {
+                // The mixers' PGM (pp.170-174): a program change picked, ENTER its RCL.
+                Field pgm { "PGM", [&remote] { return remote.pgm; }, [&remote] (int v) { remote.pgm = v; },
+                            [] (int v) { return "RCL " + juce::String (v); }, 0, 127 };
+                pgm.action = [this, &remote, r]
+                {
+                    if (remote.on)
+                        y.remoteSend (r, remote.pgm);
+                    flash (remote.on ? "Recalled." : "Remote is off.");
+                };
+                fields.push_back (pgm);
+                spots.push_back (fourth);
+            }
+            else if (remote.type != 0)
+                marks.push_back ({ Mark::Caption, { x, 0.71f, 0.22f, 0.07f }, "not emulated" });
         }
-        marks.push_back ({ Mark::Caption, { 0.0f, 0.0f, 1.0f, 0.08f }, "MIDI Remote" });
+        // CONNECT (pp.170-180): the remote that has the panel; the 02R asks a remote
+        // 02R for its settings, sends a GM tone generator its own.
+        Field connect;
+        connect.label = "CONNECT";
+        connect.get = [] { return 0; };
+        connect.look = Field::Look::Icon;
+        connect.action = [this]
+        {
+            const int r = panelRemote();
+            const int type = r >= 0 ? remotes[(size_t) r].type : -1;
+            if (type == 3 || type == 5)
+                y.remoteSend (r, -1);
+            flash (type == 3 || type == 5 ? "Connected." : "Not emulated!");
+        };
+        fields.push_back (connect);
+        spots.push_back ({ 0.78f, 0.0f, 0.2f, 0.08f });
+        marks.push_back ({ Mark::Caption, { 0.0f, 0.0f, 0.76f, 0.08f }, "MIDI Remote" });
+    }
+
+    void Display::syncRemote (int r)
+    {
+        const auto& x = remotes[(size_t) juce::jlimit (0, 3, r)];
+        y.setRemote (r, x.on, x.type, x.channel, x.device, x.gmCc);
+    }
+
+    int Display::panelRemote() const
+    {
+        if (function != Function::Midi || page != 4)
+            return -1;
+        const auto drives = [this] (int r) { const auto& x = remotes[(size_t) r]; return x.on && x.type >= 1 && x.type <= 5; };
+        // The cursor's column: its fields come four (or three) to a remote, CONNECT last.
+        int column = -1;
+        if (juce::isPositiveAndBelow (focus, (int) fields.size()) && fields[(size_t) focus].label != "CONNECT")
+            for (int k = 0, r = -1; k <= focus; ++k)
+                if (fields[(size_t) k].label.startsWith ("REMOTE "))
+                    column = ++r;
+        if (column >= 0 && column < 4 && drives (column))
+            return column;
+        for (int r = 0; r < 4; ++r)
+            if (drives (r))
+                return r;
+        return -1;
     }
 
     bool Display::remoteMasters() const
@@ -5255,11 +5349,18 @@ Y02RSurface::Y02RSurface (UiContext& c)
         addAndMakeVisible (*tapes[(size_t) i]);
         auto& sel = selKeys[(size_t) i];
         sel = std::make_unique<ToggleKey> ("SEL", kSelLed, theme);
-        sel->onClick = [this, i] { pressSel (faderStrip (i)); };
+        sel->onClick = [this, i]
+        {
+            if (display.panelRemote() >= 0 && i < 16)
+                return; // local off while a remote has the panel (V2 MAN p.166)
+            pressSel (faderStrip (i));
+        };
         // Lit for the selected channel; flashing while AUTOMIX has it armed (V2 MAN p.147).
         sel->isOn = [this, i] { return selLit (faderStrip (i)); };
         faders[(size_t) i]->onTouch = [this, i]
         {
+            if (display.panelRemote() >= 0)
+                return;
             // TOUCH SENSE SELECT; in an AUX function fader 21 is the aux master, not STEREO.
             const bool master = auxShown() >= 0 && i == kNumFaders - 1;
             if (y02r::pref (ctx.settings, y02r::TouchSelect) && ! master)
@@ -5272,8 +5373,20 @@ Y02RSurface::Y02RSurface (UiContext& c)
         addAndMakeVisible (*sel);
         auto& on = onKeys[(size_t) i];
         on = std::make_unique<ToggleKey> ("ON", onColour, theme);
-        on->onClick = [this, i] { y.set (y02r::address (faderStrip (i), kOn), y.get (y02r::address (faderStrip (i), kOn)) == 1 ? 0 : 1); };
-        on->isOn = [this, i] { return y.get (y02r::address (faderStrip (i), kOn)) == 1; };
+        // While a MIDI 5/5 remote has the panel its [ON]s are the remote's (or do nothing).
+        on->onClick = [this, i]
+        {
+            if (const int r = display.panelRemote(); r >= 0)
+                y.remoteOperate (r, 2, i);
+            else
+                y.set (y02r::address (faderStrip (i), kOn), y.get (y02r::address (faderStrip (i), kOn)) == 1 ? 0 : 1);
+        };
+        on->isOn = [this, i]
+        {
+            if (const int r = display.panelRemote(); r >= 0)
+                return y.remoteValue (r, 2, i) == 1;
+            return y.get (y02r::address (faderStrip (i), kOn)) == 1;
+        };
         addAndMakeVisible (*on);
     }
     for (int i = 0; i < kNumEncoders; ++i)
@@ -5282,11 +5395,18 @@ Y02RSurface::Y02RSurface (UiContext& c)
         enc = std::make_unique<y02r::Encoder> ("", theme);
         enc->get = [this, i]
         {
+            if (const int r = display.panelRemote(); r >= 0)
+                return juce::jmax (0, y.remoteValue (r, 1, i));
             const int s = encoderStrip (i), aux = auxShown();
             return juce::jmax (0, aux >= 0 && memberOf (s) >= 0 ? y.get (y02r::sendAddress (memberOf (s), aux)) : y.get (y02r::address (s, kLevel)));
         };
         enc->set = [this, i] (int v)
         {
+            if (const int r = display.panelRemote(); r >= 0)
+            {
+                y.remoteOperate (r, 1, i, v);
+                return;
+            }
             const int s = encoderStrip (i), aux = auxShown();
             y.set (aux >= 0 && memberOf (s) >= 0 ? y02r::sendAddress (memberOf (s), aux) : y02r::address (s, kLevel), v);
         };
@@ -5295,7 +5415,7 @@ Y02RSurface::Y02RSurface (UiContext& c)
         enc->cap = juce::Colour (0xffe9e3cf); // the tape strips' cream knobs
         enc->onTouch = [this, i]
         {
-            if (y02r::pref (ctx.settings, y02r::TouchSelect))
+            if (y02r::pref (ctx.settings, y02r::TouchSelect) && display.panelRemote() < 0)
                 selectStrip (encoderStrip (i));
         };
         addAndMakeVisible (*enc);
@@ -5306,8 +5426,19 @@ Y02RSurface::Y02RSurface (UiContext& c)
         addAndMakeVisible (*sel);
         auto& on = encOnKeys[(size_t) i];
         on = std::make_unique<ToggleKey> ("ON", onColour, theme);
-        on->onClick = [this, i] { y.set (y02r::address (encoderStrip (i), kOn), y.get (y02r::address (encoderStrip (i), kOn)) == 1 ? 0 : 1); };
-        on->isOn = [this, i] { return y.get (y02r::address (encoderStrip (i), kOn)) == 1; };
+        on->onClick = [this, i]
+        {
+            if (const int r = display.panelRemote(); r >= 0)
+                y.remoteOperate (r, 3, i);
+            else
+                y.set (y02r::address (encoderStrip (i), kOn), y.get (y02r::address (encoderStrip (i), kOn)) == 1 ? 0 : 1);
+        };
+        on->isOn = [this, i]
+        {
+            if (const int r = display.panelRemote(); r >= 0)
+                return y.remoteValue (r, 3, i) == 1;
+            return y.get (y02r::address (encoderStrip (i), kOn)) == 1;
+        };
         addAndMakeVisible (*on);
     }
     flipKey.onClick = [this] { setFlip (! flip); };
@@ -5748,6 +5879,7 @@ Strip* Y02RSurface::engineStrip (int s) const
 void Y02RSurface::bind()
 {
     mastersBound = display.remoteMasters();
+    remoteBound = remoteKey();
     const int aux = auxShown();
     for (int i = 0; i < kNumFaders; ++i)
     {
@@ -5755,6 +5887,14 @@ void Y02RSurface::bind()
         // In an AUX function the faders are the inputs' sends to it (MAN p.85).
         const int a = aux >= 0 && i < 20 ? y02r::sendAddress (memberOf (s), aux) : y02r::address (s, kLevel);
         faders[(size_t) i]->bind (a, s == y02r::kStereo);
+        // A MIDI 5/5 remote's (V2 MAN p.166): the remote's control, or local off (stays put).
+        if (const int r = display.panelRemote(); r >= 0)
+        {
+            if (y.remoteValue (r, 0, i) >= 0)
+                faders[(size_t) i]->bindRemote ([this, r, i] { return y.remoteValue (r, 0, i); }, [this, r, i] (int v) { y.remoteOperate (r, 0, i, v); });
+            else
+                faders[(size_t) i]->bindRemote ([this, a] { return y.get (a); }, [] (int) {});
+        }
     }
     for (int i = 0; i < kNumEncoders; ++i)
         encoders[(size_t) i]->setLabel (i < 16 ? "TAPE\n" + juce::String (i + 1) : "EFF" + juce::String (i - 15) + "\nRTN"); // as printed
@@ -5971,8 +6111,8 @@ void Y02RSurface::selectionChanged()
 void Y02RSurface::timerCallback()
 {
     automixTick();
-    if (display.remoteMasters() != mastersBound)
-        bind(); // a BUS/AUX MASTER remote switched on or off
+    if (display.remoteMasters() != mastersBound || remoteKey() != remoteBound)
+        bind(); // a BUS/AUX MASTER remote, or one that takes the panel, switched on or off
     // MOTOR OFF (V2 MAN p.151): while AUTOMIX plays the faders stay put (the levels move).
     const bool motorsOff = y.automixGet (Yamaha02R::AmRunning) != 0.0 && y.automixGet (Yamaha02R::AmMotorOn) == 0.0;
     for (int i = 0; i < kNumFaders; ++i)

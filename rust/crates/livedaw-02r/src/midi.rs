@@ -39,6 +39,7 @@
 
 pub mod link;
 pub mod mixdump;
+pub mod remote;
 
 use crate::automix::{Automix, Key, MEMORIES};
 use crate::console::{Console, Origin, Y2Strip};
@@ -634,6 +635,8 @@ pub struct Midi {
     automix: VecDeque<AutomixCmd>,
     /// An automix dump's blocks so far: its memory, title, the next block, the data.
     blocks: Option<(u8, String, usize, Vec<u8>)>,
+    /// MIDI 5/5's REMOTE 1-4.
+    pub remotes: [remote::Remote; 4],
 }
 
 impl Default for Midi {
@@ -649,6 +652,7 @@ impl Default for Midi {
             events: VecDeque::new(),
             automix: VecDeque::new(),
             blocks: None,
+            remotes: Default::default(),
         }
     }
 }
@@ -711,6 +715,10 @@ impl Midi {
     /// Handles one received message (a channel message or a whole SysEx).
     pub fn receive(&mut self, c: &mut Console, lib: &mut Library, msg: &[u8]) {
         let Some(&status) = msg.first() else { return };
+        // A remote console's own messages move MIDI 5/5's controls, not the 02R.
+        if self.remotes.iter_mut().any(|r| r.receive(msg)) {
+            return;
+        }
         match status & 0xf0 {
             0xf0 if status == 0xf0 => self.receive_sysex(c, lib, msg),
             0xc0 if msg.len() >= 2 => {
@@ -1242,6 +1250,22 @@ mod tests {
         assert_eq!((pm.map[0], pm.map[21], pm.map[67], pm.map[95]), (Some(Fader(Y2Strip::Mic(0))), Some(Fader(Y2Strip::Stereo)), Some(Pan(Y2Strip::Stereo, 0)), Some(Send(Y2Strip::Mic(10), 7))));
         assert_eq!((d3.map[0], d3.map[61], d3.map[86], d3.map[117]), (None, Some(Pan(Y2Strip::Line(3), 1)), Some(Fader(Y2Strip::Line(3))), Some(Send(Y2Strip::Mic(15), 6))));
         assert!((96..102).all(|cc| pm.map[cc].is_none() && d3.map[cc].is_none()));
+    }
+
+    #[test]
+    fn a_remote_consoles_messages_move_its_controls() {
+        use remote::{Config, Control};
+        let e = y02r();
+        let (mut s, mut lib, mut m) = (State::default(), Library::default(), Midi::default());
+        let mut c = Console::new(&e, &mut s);
+        m.remotes[1].configure(true, Config::ProMix01, 4, 127, 10);
+        let before = c.level(Y2Strip::Mic(3));
+        m.receive(&mut c, &mut lib, &[0xb4, 3, 55]);
+        assert_eq!((m.remotes[1].value(Control::Fader(3)), c.level(Y2Strip::Mic(3))), (55, before));
+        // Off, it's the 02R's again (on its own channel only).
+        m.remotes[1].configure(false, Config::ProMix01, 4, 127, 10);
+        m.receive(&mut c, &mut lib, &[0xb0, 3, 55]);
+        assert_eq!(c.level(Y2Strip::Mic(2)), 55);
     }
 
     #[test]

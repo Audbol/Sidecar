@@ -73,6 +73,18 @@ public:
     void setCcCode (int n, int code) { ld::ld_y02r_set_cc_target (handle, n, code); }
     /** INITIALIZE's map: 0 Programmable Mixer 01, 1 the 02R's, 2 the 03D's (V2 p.164). */
     void setCcPreset (int which) { ld::ld_y02r_cc_preset (handle, which); }
+    /** MIDI 5/5's REMOTE r (0-3) and what it drives (livedaw_02r::midi::remote, V2 MAN pp.165-180):
+        config as the page lists them, its MIDI channel (0-15), MMC's device number, GM's controller. */
+    void setRemote (int r, bool on, int config, int channel, int device, int gmCc)
+    {
+        ld::ld_y02r_remote_set (handle, r, on, config, channel, device, gmCc);
+    }
+    /** A panel control while remote r has the panel (kind 0 fader, 1 encoder, 2 fader ON,
+        3 encoder ON); false if the remote doesn't take it. */
+    bool remoteOperate (int r, int kind, int i, int value = 0) { return ld::ld_y02r_remote_operate (handle, r, kind, i, value); }
+    int remoteValue (int r, int kind, int i) const { return ld::ld_y02r_remote_value (handle, r, kind, i); }
+    /** RCL (pgm 0-127) or, pgm -1, CONNECT. */
+    void remoteSend (int r, int pgm) { ld::ld_y02r_remote_send (handle, r, pgm); }
     juce::String getCcText() const
     {
         juce::StringArray v;
