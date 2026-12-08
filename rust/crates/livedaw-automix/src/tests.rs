@@ -302,3 +302,81 @@ fn end_glides_goes_back_over_returns_time_then_stays() {
     assert!(moves.contains(&(2.1, 40.0)), "half way at half the time: {moves:?}");
     assert_eq!(moves.last(), Some(&(2.6, 50.0)), "then nothing: {moves:?}");
 }
+
+#[test]
+fn an_armed_strip_punches_in_whole_and_punch_out_lets_it_go() {
+    // The DM2000's [AUTO] keys: with arm_only, TOUCH SENSE off records only the armed strips.
+    let (mut am, mut v) = rig();
+    am.arm_only = true;
+    am.set_armed(1, true);
+    assert!(am.is_armed(1) && !am.is_armed(0));
+    am.start(0.0);
+    am.begin_take();
+    am.tick(0.0, &mut v);
+    v[0] = 50.0;
+    v[3] = 60.0;
+    v[5] = 4.0;
+    am.tick(1.0, &mut v);
+    assert!(am.is_punched(1) && !am.is_punched(0));
+    // Punched out whole: no longer armed, its moves after it not recorded.
+    am.punch_out(1);
+    am.tick(2.0, &mut v);
+    assert!(!am.is_punched(1) && !am.is_armed(1));
+    v[3] = 70.0;
+    am.tick(3.0, &mut v);
+    am.stop();
+    let mut strip1: Vec<(usize, f32)> = am.mix().moves.iter().filter(|m| m.strip == 1).map(|m| (m.lane, m.value)).collect();
+    strip1.sort_by_key(|m| m.0);
+    assert_eq!(strip1, vec![(0, 60.0), (2, 4.0)], "the level and the pan, before the punch out");
+    assert!(am.mix().moves.iter().all(|m| m.strip != 0), "the strip not armed records nothing");
+    // A safe strip never punches in, armed or not.
+    am.set_safe(0, true);
+    am.set_armed(0, true);
+    am.start(0.0);
+    am.begin_take();
+    am.tick(0.0, &mut v);
+    v[0] = 10.0;
+    am.tick(1.0, &mut v);
+    assert!(!am.is_punched(0));
+    am.stop();
+}
+
+#[test]
+fn an_armed_strip_records_its_moved_lanes_under_touch_sense_too() {
+    // Lanes punched in by moving: armed, they record from the start of the take anyway.
+    let lanes = vec![Lane::level(0.0, 127.0, 0.5, 0), Lane::step(1).moved_in(), Lane::step(2).moved_in()];
+    let mut am = Automix::new(2, lanes, 3);
+    let mut v = vec![100.0, 1.0, 16.0, 100.0, 1.0, 16.0];
+    am.touch = TouchSense::Touch;
+    am.arm_only = true;
+    am.set_armed(0, true);
+    am.start(0.0);
+    am.begin_take();
+    am.tick(0.0, &mut v);
+    assert!(am.is_lane_punched(0, 0) && am.is_lane_punched(0, 1) && am.is_lane_punched(0, 2));
+    assert!(!am.is_lane_punched(1, 0), "not armed, not held");
+    am.stop();
+}
+
+#[test]
+fn a_strip_with_its_playback_off_doesnt_play() {
+    let (mut am, mut v) = rig();
+    take(&mut am, &mut v, &[(1.0, 0, 50.0), (1.0, 2, 30.0)]);
+    let mut v = vec![100.0, 1.0, 16.0, 100.0, 1.0, 16.0];
+    am.set_playback(0, false);
+    assert!(!am.is_playback(0) && am.is_playback(1));
+    am.start(0.0);
+    am.tick(0.0, &mut v);
+    am.tick(2.0, &mut v);
+    assert_eq!((v[0], v[2]), (100.0, 16.0), "nothing played");
+    am.stop();
+    // From after the start, the chase doesn't set it either; on again, it plays.
+    am.start(5.0);
+    am.tick(5.0, &mut v);
+    assert_eq!(v[0], 100.0);
+    am.stop();
+    am.set_playback(0, true);
+    am.start(5.0);
+    am.tick(5.0, &mut v);
+    assert_eq!((v[0], v[2]), (50.0, 30.0));
+}

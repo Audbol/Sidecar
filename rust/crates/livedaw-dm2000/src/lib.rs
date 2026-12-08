@@ -10,5 +10,6 @@ pub mod bulk;
 pub mod midi;
 #[rustfmt::skip]
 pub mod tables;
+pub mod timecode;
 
 pub use midi::{Event, Midi, Setup, SETUP_BYTES};

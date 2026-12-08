@@ -8,6 +8,7 @@
 #include "engine/DirectOut.h"
 #include "engine/Dm2000Midi.h"
 #include "engine/MixerEngine.h"
+#include "engine/RustStrings.h"
 #include "engine/Models.h"
 #include "engine/Show.h"
 #include "ui/Dm2000Surface.h"
@@ -1237,7 +1238,8 @@ void Display::doRecallScene()
     if (memory >= 1 && memory - 1 < ctx.show.getNumScenes())
     {
         ctx.show.recallScene (memory - 1);
-        ld::ld_dm2000_automix_scene_recalled (automix.get(), juce::Time::getMillisecondCounterHiRes() * 0.001);
+        // Recorded while a take records; SCENE CLOCK starts again (pp.197, 205).
+        automixRecalled (0, memory, -1);
         refresh();
     }
 }
@@ -1466,11 +1468,164 @@ namespace
 
 bool Display::automixIs (AutomixKey k) const { return ld::ld_dm2000_automix_is (automix.get(), (int32_t) k); }
 
+int Display::automixLit (AutomixKey k) const { return ld::ld_dm2000_automix_lit (automix.get(), (int32_t) k); }
+
 void Display::automixPress (AutomixKey k)
 {
     ld::ld_dm2000_automix_press (automix.get(), (int32_t) k, automixClock());
     // A run that starts takes the faders as they are now.
     automixTick();
+    refresh();
+}
+
+void Display::automixPressAuto (int channel)
+{
+    ld::ld_dm2000_automix_press_auto (automix.get(), channel);
+    refresh();
+}
+
+int Display::automixAutoLamp (int channel) const { return ld::ld_dm2000_automix_auto_lamp (automix.get(), channel); }
+
+bool Display::automixMidiIn (const juce::MidiMessage& m)
+{
+    return ld::ld_dm2000_automix_midi_in (automix.get(), m.getRawData(), (size_t) m.getRawDataSize(), automixClock());
+}
+
+juce::String Display::automixCounter() const { return takeString (ld::ld_dm2000_automix_counter (automix.get(), automixClock())); }
+
+juce::String Display::automixTimeText (double seconds) const { return takeString (ld::ld_dm2000_automix_time_text (automix.get(), seconds)); }
+
+double Display::getAutomixSetting (int which) const { return ld::ld_dm2000_automix_setting (automix.get(), which); }
+
+void Display::setAutomixSetting (int which, double value)
+{
+    ld::ld_dm2000_automix_set_setting (automix.get(), which, value);
+    refresh();
+}
+
+namespace
+{
+    // The memories' operations (ld_dm2000_automix_memory's numbers).
+    bool memoryOp (ld::LdDm2000Automix* a, int op, int m, const juce::String& title = {})
+    {
+        const Utf8 u (title);
+        return ld::ld_dm2000_automix_memory (a, op, m, reinterpret_cast<const uint8_t*> (u.data), u.size);
+    }
+}
+
+juce::String Display::getAutomixTitle (int m) const { return takeString (ld::ld_dm2000_automix_title (automix.get(), m)); }
+bool Display::isAutomixStored (int m) const { return (ld::ld_dm2000_automix_memory_state (automix.get(), m) & 1) != 0; }
+bool Display::isAutomixProtected (int m) const { return (ld::ld_dm2000_automix_memory_state (automix.get(), m) & 2) != 0; }
+juce::int64 Display::getAutomixBytes (int which) const { return ld::ld_dm2000_automix_bytes (automix.get(), which); }
+
+bool Display::storeAutomix (int m, const juce::String& title)
+{
+    const bool ok = memoryOp (automix.get(), 0, m, title);
+    refresh();
+    return ok;
+}
+
+bool Display::recallAutomix (int m)
+{
+    const bool ok = memoryOp (automix.get(), 1, m);
+    refresh();
+    return ok;
+}
+
+bool Display::clearAutomix (int m)
+{
+    const bool ok = memoryOp (automix.get(), 2, m);
+    refresh();
+    return ok;
+}
+
+bool Display::protectAutomix (int m, bool on)
+{
+    const bool ok = memoryOp (automix.get(), on ? 3 : 4, m);
+    refresh();
+    return ok;
+}
+
+bool Display::setAutomixTitle (int m, const juce::String& title)
+{
+    const bool ok = memoryOp (automix.get(), m < 0 ? 6 : 5, m, title);
+    refresh();
+    return ok;
+}
+
+bool Display::beginAutomixInsert (double from, double to)
+{
+    const bool ok = ld::ld_dm2000_automix_insert (automix.get(), 0, from, to);
+    refresh();
+    return ok;
+}
+
+void Display::setAutomixInsertPoints (double in, double out)
+{
+    insertIn = juce::jlimit (0.0, 86399.0, in);
+    insertOut = juce::jlimit (insertIn, 86399.0, out);
+    refresh();
+}
+
+bool Display::runAutomixJob()
+{
+    const bool ok = ld::ld_dm2000_automix_run_job (automix.get(), job.kind, job.channels.data(), job.params.data(), job.times.data(), job.source, job.destChannel, job.trimDb);
+    refresh();
+    return ok;
+}
+
+void Display::setEventFilter (int f)
+{
+    eventFilter = juce::jlimit (0, 9, f);
+    eventRow = 0;
+    refresh();
+}
+
+void Display::setEventChannel (int ch)
+{
+    eventChannel = juce::jlimit (-1, 95, ch);
+    eventRow = 0;
+    refresh();
+}
+
+int Display::getEventCount() const { return ld::ld_dm2000_automix_event_count (automix.get(), eventFilter, eventChannel); }
+
+void Display::setEventRow (int row)
+{
+    eventRow = juce::jlimit (0, juce::jmax (0, getEventCount() - 1), row);
+    refresh();
+}
+
+juce::String Display::getEventText (int row, int column) const { return takeString (ld::ld_dm2000_automix_event_text (automix.get(), eventFilter, eventChannel, row, column)); }
+
+void Display::nudgeEvent (int column, int steps)
+{
+    if (const int row = ld::ld_dm2000_automix_event_nudge (automix.get(), eventFilter, eventChannel, eventRow, column, steps); row >= 0)
+        eventRow = row;
+    refresh();
+}
+
+bool Display::eventOp (int op)
+{
+    // 0 DUPLICATE, 1 DELETE, 2 INSERT at the Capture memory's time, 3 SYNC (the timecode now),
+    // 4 LOCATE (the Capture memory's time) (pp.213-214).
+    const double capture = getAutomixSetting (12 + (int) getAutomixSetting (11));
+    const double t = op == 3 ? ld::ld_dm2000_automix_time (automix.get()) : capture;
+    int channel = eventChannel;
+    if (channel < 0)
+        if (auto* s = selected(); s != nullptr && s->getKind() == StripKind::Channel)
+            channel = s->getNumber() - 1;
+    const int ffiOp = op == 4 ? 3 : op;
+    const int row = ld::ld_dm2000_automix_event_op (automix.get(), eventFilter, eventChannel, eventRow, ffiOp, t, juce::jmax (0, channel));
+    if (row >= 0)
+        eventRow = row;
+    refresh();
+    return row >= 0 || op == 1;
+}
+
+void Display::captureTimecode()
+{
+    ld::ld_dm2000_automix_capture (automix.get(), automixClock());
     refresh();
 }
 
@@ -1515,10 +1670,80 @@ void Display::pressAutomixSafe (int channel)
         showMessage ("Not while recording."); // the safes are set while stopped or playing (p.200)
 }
 
+void Display::automixRecalled (int kind, int number, int strip)
+{
+    ld::ld_dm2000_automix_recalled (automix.get(), kind, number, strip, automixClock(), cueRecall);
+}
+
+void Display::recallSceneNumber (int n)
+{
+    // A scene recall playback asked for: no Recall Confirmation (scene 0, the initial data, isn't
+    // one of the show's).
+    if (n < 1 || n - 1 >= ctx.show.getNumScenes())
+        return;
+    memory = n;
+    doRecallScene();
+}
+
 void Display::automixTick()
 {
+    // MTC and MIDI Clock from the console's MIDI port (it may come after this display).
+    if (auto* midi = dynamic_cast<Dm2000Midi*> (ctx.consoleMidi); midi != nullptr && midi != timecodeMidi)
+    {
+        timecodeMidi = midi;
+        midi->onTimecode = [safe = juce::Component::SafePointer<Display> (this)] (const juce::MidiMessage& m)
+        {
+            if (safe != nullptr)
+                safe->automixMidiIn (m);
+        };
+    }
+    if (ctx.recording != nullptr)
+    {
+        // TIME REFERENCE RECORDER (Sidecar's): the recorder's play position.
+        const auto rate = ctx.recording->getRecorder().getSampleRate();
+        const bool playing = ctx.recording->getRecorder().isRolling() && rate > 0.0;
+
+        ld::ld_dm2000_automix_recorder_at (automix.get(), playing ? (double) ctx.recording->getPosition() / rate : std::numeric_limits<double>::quiet_NaN(), automixClock());
+    }
     // The Rust side reads and writes the Input Channels (and does nothing while stopped).
     ld::ld_dm2000_automix_run (automix.get(), automixClock());
+    // The recalls playback asks for (p.197): performed, not recorded again.
+    int kind = 0, number = 0, strip = 0;
+    while (ld::ld_dm2000_automix_take_cue (automix.get(), &kind, &number, &strip))
+    {
+        const juce::ScopedValueSetter<bool> asCue (cueRecall, true);
+        if (kind == 0)
+            recallSceneNumber (number);
+        else
+        {
+            static const Library libraries[] = { Library::Channel, Library::Gate, Library::Comp, Library::Eq, Library::Effects };
+            const auto l = libraries[juce::jlimit (1, 5, kind) - 1];
+            const auto& channels = ctx.engine.getChannels();
+            Strip* s = l != Library::Effects && juce::isPositiveAndBelow (strip, (int) channels.size()) ? channels[(size_t) strip].get() : nullptr;
+            if (l == Library::Effects || s != nullptr)
+                recallLibraryOn (l, number, s, strip);
+        }
+    }
+    // Mix Update Confirmation (p.277): a stop that recorded asks whether to keep the take.
+    if (ld::ld_dm2000_automix_asking (automix.get()))
+    {
+        if (! updateAsked)
+        {
+            updateAsked = true;
+            confirm ("Update the Automix with this take?", [this]
+            {
+                ld::ld_dm2000_automix_answer (automix.get(), true);
+                updateAsked = false;
+            });
+        }
+        else if (! isConfirming())
+        {
+            ld::ld_dm2000_automix_answer (automix.get(), false);
+            updateAsked = false;
+        }
+    }
+    else
+        updateAsked = false;
 }
 
 namespace
@@ -1535,6 +1760,48 @@ namespace
         time.steps = 301.0f;
         return time;
     }
+
+    double frameRate (int frames)
+    {
+        static const double rates[] = { 30.0, 30.0, 30.0 / 1.001, 30.0 / 1.001, 25.0, 24.0 };
+        return rates[juce::jlimit (0, 5, frames)];
+    }
+}
+
+KnobBinding Display::bindTimeValue (const juce::String& label, std::function<double()> get, std::function<void (double)> set, double lo, double hi)
+{
+    // A frame a step (a clock, 1/48 s, under MIDI CLOCK).
+    const auto perSecond = [this] { return (int) getAutomixSetting (0) == 2 ? 48.0 : frameRate ((int) getAutomixSetting (1)); };
+    KnobBinding b;
+    b.label = label;
+    b.get = [get, lo, hi] { return (float) ((get() - lo) / (hi - lo)); };
+    b.set = [set, lo, hi, perSecond] (float v)
+    {
+        const double rate = perSecond(), steps = std::round ((hi - lo) * rate);
+        set (lo + std::round ((double) juce::jlimit (0.0f, 1.0f, v) * steps) / rate);
+    };
+    b.text = [this, get] { return automixTimeText (get()); };
+    b.reset = [set, lo] { set (juce::jmax (0.0, lo)); };
+    b.steps = (float) (std::round ((hi - lo) * 30.0) + 1.0);
+    return b;
+}
+
+KnobBinding Display::bindAutomixTime (const juce::String& label, int setting)
+{
+    // OFFSET is signed and shown as it is (p.194); the other times start at 0.
+    const double lo = setting == 3 ? -86399.0 : 0.0;
+    auto b = bindTimeValue (label, [this, setting] { return getAutomixSetting (setting); }, [this, setting] (double v) { setAutomixSetting (setting, v); }, lo, 86399.0);
+    if (setting == 3)
+        b.text = [this]
+        {
+            const double v = getAutomixSetting (3);
+            const auto rate = (int) getAutomixSetting (0) == 2 ? 48.0 : frameRate ((int) getAutomixSetting (1));
+            const auto whole = (juce::int64) std::round (std::abs (v) * rate);
+            const int fps = juce::roundToInt (rate);
+            const auto two = [] (juce::int64 n) { return juce::String (n).paddedLeft ('0', 2); };
+            return juce::String (v < 0.0 ? "-" : "+") + two (whole / fps / 3600) + ":" + two (whole / fps / 60 % 60) + ":" + two (whole / fps % 60) + "." + two (whole % fps);
+        };
+    return b;
 }
 
 // The modes the Main and Fader Edit pages share, from `y` down (p.200): FADER EDIT, TOUCH SENSE,
@@ -1564,9 +1831,12 @@ void Display::buildAutomix (int)
     };
     flag (AutomixKey::Enable, { 8, 44, 48, 14 }, "ENABLE");
     flag (AutomixKey::AutoRec, { 60, 44, 54, 14 }, "AUTO REC");
-    flag (AutomixKey::Rec, { 118, 44, 40, 14 }, "REC");
-    flag (AutomixKey::Run, { 162, 44, 40, 14 }, "RUN");
-    flag (AutomixKey::Clock, { 206, 44, 106, 14 }, "SCENE CLOCK");
+    // REC from stop is Record-Ready (lit here while it flashes on the panel); PLAY starts the pass,
+    // recording if it is (p.197).
+    add (Cell::Toggle, { 118, 44, 30, 14 }, flagBinding ([this] { return automixLit (AutomixKey::Rec) != 0; }, [this] { automixPress (AutomixKey::Rec); }), "REC");
+    button ({ 152, 44, 34, 14 }, "PLAY", [this] { automixPress (AutomixKey::Play); });
+    button ({ 190, 44, 34, 14 }, "STOP", [this] { automixPress (AutomixKey::Stop); });
+    flag (AutomixKey::Clock, { 228, 44, 84, 14 }, "SCENE CLOCK");
     // OVERWRITE (p.196). SURROUND isn't here: Sidecar's DM2000 has no surround pan.
     static const std::pair<AutomixKey, const char*> over[] = { { AutomixKey::Fader, "FADER" }, { AutomixKey::On, "ON" }, { AutomixKey::Pan, "PAN" },
                                                                { AutomixKey::Aux, "AUX" }, { AutomixKey::AuxOn, "AUX ON" }, { AutomixKey::Eq, "EQ" } };
@@ -1581,11 +1851,11 @@ void Display::buildAutomix (int)
 
 void Display::drawAutomix (int)
 {
-    pageTitle ("AUTOMIX", automixIs (AutomixKey::Rec) ? "RECORDING" : automixIs (AutomixKey::Run) ? "RUNNING" : "STOPPED");
+    pageTitle ("AUTOMIX", automixIs (AutomixKey::Rec) ? "RECORDING" : automixIs (AutomixKey::Run) ? "RUNNING" : automixLit (AutomixKey::Rec) == 2 ? "REC READY" : "STOPPED");
     int safe = 0;
     for (int ch = 0; ch < 96; ++ch)
         safe += isAutomixSafe (ch) ? 1 : 0;
-    text (8, 62, "TIME " + clockText (ld::ld_dm2000_automix_time (automix.get())));
+    text (8, 62, "TIME CODE " + automixCounter());
     text (8, 73, "EVENTS " + juce::String (getAutomixEvents()) + "  CLOCK " + juce::String (automixIs (AutomixKey::Clock) ? "SCENE" : "INTERNAL") + "  SAFE CH " + juce::String (safe), true);
     frame ({ 4, 84, 312, 26 }, "OVERWRITE");
     frame ({ 4, 114, 124, 24 }, "FADER EDIT");
@@ -1598,7 +1868,7 @@ void Display::drawAutomix (int)
     text (8, 194, "TOUCH: a held fader records. LATCH: a touched one to the end. The", true);
     text (8, 202, "other values record from their first move. RETURN and TAKEOVER: a", true);
     text (8, 210, "fader at its punch out. TO END: a stop keeps what it left to the end.", true);
-    text (8, 218, "Safe channels (FADER pages) record nothing.", true);
+    text (8, 218, "REC, then [AUTO] arms a channel, PLAY records. Safe ones never do.", true);
 }
 
 void Display::buildFaderEdit (int arg)
@@ -1619,12 +1889,14 @@ void Display::buildFaderEdit (int arg)
         add (Cell::Toggle, { 16 + i * 6, 140, 5, 7 }, std::move (b));
     }
     automixModes (174);
+    // MOTOR (p.200): the faders follow playback; on again whenever a take records.
+    add (Cell::Toggle, { 244, 204, 68, 12 }, flagBinding ([this] { return automixIs (AutomixKey::Motor); }, [this] { automixPress (AutomixKey::Motor); }), "MOTOR");
 }
 
 void Display::drawFaderEdit (int arg)
 {
     const int first = arg * 48;
-    pageTitle ("CH" + juce::String (first + 1) + "-" + juce::String (first + 48) + " FADER EDIT", "TIME " + clockText (ld::ld_dm2000_automix_time (automix.get())));
+    pageTitle ("CH" + juce::String (first + 1) + "-" + juce::String (first + 48) + " FADER EDIT", "TC " + automixCounter());
     // The faders as bars (p.199), from -oo at the bottom; 0 dB dotted across.
     const int top = 38, bottom = 134;
     const int zero = bottom - juce::roundToInt (fader::dbToPos (0.0f) * (float) (bottom - top));
@@ -1658,9 +1930,8 @@ void Display::drawFaderEdit (int arg)
     frame ({ 240, 166, 76, 24 }, "UPDATE");
     frame ({ 4, 196, 200, 24 }, "EDIT OUT");
     text (134, 207, "TIME", true);
-    text (210, 199, "S: SAFE. ENTER", true);
-    text (210, 207, "TWICE: ALL OR", true);
-    text (210, 215, "NONE.", true);
+    frame ({ 240, 196, 76, 24 }, "FADERS");
+    text (100, 157, "S: SAFE. ENTER TWICE: ALL OR NONE.", true);
 }
 
 //==============================================================================
@@ -3829,17 +4100,31 @@ bool Display::storeLibrary (Library l, int m, const juce::String& title)
 
 bool Display::recallLibrary (Library l, int m)
 {
+    auto* s = selected();
+    if (! recallLibraryOn (l, m, s, fxUnit))
+        return false;
+    // The Automix records the recall (an Input Channel's, or an effects processor's) (p.197).
+    static const int kinds[] = { 1, 4, 2, 3, 5, 0, 0 }; // Channel, Eq, Gate, Comp, Effects, the patches
+    if (const int kind = kinds[(size_t) l]; kind == 5)
+        automixRecalled (kind, m, fxUnit);
+    else if (kind != 0 && s != nullptr && s->getKind() == StripKind::Channel)
+        automixRecalled (kind, m, s->getNumber() - 1);
+    return true;
+}
+
+bool Display::recallLibraryOn (Library l, int m, Strip* s, int unit)
+{
     const auto& spec = kLibraries[(size_t) l];
     if (m < spec.first || m > spec.last)
         return false;
-    auto* s = selected();
     bool ok = false;
+
     if (m < spec.firstUser)
     {
         if (presetTitle (l, m).isEmpty())
             return false;
         if (l == Library::Effects)
-            ok = ctx.engine.getFx().setModel (fxUnit, fxTypes()[m - 1]);
+            ok = ctx.engine.getFx().setModel (unit, fxTypes()[m - 1]);
         else if (s != nullptr && (l == Library::Comp || s->isInput()))
         {
             // A dynamics preset: its type, on the type's own values.
@@ -3864,7 +4149,7 @@ bool Display::recallLibrary (Library l, int m)
         if (file == juce::File())
             return false;
         if (l == Library::Effects)
-            ok = ctx.show.loadFxPreset (fxUnit, file).wasOk();
+            ok = ctx.show.loadFxPreset (unit, file).wasOk();
         else if (l == Library::InputPatch || l == Library::OutputPatch)
             ok = applyPatchText (l, file.loadFileAsString());
         else if (s != nullptr && (l != Library::Gate || s->isInput()))

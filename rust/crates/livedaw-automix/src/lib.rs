@@ -15,6 +15,9 @@
 //!   DM2000's pans, sends and EQ, which have no knob to hold): with TOUCH
 //!   SENSE it records from its first move in the take to the take's end. A
 //!   safe strip (the DM2000's Edit Safe) never punches in; its data plays.
+//!   An armed strip (the DM2000's [AUTO] keys, `set_armed`) is punched in
+//!   whole while a take records; with `arm_only` only those do without TOUCH
+//!   SENSE. A strip's playback may be turned off (`set_playback`).
 //! - A punched-in lane's take replaces the existing data as the pass reaches
 //!   it (ABSOLUTE); a level's may instead shift it by as much as it has been
 //!   moved (RELATIVE).
@@ -153,6 +156,11 @@ struct StripState {
     held: bool,
     /// Never punched in (the DM2000's Edit Safe).
     safe: bool,
+    /// Punched in whole while a take records, whatever TOUCH SENSE (the DM2000's
+    /// strip [AUTO] keys): every lane its group allows.
+    armed: bool,
+    /// Its data doesn't play (the DM2000's [AUTO] turned off in playback).
+    off: bool,
 }
 
 /// One automix: its mix, its undo buffer and its pass.
@@ -168,6 +176,9 @@ pub struct Automix {
     /// With `finish`'s END and RET, a level glides back over RETURN's time
     /// before it stays (the DM2000's TO END with RETURN), not at once (the 02R's).
     pub end_glides: bool,
+    /// With TOUCH SENSE off, only the armed strips punch in (`set_armed`: the
+    /// DM2000's [AUTO] keys), not every one.
+    pub arm_only: bool,
     return_time: f32,
     return_max: f32,
     rec: bool,
@@ -197,6 +208,7 @@ impl Automix {
             touch: TouchSense::Off,
             edit_out: EditOut::Off,
             end_glides: false,
+            arm_only: false,
             // Sidecar's choice: the manuals give the range, not the initial value.
             return_time: 1.0,
             return_max: RETURN_TIME_MAX,
@@ -294,6 +306,49 @@ impl Automix {
 
     pub fn is_safe(&self, strip: usize) -> bool {
         self.strips.get(strip).is_some_and(|s| s.safe)
+    }
+
+    /// Strip `strip` armed or not: while a take records an armed strip (not a
+    /// safe one) is punched in whole, whatever TOUCH SENSE (from the next tick).
+    pub fn set_armed(&mut self, strip: usize, armed: bool) {
+        if let Some(s) = self.strips.get_mut(strip) {
+            s.armed = armed;
+        }
+    }
+
+    pub fn is_armed(&self, strip: usize) -> bool {
+        self.strips.get(strip).is_some_and(|s| s.armed)
+    }
+
+    /// Strip `strip` punched out whole (the DM2000's [AUTO] in a take): not armed,
+    /// its latches and its hold let go, so only a new touch or move punches it in again.
+    pub fn punch_out(&mut self, strip: usize) {
+        let lanes = self.lanes.len();
+        if let Some(s) = self.strips.get_mut(strip) {
+            s.armed = false;
+            s.latched = false;
+            s.held = false;
+        }
+        for c in self.cells.iter_mut().skip(strip * lanes).take(lanes) {
+            c.latched = false;
+        }
+    }
+
+    /// Strip `strip`'s playback on or off: off, its data doesn't play (it is still followed).
+    pub fn set_playback(&mut self, strip: usize, on: bool) {
+        if let Some(s) = self.strips.get_mut(strip) {
+            s.off = !on;
+        }
+    }
+
+    pub fn is_playback(&self, strip: usize) -> bool {
+        self.strips.get(strip).is_some_and(|s| !s.off)
+    }
+
+    /// Whether lane `lane` of strip `strip` is in TAKEOVER's tail: punched out,
+    /// still recording until the existing data meets it.
+    pub fn in_takeover(&self, strip: usize, lane: usize) -> bool {
+        self.cells.get(strip * self.lanes.len() + lane).is_some_and(|c| matches!(c.tail, Tail::Takeover { .. }))
     }
 
     /// Whether strip `strip` records now (any of its lanes).
@@ -576,7 +631,7 @@ impl Automix {
             }
             let i = m.strip * lanes + m.lane;
             self.cells[i].base = m.value;
-            if self.enable {
+            if self.enable && !self.strips[m.strip].off {
                 self.cells[i].value = m.value;
                 values[i] = m.value;
                 wrote = true;
@@ -592,9 +647,10 @@ impl Automix {
         for s in 0..n {
             let st = &mut self.strips[s];
             let rec = self.rec && !st.safe;
+            let armed = rec && st.armed;
             let held = rec
                 && match self.touch {
-                    TouchSense::Off => true,
+                    TouchSense::Off => !self.arm_only,
                     TouchSense::Touch => st.held,
                     TouchSense::Latch => {
                         st.latched |= st.held;
@@ -606,13 +662,14 @@ impl Automix {
                 let i = s * lanes + l;
                 let over = self.overwrite.get(lane.group).copied().unwrap_or(false);
                 let c = &mut self.cells[i];
-                let punched = if lane.by_moving && self.touch != TouchSense::Off {
-                    // Moved in the take: recording from now to its end.
-                    c.latched |= rec && over && lane.moved(c.value, values[i]);
-                    rec && c.latched
-                } else {
-                    held
-                };
+                let punched = armed
+                    || if lane.by_moving && self.touch != TouchSense::Off {
+                        // Moved in the take: recording from now to its end.
+                        c.latched |= rec && over && lane.moved(c.value, values[i]);
+                        rec && c.latched
+                    } else {
+                        held
+                    };
                 let was = c.punched;
                 c.punched = punched;
                 any |= punched;
@@ -652,7 +709,7 @@ impl Automix {
                 }
                 self.next += 1;
                 c.base = m.value;
-                if self.enable {
+                if self.enable && !self.strips[m.strip].off {
                     c.value = m.value;
                     values[i] = m.value;
                     wrote = true;
@@ -692,7 +749,7 @@ impl Automix {
             }
             c.base = existing;
             self.next += 1;
-            if self.enable {
+            if self.enable && !self.strips[m.strip].off {
                 c.value = existing;
                 values[i] = existing;
                 wrote = true;

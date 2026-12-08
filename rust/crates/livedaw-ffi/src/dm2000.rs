@@ -5,7 +5,9 @@
 //! `LdDm2000Automix` of its own.
 
 use super::guard;
-use livedaw_dm2000::automix::{Automix, Key};
+use crate::session::LdString;
+use livedaw_dm2000::automix::edit::{Column, Filter, Item, Job, JobKind};
+use livedaw_dm2000::automix::{Automix, Key, CHANNELS, MEMORIES};
 use livedaw_dm2000::{Event, Midi, Setup, SETUP_BYTES};
 use livedaw_engine::{Engine, Profile};
 
@@ -509,14 +511,20 @@ pub unsafe extern "C" fn ld_dm2000_automix_tick(
     })
 }
 
-/// A scene was recalled at `now`: with SCENE CLOCK the clock starts again.
+/// A scene was recalled at `now` (the one last recalled again): with SCENE CLOCK
+/// the clock starts again. `ld_dm2000_automix_recalled` says which.
 ///
 /// # Safety
 /// `p` is from `ld_dm2000_automix_create` (or null).
 #[no_mangle]
 pub unsafe extern "C" fn ld_dm2000_automix_scene_recalled(p: *mut LdDm2000Automix, now: f64) {
     if let Some(p) = p.as_mut() {
-        p.am.scene_recalled(now);
+        guard((), || {
+            p.sync_in();
+            let scene = p.am.last_scene();
+            p.am.scene_recalled(scene, now, false);
+            p.sync_out();
+        });
     }
 }
 
@@ -529,7 +537,7 @@ pub unsafe extern "C" fn ld_dm2000_automix_events(p: *const LdDm2000Automix) -> 
     synced(p).map_or(0, |p| p.am.events().min(i32::MAX as usize) as i32)
 }
 
-/// The clock, in seconds since the run started.
+/// The pass's position: the timecode (less OFFSET) it last ran at.
 ///
 /// # Safety
 /// `p` is from `ld_dm2000_automix_create` (or null).
@@ -558,6 +566,479 @@ pub unsafe extern "C" fn ld_dm2000_automix_set_return_time(p: *mut LdDm2000Autom
     }
 }
 
+/// The mutable handle, read again from the show first; written back after `f`.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+unsafe fn with<R>(p: *mut LdDm2000Automix, none: R, f: impl FnOnce(&mut LdDm2000Automix) -> R) -> R {
+    let Some(p) = p.as_mut() else { return none };
+    guard(none, || {
+        p.sync_in();
+        let r = f(p);
+        p.sync_out();
+        r
+    })
+}
+
+/// How key `key` shows: 0 off, 1 lit, 2 flashing (REC in Record-Ready, [RETURN] for TAKEOVER).
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_lit(p: *const LdDm2000Automix, key: i32) -> i32 {
+    match (synced(p), Key::from_i32(key)) {
+        (Some(p), Some(key)) => p.am.lit(key) as i32,
+        _ => 0,
+    }
+}
+
+/// Input Channel `channel`'s (0-95) strip [AUTO] pressed (p.199).
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_press_auto(p: *mut LdDm2000Automix, channel: i32) {
+    if let Ok(ch) = usize::try_from(channel) {
+        with(p, (), |p| p.am.press_auto(ch));
+    }
+}
+
+/// Input Channel `channel`'s [AUTO] lamp: 0 off, 1 green, 2 orange, 3 red, 4 red flashing.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_auto_lamp(p: *const LdDm2000Automix, channel: i32) -> i32 {
+    match (synced(p), usize::try_from(channel)) {
+        (Some(p), Ok(ch)) => p.am.auto_lamp(ch) as i32,
+        _ => 0,
+    }
+}
+
+/// MTC or MIDI Clock the console's MIDI input received at `now`: true if it was one.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null); `data` holds `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_midi_in(p: *mut LdDm2000Automix, data: *const u8, len: usize, now: f64) -> bool {
+    let Some(p) = p.as_mut() else { return false };
+    if data.is_null() || len == 0 {
+        return false;
+    }
+    let bytes = std::slice::from_raw_parts(data, len);
+    guard(false, || p.am.midi_in(bytes, now))
+}
+
+/// The recorder's play position (TIME REFERENCE RECORDER) at `now`: NaN while it is stopped.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_recorder_at(p: *mut LdDm2000Automix, position: f64, now: f64) {
+    if let Some(p) = p.as_mut() {
+        p.am.recorder_at(position.is_finite().then_some(position), now);
+    }
+}
+
+/// A recall at `now`: `kind` 0 a scene (`number` 0-99), 1 a channel library, 2 gate, 3 comp, 4 EQ
+/// (on Input Channel `strip`), 5 an effects library (on processor `strip`); `by_playback` a cue's.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_recalled(
+    p: *mut LdDm2000Automix,
+    kind: i32,
+    number: i32,
+    strip: i32,
+    now: f64,
+    by_playback: bool,
+) {
+    let (Ok(kind), Ok(number)) = (u8::try_from(kind), u16::try_from(number)) else { return };
+    let strip = usize::try_from(strip).ok();
+    with(p, (), |p| {
+        if kind == livedaw_dm2000::automix::cue::SCENE {
+            p.am.scene_recalled(number, now, by_playback);
+        } else {
+            p.am.library_recalled(kind, number, strip, by_playback);
+        }
+    });
+}
+
+/// The next recall playback asks for (true), as `ld_dm2000_automix_recalled`'s kind, number and strip (-1 none).
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null); the outs are null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_take_cue(p: *mut LdDm2000Automix, kind: *mut i32, number: *mut i32, strip: *mut i32) -> bool {
+    let Some(c) = p.as_mut().and_then(|p| p.am.take_cue()) else { return false };
+    for (out, v) in [(kind, c.kind as i32), (number, c.number as i32), (strip, c.strip.map_or(-1, |s| s as i32))] {
+        if let Some(o) = out.as_mut() {
+            *o = v;
+        }
+    }
+    true
+}
+
+/// The TIME CODE counter at `now` ("hh:mm:ss.ff", MIDI Clock's "bar:beat:clock"). Free with ld_string_free.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_counter(p: *const LdDm2000Automix, now: f64) -> *mut LdString {
+    LdString::new(synced(p).map_or(String::new(), |p| p.am.counter_text(now)))
+}
+
+/// A position in the Automix (IN, OUT, a capture...) as the counters show it.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_time_text(p: *const LdDm2000Automix, seconds: f64) -> *mut LdString {
+    LdString::new(synced(p).map_or(String::new(), |p| p.am.position_text(seconds)))
+}
+
+/// The timecode settings and preferences (see the header) by number.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_setting(p: *const LdDm2000Automix, which: i32) -> f64 {
+    synced(p).map_or(0.0, |p| p.am.setting(which))
+}
+
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_set_setting(p: *mut LdDm2000Automix, which: i32, value: f64) {
+    with(p, (), |p| p.am.set_setting(which, value));
+}
+
+/// The Time Signature map's entry `index` (true if there is one).
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null); the outs are null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_signature(
+    p: *const LdDm2000Automix,
+    index: i32,
+    bar: *mut i32,
+    beats: *mut i32,
+    note: *mut i32,
+) -> bool {
+    let Some(p) = synced(p) else { return false };
+    let Some(s) = usize::try_from(index).ok().and_then(|i| p.am.tc.signatures().get(i)) else { return false };
+    for (out, v) in [(bar, s.bar as i32), (beats, s.beats as i32), (note, s.note as i32)] {
+        if let Some(o) = out.as_mut() {
+            *o = v;
+        }
+    }
+    true
+}
+
+/// Entry `index` set (or added after the last; the first stays at bar 1), or with `beats` 0 removed.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_set_signature(p: *mut LdDm2000Automix, index: i32, bar: i32, beats: i32, note: i32) -> bool {
+    let Ok(i) = usize::try_from(index) else { return false };
+    with(p, false, |p| {
+        let done = if beats == 0 {
+            p.am.tc.remove_signature(i)
+        } else {
+            let s = livedaw_dm2000::timecode::Signature {
+                bar: bar.clamp(1, 9999) as u32,
+                beats: beats.clamp(1, 16) as u8,
+                note: note.clamp(1, 16) as u8,
+            };
+            p.am.tc.set_signature(i, s)
+        };
+        p.am.dirty |= done;
+        done
+    })
+}
+
+/// A title: `memory` 0-15's, or -1 the current Automix's. Free with ld_string_free.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_title(p: *const LdDm2000Automix, memory: i32) -> *mut LdString {
+    let title = synced(p).map_or(String::new(), |p| match usize::try_from(memory) {
+        Ok(i) => p.am.memory(i).map_or(String::new(), |m| m.title.clone()),
+        Err(_) => p.am.title().to_owned(),
+    });
+    LdString::new(title)
+}
+
+/// The memories (p.173): `op` 0 STORE the current Automix into `memory` as `title` (empty: its
+/// own), 1 RECALL, 2 CLEAR, 3 PROTECT on, 4 PROTECT off, 5 its title set, 6 the current one's title
+/// set. False when refused (protected, no room, a pass running, nothing there).
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null); `utf8` holds `len` bytes (or is null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_memory(p: *mut LdDm2000Automix, op: i32, memory: i32, utf8: *const u8, len: usize) -> bool {
+    let title = if utf8.is_null() { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(utf8, len)).into_owned() };
+    let i = usize::try_from(memory).unwrap_or(usize::MAX);
+    with(p, false, |p| match op {
+        0 => p.am.store(i, &title),
+        1 => p.am.recall(i),
+        2 => p.am.clear_memory(i),
+        3 | 4 if i < MEMORIES => {
+            p.am.set_protect(i, op == 3);
+            true
+        }
+        5 => p.am.set_memory_title(i, &title),
+        6 => {
+            p.am.set_title(&title);
+            true
+        }
+        _ => false,
+    })
+}
+
+/// Memory `memory`'s state: bit 0 it holds an Automix, bit 1 PROTECT.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_memory_state(p: *const LdDm2000Automix, memory: i32) -> i32 {
+    let (Some(p), Ok(i)) = (synced(p), usize::try_from(memory)) else { return 0 };
+    p.am.is_stored(i) as i32 | (p.am.memory(i).is_some_and(|m| m.protect) as i32) << 1
+}
+
+/// Sizes in bytes: `which` 0-15 a memory's, -1 the current Automix's, -2 the undo buffer's, -3 FREE, -4 the whole.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_bytes(p: *const LdDm2000Automix, which: i32) -> i64 {
+    let Some(p) = synced(p) else { return 0 };
+    let n = match which {
+        -1 => p.am.current_bytes(),
+        -2 => p.am.undo_bytes(),
+        -3 => p.am.free_bytes(),
+        -4 => livedaw_dm2000::automix::CAPACITY,
+        i => usize::try_from(i).map_or(0, |i| p.am.memory_bytes(i)),
+    };
+    n as i64
+}
+
+/// INSERT (pp.203-205): `op` 0 into Insert mode between `from` and `to` (the page asked; false while
+/// a pass runs), 1 out of it without inserting. INSERT pressed again puts the values in.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_insert(p: *mut LdDm2000Automix, op: i32, from: f64, to: f64) -> bool {
+    with(p, false, |p| match op {
+        0 if from.is_finite() && to.is_finite() => p.am.begin_insert(from, to),
+        1 => {
+            p.am.end_insert();
+            true
+        }
+        _ => false,
+    })
+}
+
+/// Insert mode's IN and OUT, while in it.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null); the outs are null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_insert_range(p: *const LdDm2000Automix, from: *mut f64, to: *mut f64) -> bool {
+    let Some((a, b)) = synced(p).and_then(|p| p.am.insert_range()) else { return false };
+    if let Some(o) = from.as_mut() {
+        *o = a;
+    }
+    if let Some(o) = to.as_mut() {
+        *o = b;
+    }
+    true
+}
+
+/// Mix Update Confirmation (p.277): whether a stop asks to keep the take, and the answer.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_asking(p: *const LdDm2000Automix) -> bool {
+    synced(p).is_some_and(|p| p.am.is_asking())
+}
+
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_answer(p: *mut LdDm2000Automix, keep: bool) {
+    with(p, (), |p| p.am.answer_update(keep));
+}
+
+/// The Event Job page's job (pp.209-212): `kind` 0 ERASE, 1 COPY, 2 MOVE/MERGE, 3 TRIM; `channels`
+/// the 96 Input Channels picked (non-zero), `params` the PARAMETERS window's 41 buttons; `times`
+/// IN, OUT, the destination's TIME, TRIM IN and TRIM OUT (seconds); `source` -1 CURRENT or a memory
+/// 0-15; `dest_channel` the first destination channel; `trim_db` TRIM's LEVEL. False while a pass runs.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null); `channels` holds 96 bytes, `params` 41, `times` 5.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ld_dm2000_automix_run_job(
+    p: *mut LdDm2000Automix,
+    kind: i32,
+    channels: *const u8,
+    params: *const u8,
+    times: *const f64,
+    source: i32,
+    dest_channel: i32,
+    trim_db: f32,
+) -> bool {
+    use livedaw_dm2000::automix::edit::param;
+    let Some(kind) = JobKind::from_i32(kind) else { return false };
+    if channels.is_null() || params.is_null() || times.is_null() {
+        return false;
+    }
+    let chs = std::slice::from_raw_parts(channels, CHANNELS);
+    let ps = std::slice::from_raw_parts(params, param::COUNT);
+    let t = std::slice::from_raw_parts(times, 5);
+    if t.iter().any(|x| !x.is_finite()) {
+        return false;
+    }
+    let job = Job {
+        kind,
+        channels: chs.iter().map(|&c| c != 0).collect(),
+        from: t[0],
+        to: t[1],
+        source: usize::try_from(source).ok(),
+        dest_time: t[2].max(0.0),
+        dest_channel: usize::try_from(dest_channel).unwrap_or(0).min(CHANNELS - 1),
+        params: ps.iter().map(|&c| c != 0).collect(),
+        trim_in: t[3],
+        trim_out: t[4],
+        trim_db: if trim_db.is_finite() { trim_db } else { 0.0 },
+    };
+    with(p, false, |p| p.am.run_job(&job))
+}
+
+/// The Event Edit list of `filter` (0 SCENE/LIB, 1 FADER, 2 ON, 3 PAN, 4 EQ-ON, 5 EQ-FREQ, 6 EQ-Q,
+/// 7 EQ-GAIN, 8 AUX, 9 AUX ON), of Input Channel `channel` only (-1 every one).
+fn event_items(am: &Automix, filter: i32, channel: i32) -> Option<Vec<Item>> {
+    Some(am.event_list(Filter::from_i32(filter)?, usize::try_from(channel).ok()))
+}
+
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_event_count(p: *const LdDm2000Automix, filter: i32, channel: i32) -> i32 {
+    synced(p).and_then(|p| event_items(&p.am, filter, channel)).map_or(0, |l| l.len().min(i32::MAX as usize) as i32)
+}
+
+/// Row `row`'s column `column` (0 TIME CODE, 1 CH, 2 AUX/BAND/the recall, 3 the value). Free with ld_string_free.
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_event_text(p: *const LdDm2000Automix, filter: i32, channel: i32, row: i32, column: i32) -> *mut LdString {
+    let text = synced(p).and_then(|p| {
+        let list = event_items(&p.am, filter, channel)?;
+        let r = p.am.event_row(*list.get(usize::try_from(row).ok()?)?)?;
+        Some(match column {
+            0 => r.time,
+            1 => r.channel,
+            2 => r.what,
+            _ => r.value,
+        })
+    });
+    LdString::new(text.unwrap_or_default())
+}
+
+/// Row `row`'s `column` stepped `steps` times (TIME by frames): its row after (-1 none).
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_event_nudge(
+    p: *mut LdDm2000Automix,
+    filter: i32,
+    channel: i32,
+    row: i32,
+    column: i32,
+    steps: i32,
+) -> i32 {
+    let Some(column) = Column::from_i32(column) else { return -1 };
+    with(p, None, |p| {
+        let list = event_items(&p.am, filter, channel)?;
+        let it = *list.get(usize::try_from(row).ok()?)?;
+        let it = p.am.event_nudge(it, column, steps)?;
+        row_of(&p.am, filter, channel, it)
+    })
+    .unwrap_or(-1)
+}
+
+/// Where event `it` is on the list.
+fn row_of(am: &Automix, filter: i32, channel: i32, it: Item) -> Option<i32> {
+    event_items(am, filter, channel)?.iter().position(|&x| x == it).map(|r| r as i32)
+}
+
+/// The Event Edit page's buttons: `op` 0 DUPLICATE row `row`, 1 DELETE it, 2 INSERT an event of the
+/// filter's kind at `t` on Input Channel `at_channel` (its value as it is on the attached engine), 3
+/// the row nearest `t` (SYNC, LOCATE). The row it leaves the list at (-1 none).
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ld_dm2000_automix_event_op(
+    p: *mut LdDm2000Automix,
+    filter: i32,
+    channel: i32,
+    row: i32,
+    op: i32,
+    t: f64,
+    at_channel: i32,
+) -> i32 {
+    with(p, None, |p| {
+        let f = Filter::from_i32(filter)?;
+        let list = event_items(&p.am, filter, channel)?;
+        let at = |r: i32| usize::try_from(r).ok().and_then(|r| list.get(r).copied());
+        match op {
+            0 => {
+                let it = p.am.event_duplicate(at(row)?)?;
+                row_of(&p.am, filter, channel, it)
+            }
+            1 => {
+                p.am.event_delete(at(row)?);
+                let n = event_items(&p.am, filter, channel)?.len() as i32;
+                Some(row.min(n - 1))
+            }
+            2 => {
+                let ch = usize::try_from(at_channel).ok()?;
+                let lane = Automix::insert_lane(f);
+                // SAFETY: the host keeps the attached engine alive.
+                let value = match (lane, p.engine.as_ref()) {
+                    (Some(l), Some(e)) => livedaw_dm2000::automix::read_lane(e, ch, l).unwrap_or(0.0),
+                    _ => 0.0,
+                };
+                let it = p.am.event_insert(f, ch, if t.is_finite() { t } else { 0.0 }, value)?;
+                row_of(&p.am, filter, channel, it)
+            }
+            3 if t.is_finite() => (!list.is_empty()).then(|| p.am.event_near(&list, t) as i32),
+            _ => None,
+        }
+    })
+    .unwrap_or(-1)
+}
+
+/// CAPTURE (p.214): the timecode now into the Capture memory chosen (setting 11).
+///
+/// # Safety
+/// `p` is from `ld_dm2000_automix_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_dm2000_automix_capture(p: *mut LdDm2000Automix, now: f64) {
+    with(p, (), |p| p.am.capture_now(now));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,8 +1050,15 @@ mod tests {
             let mut faders = [0.0f32; 2];
             let mut ons = [1u8; 2];
             let tick = |p, t, f: &mut [f32; 2], o: &mut [u8; 2]| ld_dm2000_automix_tick(p, t, f.as_mut_ptr(), o.as_mut_ptr(), 2);
+            // REC: Record-Ready (flashing); [AUTO] arms the two channels; PLAY records.
             ld_dm2000_automix_press(p, Key::Rec as i32, 0.0);
+            assert_eq!(ld_dm2000_automix_lit(p, Key::Rec as i32), 2);
+            ld_dm2000_automix_press_auto(p, 0);
+            ld_dm2000_automix_press_auto(p, 1);
+            assert_eq!(ld_dm2000_automix_auto_lamp(p, 0), 2, "orange");
+            ld_dm2000_automix_press(p, Key::Play as i32, 0.0);
             assert!(!tick(p, 0.0, &mut faders, &mut ons));
+            assert_eq!(ld_dm2000_automix_auto_lamp(p, 1), 3, "red");
             assert!(ld_dm2000_automix_is(p, Key::Rec as i32) && ld_dm2000_automix_is(p, Key::Run as i32));
             faders[1] = -6.0;
             ons[0] = 0;
@@ -605,6 +1093,8 @@ mod tests {
             ld_dm2000_automix_attach(p, &e);
             let ch = e.strips(StripKind::Channel)[0].clone();
             ld_dm2000_automix_press(p, Key::Rec as i32, 0.0);
+            ld_dm2000_automix_press_auto(p, 0);
+            ld_dm2000_automix_press(p, Key::Play as i32, 0.0);
             ld_dm2000_automix_run(p, 0.0);
             ch.params.pan.store(30.0);
             ld_dm2000_automix_run(p, 1.0);
@@ -630,6 +1120,79 @@ mod tests {
             assert!(ld_dm2000_automix_existing(p, 0).is_finite() && !ld_dm2000_automix_recording(p, 0));
             assert!(ld_dm2000_automix_set_safe(p, -1, true) && ld_dm2000_automix_safe(p, 95));
             assert!(!ld_dm2000_automix_set_safe(p, -2, true));
+            ld_dm2000_automix_destroy(p);
+        }
+    }
+
+    unsafe fn text(s: *mut LdString) -> String {
+        let s = Box::from_raw(s);
+        s.0.clone()
+    }
+
+    #[test]
+    fn memories_settings_jobs_and_the_event_list_through_the_c_calls() {
+        use livedaw_dm2000::automix::edit::param;
+        unsafe {
+            let p = ld_dm2000_automix_create();
+            let mut faders = [0.0f32; 2];
+            let mut ons = [1u8; 2];
+            ld_dm2000_automix_press(p, Key::Rec as i32, 0.0);
+            ld_dm2000_automix_press_auto(p, 0);
+            ld_dm2000_automix_press(p, Key::Play as i32, 0.0);
+            ld_dm2000_automix_tick(p, 0.0, faders.as_mut_ptr(), ons.as_mut_ptr(), 2);
+            faders[0] = -10.0;
+            ld_dm2000_automix_tick(p, 1.0, faders.as_mut_ptr(), ons.as_mut_ptr(), 2);
+            ld_dm2000_automix_recalled(p, 0, 4, -1, 1.5, false);
+            ld_dm2000_automix_press(p, Key::Stop as i32, 2.0);
+            assert_eq!(text(ld_dm2000_automix_counter(p, 3.0)), "00:00:00.00");
+            // A memory.
+            let title = b"INTRO";
+            assert!(ld_dm2000_automix_memory(p, 0, 2, title.as_ptr(), title.len()));
+            assert_eq!(text(ld_dm2000_automix_title(p, 2)), "INTRO");
+            assert_eq!(ld_dm2000_automix_memory_state(p, 2), 1);
+            assert!(ld_dm2000_automix_memory(p, 3, 2, std::ptr::null(), 0));
+            assert_eq!(ld_dm2000_automix_memory_state(p, 2), 3);
+            assert!(!ld_dm2000_automix_memory(p, 2, 2, std::ptr::null(), 0), "protected");
+            assert!(ld_dm2000_automix_bytes(p, 2) > 0 && ld_dm2000_automix_bytes(p, -3) < ld_dm2000_automix_bytes(p, -4));
+            // Settings: INT START TIME one hour.
+            ld_dm2000_automix_set_setting(p, 2, 3600.0);
+            assert_eq!(ld_dm2000_automix_setting(p, 2), 3600.0);
+            assert_eq!(text(ld_dm2000_automix_time_text(p, 3601.0)), "01:00:01.00");
+            ld_dm2000_automix_set_setting(p, 2, 0.0);
+            assert!(ld_dm2000_automix_set_signature(p, 1, 5, 3, 4));
+            let (mut bar, mut beats, mut note) = (0, 0, 0);
+            assert!(ld_dm2000_automix_signature(p, 1, &mut bar, &mut beats, &mut note) && (bar, beats, note) == (5, 3, 4));
+            assert!(ld_dm2000_automix_set_signature(p, 1, 0, 0, 0) && !ld_dm2000_automix_signature(p, 1, &mut bar, &mut beats, &mut note));
+            // The event list: CH1's fader move and the scene recall.
+            assert_eq!(ld_dm2000_automix_event_count(p, 1, -1), 1);
+            assert_eq!(text(ld_dm2000_automix_event_text(p, 1, -1, 0, 3)), "-10.0");
+            assert_eq!(text(ld_dm2000_automix_event_text(p, 0, -1, 0, 3)), "004");
+            assert_eq!(ld_dm2000_automix_event_nudge(p, 1, -1, 0, 0, 30), 0);
+            assert_eq!(text(ld_dm2000_automix_event_text(p, 1, -1, 0, 0)), "00:00:02.00");
+            assert_eq!(ld_dm2000_automix_event_op(p, 1, -1, 0, 0, 0.0, 0), 1);
+            assert_eq!(ld_dm2000_automix_event_count(p, 1, -1), 2);
+            assert_eq!(ld_dm2000_automix_event_op(p, 1, -1, 1, 1, 0.0, 0), 0);
+            assert_eq!(ld_dm2000_automix_event_op(p, 2, -1, 0, 2, 0.5, 1), 0, "an ON of CH2 inserted");
+            assert_eq!(text(ld_dm2000_automix_event_text(p, 2, 1, 0, 1)), "CH02");
+            // A job: ERASE CH1 over all.
+            let mut chs = [0u8; CHANNELS];
+            chs[0] = 1;
+            let mut params = [1u8; param::COUNT];
+            params[param::SCENE] = 0;
+            let times = [0.0, 100.0, 0.0, 0.0, 0.0];
+            assert!(ld_dm2000_automix_run_job(p, 0, chs.as_ptr(), params.as_ptr(), times.as_ptr(), -1, 0, 0.0));
+            assert_eq!(ld_dm2000_automix_event_count(p, 1, -1), 0);
+            // INSERT mode.
+            assert!(ld_dm2000_automix_insert(p, 0, 1.0, 2.0));
+            let (mut a, mut b) = (0.0, 0.0);
+            assert!(ld_dm2000_automix_insert_range(p, &mut a, &mut b) && (a, b) == (1.0, 2.0));
+            assert!(ld_dm2000_automix_insert(p, 1, 0.0, 0.0) && !ld_dm2000_automix_insert_range(p, &mut a, &mut b));
+            // Recalls asked for by playback.
+            ld_dm2000_automix_press(p, Key::Play as i32, 10.0);
+            ld_dm2000_automix_tick(p, 11.5, faders.as_mut_ptr(), ons.as_mut_ptr(), 2);
+            let (mut k, mut n, mut s) = (9, 9, 9);
+            assert!(ld_dm2000_automix_take_cue(p, &mut k, &mut n, &mut s) && (k, n, s) == (0, 4, -1));
+            assert!(!ld_dm2000_automix_take_cue(p, &mut k, &mut n, &mut s));
             ld_dm2000_automix_destroy(p);
         }
     }
