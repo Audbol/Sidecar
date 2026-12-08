@@ -873,8 +873,7 @@ void SetupScreen::build()
             else if (subTab == 1)
                 dimPage ({ "Touchscreens|100 %", "LEDs|100 %", "Switch Backlights|100 %", "Strip LCD Displays|100 %", "LED Strip Intensity|50 %", "LED Strip Colour Tone|Warm" });
             else
-                dimPage ({ "Order|Numerical", "Frozen Strips In Spill|OFF", "Place DCA On Surface|OFF", "Layout|Auto", "Right To Left|OFF", "Spill Active|OFF", "MCA: All DCAs|OFF",
-                           "MCA: Individual DCAs|OFF", "Choose DCAs|Choose" });
+                buildSpills();
             break;
         case Audio:
             switch (subTab)
@@ -936,6 +935,57 @@ void SetupScreen::buildPrefs()
     addDim ({ 760, 352, 80, 28 }, "Edit", juce::Colours::white);
     addLabel ({ 572.0f, 398.0f, 260.0f, 26.0f }, "Start Scene:  1", 14.0f, juce::Justification::centredLeft, true);
     addLabel ({ 572.0f, 440.0f, 260.0f, 26.0f }, "End Scene:  " + juce::String (juce::jmax (1, ctx.show.getNumScenes())), 14.0f, juce::Justification::centredLeft, true);
+}
+
+void SetupScreen::buildSpills()
+{
+    // The guide's 10.6: the spills' options at the left, Spill Active under them; MCA (Sidecar
+    // has none) dimmed at the right.
+    auto& prefs = ctx.settings;
+    const auto flip = [&prefs] (const char* key) { return [&prefs, key] { prefs.setValue (key, ! prefs.getBoolValue (key, false)); }; };
+    const auto onOf = [&prefs] (const char* key) { return [&prefs, key] { return prefs.getBoolValue (key, false); }; };
+    addArea ({ 28.0f, 96.0f, 520.0f, 426.0f }, "DCA/MCA Spills");
+    addLabel ({ 48.0f, 132.0f, 180.0f, 36.0f }, "Order", 14.0f);
+    const bool byStrip = prefs.getBoolValue (kSpillOrderStrip, false);
+    addMenu ({ 240, 132, 280, 36 }, byStrip ? "Strip" : "Numerical", [byStrip] (juce::PopupMenu& m)
+    {
+        m.addItem (1, "Numerical", true, ! byStrip);
+        m.addItem (2, "Strip", true, byStrip);
+    }, [this, &prefs] (int id) { prefs.setValue (kSpillOrderStrip, id == 2); rebuild(); });
+    addSwitch ({ 48, 180, 472, 36 }, "Frozen Strips In Spill", onOf (kSpillFrozen), flip (kSpillFrozen));
+    addSwitch ({ 48, 226, 472, 36 }, "Place DCA On Surface", onOf (kSpillPlaceDca), flip (kSpillPlaceDca));
+    addLabel ({ 48.0f, 274.0f, 180.0f, 36.0f }, "Layout", 14.0f);
+    const bool manual = prefs.getBoolValue (kSpillManual, false);
+    addMenu ({ 240, 274, 280, 36 }, manual ? "Manual" : "Auto", [manual] (juce::PopupMenu& m)
+    {
+        m.addItem (1, "Auto", true, ! manual);
+        m.addItem (2, "Manual", true, manual);
+    }, [this, &prefs] (int id) { prefs.setValue (kSpillManual, id == 2); rebuild(); });
+    // Manual: the banks the spill takes.
+    const int banks = numBanks ? numBanks() : 1;
+    for (int b = 0; b < banks; ++b)
+    {
+        auto& k = addKey ({ 240 + b * 96, 320, 88, 32 }, "Bank " + juce::String (b + 1), juce::Colours::white, [&prefs, b]
+        {
+            prefs.setValue (kSpillBanks, prefs.getIntValue (kSpillBanks, 1) ^ (1 << b));
+        });
+        k.pale = true;
+        k.isOn = [&prefs, b] { return (prefs.getIntValue (kSpillBanks, 1) >> b & 1) != 0; };
+        k.litFill = kCyan;
+        k.setEnabled (manual);
+    }
+    addSwitch ({ 48, 366, 472, 36 }, "Right To Left", onOf (kSpillRightToLeft), flip (kSpillRightToLeft));
+    auto& active = addKey ({ 160, 436, 248, 48 }, "Spill Active", kRed, [this, &prefs]
+    {
+        prefs.setValue (kSpillActive, ! spillActive (prefs));
+        if (desk.endSpill())
+            desk.rebindStrips();
+    });
+    active.isOn = [&prefs] { return spillActive (prefs); };
+    addArea ({ 556.0f, 96.0f, 300.0f, 200.0f }, "MCA Activation");
+    addSwitch ({ 568, 134, 276, 36 }, "All DCAs", [] { return false; }, [] {}, false);
+    addSwitch ({ 568, 180, 276, 36 }, "Individual DCAs", [] { return false; }, [] {}, false);
+    addDim ({ 640, 232, 130, 34 }, "Choose DCAs", juce::Colours::white);
 }
 
 void SetupScreen::buildSip()

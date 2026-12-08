@@ -7,7 +7,8 @@
 
 /** The multitrack recorder as the WING-LIVE card's SD 1: its session list
     and markers, for the WING remote (`/cards/wlive/1`) and the custom
-    controls' SD-1 RECORDER, SESSION and MARKER keys. */
+    controls' SD-1 RECORDER, SESSION and MARKER keys and SD-1 RECORDER
+    encoder. */
 namespace livedaw::wingrec
 {
     /** The sessions, newest first as the recorder screen lists them; the open
@@ -50,6 +51,41 @@ namespace livedaw::wingrec
                 return saved;
         }
         return rec.openProject (file);
+    }
+
+    /** The SD-1 RECORDER encoder's SESSION: the session it picked in the
+        list, for the SELECT SESSION key to open. The list is scanned again
+        at most every two seconds (a folder scan); there is one recorder, so
+        one pick. */
+    struct SessionPick
+    {
+        std::vector<juce::File> list;
+        juce::File picked;
+        juce::uint32 scanned = 0;
+
+        const std::vector<juce::File>& refresh (daw::Session& rec)
+        {
+            const auto now = juce::Time::getMillisecondCounter();
+            if (list.empty() || now - scanned > 2000)
+            {
+                list = sessions (rec);
+                scanned = now;
+            }
+            return list;
+        }
+
+        /** The picked session's place in the list, else the open one's (-1: none). */
+        int shown (daw::Session& rec) const
+        {
+            const auto it = std::find (list.begin(), list.end(), picked);
+            return picked != juce::File() && it != list.end() ? (int) (it - list.begin()) : openIndex (rec, list);
+        }
+    };
+
+    inline SessionPick& sessionPick()
+    {
+        static SessionPick pick;
+        return pick;
     }
 
     /** The last marker at or before the play position (1-based), or 0. */

@@ -423,6 +423,14 @@ pub const NUM_DAW_VPOT_KEYS: i32 = 49;
 /// Encoder category 10, OTHER (the WING's lighting controls): the option is
 /// 0 LAMP, 1 GLOW, 2 PATCH BRIGHTNESS (SETUP > GENERAL's tiles).
 pub const ENCODER_LIGHTING_CATEGORY: i32 = 10;
+/// Encoder category 11, SD RECORDER (the WING's SD-1 RECORDER encoder; the
+/// multitrack recorder is the WING-LIVE card's SD 1): the option is 0 POS
+/// (moves the play position), 1 MARKER (steps through the open session's
+/// markers, going to each) or 2 SESSION (picks a session in the recorder's
+/// list; the SD RECORDER key SELECT SESSION opens it). Sidecar's readings:
+/// the manual names the functions only.
+pub const ENCODER_SD_RECORDER_CATEGORY: i32 = 11;
+pub const SD_ENCODER_FUNCTIONS: [&str; 3] = ["POS", "MARKER", "SESSION"];
 
 #[cfg(test)]
 mod tests {

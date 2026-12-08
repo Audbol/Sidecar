@@ -11,6 +11,7 @@
 - dLive: Tie Lines patch input sockets straight onto outputs; Virtual SoundCheck plays the recorder's playback channels into the input channels (1:1 by default), with a per-channel key on the Preamp tab.
 - dLive: help for each MixRack tab.
 - dLive: Surface Preferences' No Sends On Faders works: a mix's Mix key then selects the mix and leaves the faders as they are.
+- dLive: DCA Spills work. With Spill Active on, a DCA's Mix key (or a SoftKey set to the DCA's Mix) puts the DCA's members on the faders until it is pressed again. Order, Frozen Strips In Spill, Place DCA On Surface, Layout (Auto or Manual banks) and Right To Left are on Setup > Control > DCA Spills, and Spill Active can go on a SoftKey too.
 - dLive: the surfaces' Talk keys follow the talk Switch Mode (Auto holds or latches, Push holds, Latch toggles).
 - dLive: changing the Main mode (say 5.1 to LCR+) no longer warns about Mains it drops.
 - dLive: the RackUltra card's 8 stereo UFX sends (after the mixes, outside the 64) and FX returns 17-24 are strips of their own; each UFX send feeds its UFX engine (FX 17-24). Older dLive shows get them on loading.
@@ -23,12 +24,12 @@
 - Done: Scenes/I-O: Tie Lines and Virtual SoundCheck (Record Send stays dimmed).
 - Found already done: Bank as columns (commit 2669e0f); Help (HelpPanel exists).
 - Done (engine side): RackUltra's 8 extra stereo send mixes and 8 return channels as strips (bus slots `DLiveLayout::ufx_at()`.., aux slots 16-23, labels UFX/UFXR, names UFX1/Ufx1Rtn). Not done: their MIDI-over-TCP addresses (the protocol puts UFX sends/returns at N+4; note numbers unknown here), and a Mixer Config change still resets the UFX sends with the mixes.
-- Dimmed items: No Sends On Faders is now backed (a Sidecar setting, `dlive.noSendsOnFaders`). Still dimmed: Global Tap Tempo, Mix Follows Input PAFL (meaning not clear from the guide), PAFL Number, Display Parameter Values On LCD, Roles, Dimmer, DCA/MCA Spills, Metering Ballistics, Network, Target MixRack, Date/Time, Calibration, Diagnostic, Security, factory libraries, Allow Surface Only Recall.
+- Dimmed items: No Sends On Faders is now backed (a Sidecar setting, `dlive.noSendsOnFaders`), and so are the DCA Spills (`dlive.spill*` settings; MCA stays dimmed, Sidecar has none). Still dimmed: Global Tap Tempo, Mix Follows Input PAFL (meaning not clear from the guide), PAFL Number, Display Parameter Values On LCD, Roles, Dimmer, MCA, Metering Ballistics, Network, Target MixRack, Date/Time, Calibration, Diagnostic, Security, factory libraries, Allow Surface Only Recall.
 - Left: the other dimmed items; Actions (no public description); keeping the UFX sends through a Mixer Config change (see the question below).
 
 ## Completion estimate
 
-About 95 % (was 93 %): every screen in the guide has a page and the RackUltra sends and returns are strips; what is left is the UFX MIDI addresses, dimmed preferences, Actions and layouts only the owner's console can check.
+About 96 % (was 95 %; DCA Spills now work): every screen in the guide has a page and the RackUltra sends and returns are strips; what is left is the UFX MIDI addresses, dimmed preferences, Actions and layouts only the owner's console can check.
 
 ## Shared-file changes
 
@@ -43,6 +44,7 @@ About 95 % (was 93 %): every screen in the guide has a page and the RackUltra se
 
 ## Test status
 
+- DCA Spills (2026-12-08, slot `dlive`): build OK, "Universal Mixer screenshots" all pass (C++ only; no Rust change). New test in dliveC3500Surface: Spill Active off and on, Numerical order on the other bank, the layout back, Manual with Place DCA On Surface, a layer key and Spill Active off ending it.
 - No Sends On Faders (2026-12-08, slot `dlive`): build OK, "Universal Mixer screenshots" all pass (C++ only; no Rust change).
 - Verified 2026-12-08 on slot `dlive` (whole branch plus this commit): build OK; "Universal Mixer screenshots" and "Universal Mixer UI" all pass; `cargo test --release --no-fail-fast -p livedaw-engine -p livedaw-ffi -p livedaw-session -p livedaw-ahmidi` all pass after the fixes below (dlive_ufx and null_render rerun alone).
 - Fixed from the first run: the old `gang::load` compile error was already gone; the gang scene test stored into a scene that didn't exist (now adds its own); 5.1 to LCR+ warned "Unknown main skipped" (engine fix); `analyser::tests::the_thread_publishes_bands` failed once under load and passed on the rerun.
@@ -56,6 +58,7 @@ About 95 % (was 93 %): every screen in the guide has a page and the RackUltra se
 - SigGen level reference (Sidecar: 0 dB = 0 dBu = -18 dBFS).
 - Talkback HPF: Sidecar's talkback has none (drawn dimmed).
 - Talk key: the surfaces' Talk keys now follow the Switch Mode (fixed); is Enable Latching's hold time the console's?
+- DCA Spills: which order does Right To Left fill (Sidecar: the banks from the right, strips still left to right in each, so it changes nothing on the C1500's single bank)? What happens to members past the spill's strips (Sidecar leaves them off)? Does a layer key end a spill (Sidecar: yes, as Home does)? The Active Mix display's red square during a spill isn't drawn yet.
 - RackUltra: on the console, does a Mixer Config change keep the UFX sends' settings (Sidecar resets them with the mixes)? Which MIDI-over-TCP note numbers do UFX sends and returns use?
 - The C3500's Talk Active light: already repainted in its own area (the earlier note about it was out of date).
 - Gang safe edge case: a show load with identical console data before the surface refreshes.

@@ -499,6 +499,7 @@ namespace y02r
         switch (function)
         {
             case Function::Scene:
+                return 5; // the memories, Fader Recall Safe, Fade Time, Input Patching, 24bit Recording Mode
             case Function::Meter:
                 return 3;
             case Function::Setup:
@@ -531,8 +532,9 @@ namespace y02r
             case Function::Automix:
                 return 7; // Automix Main, Memory Management, Fader Edit, Event Copy, the two Event Edits, Time Signature
             case Function::DigitalIo:
+                return 5; // Word Clock Select, Input Signal Select, Slot Output Select, Dither, Cascade
             case Function::Utility:
-                return 1;
+                return 4; // Oscillator, Emphasis Monitor, Channel Status Monitor, Battery Check
         }
         return 1;
     }
@@ -637,6 +639,12 @@ namespace y02r
         const auto fixed = [this] (const juce::String& label, const juce::String& value)
         {
             fields.push_back ({ label, [] { return 0; }, [] (int) {}, [value] (int) { return value; }, 0, 0 });
+        };
+        // A setting the hardware has and Sidecar hasn't: its value as Sidecar stands,
+        // ENTER or the wheel saying so.
+        const auto inertText = [this] (const juce::String& label, const juce::String& value)
+        {
+            fields.push_back ({ label, [] { return 0; }, [this] (int) { flash ("Not emulated!"); }, [value] (int) { return value; }, 0, 1 });
         };
         const bool allChannels = (function == Function::Att || function == Function::Delay || function == Function::Pan)
                                  || (function >= Function::Aux1 && function <= Function::Aux8 && page < 2);
@@ -1129,6 +1137,23 @@ namespace y02r
                 break;
             }
             case Function::Scene:
+                if (page >= 3)
+                {
+                    // SCENE 4/5 Input Patching and 5/5 24bit Recording Mode (V2 MAN
+                    // pp.204-209): Sidecar's inputs come from its audio interface and
+                    // it has no cards, so the sources stand as they are.
+                    if (page == 3)
+                    {
+                        inertText ("MIC 1-16", "INT");
+                        inertText ("LINE 17-24", "LINE");
+                        inertText ("TAPE 1-8", "TAPE IN");
+                        inertText ("TAPE 9-16", "TAPE IN");
+                    }
+                    else
+                        inertText ("24BIT MODE", "OFF");
+                    layoutRows (page == 3 ? "Input Patching" : "24bit Recording Mode");
+                    break;
+                }
                 // SCENE 2/5 and 3/5 (1/5 is built above): recall safe (with its
                 // ENABLE), or the fade times, of every fader.
                 if (page == 1)
@@ -1151,6 +1176,32 @@ namespace y02r
                 break;
             case Function::Utility:
             {
+                if (page > 0)
+                {
+                    // UTILITY 2/4-4/4 (V2 MAN pp.210-214): monitors of digital inputs
+                    // Sidecar hasn't (no cards, no 2TR digital ins), the battery.
+                    if (page == 1)
+                    {
+                        for (int k = 0; k < 4; ++k)
+                            fixed ("SLOT " + juce::String (k + 1), "OFF");
+                        for (int k = 0; k < 3; ++k)
+                            fixed ("2TR IN " + juce::String (k + 1), "OFF");
+                    }
+                    else if (page == 2)
+                    {
+                        fixed ("Fs", "(UNLOCK)");
+                        fixed ("EMPHASIS", "---");
+                        fixed ("CATEGORY", "---");
+                        fixed ("COPY", "---");
+                    }
+                    else
+                    {
+                        fixed ("BATTERY", "OK");
+                        fixed ("TO HOST", "NOT EMULATED");
+                    }
+                    layoutRows (page == 1 ? "Emphasis Monitor" : page == 2 ? "Channel Status Monitor" : "Battery Check");
+                    break;
+                }
                 stateField ("OSC", Yamaha02R::OscOn, 0, 0, 1, onOff);
                 stateField ("LEVEL", Yamaha02R::OscLevel, 0, 0, 96, [] (int v) { return "-" + juce::String (v) + " dB"; });
                 stateField ("WAVE", Yamaha02R::OscWave, 0, 0, 3, [] (int v) {
@@ -1177,17 +1228,25 @@ namespace y02r
                 break;
             case Function::DigitalIo:
             {
-                // DIGITAL I/O (MAN pp.154-159): Sidecar's clock and inputs are
-                // its audio interface's, so the page shows them as fixed.
-                fixed ("WORD CLOCK", "INT " + juce::String (ctx.engine.getSampleRate() / 1000.0, 1) + "k");
-                fixed ("MIC 1-8", "ANALOG");
-                fixed ("MIC 9-16", "ANALOG");
-                fixed ("LINE 17/18", "ANALOG");
-                fixed ("LINE 19/20", "ANALOG");
-                fixed ("CASCADE", "NONE");
-                fixed ("SLOT 1-4", "NONE");
-                fixed ("DITHER", "OFF");
-                layoutDigitalIo();
+                // DIGITAL I/O's five pages (V2 MAN pp.188-195): Sidecar's clock and
+                // inputs are its audio interface's, so each shows them as fixed.
+                const char* captions[] = { "Word Clock Select", "Input Signal Select", "Slot Output Select", "Dither", "Cascade Configuration" };
+                if (page == 0)
+                    fixed ("WORD CLOCK", "INT " + juce::String (ctx.engine.getSampleRate() / 1000.0, 1) + "k");
+                else if (page == 1)
+                {
+                    fixed ("MIC 1-8", "ANALOG");
+                    fixed ("MIC 9-16", "ANALOG");
+                    fixed ("LINE 17/18", "ANALOG");
+                    fixed ("LINE 19/20", "ANALOG");
+                }
+                else if (page == 2)
+                    fixed ("SLOT 1-4", "NONE");
+                else if (page == 3)
+                    fixed ("DITHER", "OFF");
+                else
+                    fixed ("CASCADE", "NONE");
+                layoutRows (captions[juce::jlimit (0, 4, page)]);
                 break;
             }
             case Function::Setup:
@@ -2505,11 +2564,11 @@ namespace y02r
         marks.push_back ({ Mark::Frame, { 0.0f, 0.0f, 1.0f, 1.0f }, {} });
     }
 
-    void Display::layoutDigitalIo()
+    void Display::layoutRows (const juce::String& caption)
     {
-        // Word clock and inputs (V2 MAN pp.188-190): Sidecar's are its audio
-        // interface's, so each is a line of words, framed.
-        marks.push_back ({ Mark::Caption, { 0.0f, 0.0f, 1.0f, 0.08f }, "Word Clock Select" });
+        // A page of what Sidecar shows as it stands (DIGITAL I/O, UTILITY's
+        // monitors, SCENE 4/5 and 5/5): each a line of words, framed.
+        marks.push_back ({ Mark::Caption, { 0.0f, 0.0f, 1.0f, 0.08f }, caption });
         int row = 0;
         for (auto& f : fields)
         {

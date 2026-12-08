@@ -4172,6 +4172,63 @@ public:
         expect (rig.ctx.getSelectedStrip() == engine.getBuses()[2].get(), "the mix selected");
         rig.ctx.settings.removeValue (ui::dl::kNoSendsOnFaders);
 
+        // DCA/MCA Spills: with Spill Active on, a DCA's Mix key puts its members on the faders.
+        {
+            using ui::dl::Slot;
+            skin.pressHome();
+            auto& setup = skin.getSetup();
+            const int dca = engine.getNumDcas() - 1;
+            const auto old = setup.getSlot (0, 0, 0);
+            setup.setSlot (0, 0, 0, { Slot::Dca, dca });
+            const auto join = [dca] (auto& s, bool in)
+            {
+                if (s.params.dcaMask.contains (dca) != in)
+                    s.params.dcaMask.toggle (dca);
+            };
+            join (*channels[6], true);
+            join (*channels[2], true);
+            join (*engine.getAux()[0], true);
+            const auto shows = [&skin] (int i, Slot::Kind k, int index)
+            {
+                const auto& s = skin.getStrip (i).getSlot();
+                return s.kind == k && (k == Slot::None || s.index == index);
+            };
+            const auto was13 = skin.getStrip (13).getSlot();
+            skin.getStrip (0).getMix().onClick();
+            expectEquals (skin.getSpill(), -1, "Spill Active off: no spill");
+            rig.ctx.settings.setValue (ui::dl::kSpillActive, true);
+            skin.getStrip (0).getMix().onClick();
+            expectEquals (skin.getSpill(), dca, "spilled");
+            expect (skin.getStrip (0).getMix().isOn(), "the DCA's Mix key lit");
+            expect (shows (12, Slot::Channel, 2) && shows (13, Slot::Channel, 6) && shows (14, Slot::FxReturn, 0), "the members, numerically, on the other bank");
+            expect (shows (15, Slot::None, 0), "the strips past them empty");
+            expect (shows (0, Slot::Dca, dca), "the DCA's own bank stays");
+            skin.getStrip (0).getMix().onClick();
+            expectEquals (skin.getSpill(), -1, "pressed again: no spill");
+            expect (shows (13, was13.kind, was13.index), "the layout back");
+
+            // Layout Manual on bank 1 (the DCA's own), Place DCA On Surface keeps the DCA; a layer key ends it.
+            rig.ctx.settings.setValue (ui::dl::kSpillManual, true);
+            rig.ctx.settings.setValue (ui::dl::kSpillPlaceDca, true);
+            skin.getStrip (0).getMix().onClick();
+            expect (shows (0, Slot::Dca, dca) && shows (1, Slot::Channel, 2) && shows (2, Slot::Channel, 6) && shows (3, Slot::FxReturn, 0), "Manual, Place DCA On Surface");
+            skin.setLayer (1, 0);
+            expectEquals (skin.getSpill(), -1, "a layer key ends the spill");
+            expect (shows (1, setup.getSlot (0, 0, 1).kind, setup.getSlot (0, 0, 1).index), "the layout back after a layer key");
+
+            // Spill Active off ends it too.
+            skin.getStrip (0).getMix().onClick();
+            expectEquals (skin.getSpill(), dca);
+            for (const char* key : { ui::dl::kSpillActive, ui::dl::kSpillManual, ui::dl::kSpillPlaceDca })
+                rig.ctx.settings.removeValue (key);
+            skin.rebindStrips();
+            expectEquals (skin.getSpill(), -1, "Spill Active off: the spill ends");
+            join (*channels[6], false);
+            join (*channels[2], false);
+            join (*engine.getAux()[0], false);
+            setup.setSlot (0, 0, 0, old);
+        }
+
         // Safes on a strip's Mix key.
         skin.setMixOnFaders (-1);
         expect (! channels[3]->params.recallSafe.load());
@@ -6834,6 +6891,25 @@ public:
         }
         skin.pressFunction (F::DigitalIo);
         expectEquals (display.getFields()[0].label, juce::String ("WORD CLOCK"));
+        // The manual's pages, so the title bar counts as it does (V2 MAN p.20):
+        // DIGITAL I/O 5, UTILITY 4, SCENE 5.
+        expectEquals (display.numPages(), 5);
+        skin.pressFunction (F::DigitalIo);
+        expectEquals (display.getFields()[0].label, juce::String ("MIC 1-8"));
+        skin.pressFunction (F::Utility);
+        expectEquals (display.numPages(), 4);
+        for (int k = 0; k < 3; ++k)
+            skin.pressFunction (F::Utility);
+        expectEquals (display.getFields()[0].label, juce::String ("BATTERY"));
+        skin.pressFunction (F::Scene);
+        expectEquals (display.numPages(), 5);
+        for (int k = 0; k < 3; ++k)
+            skin.pressFunction (F::Scene);
+        expectEquals (display.getPage(), 3);
+        expectEquals (display.getFields()[2].label, juce::String ("TAPE 1-8"));
+        display.turn (1);
+        expectEquals (display.getFlash(), juce::String ("Not emulated!"));
+        expectEquals (display.getFields()[0].text (display.getFields()[0].get()), juce::String ("INT"));
         skin.pressFunction (F::Eq);
         skin.refreshAll();
         display.flash ({}); // the last message gone
@@ -6844,7 +6920,7 @@ public:
                                                               { F::Group, 0, "group-fader" }, { F::Group, 1, "group-mute" }, { F::Pair, 0, "pair" },
                                                               { F::Att, 0, "att" }, { F::Delay, 1, "delay-tape" }, { F::Pan, 0, "pan" }, { F::Routing, 0, "routing" },
                                                               { F::Meter, 2, "meter-outputs" }, { F::Meter, 0, "meter-inputs" }, { F::Eq, 0, "eq" }, { F::Dynamics, 0, "dynamics" }, { F::Pair, 1, "pair-aux" }, { F::Aux1, 0, "aux1" }, { F::Aux7, 2, "aux7" },
-                                                              { F::Utility, 0, "utility" }, { F::DigitalIo, 0, "digital-io" }, { F::Setup, 0, "setup" },
+                                                              { F::Utility, 0, "utility" }, { F::Utility, 2, "utility-status" }, { F::DigitalIo, 0, "digital-io" }, { F::Scene, 3, "scene-patch" }, { F::Setup, 0, "setup" },
                                                               { F::Automix, 0, "automix" }, { F::View, 1, "channel-library" },
                                                               { F::Setup, 2, "setup-prefs" }, { F::Setup, 3, "setup-prefs2" }, { F::View, 0, "view" },
                                                               { F::Eq, 1, "eq-library" }, { F::Dynamics, 1, "dynamics-library" }, { F::Aux7, 3, "aux7-edit" },

@@ -31,6 +31,10 @@ Branch `claude/sprint-wing-c8baca`. Built and tested on the server's `wing` slot
   and SESSION 1-20 and MARKER 1-20 (open that session, go to that marker; a MARKER key
   lights while it is the last one passed). Remote apps set them as the WING's SD-1
   RECORDER, SD-1 SESSION and SD-1 MARKER keys.
+- WING: a custom control's encoder can be the SD-1 RECORDER: POS moves the play
+  position, MARKER steps through the session's start and its markers, going to each, and
+  SESSION picks a session that the SELECT SESSION key then opens. Remote apps set it as
+  the encoder's SD A mode (SD B stays unsupported: there is one recorder).
 
 ## docs/PLAN.md, section 6 (WING)
 
@@ -78,9 +82,9 @@ gives it (the FADERS screen's toolbar, the chapter 10 key combinations, its laye
 section for remote apps); remote apps' recorder pages drive Sidecar's multitrack
 recorder; and a test of every writable parameter shows remote apps' writes take, apart
 from a short list Sidecar answers on purpose. Since then the SD RECORDER keys are
-complete, and the RACK's FADERS screen was checked against the manual (it matches). Left:
-the SD encoder modes (POS, MARKER, SESSION), the WING-LIVE card's second SD card
-(stored), and the owner questions below.
+complete, the custom controls' encoder has the SD-1 RECORDER, and the RACK's FADERS
+screen was checked against the manual (it matches). Left: the WING-LIVE card's second SD
+card (stored) and the owner questions below.
 
 ## Changes to shared files
 
@@ -102,7 +106,9 @@ registered by its own static instance like the first), the new `src/engine/WingR
 `src/ui/CustomControlsPage.cpp` (the WING's CC EDIT) and `docs/WING_GAPS.md`.
 `rust/crates/livedaw-session/src/custom.rs`: SD RECORDER's option list grew (append-only:
 five keys, then SESSION 1-20 and MARKER 1-20; `SD_SESSION_FIRST`, `SD_MARKER_FIRST`,
-`SD_NUMBERED`).
+`SD_NUMBERED`), and a new encoder category 11, SD RECORDER (`ENCODER_SD_RECORDER_CATEGORY`,
+`SD_ENCODER_FUNCTIONS`: POS, MARKER, SESSION). `src/ui/CustomControlsPage.h`: the matching
+`EncSdRecorder` at the end of the encoder categories.
 
 ## Sidecar's choices made this sprint
 
@@ -130,8 +136,14 @@ five keys, then SESSION 1-20 and MARKER 1-20; `SD_SESSION_FIRST`, `SD_MARKER_FIR
 - The SD RECORDER keys the manual doesn't describe: PLAY / GO TO MARKER act on the last
   marker at or before the play position (else the session's start); PREV / NEXT SESSION
   open the neighbouring session in the recorder's list (newest first) rather than moving
-  a cursor; SELECT SESSION shows the recorder screen, where a session is chosen. SESSION
-  keys don't light (their list is a folder scan, too slow for the keys' timer).
+  a cursor; SELECT SESSION opens the session the SD encoder picked, else shows the
+  recorder screen, where a session is chosen. SESSION keys don't light (their list is a
+  folder scan, too slow for the keys' timer).
+- The SD-1 RECORDER encoder, which the manual names only: POS moves the play position
+  over the recorder screen's timeline (as the knob under it does); MARKER steps through
+  the session's start and its markers and goes to each; SESSION picks a session in the
+  recorder's list without opening it (opening one per detent would save and load at
+  every step), and SELECT SESSION opens it. Nothing moves while recording.
 - The RACK's FADERS screen keeps the WING's fixed strip width, right-aligned against the
   layer column, so its four strips leave an empty area right of the toolbar. The manual
   has no picture of that screen; its WING FADERS and OVERVIEW screens (figures 53 and 56,
@@ -156,7 +168,8 @@ five keys, then SESSION 1-20 and MARKER 1-20; `SD_SESSION_FIRST`, `SD_MARKER_FIR
   the date ("+10", " 10") count?
 - SD-1 RECORDER keys: do PLAYMARKER and GOMARKER act on a marker chosen with the SD
   encoder (MARKER mode) or on the last one passed? Do PREV_S / NEXT_S move a cursor that
-  SELSESSION then opens, or open the session at once?
+  SELSESSION then opens, or open the session at once? Does the SD encoder's SESSION open
+  sessions as it turns, or only pick one (as in Sidecar)?
 - WING RACK FADERS screen: do the four strips sit against the layer column (as on the
   WING's screens) or next to the toolbar?
 
@@ -170,9 +183,13 @@ to prime: the transport takes effect in the audio thread.)
 Later the same day (the SD keys): build OK; `WING surface UI` and `WING remote` pass;
 `cargo test -p livedaw-wing -p livedaw-session` passes.
 
+Then (the SD encoder, on the main branch merged in): build OK; `WING surface UI` passes;
+`cargo test -p livedaw-wing -p livedaw-session` passes.
+
 Done since: the RACK's FADERS screen checked against the manual (figure 72 is the
 MONITORS screen, whose toolbar matches; the WING's own FADERS and OVERVIEW screens leave
-the same empty area beside fewer strips, so the layout stays), and the SD RECORDER keys.
+the same empty area beside fewer strips, so the layout stays), the SD RECORDER keys and
+the SD-1 RECORDER encoder.
 
 Still to do:
-- The SD encoder modes (POS, MARKER, SESSION) on a custom control's encoder.
+- Anything else the manuals show that Sidecar lacks (being checked).

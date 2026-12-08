@@ -15,6 +15,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace livedaw::ui
@@ -103,6 +104,18 @@ namespace dl
         return true;
     }
 
+    /** Setup > Control > DCA Spills, kept in Sidecar's settings: Spill Active; Order Strip (else
+        Numerical); Frozen Strips In Spill; Place DCA On Surface; Layout Manual (else Auto) and its
+        banks (a mask); Right To Left. */
+    inline constexpr const char* kSpillActive = "dlive.spillActive";
+    inline constexpr const char* kSpillOrderStrip = "dlive.spillOrderStrip";
+    inline constexpr const char* kSpillFrozen = "dlive.spillFrozen";
+    inline constexpr const char* kSpillPlaceDca = "dlive.spillPlaceDca";
+    inline constexpr const char* kSpillManual = "dlive.spillManual";
+    inline constexpr const char* kSpillBanks = "dlive.spillBanks";
+    inline constexpr const char* kSpillRightToLeft = "dlive.spillRightToLeft";
+    inline bool spillActive (juce::PropertiesFile& s) { return s.getBoolValue (kSpillActive, false); }
+
     /** A Talk key: pressed and released as the engine's talk key (its Switch Mode: Auto holds or
         latches, Push holds, Latch toggles); a click with no press (the keyboard, a test) is a short press. */
     inline void wireTalkKey (Key& key, MixerEngine& engine, int path = 0)
@@ -165,7 +178,8 @@ namespace dl
             SceneNext,
             ScenePrev,
             Talk,
-            ClearPafl
+            ClearPafl,
+            SpillActive // DCA/MCA Spill Active on or off
         };
         Kind kind = Unused;
         int index = 0;
@@ -327,6 +341,27 @@ namespace dl
         /** Every PAFL off. */
         static void clearPafl (UiContext&);
 
+        /** DCA/MCA Spills: with Spill Active on, a DCA's Mix key (or a SoftKey) puts the DCA's
+            members on the faders, over the layout, until it is pressed again; Home, a layer key
+            or Spill Active off end it too. -1: no spill. */
+        int getSpill() const noexcept { return spillDca; }
+        void pressDcaMix (UiContext&, int dca);
+        /** Ends the spill without rebinding (true if there was one). */
+        bool endSpill() noexcept;
+        /** The surface binds its strips again (the layout, a spill). */
+        virtual void rebindStrips() = 0;
+
+    protected:
+        /** For each of the surface's strips (banks of `perBank`; `base` what they show without
+            the spill), the slot the spill puts there; nothing where it leaves the strip. Empty:
+            no spill. */
+        std::vector<std::optional<Slot>> spillStrips (UiContext&, const std::vector<Slot>& base, int perBank);
+        /** A strip's slot without the spill: a frozen strip keeps its own (the one it had when a
+            spill began), the others show `shown`. Call for every strip, then spillStrips(). */
+        Slot baseSlot (int strip, const Slot& current, const Slot& shown) const;
+        /** After spillStrips(): keeps the strips' slots while a spill shows, drops them after. */
+        void noteSpill (bool spilling, const std::vector<Slot>& current);
+
     private:
         Latch latch = Latch::None;
         Slot clipboard;
@@ -334,6 +369,8 @@ namespace dl
         std::vector<Slot> frozen;
         Strip* geqStrip = nullptr;
         int geqPage = 0;
+        int spillDca = -1;
+        std::vector<Slot> beforeSpill;
     };
 
     /** Where a strip's parts go, in its own space: the two surfaces differ. */
@@ -491,6 +528,7 @@ public:
 
     /** The mix on the faders (a bus slot, -1: none): each input's fader is its send to it. */
     void setMixOnFaders (int bus) override;
+    void rebindStrips() override { bindStrips(); }
     int getMixOnFaders() const noexcept override { return mixBus; }
 
     dl::SurfaceSetup& getSetup() noexcept override { return assignments; }
