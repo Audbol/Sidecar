@@ -631,6 +631,15 @@ pub unsafe extern "C" fn ld_engine_press_mute(e: *const Engine, s: *const Strip)
     }
 }
 
+/// Message thread: ROUTING and HOME > INPUT patching `port` to a channel's MAIN
+/// input; the channel takes its source's mode (MONO, or the pair in stereo).
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_patch_input(e: *const Engine, s: *const Strip, port: i32) {
+    if let (Some(e), Some(s)) = (engine(e), strip(s)) {
+        guard((), || e.patch_input(s, port));
+    }
+}
+
 /// Message thread: the global MAIN / ALT switch (WING `/io/altsw`): switches
 /// the input and aux channels in GLOBAL INPUT SELECT ENABLE (ABI 22).
 #[no_mangle]

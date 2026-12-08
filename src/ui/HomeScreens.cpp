@@ -1250,31 +1250,9 @@ private:
         return 0;
     }
 
-    /** Patches the MAIN input as ROUTING does: a paired source in stereo. */
-    void patch (int port)
-    {
-        auto& p = strip.params;
-        if (MixerEngine::isStripSource (port))
-        {
-            // A bus, main or matrix: stereo, L and R (the WING's $BUS... are ST).
-            const int first = port - (port - ld::kStripSourceBase) % 2;
-            p.inputLeft = first;
-            p.inputRight = first + 1;
-            p.stereo = true;
-        }
-        else if (auto* src = ctx.engine.getSource (sourceIndexOf (port)); src != nullptr && src->mode.load() != ld::kSourceMono)
-        {
-            const int first = MixerEngine::sourcePort (sourceIndexOf (port) & ~1);
-            p.inputLeft = first;
-            p.inputRight = first + 1;
-            p.stereo = true;
-        }
-        else
-        {
-            p.inputLeft = port;
-            p.inputRight = -1;
-        }
-    }
+    /** Patches the MAIN input as ROUTING does: a paired source (or a bus, main or
+        matrix) in stereo, a mono source mono. */
+    void patch (int port) { ctx.engine.patchInput (strip, port); }
 
     void timerCallback() override
     {

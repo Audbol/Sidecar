@@ -1886,6 +1886,32 @@ impl Engine {
         }
     }
 
+    /// Message thread: ROUTING > CHANNELS and HOME > INPUT patching `port` to a
+    /// channel's MAIN input. The channel takes its source's mode, as on the WING:
+    /// a strip's signal (bus, main, matrix) or a paired source (STEREO, MID/SIDE)
+    /// gives it the pair, in stereo; a mono source the one port, mono (a channel
+    /// left stereo by its old source took the next port too). -1: none.
+    pub fn patch_input(&self, s: &Strip, port: i32) {
+        use crate::sources::{pair_first, source_index, source_mode, source_port};
+        let paired = |i: usize| self.sources.params().get(i).is_some_and(|p| p.mode.load(Relaxed) != source_mode::MONO);
+        let (left, right, stereo) = match (strip_source(port), source_index(port).filter(|&i| paired(i))) {
+            (Some((kind, number, _)), _) => {
+                let first = crate::routing::strip_source_input(kind, number, 0);
+                (first, first + 1, true)
+            }
+            (None, Some(index)) => {
+                let first = source_port(pair_first(index)).unwrap_or(port);
+                (first, first + 1, true)
+            }
+            _ if port < 0 => (-1, -1, s.params.stereo.load(Relaxed)),
+            _ => (port, -1, false),
+        };
+        let p = &s.params;
+        p.input_left.store(left, Relaxed);
+        p.input_right.store(right, Relaxed);
+        p.stereo.store(stereo, Relaxed);
+    }
+
     /// Message thread: the MUTE key of a strip, with MUTEGROUP/SIP OVERRIDE
     /// (see [`solo::press_mute`]).
     pub fn press_mute(&self, s: &Strip) {
