@@ -2187,7 +2187,7 @@ void Display::buildEventEdit (int)
     for (int f = 0; f < 10; ++f)
         add (Cell::Toggle, { 266, 30 + f * 13, 48, 11 }, flagBinding ([this, f] { return eventFilter == f; }, [this, f] { setEventFilter (f); }), filters[f]);
     // The row chosen: its four columns, each stepped by the wheel (TIME by frames).
-    static const int xs[] = { 10, 66, 94, 160 }, ws[] = { 54, 26, 64, 64 };
+    static const int xs[] = { 10, 80, 108, 174 }, ws[] = { 68, 26, 64, 64 };
     for (int c = 0; c < 4; ++c)
         add (Cell::Text, { xs[c], 93, ws[c], 9 }, stepBinding ([this, c] (int d) { nudgeEvent (c, d); }, [this, c] { return getEventCount() > 0 ? getEventText (eventRow, c) : juce::String(); }), "").dotted = true;
     // The buttons scroll the list with the wheel (p.213).
@@ -2219,10 +2219,13 @@ void Display::drawEventEdit (int)
 {
     pageTitle ("EVENT EDIT", automixCounter());
     static const char* const heads[] = { "RECALL", "dB", "ON/OFF", "L-C-R", "BAND ON/OFF", "BAND Hz", "BAND Q", "BAND dB", "AUX dB", "AUX ON/OFF" };
-    text (10, 30, "TIME CODE   CH   " + juce::String (heads[juce::jlimit (0, 9, eventFilter)]), true);
+    text (10, 30, "TIME CODE", true);
+    text (80, 30, "CH", true);
+    text (108, 30, heads[juce::jlimit (0, 9, eventFilter)], true);
+
     box ({ 4, 37, 258, 119 });
     const int n = getEventCount();
-    static const int xs[] = { 10, 66, 94, 160 };
+    static const int xs[] = { 10, 80, 108, 174 };
     for (int row = 0; row < 13; ++row)
     {
         const int r = eventRow - 6 + row, y = 39 + row * 9;
