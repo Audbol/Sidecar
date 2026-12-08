@@ -201,6 +201,7 @@ public:
         x32Surface();
         foreignBlocks();
         proMixSurface();
+        proMixGuidePages();
         universalOnEveryConsole();
         y02rSurface();
         y02rAutomix();
@@ -6325,6 +6326,182 @@ public:
     }
 
 private:
+    /** The ProMix 01's LCD pages set up as the User's Guide pictures them, each written as its
+        dots (240 x 64, '#' a dot) to compare with the pictures (for review; LIVEDAW_SCREENSHOTS). */
+    void proMixGuidePages()
+    {
+        const auto shots = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_SCREENSHOTS", {});
+        if (shots.isEmpty())
+            return;
+        beginTest ("The ProMix 01's LCD pages, as the User's Guide pictures them");
+        using F = ui::promix::Function;
+        MixerEngine engine (0);
+        engine.configureProfile (ld::kProfileProMix01);
+        ShotRig rig (engine);
+        setShownProfile (ld::kProfileProMix01);
+        auto& pm = engine.getProMix();
+        ui::ProMixSurface skin (rig.ctx);
+        skin.setSize (1920, 1080);
+        skin.refreshAll();
+        auto& display = skin.getDisplay();
+        display.setFlashPhase (1);
+        const auto folder = juce::File::getCurrentWorkingDirectory().getChildFile (shots).getChildFile ("promix-dots");
+        folder.createDirectory();
+        int written = 0;
+        const auto save = [&] (const char* picture)
+        {
+            display.refresh();
+            (void) display.createComponentSnapshot (display.getLocalBounds(), true, 1.0f); // paints the dots
+            const auto& dots = display.getDots();
+            if (dots.size() != 240u * 64u)
+                return;
+            juce::String text;
+            for (int y = 0; y < 64; ++y)
+            {
+                for (int x = 0; x < 240; ++x)
+                    text << (dots[(size_t) (y * 240 + x)] != 0 ? "#" : ".");
+                text << "\n";
+            }
+            folder.getChildFile (juce::String (picture) + ".txt").replaceWithText (text);
+            ++written;
+        };
+        const auto page = [&] (F f, int p)
+        {
+            display.setFunction (f);
+            display.setPage (p);
+        };
+        // Chapter 3: METER, PHASE, EQ, LIBRARY, PAN.
+        skin.setMemory (0);
+        skin.pressFunction (F::Meter);
+        save ("p019_0");
+        skin.setMemory (1);
+        page (F::Meter, 1);
+        save ("p019_1");
+        pm.set (179, 1); // CH1's phase reversed
+        page (F::Phase, 0);
+        save ("p020_1");
+        pm.set (503, 3); // CH1-2 a pair
+        display.setFunction (F::Meter);
+        page (F::Phase, 0);
+        save ("p020_0");
+        pm.set (503, 0);
+        pm.set (179, 0);
+        skin.pressFunction (F::EqMid);
+        save ("p021_0");
+        pm.recallEq (0, 1);
+        skin.pressFunction (F::Library);
+        save ("p022_0");
+        display.editProgramName (ProMix::Eq, 30, 0);
+        save ("p022_1");
+        skin.pressFunction (F::Pan);
+        save ("p026_0");
+        display.setEqStrip (16);
+        page (F::Pan, 1);
+        save ("p026_1");
+        display.setEqStrip (0);
+        pm.set (503, 3);
+        skin.pressFunction (F::Meter);
+        skin.pressFunction (F::Pan);
+        save ("p027_0");
+        pm.set (504, 3);
+        display.setEqStrip (2);
+        save ("p027_1");
+        pm.set (503, 0);
+        pm.set (504, 0);
+        display.setEqStrip (0);
+        // Chapter 4: SEND1-4, their EDIT and NAME, SEND3-4.
+        skin.pressFunction (F::Send1);
+        save ("p032_0");
+        page (F::Send1, 1);
+        save ("p035_0");
+        display.setPage (0);
+        display.editProgramName (ProMix::Effects, 30, 0);
+        save ("p036_1");
+        skin.pressFunction (F::Send3);
+        save ("p045_0");
+        page (F::Utility, 2);
+        save ("p046_0");
+        pm.set (514, 1); // SEND3-4 stereo
+        skin.pressFunction (F::Send3);
+        save ("p046_1");
+        skin.pressFunction (F::Send3);
+        save ("p047_0");
+        skin.pressSel (17);
+        skin.pressSel (17);
+        skin.pressSel (17); // RTN1, RTN2, SEND3-4
+        page (F::Pan, 1);
+        save ("p047_1");
+        // Chapter 5: CUE (LAST CUE), SEL CH an input, a pair, a send, ST IN, a return, ST OUT.
+        pm.set (483, 1);
+        skin.pressFunction (F::Cue);
+        save ("p053_0");
+        pm.set (514, 0);
+        skin.pressSel (0);
+        skin.pressFunction (F::Cue);
+        save ("p051_0");
+        pm.set (503, 3);
+        save ("p052_0");
+        pm.set (503, 0);
+        pm.set (484, 1); // CH1 in group A
+        pm.set (449, 1); // COMP1 on CH1
+        save ("p052_1");
+        pm.set (449, 0);
+        pm.set (484, 0);
+        skin.pressSel (16);
+        save ("p053_1");
+        display.setEqStrip (17); // RTN1
+        save ("p054_0");
+        display.setSelSend (2); // SEND3
+        save ("p053_2");
+        skin.pressSel (18);
+        save ("p054_1");
+        skin.pressSel (0);
+        // Chapter 6: GROUP and PAIR.
+        for (int ch = 0; ch < 4; ++ch)
+            pm.set (484 + ch, 1);
+        skin.pressSel (3);
+        skin.pressFunction (F::Group);
+        save ("p056_0");
+        for (int ch = 0; ch < 4; ++ch)
+            pm.set (484 + ch, 0);
+        skin.pressSel (0);
+        skin.pressFunction (F::Pair);
+        save ("p058_0");
+        // Chapter 7: scene memories.
+        skin.pressFunction (F::MemoryStore);
+        save ("p063_0");
+        skin.pressFunction (F::MemoryRecall);
+        save ("p064_0");
+        display.setProtected (0, true);
+        save ("p065_0");
+        display.setProtected (0, false);
+        page (F::Utility, 4);
+        save ("p065_1");
+        // Chapter 8: COMP, its EDIT and NAME, OUTPUT COMP PATCH POINT.
+        skin.pressFunction (F::Comp);
+        save ("p072_0");
+        page (F::Comp, 1);
+        save ("p076_0");
+        display.setPage (0);
+        display.editProgramName (ProMix::Dynamics, 10, 0);
+        save ("p077_0");
+        page (F::Utility, 3);
+        save ("p074_0");
+        // Chapter 9: MIDI's menu and pages; chapter 10: the oscillator, the battery.
+        for (int p = 0; p <= 6; ++p)
+        {
+            page (F::Midi, p);
+            const char* const pictures[] = { "p080_0", "p081_0", "p082_0", "p083_0", "p085_0", "p086_0", "p087_0" };
+            save (pictures[p]);
+        }
+        page (F::Utility, 1);
+        save ("p090_0");
+        page (F::Utility, 5);
+        save ("p091_0");
+        skin.pressFunction (F::Meter);
+        expect (written > 40, "the pages' dots written");
+    }
+
     /** The ProMix 01 surface (Phase 5 step 7) on a ProMix 01 with a mix on it. */
     void proMixSurface()
     {

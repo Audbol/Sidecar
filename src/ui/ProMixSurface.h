@@ -241,6 +241,8 @@ namespace promix
         };
 
         const std::vector<Field>& getFields() const noexcept { return fields; }
+        /** The LCD's dots as last painted (240 x 64, row by row, 1 a dark dot), for tests. */
+        const std::vector<uint8_t>& getDots() const noexcept { return shownDots; }
         int getCursor() const noexcept { return focus; }
         /** Whether field `f` shows a choice waiting for ENTER, flashing. */
         bool isFlashing (const Field& f) const;
@@ -258,6 +260,17 @@ namespace promix
         void paintPage (juce::Graphics&);
         /** METER, PAN, COMP's first pages and EQ, dot for dot as photographed; false for any other page. */
         bool paintExactPage (juce::Graphics&);
+        /** The pages laid out dot for dot from the User's Guide's pictures, in the photographed
+            pages' style; false for a page that isn't (yet). */
+        bool paintGuidePage (juce::Graphics&);
+        /** A program list (COMP's, an effect's, the EQ library's) on the dots: `rows` rows from
+            `y0`, the chosen one inverted under the cursor (framed when the cursor is elsewhere);
+            `centred` keeps the chosen one in the middle row (COMP's), else it scrolls. */
+        void paintProgramList (juce::Graphics&, const Field& list, int rows, int y0, int width, bool focused, bool centred) const;
+        /** A meter at a page's right on the dots (RTN, SEND3, COMP's GR / OUT): its scale, its rules. */
+        void paintMeterScale (juce::Graphics&, int scaleX, std::initializer_list<int> ticks) const;
+        /** A field box in the page's fractions, from a rectangle on the LCD's dots. */
+        juce::Rectangle<float> dotBox (int x, int y, int w, int h) const;
         juce::Image lowRes, dotsImage;
         std::vector<uint8_t> shownDots;
         /** Draws the page on the LCD's dots: true when a dot changed (the dots' image then follows). */

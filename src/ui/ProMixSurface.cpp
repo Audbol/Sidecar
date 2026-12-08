@@ -64,6 +64,16 @@ namespace
     const char* const kStampStereo[] = { "#.....#", "#.#.#.#", "##...##", "#.#.#.#", "#.....#" };
     const char* const kStampEdit[] = { "#########################", "###.....#....##.#.....###", "###.######.##.#.###.#####", "###....###.##.#.###.#####", "###.######.##.#.###.#####", "###.....#....##.###.#####", "#########################" };
     const char* const kStampPan[] = { ".................................###..", "#####....##...##..##............##....", "##..##..####..##..##........#...##....", "##..##.##..##.###.##.......#..######..", "##..##.##..##.###.##......#..##.##.##.", "#####..######.######.....#...##.##.##.", "##.....##..##.##.###....#....##.##.##.", "##.....##..##.##.###...#......######..", "##.....##..##.##..##..#.........##....", "##.....##..##.##..##............##....", "..............................###....." };
+    // PHASE's N and R in their rings (p.20).
+    const char* const kStampPhaseN[] = { "#....#", "##...#", "##...#", "#.#..#", "#..#.#", "#...##", "#...##", "#....#" };
+    const char* const kStampPhaseR[] = { "#####.", "#....#", "#....#", "#####.", "#.#...", "#..#..", "#...#.", "#....#" };
+    // GROUP's ST over its column, BAL ADJ's oval, the [SEL] key before SEL = GROUP (p.56).
+    const char* const kStampGroupSt[] = { ".#...", "#.#.#", "#....", ".#..#", "..#.#", "#.#.#", ".#..#" };
+    const char* const kStampBalOval[] = { "..###########...", ".#...........#..", "#.............#.", "#.............##", ".#...........###", "..#############.", "...###########.." };
+    const char* const kStampSelKey[] = { ".############..", "#............##", "#.....##.....##", "#.....##.....##", "#............##", "#............##", "#............##",
+                                         "#.##########.##", "#............##", ".##############", ".#############." };
+    // PAIR's stereo mark in a paired box (p.58).
+    const char* const kStampPaired[] = { "#.......#", "#.#...#.#", "#.#.#.#.#", "#.#...#.#", "#.......#" };
     struct DotGlyph { char c; const char* rows[10]; };
     const DotGlyph kTitleFont[] = {
         { '-', { ".....", ".....", ".....", ".....", "#####", ".....", ".....", ".....", ".....", "....." } },
@@ -98,6 +108,7 @@ namespace
         { ':', { "##", "##", "..", "##", "##" } },
         { '@', { ".###.", "#...#", "#.#.#", "#..#.", ".##.#" } },
         { 'A', { ".###.", "#...#", "#####", "#...#", "#...#" } },
+        { 'B', { "####.", ".#..#", ".###.", ".#..#", "####." } }, // BAL ADJ (p.56)
         { 'C', { ".####", "#....", "#....", "#....", ".####" } },
         { 'D', { "####.", ".#..#", ".#..#", ".#..#", "####." } },
         { 'E', { "#####", "#....", "####.", "#....", "#####" } },
@@ -105,10 +116,12 @@ namespace
         { 'G', { ".####", "#....", "#.###", "#...#", ".####" } },
         { 'H', { "#...#", "#...#", "#####", "#...#", "#...#" } },
         { 'I', { "###", ".#.", ".#.", ".#.", "###" } },
+        { 'J', { "..###", "...#.", "...#.", "#..#.", ".##.." } },
         { 'L', { "#....", "#....", "#....", "#....", "#####" } },
         { 'M', { "#...#", "##.##", "#.#.#", "#...#", "#...#" } },
         { 'N', { "#...#", "##..#", "#.#.#", "#..##", "#...#" } },
         { 'O', { ".###.", "#...#", "#...#", "#...#", ".###." } },
+        { 'P', { "####.", "#...#", "####.", "#....", "#...." } }, // PROTECT (p.65)
         { 'Q', { ".###..", "#...#.", "#.#.#.", "#..##.", ".###.#" } },
         { 'R', { "####.", "#...#", "####.", "#..#.", "#...#" } },
         { 'S', { ".####", "#....", ".###.", "....#", "####." } },
@@ -290,6 +303,76 @@ namespace
     void dotTitle (juce::Graphics& g, const juce::String& s, int x, int y) { fontLayout (kTitleFont, 10, 4, true, &g, s, x, y); }
     int dotSmallWidth (const juce::String& s) { return fontLayout (kSmallFont, 5, 6, false, nullptr, s, 0, 0); }
     void dotSmall (juce::Graphics& g, const juce::String& s, int x, int y) { fontLayout (kSmallFont, 5, 6, false, &g, s, x, y); }
+
+    // A meter's caption (RTN1 L R: p.32; GR OUT: p.72): six dots tall. The 2 is Sidecar's, in their style.
+    const DotGlyph kCaptionFont[] = {
+        { '1', { ".#.", "##.", ".#.", ".#.", ".#.", "###" } },
+        { '2', { ".##.", "#..#", "...#", "..#.", ".#..", "####" } },
+        { 'G', { ".##.", "#..#", "#...", "#.##", "#..#", ".###" } },
+        { 'L', { "#...", "#...", "#...", "#...", "#...", "####" } },
+        { 'N', { "#..#", "##.#", "##.#", "#.##", "#..#", "#..#" } },
+        { 'O', { ".##.", "#..#", "#..#", "#..#", "#..#", ".##." } },
+        { 'R', { "###.", "#..#", "#..#", "###.", "#.#.", "#..#" } },
+        { 'T', { "###", ".#.", ".#.", ".#.", ".#.", ".#." } },
+        { 'U', { "#..#", "#..#", "#..#", "#..#", "#..#", ".##." } },
+    };
+    // SEND3's name under its meter (p.45): seven dots tall. The 4 and the - are Sidecar's, in its style.
+    const DotGlyph kSendFont[] = {
+        { '-', { "...", "...", "...", "###", "...", "...", "..." } },
+        { '3', { ".##.", "#..#", "...#", ".##.", "...#", "#..#", ".##." } },
+        { '4', { "..#.", ".##.", "#.#.", "#.#.", "####", "..#.", "..#." } },
+        { 'D', { "##..", "#.#.", "#..#", "#..#", "#..#", "#.#.", "##.." } },
+        { 'E', { "####", "#...", "#...", "###.", "#...", "#...", "####" } },
+        { 'N', { "#..#", "##.#", "##.#", "#.##", "#.##", "#..#", "#..#" } },
+        { 'S', { ".###", "#...", "#...", ".##.", "...#", "...#", "###." } },
+        { 'A', { ".##.", "#..#", "#..#", "####", "#..#", "#..#", "#..#" } }, // PAN under its link (p.46)
+        { 'P', { "###.", "#..#", "#..#", "###.", "#...", "#...", "#..." } },
+        { '1', { ".#.", "##.", ".#.", ".#.", ".#.", ".#.", "###" } }, // METER's second page (p.19)
+        { '2', { ".##.", "#..#", "...#", "..#.", ".#..", "#...", "####" } },
+        { '6', { ".##.", "#..#", "#...", "###.", "#..#", "#..#", ".##." } },
+        { 'C', { ".##.", "#..#", "#...", "#...", "#...", "#..#", ".##." } },
+        { 'H', { "#..#", "#..#", "#..#", "####", "#..#", "#..#", "#..#" } },
+        { 'I', { "#", "#", "#", "#", "#", "#", "#" } },
+        { 'R', { "###.", "#..#", "#..#", "###.", "#.#.", "#..#", "#..#" } },
+        { 'T', { "###", ".#.", ".#.", ".#.", ".#.", ".#.", ".#." } },
+    };
+    void dotCaption (juce::Graphics& g, const juce::String& s, int x, int y) { fontLayout (kCaptionFont, 6, 3, false, &g, s, x, y); }
+    void dotSendName (juce::Graphics& g, const juce::String& s, int x, int y) { fontLayout (kSendFont, 7, 3, false, &g, s, x, y); }
+
+    /** A box of dots with `s` cut out of it: the cursor's. */
+    void dotInverse (juce::Graphics& g, int x, int y, int w, int h, const juce::String& s, int tx, int ty)
+    {
+        g.setColour (kPixel);
+        dotRect (g, x, y, w, h);
+        g.setColour (kLcd);
+        dotLabel (g, s, tx, ty);
+        g.setColour (kPixel);
+    }
+
+    /** A key along a page's bottom (STORE, RECALL, EDIT, EXIT): framed, thick along its
+        right and its bottom; inverted under the cursor (the COMP photo). */
+    void dotKey (juce::Graphics& g, int x, int w, const juce::String& name, bool focused)
+    {
+        if (focused)
+        {
+            dotInverse (g, x, 51, w, 12, name, x + 2, 53);
+            return;
+        }
+        dotFrame (g, x, 51, w, 12);
+        dotRect (g, x + w, 52, 1, 12); // a second line outside the frame
+        dotRect (g, x + 1, 63, w, 1);
+        dotLabel (g, name, x + 2, 53);
+    }
+
+    /** A meter's lit segments: six dots tall over each of its rules, from the rule at `rule` up. */
+    void dotBands (juce::Graphics& g, int x, int rule, int w, int lit)
+    {
+        for (int b = 0; b < lit; ++b)
+            dotRect (g, x, rule - 6 - 8 * b, w, 6);
+    }
+
+    /** The rule along a page's bottom, short of the RTN / SEND marks (the METER photo). */
+    void dotBottomRule (juce::Graphics& g) { dotRect (g, 56, 48, 179, 1); }
 
     /** The width of `s` on the LCD, in the component's pixels. */
     float dotWidth (const juce::Font& font, const juce::String& s)
@@ -983,7 +1066,7 @@ namespace promix
                 // the legend under the rule.
                 for (int i = 0; i < 17; ++i)
                 {
-                    auto f = paramField (kPhase + i, { 0.12f + 0.095f * (float) (i < 8 ? i : i - 8), i < 8 ? 0.0f : 0.38f, 0.095f, 0.38f });
+                    auto f = paramField (kPhase + i, dotBox (i < 16 ? 74 + 18 * (i % 8) : 218, i < 8 ? 1 : 25, 14, 23));
                     f.style = Field::Style::Circle;
                     f.label = i < 16 ? juce::String (i + 1) : juce::String ("STIN");
                     fields.push_back (std::move (f));
@@ -1031,12 +1114,12 @@ namespace promix
                 };
                 f.onEnter = true;
                 f.item = [&p] (int i) { return juce::String (i + 1) + "." + p.programName (ProMix::Eq, i); };
-                f.box = { 0.0f, 0.0f, 0.64f, 0.76f };
+                f.box = dotBox (58, 15, 116, 32);
                 f.rows = 4;
                 f.pending = juce::jmax (0, pm.eqCurrent (eqStrip));
                 const int list = (int) fields.size();
                 fields.push_back (std::move (f));
-                fields.push_back (storeField (ProMix::Eq, 30, 20, eqStrip, { 0.0f, 0.8f, 0.18f, 0.2f }));
+                fields.push_back (storeField (ProMix::Eq, 30, 20, eqStrip, dotBox (59, 51, 35, 13)));
                 fields.back().style = Field::Style::Button;
                 Field recall;
                 recall.label = "RECALL";
@@ -1052,7 +1135,7 @@ namespace promix
                 };
                 recall.onEnter = true;
                 recall.pending = 0;
-                recall.box = { 0.2f, 0.8f, 0.2f, 0.2f };
+                recall.box = dotBox (98, 51, 40, 13);
                 fields.push_back (recall);
                 break;
             }
@@ -1066,13 +1149,13 @@ namespace promix
                     // STORE, RECALL, EDIT and SEND: PRE / POST along the bottom.
                     const int list = (int) fields.size();
                     {
-                        auto f = listField ({}, ProMix::Effects, 40, kFxType + fx, { 0.0f, 0.0f, 0.7f, 0.6f });
+                        auto f = listField ({}, ProMix::Effects, 40, kFxType + fx, dotBox (58, 15, 116, 24));
                         auto& p = pm;
                         f.item = [&p] (int i) { return juce::String (i + 1) + "." + p.programName (ProMix::Effects, i); };
                         f.rows = 3;
                         fields.push_back (std::move (f));
                     }
-                    fields.push_back (storeField (ProMix::Effects, 30, 10, fx, { 0.0f, 0.8f, 0.18f, 0.2f }));
+                    fields.push_back (storeField (ProMix::Effects, 30, 10, fx, dotBox (59, 51, 35, 13)));
                     fields.back().style = Field::Style::Button;
                     Field recall;
                     recall.label = "RECALL";
@@ -1088,14 +1171,14 @@ namespace promix
                     };
                     recall.onEnter = true;
                     recall.pending = 0;
-                    recall.box = { 0.2f, 0.8f, 0.2f, 0.2f };
+                    recall.box = dotBox (98, 51, 40, 13);
                     fields.push_back (recall);
                     Field edit = recall;
                     edit.label = "EDIT";
                     edit.set = [this] (int) { setPage (1); };
-                    edit.box = { 0.42f, 0.8f, 0.15f, 0.2f };
+                    edit.box = dotBox (143, 51, 28, 13);
                     fields.push_back (edit);
-                    auto send = paramField (kSendPre + fx, { 0.6f, 0.8f, 0.38f, 0.2f });
+                    auto send = paramField (kSendPre + fx, dotBox (176, 51, 56, 13));
                     send.label = "SEND";
                     send.style = Field::Style::Inline;
                     fields.push_back (std::move (send));
@@ -1104,7 +1187,7 @@ namespace promix
                 {
                     // EFFECT EDIT (p.35): the parameters as a list, "[1]Rev.Time= 2.8s",
                     // three at a time under the program's name; EXIT at the bottom right.
-                    scrollArea = { 0.02f, 0.2f, 0.68f, 0.48f };
+                    scrollArea = dotBox (58, 23, 120, 24);
                     scrollRows = 3;
                     for (int k = 0; k < 10; ++k)
                     {
@@ -1120,7 +1203,7 @@ namespace promix
                         f.scroll = k;
                         fields.push_back (std::move (f));
                     }
-                    fields.push_back (exitField ({ 0.84f, 0.8f, 0.14f, 0.2f }));
+                    fields.push_back (exitField (dotBox (206, 51, 26, 13)));
                 }
                 break;
             }
@@ -1134,7 +1217,7 @@ namespace promix
                 const bool stereo = pm.get (kSend34Flag) == 1;
                 if (! stereo || page == 0)
                 {
-                    auto pre = paramField (kSendPre + (stereo ? 2 : send), { 0.56f, 0.8f, 0.42f, 0.2f });
+                    auto pre = paramField (kSendPre + (stereo ? 2 : send), dotBox (176, 51, 56, 13));
                     pre.label = "SEND";
                     pre.style = Field::Style::Inline;
                     fields.push_back (std::move (pre));
@@ -1308,7 +1391,7 @@ namespace promix
             {
                 // As p.56's picture: the channels' numbers over the dots, the group
                 // shown inverted; BAL ADJ at the right; SEL = GROUP under them.
-                fields.push_back (paramField (kGroupSelect, { 0.2f, 0.84f, 0.5f, 0.16f }));
+                fields.push_back (paramField (kGroupSelect, dotBox (86, 50, 100, 13)));
                 fields.back().label = "SEL = GROUP";
                 fields.back().style = Field::Style::Inline;
                 // BAL ADJ (p.56): ENTER lets the group go while one fader is set.
@@ -1318,12 +1401,12 @@ namespace promix
                 bal.steps = [] { return 2; };
                 bal.set = [this] (int v) { pm.setBalAdj (v != 0); };
                 bal.text = [this] { return juce::String (pm.balAdj() ? "ON" : "OFF"); };
-                bal.box = { 0.8f, 0.3f, 0.2f, 0.2f };
+                bal.box = dotBox (210, 7, 25, 33);
                 bal.style = Field::Style::Inline;
                 fields.push_back (std::move (bal));
                 for (int m = 0; m < 17; ++m)
                 {
-                    fields.push_back (paramField (kGroup + m, { 0.08f + 0.7f * (float) m / 17.0f, 0.0f, 0.7f / 17.0f, 0.16f }));
+                    fields.push_back (paramField (kGroup + m, dotBox ((m < 16 ? 82 + 6 * (m % 4) + 30 * (m / 4) : 202) - 3, 0, 6, 40)));
                     fields.back().label = m < 16 ? juce::String (m + 1) : juce::String ("St");
                     fields.back().style = Field::Style::Number;
                 }
@@ -1334,7 +1417,7 @@ namespace promix
                 // under the cursor's setting under them.
                 for (int p = 0; p < 8; ++p)
                 {
-                    fields.push_back (paramField (kPairExecute + p, { 0.03f + 0.24f * (float) (p % 4), p < 4 ? 0.04f : 0.34f, 0.22f, 0.26f }, true));
+                    fields.push_back (paramField (kPairExecute + p, dotBox (61 + 42 * (p % 4), p < 4 ? 6 : 22, 37, 11), true));
                     fields.back().style = Field::Style::PairBox;
                     fields.back().index = p;
                     auto set = fields.back().set;
@@ -1829,7 +1912,7 @@ namespace promix
                 };
                 f.onEnter = true;
                 f.pending = chosenMemory ? chosenMemory() : 1;
-                f.box = { 0.02f, 0.22f, 0.44f, 0.78f };
+                f.box = dotBox (58, 23, 76, 41);
                 fields.push_back (std::move (f));
                 break;
             }
@@ -1848,7 +1931,8 @@ namespace promix
                     f.set = [this, k] (int v) { titleChars[(size_t) k] = v; };
                     f.steps = [] { return kTitleChars.length(); };
                     f.text = [this, k] { return juce::String::charToString (kTitleChars[titleChars[(size_t) k]]); };
-                    f.box = { 0.3f + w * (float) k, 0.5f, w, 0.2f };
+                    f.box = dotBox (109 + 6 * k, 39, 7, 9);
+                    juce::ignoreUnused (w);
                     f.style = Field::Style::Bare;
                     fields.push_back (std::move (f));
                 }
@@ -1859,7 +1943,7 @@ namespace promix
                 cancel.steps = [] { return 1; };
                 cancel.text = [] { return juce::String(); };
                 cancel.set = [] (int) {};
-                cancel.box = { 0.78f, 0.8f, 0.2f, 0.2f };
+                cancel.box = dotBox (198, 51, 34, 13);
                 fields.push_back (cancel);
                 break;
             }
@@ -3064,7 +3148,7 @@ namespace promix
                 dotRect (g, x, rule - 6 - 8 * b, w, 6);
         };
         if (! eq)
-            dotRect (g, 56, 48, 184, 1); // the rule under the page (the EQ photo has its table there instead)
+            dotBottomRule (g); // the rule under the page (the EQ photo has its table there instead)
         if (function == Function::Meter)
         {
             dotBitmap (g, kStampScale, 74, 1);
@@ -3119,46 +3203,11 @@ namespace promix
                 else
                     dotLabel (g, in, x, 8);
             }
-            {
-                // Another program than the current one flashes, the current one framed meanwhile (p.77).
-                auto& list = fields[4];
-                const int count = list.steps(), current = list.get(), chosen = list.pending >= 0 ? list.pending : juce::jmax (0, current);
-                const bool flashing = isFlashing (list);
-                for (int k = 0; k < 3; ++k)
-                {
-                    const int i = chosen - 1 + k, y = 24 + 8 * k;
-                    if (i < 0 || i >= count)
-                        continue;
-                    auto text = list.item (i);
-                    const int digits = juce::jmax (1, text.indexOfChar ('.'));
-                    if (i == current)
-                        text = text.replaceSection (digits, 1, "=");
-                    const int x = 74 - 6 * digits;
-                    const bool sel = i == chosen && (! flashing || flashOn());
-                    if (sel && focus == 4)
-                        inverted (58, y - 1, 119, 9, text, x, y);
-                    else
-                    {
-                        if (sel || (flashing && i == current))
-                            dotFrame (g, 58, y - 1, 119, 9);
-                        dotLabel (g, text, x, y);
-                    }
-                }
-            }
+            paintProgramList (g, fields[4], 3, 24, 119, focus == 4, true);
             // STORE, RECALL, EDIT: thick along the right and the bottom (the COMP photo).
-            const struct { int x, w, field; const char* name; } keys[] = { { 59, 34, 5, "STORE" }, { 98, 39, 6, "RECALL" }, { 143, 27, 7, "EDIT" } };
-            for (auto& k : keys)
-            {
-                if (focus == k.field)
-                    inverted (k.x, 51, k.w, 12, k.name, k.x + 2, 53);
-                else
-                {
-                    dotFrame (g, k.x, 51, k.w, 12);
-                    dotRect (g, k.x + k.w, 52, 1, 12); // a second line outside the frame
-                    dotRect (g, k.x + 1, 63, k.w, 1);
-                    dotLabel (g, k.name, k.x + 2, 53);
-                }
-            }
+            dotKey (g, 59, 34, "STORE", focus == 5);
+            dotKey (g, 98, 39, "RECALL", focus == 6);
+            dotKey (g, 143, 27, "EDIT", focus == 7);
             if (juce::isPositiveAndBelow (focus, (int) fields.size()) && fields[(size_t) focus].style == Field::Style::Button
                 && fields[(size_t) focus].textOf && fields[(size_t) focus].pending >= 0 && flashOn())
                 dotLabel (g, ("> " + fields[(size_t) focus].textOf (fields[(size_t) focus].pending)).substring (0, 11), 172, 53); // STORE's choice, flashing until ENTER
@@ -3334,10 +3383,596 @@ namespace promix
         return true;
     }
 
+    juce::Rectangle<float> Display::dotBox (int x, int y, int w, int h) const
+    {
+        const auto a = pageArea();
+        return { ((float) x / dotsPerX - a.getX()) / a.getWidth(), ((float) y / dotsPerY - a.getY()) / a.getHeight(), (float) w / dotsPerX / a.getWidth(),
+                 (float) h / dotsPerY / a.getHeight() };
+    }
+
+    void Display::paintProgramList (juce::Graphics& g, const Field& list, int rows, int y0, int width, bool focused, bool centred) const
+    {
+        // Another program than the current one flashes, the current one framed meanwhile (p.77);
+        // the current one's "." an "=" (the COMP photo). The number ends where a one-digit one does.
+        const int count = list.steps(), current = list.get(), chosen = list.pending >= 0 ? list.pending : juce::jmax (0, current);
+        const bool flashing = isFlashing (list);
+        const int first = centred ? chosen - rows / 2 : juce::jlimit (0, juce::jmax (0, count - rows), chosen - 1);
+        g.setColour (kPixel);
+        for (int k = 0; k < rows; ++k)
+        {
+            const int i = first + k, y = y0 + 8 * k;
+            if (i < 0 || i >= count || ! list.item)
+                continue;
+            auto text = list.item (i);
+            const int digits = juce::jmax (1, text.indexOfChar ('.'));
+            if (i == current)
+                text = text.replaceSection (digits, 1, "=");
+            const int x = 74 - 6 * digits;
+            text = text.substring (0, (58 + width - x) / 6);
+            const bool sel = i == chosen && (! flashing || flashOn());
+            if (sel && focused)
+                dotInverse (g, 58, y - 1, width, 9, text, x, y);
+            else
+            {
+                if (sel || (flashing && i == current))
+                    dotFrame (g, 58, y - 1, width, 9);
+                dotLabel (g, text, x, y);
+            }
+        }
+    }
+
+    void Display::paintMeterScale (juce::Graphics& g, int scaleX, std::initializer_list<int> ticks) const
+    {
+        // CLIP, +12, +6, 0, -40 down the left; a rule under each row of segments, a dot over it at each meter (the COMP photo).
+        g.setColour (kPixel);
+        dotBitmap (g, kStampScale, scaleX, 1);
+        for (int r = 0; r < 5; ++r)
+        {
+            dotRect (g, 208, 7 + 8 * r, 24, 1);
+            for (int x : ticks)
+                dotRect (g, x, 6 + 8 * r, 1, 1);
+        }
+    }
+
+    bool Display::paintGuidePage (juce::Graphics& g)
+    {
+        // Laid out dot for dot from the User's Guide's pictures (x, y in the LCD's 240 x 64),
+        // with the photographed pages' keys, lists and meters.
+        g.setColour (kPixel);
+        const auto has = [this] (int n) { return (int) fields.size() > n; };
+        // STORE's choice, waiting for ENTER: "> 31.USER".
+        const auto storeChoice = [this]() -> juce::String
+        {
+            if (juce::isPositiveAndBelow (focus, (int) fields.size()))
+            {
+                const auto& f = fields[(size_t) focus];
+                if (f.style == Field::Style::Button && f.textOf && f.pending >= 0)
+                    return "> " + f.textOf (f.pending);
+            }
+            return {};
+        };
+        // A setting in its frame (SEND: POST), inverted under the cursor.
+        const auto framed = [&g] (const juce::String& value, int x, int y, int w, int h, bool focused)
+        {
+            if (focused)
+                dotInverse (g, x, y, w, h, value, x + 2, y + 2);
+            else
+            {
+                dotFrame (g, x, y, w, h);
+                dotLabel (g, value, x + 2, y + 2);
+            }
+        };
+        // A meter's level in its five rows of segments (0 at -20 dBFS: METER's).
+        const auto lit = [this] (Strip* s, int ch, MeterPoint at)
+        {
+            return meterBands (juce::Decibels::gainToDecibels (s != nullptr ? ctx.meters.get (s, at, ch) : 0.0f, -100.0f));
+        };
+        // The link to a function's other page: a sheet with an arrow on it (the photos), its name under it.
+        const auto sheet = [&g] (int x, int y)
+        {
+            for (int r = 0; r < 12; ++r)
+                for (int c = 0; kStampStin[r][c] != 0; ++c)
+                    if (kStampStin[r][c] == '#')
+                        dotRect (g, x + c, y + r, 1, 1);
+        };
+
+        if (function == Function::Send1 || function == Function::Send2)
+        {
+            const int fx = function == Function::Send1 ? 1 : 2;
+            const juce::String fader = fx == 1 ? "(FADER = SEND1)" : "(FADER = SEND2)";
+            int line = 178;
+            if (page == 0)
+            {
+                // The programs, three at a time (p.32), "(FADER = SEND1)" under them; STORE,
+                // RECALL, EDIT and SEND: POST along the bottom.
+                if (! has (4))
+                    return false;
+                paintProgramList (g, fields[0], 3, 16, 116, focus == 0, false);
+                dotRect (g, 56, 39, 121, 1);
+                const auto choice = storeChoice();
+                if (choice.isEmpty())
+                    dotLabel (g, fader, 74, 40);
+                else if (flashOn())
+                    dotLabel (g, choice.substring (0, 18), 62, 40);
+                dotKey (g, 59, 34, "STORE", focus == 1);
+                dotKey (g, 98, 39, "RECALL", focus == 2);
+                dotKey (g, 143, 27, "EDIT", focus == 3);
+                dotLabel (g, "SEND:", 176, 54);
+                framed (fields[4].text().trim(), 205, 52, 27, 11, focus == 4);
+            }
+            else
+            {
+                // EFFECT EDIT (p.35): the program over a rule; its parameters three at a
+                // time, the cursor's value inverted; "(FADER = SEND1)" and EXIT along the bottom.
+                line = 184;
+                const int prog = juce::jmax (0, pm.get (kFxType + fx - 1));
+                const auto number = juce::String (prog + 1);
+                dotLabel (g, number + "." + pm.programName (ProMix::Effects, prog), 74 - 6 * number.length(), 0);
+                dotRect (g, 56, 15, 127, 1);
+                for (size_t i = 0; i < fields.size(); ++i)
+                {
+                    const auto& f = fields[i];
+                    if (f.scroll < 0)
+                        continue;
+                    const auto box = boxOf (f); // keeps the cursor's row in view
+                    const int row = f.scroll - scrollFirst;
+                    if (box.isEmpty() || row < 0 || row >= scrollRows)
+                        continue;
+                    const int y = 24 + 8 * row;
+                    dotLabel (g, f.label, 62, y);
+                    const auto value = f.text().trim();
+                    if ((int) i == focus)
+                        dotInverse (g, 143, y - 1, 35, 9, value, 176 - 6 * value.length(), y);
+                    else
+                        dotLabel (g, value, 176 - 6 * value.length(), y);
+                }
+                dotLabel (g, fader, 80, 56);
+                dotKey (g, 206, 25, "EXIT", focus == (int) fields.size() - 1);
+            }
+            // The effect's return at the right: L and R on the CLIP ... -40 scale, "RTN1 L R" under them (pp.32, 35).
+            dotRect (g, line, 0, 1, 47);
+            paintMeterScale (g, 188, { 214, 226 });
+            const auto& aux = ctx.engine.getAux();
+            auto* rtn = fx < (int) aux.size() ? aux[(size_t) fx].get() : nullptr;
+            dotBands (g, 212, 39, 4, lit (rtn, 0, MeterPoint::Output));
+            dotBands (g, 224, 39, 4, lit (rtn, 1, MeterPoint::Output));
+            dotCaption (g, "RTN" + juce::String (fx), 188, 41);
+            dotCaption (g, "L", 212, 41);
+            dotCaption (g, "R", 224, 41);
+            dotBottomRule (g);
+            return true;
+        }
+        if ((function == Function::Send3 || function == Function::Send4) && page == 0)
+        {
+            // "(FADER = SEND3)" over the rule (p.45), the send's meter at the right, SEND: PRE
+            // at the bottom right; as a stereo pair (p.46) SEND3-4's two meters, and the link to its pans.
+            if (! has (0))
+                return false;
+            const bool stereo = pm.get (kSend34Flag) == 1;
+            const int send = function == Function::Send3 ? 3 : 4;
+            dotRect (g, 56, 39, 121, 1);
+            dotRect (g, 178, 0, 1, 47);
+            if (stereo)
+            {
+                dotLabel (g, "(FADER = SEND3-4)", 68, 40);
+                sheet (157, 16);
+                dotSendName (g, "PAN", 158, 29);
+            }
+            else
+                dotLabel (g, "(FADER = SEND" + juce::String (send) + ")", 74, 40);
+            const auto& buses = ctx.engine.getBuses();
+            const auto bus = [&buses] (int k) -> Strip* { return juce::isPositiveAndBelow (k, (int) buses.size()) ? buses[(size_t) k].get() : nullptr; };
+            if (stereo)
+            {
+                paintMeterScale (g, 188, { 214, 226 });
+                dotBands (g, 212, 39, 4, lit (bus (2), 0, MeterPoint::Output));
+                dotBands (g, 224, 39, 4, lit (bus (2), 1, MeterPoint::Output));
+                dotLabel (g, "3", 212, 40);
+                dotLabel (g, "4", 224, 40);
+            }
+            else
+            {
+                paintMeterScale (g, 188, { 220 });
+                dotBands (g, 218, 39, 4, lit (bus (send - 1), 0, MeterPoint::Output));
+                dotSendName (g, "SEND" + juce::String (send), 205, 40);
+            }
+            dotLabel (g, "SEND:", 176, 54);
+            framed (fields[0].text().trim(), 205, 52, 27, 11, focus == 0);
+            dotBottomRule (g);
+            return true;
+        }
+        if (function == Function::Library)
+        {
+            // The programs, four at a time (p.22), the chosen one's curve framed at the
+            // right; STORE and RECALL along the bottom.
+            if (! has (2))
+                return false;
+            paintProgramList (g, fields[0], 4, 16, 116, focus == 0, false);
+            dotRect (g, 174, 0, 1, 47);
+            const auto choice = storeChoice();
+            if (choice.isNotEmpty() && flashOn())
+                dotLabel (g, choice.substring (0, 11), 172, 53);
+            dotKey (g, 59, 34, "STORE", focus == 1);
+            dotKey (g, 98, 39, "RECALL", focus == 2);
+            // The curve, 20 dots a decade (100 Hz at 187), 0 dB at 24, five rows to 6 dB;
+            // filled between the curve and 0 dB (the EQ photo).
+            dotFrame (g, 176, 8, 58, 33);
+            for (int y : { 14, 19, 29, 34 })
+            {
+                dotRect (g, 177, y, 2, 1);
+                dotRect (g, 231, y, 2, 1);
+            }
+            dotRect (g, 177, 24, 56, 1);
+            for (int x : { 187, 207, 227 })
+                dotRect (g, x, 22, 1, 5);
+            // The selected strip's EQ (the EQ function's curve).
+            const int e = eqStrip;
+            auto v = [this] (int n) { return juce::jmax (0, pm.get (n)); };
+            struct Band { double f, g, q; int shape; } curve[3];
+            for (int b = 0; b < 3; ++b)
+            {
+                const int fi = v (kEq + 20 * (3 * b) + e), gi = v (kEq + 20 * (3 * b + 1) + e), qi = v (kEq + 20 * (3 * b + 2) + e);
+                const float f = b == 2 ? kMid[30 + juce::jmin (fi, 25)] : kMid[juce::jmin (fi, b == 0 ? 30 : 55)];
+                const bool shelf = b != 1 && qi == 9;
+                curve[b] = { f, (double) (gi - 15), kQ[juce::jmin (qi, 8)], shelf ? (b == 0 ? 1 : 2) : 0 };
+            }
+            const bool on = v (kEqOn + e) != 0;
+            for (int x = 177; x <= 232; ++x)
+            {
+                const double f = 100.0 * std::pow (10.0, (double) (x - 187) / 20.0);
+                double db = 0.0;
+                if (on)
+                    for (auto& b : curve)
+                        if (b.g != 0.0)
+                            db += bandDb (f, b.f, b.g, b.q, b.shape);
+                const int y = 24 - juce::roundToInt (juce::jlimit (-18.0, 18.0, db) * 15.0 / 18.0);
+                dotRect (g, x, juce::jmin (y, 24), 1, std::abs (y - 24) + 1);
+            }
+            dotBottomRule (g);
+            return true;
+        }
+        if (function == Function::TitleEdit)
+        {
+            // "Press "ENTER" to store." between its bars (pp.22, 36, 77); the characters around
+            // the cursor's in a box, its own inverted in the middle; the number and the name, the
+            // cursor's character inverted; an effect's or a processor's type in brackets; CANCEL.
+            if (fields.empty())
+                return false;
+            const int n = (int) fields.size() - 1;
+            const juce::String press = "Press \"ENTER\" to store.";
+            const int px = 143 - (6 * press.length() - 1) / 2 - 1;
+            dotLabel (g, press, px, 0);
+            for (int k = 0; k < 3; ++k)
+            {
+                dotRect (g, px - 12, 1 + 2 * k, 10, 1);
+                dotRect (g, px + 6 * press.length(), 1 + 2 * k, 10, 1);
+            }
+            dotRect (g, 100, 20, 85, 2);
+            dotRect (g, 100, 33, 85, 2);
+            dotRect (g, 100, 22, 2, 11);
+            dotRect (g, 183, 22, 2, 11);
+            const int at = juce::isPositiveAndBelow (focus, n) ? fields[(size_t) focus].get() : -1;
+            for (int k = 0; k < 13; ++k)
+            {
+                const int c = at < 0 ? k : at - 6 + k;
+                if (c < 0 || c >= kTitleChars.length())
+                    continue;
+                const auto ch = juce::String::charToString (kTitleChars[c]);
+                if (c == at)
+                    dotInverse (g, 139, 23, 7, 9, ch, 140, 24);
+                else
+                    dotLabel (g, ch, 104 + 6 * k, 24);
+            }
+            // The number before the name: "31. " (the EQ's, p.22), "31." (an effect's, p.36), "01." (a memory's).
+            const auto number = nameLibrary >= 0 ? juce::String (nameProgram + 1) + (nameLibrary == ProMix::Eq ? ". " : ".")
+                                                 : juce::String (titleMemory).paddedLeft ('0', 2) + ".";
+            dotLabel (g, number, 110 - 6 * number.length(), 40);
+            for (int k = 0; k < n; ++k)
+            {
+                const auto ch = fields[(size_t) k].text();
+                const int x = 110 + 6 * k;
+                if (focus == k)
+                    dotInverse (g, x - 1, 39, 7, 9, ch, x, 40);
+                else
+                    dotLabel (g, ch, x, 40);
+            }
+            if (nameLibrary == ProMix::Effects || nameLibrary == ProMix::Dynamics)
+            {
+                // Thirteen wide in its brackets, as pp.36 and 77 picture both.
+                const auto type = pm.programType (nameLibrary, nameTarget);
+                if (type.isNotEmpty())
+                    dotLabel (g, "(" + type.paddedRight (' ', 13).substring (0, 13) + ")", 98, 48);
+            }
+            dotKey (g, 198, 33, "CANCEL", focus == n);
+            return true;
+        }
+        if (function == Function::MemoryStore || function == Function::MemoryRecall)
+        {
+            // "Press "RECALL" to recall." between three bars each side (pp.63-65); the memories
+            // five at a time, going round, the chosen one in the middle row (inverted under the
+            // cursor), the current one's "." an "="; PROTECT over them when the chosen one's
+            // group is protected.
+            if (! has (0))
+                return false;
+            const bool store = function == Function::MemoryStore;
+            const juce::String press = store ? "Press \"STORE\" to store." : "Press \"RECALL\" to recall.";
+            const int x = 143 - (6 * press.length() - 1) / 2 - 1;
+            dotLabel (g, press, x, 0);
+            for (int k = 0; k < 3; ++k)
+            {
+                dotRect (g, x - 12, 1 + 2 * k, 10, 1);
+                dotRect (g, x + 6 * press.length(), 1 + 2 * k, 10, 1);
+            }
+            dotRect (g, 138, 16, 1, 48);
+            const auto& list = fields[0];
+            const int count = 51, current = list.get(), chosen = list.pending >= 0 ? list.pending : juce::jmax (0, current);
+            const bool flashing = isFlashing (list);
+            for (int k = 0; k < 5; ++k)
+            {
+                const int m = (chosen - 2 + k + count) % count, y = 24 + 8 * k;
+                auto text = list.item ? list.item (m) : juce::String();
+                if (m == current)
+                    text = text.replaceSection (2, 1, "=");
+                text = text.substring (0, 12);
+                const bool sel = k == 2 && (! flashing || flashOn());
+                if (sel && focus == 0)
+                    dotInverse (g, 58, y - 1, 76, 9, text, 62, y);
+                else
+                {
+                    if (sel)
+                        dotFrame (g, 58, y - 1, 76, 9);
+                    dotLabel (g, text, 62, y);
+                }
+            }
+            if (chosen > 0 && isProtected && isProtected (chosen <= 25 ? 0 : 1))
+            {
+                dotRect (g, 70, 16, 53, 7);
+                g.setColour (kLcd);
+                dotSmall (g, "PROTECT", 76, 17);
+                g.setColour (kPixel);
+            }
+            return true;
+        }
+        if (function == Function::Group)
+        {
+            // The channels' numbers across the top (p.56), the groups A-D down the left, the
+            // shown group's row inverted with its letter in brackets; a disc where a channel is
+            // in a group, a dot where not. BAL ADJ at the right; SEL = GROUP under the rule.
+            if (! has (18))
+                return false;
+            const auto colX = [] (int m) { return m < 16 ? 82 + 6 * (m % 4) + 30 * (m / 4) : 202; };
+            dotLabel (g, "GRP", 56, 0);
+            dotBitmap (g, kStampMeterNums, 80, 0);
+            dotBitmap (g, kStampGroupSt, 200, 0);
+            if (focus >= 2 && focus < 19)
+            {
+                // The cursor's channel: its number inverted.
+                const int cx = colX (focus - 2);
+                dotRect (g, cx - 3, 0, 7, 7);
+                juce::Path clip;
+                clip.addRectangle ((float) (cx - 3) / dotsPerX, 0.0f, 7.0f / dotsPerX, 7.0f / dotsPerY);
+                g.saveState();
+                g.reduceClipRegion (clip);
+                g.setColour (kLcd);
+                dotBitmap (g, kStampMeterNums, 80, 0);
+                dotBitmap (g, kStampGroupSt, 200, 0);
+                g.restoreState();
+                g.setColour (kPixel);
+            }
+            const int shown = juce::jlimit (0, 3, pm.get (kGroupSelect));
+            for (int grp = 0; grp < 4; ++grp)
+            {
+                const int y = 8 + 8 * grp;
+                const bool inverted = grp == shown;
+                g.setColour (kPixel);
+                if (inverted)
+                    dotRect (g, 56, y - 1, 150, 9);
+                g.setColour (inverted ? kLcd : kPixel);
+                const auto letter = juce::String::charToString ((juce::juce_wchar) ('A' + grp));
+                dotLabel (g, inverted ? "[" + letter + "]" : letter, inverted ? 56 : 62, y);
+                for (int m = 0; m < 17; ++m)
+                {
+                    const int cx = colX (m);
+                    if (pm.get (kGroup + m) == grp + 1)
+                    {
+                        dotRect (g, cx - 1, y + 1, 3, 1);
+                        dotRect (g, cx - 2, y + 2, 5, 3);
+                        dotRect (g, cx - 1, y + 5, 3, 1);
+                    }
+                    else
+                        dotRect (g, cx, y + 3, 1, 1);
+                }
+                g.setColour (kPixel);
+            }
+            dotRect (g, 208, 7, 1, 40);
+            dotBitmap (g, kStampBalOval, 214, 8);
+            dotSmall (g, "BAL", 212, 16);
+            dotSmall (g, "ADJ:", 212, 22);
+            if (focus == 1)
+            {
+                dotRect (g, 210, 28, 24, 13);
+                g.setColour (kLcd);
+            }
+            dotTitle (g, fields[1].text(), 212, 30);
+            g.setColour (kPixel);
+            dotBottomRule (g);
+            dotBitmap (g, kStampSelKey, 86, 51);
+            dotLabel (g, "SEL = GROUP", 104, 53);
+            const auto letter = juce::String::charToString ((juce::juce_wchar) ('A' + shown));
+            if (focus == 0)
+                dotInverse (g, 175, 52, 7, 9, letter, 176, 53);
+            else
+                dotLabel (g, letter, 176, 53);
+            return true;
+        }
+        if (function == Function::Pair)
+        {
+            // The eight pairs' boxes in two rows (p.58), their channels at the ends, the stereo
+            // mark between them when paired, the cursor's inverted; under them the cursor's pair
+            // and its setting, inverted (another one chosen flashing until ENTER).
+            if (! has (7))
+                return false;
+            for (int p = 0; p < 8; ++p)
+            {
+                const int x = 61 + 42 * (p % 4), y = p < 4 ? 6 : 22;
+                const bool focused = focus == p;
+                g.setColour (kPixel);
+                if (focused)
+                    dotRect (g, x, y, 37, 11);
+                else
+                    dotFrame (g, x, y, 37, 11);
+                g.setColour (focused ? kLcd : kPixel);
+                const auto odd = juce::String (2 * p + 1), even = juce::String (2 * p + 2);
+                dotLabel (g, odd, odd.length() == 1 ? x + 4 : x + 1, y + 2);
+                if (even.length() == 1)
+                    dotLabel (g, even, x + 28, y + 2);
+                else
+                {
+                    dotLabel (g, even.substring (0, 1), x + 25, y + 2); // two digits five apart (the picture)
+                    dotLabel (g, even.substring (1), x + 30, y + 2);
+                }
+                if (pm.get (kPairFlag + p) == 1)
+                    dotBitmap (g, kStampPaired, x + 14, y + 3);
+                g.setColour (kPixel);
+            }
+            if (juce::isPositiveAndBelow (focus, 8))
+            {
+                const auto& f = fields[(size_t) focus];
+                const auto name = "CH" + juce::String (2 * focus + 1) + "-" + juce::String (2 * focus + 2);
+                dotLabel (g, name, 122 - 6 * name.length(), 48);
+                dotLabel (g, ":", 134, 48);
+                const auto value = f.pending >= 0 && f.textOf ? f.textOf (f.pending) : f.text();
+                const int w = juce::jmax (55, 6 * value.length() + 7);
+                if (! isFlashing (f) || flashOn())
+                    dotInverse (g, 139, 47, w, 9, value, 140, 48);
+                else
+                    dotLabel (g, value, 140, 48);
+            }
+            return true;
+        }
+        if (function == Function::Meter && page == 1)
+        {
+            // ST IN's, the returns' and SEND3's and SEND4's meters (p.19), the link back to the
+            // channels' at the left; PEAK HOLD under the rule as on the first page.
+            if (! has (0))
+                return false;
+            sheet (59, 3);
+            dotSendName (g, "CH16", 59, 16);
+            dotBitmap (g, kStampScale, 80, 1);
+            const int ticks[] = { 100, 106, 130, 136, 160, 166, 184, 202 };
+            for (int r = 0; r < 5; ++r)
+            {
+                dotRect (g, 97, 7 + 8 * r, 122, 1);
+                for (int x : ticks)
+                    dotRect (g, x, 6 + 8 * r, 1, 1);
+            }
+            // The inputs post GAIN, the returns post effect, SEND3 and SEND4 post fader (p.19).
+            const auto& aux = ctx.engine.getAux();
+            const auto& buses = ctx.engine.getBuses();
+            const auto pick = [] (const MixerEngine::StripList& l, int k) -> Strip* { return juce::isPositiveAndBelow (k, (int) l.size()) ? l[(size_t) k].get() : nullptr; };
+            for (int i = 0; i < 8; ++i)
+            {
+                const int level = i < 6 ? lit (pick (aux, i / 2), i % 2, MeterPoint::Input) : lit (pick (buses, i - 4), 0, MeterPoint::Output);
+                peaks[(size_t) i] = peakHold() ? juce::jmax (peaks[(size_t) i], level) : 0;
+                dotBands (g, ticks[i] - 2, 39, 4, level);
+                if (peakHold() && peaks[(size_t) i] > level)
+                    dotFrame (g, ticks[i] - 2, 33 - 8 * (peaks[(size_t) i] - 1), 4, 4);
+            }
+            dotSendName (g, "ST", 94, 40);
+            dotSendName (g, "IN", 105, 40);
+            dotSendName (g, "RTN1", 124, 40);
+            dotSendName (g, "RTN2", 154, 40);
+            dotSendName (g, "S3", 180, 40);
+            dotSendName (g, "S4", 198, 40);
+            dotBottomRule (g);
+            dotLabel (g, "PEAK HOLD:", 104, 53);
+            const auto value = fields[0].text();
+            dotInverse (g, 164, 51, 21, 11, value, 164 + (22 - 6 * value.length()) / 2, 53);
+            return true;
+        }
+        if (function == Function::Phase)
+        {
+            // Each input's phase in a ring, N or R in it, its number under it (p.20); a pair's
+            // two in one ring; the cursor's inverted. The link to PAN at the left; the legend under the rule.
+            if (! has (16))
+                return false;
+            sheet (56, 3);
+            dotSendName (g, "PAN", 57, 16);
+            const auto ring = [&g] (int x, int y, int w, bool filled)
+            {
+                static const int inset[] = { 5, 3, 2, 1, 1, 0, 0, 0, 0, 1, 1, 2, 3, 5 };
+                for (int r = 0; r < 14; ++r)
+                {
+                    const int a = x + inset[r], b = x + w - 1 - inset[r];
+                    if (filled || r == 0 || r == 13)
+                        dotRect (g, a, y + r, b - a + 1, 1);
+                    else if (r == 1 || r == 12)
+                    {
+                        dotRect (g, a, y + r, 2, 1);
+                        dotRect (g, b - 1, y + r, 2, 1);
+                    }
+                    else
+                    {
+                        dotRect (g, a, y + r, 1, 1);
+                        dotRect (g, b, y + r, 1, 1);
+                    }
+                }
+            };
+            const auto stin = [&g] (int x, int y)
+            {
+                for (int r = 13; r < 20; ++r)
+                    for (int c = 0; kStampStin[r][c] != 0; ++c)
+                        if (kStampStin[r][c] == '#')
+                            dotRect (g, x + c, y + r - 13, 1, 1);
+            };
+            for (int i = 0; i < 17; ++i)
+            {
+                const auto& f = fields[(size_t) i];
+                const int left = i < 16 ? 74 + 18 * (i % 8) : 218, top = i < 8 ? 1 : 25;
+                const bool pair = i < 16 && pm.get (kPairFlag + i / 2) == 1;
+                if (! pair || i % 2 == 0)
+                {
+                    const bool focused = focus == i || (pair && focus == i + 1);
+                    const int w = pair ? 32 : 14;
+                    g.setColour (kPixel);
+                    ring (left, top, w, focused);
+                    g.setColour (focused ? kLcd : kPixel);
+                    if (f.get() != 0)
+                        dotBitmap (g, kStampPhaseR, left + (w - 6) / 2, top + 3);
+                    else
+                        dotBitmap (g, kStampPhaseN, left + (w - 6) / 2, top + 3);
+                    g.setColour (kPixel);
+                }
+                if (i == 16)
+                {
+                    if (focus == 16)
+                    {
+                        dotRect (g, 215, 39, 20, 9);
+                        g.setColour (kLcd);
+                    }
+                    stin (217, 40);
+                    g.setColour (kPixel);
+                    continue;
+                }
+                const auto label = juce::String (i + 1);
+                const int x = left + (label.length() == 1 ? 5 : 1), y = top + 15;
+                if (focus == i)
+                    dotInverse (g, x - 3, y - 1, 6 * label.length() + 5, 9, label, x, y);
+                else
+                    dotLabel (g, label, x, y);
+            }
+            dotRect (g, 56, 47, 179, 1);
+            dotLabel (g, "N=Normal Phase", 105, 48);
+            dotLabel (g, "R=Reverse Phase", 105, 56);
+            return true;
+        }
+        return false;
+    }
+
     void Display::paintPage (juce::Graphics& g)
     {
         paintLeftColumn (g);
-        const bool exact = paintExactPage (g);
+        const bool exact = paintExactPage (g) || paintGuidePage (g);
 
         const auto area = pageArea();
         // The link to METER's or PAN's other page: a page with an arrow, its name under it.
@@ -4001,8 +4636,8 @@ namespace promix
                 }
                 else
                 {
-                    dotRect (g, 237, cy, 3, 1);
-                    dotRect (g, 238, cy - 1, 1, 3);
+                    dotRect (g, 236, cy, 3, 1); // under the block's middle column (the METER photo)
+                    dotRect (g, 237, cy - 1, 1, 3);
                 }
             }
         }
@@ -4052,6 +4687,10 @@ namespace promix
             }
         if (function == Function::Meter || (function == Function::Pan && (page == 1 || pageLink().contains (at))))
             setPage (page == 0 ? 1 : 0);
+        // SEND3-4's link to its pans (p.46).
+        else if ((function == Function::Send3 || function == Function::Send4) && pm.get (kSend34Flag) == 1 && page == 0
+                 && juce::Rectangle<float> (157.0f / dotsPerX, 16.0f / dotsPerY, 16.0f / dotsPerX, 20.0f / dotsPerY).contains (at))
+            setPage (1);
     }
 
     void Display::mouseDrag (const juce::MouseEvent& e)
