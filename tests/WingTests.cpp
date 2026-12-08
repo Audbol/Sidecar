@@ -270,6 +270,7 @@ public:
             daw::Session recording (engine.getRecorder(), nullptr);
             recording.setDefaultFolder (dir);
             expect (recording.createProject ("Saturday").wasOk());
+            juce::Thread::sleep (50); // (newest first: by the folders' creation times)
             expect (recording.createProject ("Sunday").wasOk()); // the open one
             auto& project = recording.getProject();
             auto& wing = engine.getWing();

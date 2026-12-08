@@ -86,3 +86,11 @@ registered by its own static instance like the first) and `docs/WING_GAPS.md`.
 - WING-LIVE over the network: what do GOTOMARKER 0 and 101, EDITMARKER and the session
   list's numbers mean on a real card, and what does `$stat/sessionlist`'s number after
   the date ("+10", " 10") count?
+
+## Status when the session stopped (usage limit)
+
+First server run (commit e2919fd, before the recorder bridge): build OK. Failing, to fix next:
+- `WING RACK` renders: only 7 labelled surface keys visible (the test wants 12): check the RACK's keys in the pictures (`slots/wing/shots`), then the expectation.
+- `WING RACK` touch keys: touch goes off but not on again, and the full-size WING case fails: a latched key (right-click) seems to stay held, or `triggerClick` doesn't reach `onPress` after a latch; look at `ConsoleKey::holdDone`.
+- Rust: `coverage_counts` (new numbers), `stored_parameters...` (line ~6062), `the_rack_and_compact_sections...` (line ~5747) and the whole-tree write test (its report lists the writes that don't take; see `rust.log`).
+Commit a4a4c97 (the WING-LIVE recorder bridge) has not been built yet.
