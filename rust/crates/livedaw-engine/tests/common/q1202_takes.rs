@@ -73,7 +73,11 @@ pub fn render_take(spec: &TakeSpec) -> Take {
         }
         "level" => {
             let law = spec_law.fader_for(StripKind::Channel);
-            [Set::Level(0.0)].into_iter().chain(LEVEL_STOPS.iter().map(|pos| Set::Level(law.to_db(*pos)))).chain([Set::Level(-144.0)]).collect()
+            [Set::Level(0.0)]
+                .into_iter()
+                .chain(LEVEL_STOPS.iter().map(|pos| Set::Level(law.to_db(*pos))))
+                .chain([Set::Level(-144.0)])
+                .collect()
         }
         "pan" => {
             ch.params.fader_db.store(0.0);

@@ -108,7 +108,16 @@ pub const ESTIMATES: Calibration = Calibration {
     // Where the panel prints MAIN MIX's scale (10, 0, 10, 20, 30, 40, 60, -oo), measured on
     // a straight-on render of the panel (November 2026); the -90 dB end and the -60 dB
     // mark's place are Sidecar's. -25 and -15 dB fall on the lines between their neighbours.
-    main_law: [(0.0, -90.0), (0.05, -60.0), (0.103, -40.0), (0.182, -30.0), (0.361, -20.0), (0.572, -10.0), (0.786, 0.0), (1.0, 10.0)],
+    main_law: [
+        (0.0, -90.0),
+        (0.05, -60.0),
+        (0.103, -40.0),
+        (0.182, -30.0),
+        (0.361, -20.0),
+        (0.572, -10.0),
+        (0.786, 0.0),
+        (1.0, 10.0),
+    ],
 };
 
 /// The table in use (see [`Calibration`]).
@@ -352,8 +361,7 @@ mod tests {
         let mut d = WingDynamics::default();
         d.prepare(48000.0);
         d.set_table(DYN_MODELS);
-        let mut buf: Vec<f32> =
-            (0..n).map(|i| amp * (std::f32::consts::TAU * 1000.0 * i as f32 / 48000.0).sin()).collect();
+        let mut buf: Vec<f32> = (0..n).map(|i| amp * (std::f32::consts::TAU * 1000.0 * i as f32 / 48000.0).sin()).collect();
         for c in buf.chunks_mut(128) {
             d.process(&mut [c], None, m, &[value], &SidechainSettings::default(), &XoverSettings::default(), 1.0, 0.0);
         }
@@ -378,7 +386,9 @@ mod tests {
         // COMP 10 of the table in use: its threshold, ratio and makeup, the table's knee.
         let s = comp_setting(10.0);
         for (x, o) in [-5.0f64, -40.0].iter().zip(out) {
-            let want = x + measure::comp_gain_db(*x, s.threshold_db as f64, s.ratio as f64, CAL.comp_knee_db as f64) + s.makeup_db as f64;
+            let want = x
+                + measure::comp_gain_db(*x, s.threshold_db as f64, s.ratio as f64, CAL.comp_knee_db as f64)
+                + s.makeup_db as f64;
             assert!((o as f64 - want).abs() < 0.1, "{x}: {o} vs {want}");
         }
         // The estimates' COMP 10: -25 dBFS, 4:1, 3.5 dB makeup: 20 dB over loses 15.

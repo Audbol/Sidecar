@@ -29,7 +29,10 @@ fn main() {
         }
         Some("analyze") => folder(&args).and_then(|d| analyze(&d, &args[2..])),
         Some("simulate") => folder(&args).and_then(|d| simulate(&d)),
-        _ => Err("usage: q1202_measure signals FOLDER | takes | analyze FOLDER [--source TEXT] [--out FILE] | simulate FOLDER".into()),
+        _ => {
+            Err("usage: q1202_measure signals FOLDER | takes | analyze FOLDER [--source TEXT] [--out FILE] | simulate FOLDER"
+                .into())
+        }
     };
     if let Err(e) = result {
         eprintln!("{e}");

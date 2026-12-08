@@ -2086,7 +2086,11 @@ fn xenyx1202_factory_outputs(_spec: &ProfileSpec, patch: &crate::routing::Output
 /// A new XENYX Q1202USB's jacks that carry a strip or a monitor path: MAIN OUT is MAIN MIX's
 /// own output, FX SEND the FX bus's, CTRL ROOM OUT the monitor (SPEAKERS) path and PHONES the
 /// PHONES path, which follow the PHONES/CTRL ROOM knob and the keys over it (the surface's).
-pub(crate) fn xenyx1202_factory_jacks(c: &crate::params::EngineControls, mains: &[std::sync::Arc<crate::Strip>], buses: &[std::sync::Arc<crate::Strip>]) {
+pub(crate) fn xenyx1202_factory_jacks(
+    c: &crate::params::EngineControls,
+    mains: &[std::sync::Arc<crate::Strip>],
+    buses: &[std::sync::Arc<crate::Strip>],
+) {
     use std::sync::atomic::Ordering::Relaxed;
     use xenyx1202_ports::{CTRL_OUT, FX_OUT, MAIN_OUT, PHONES_OUT};
     if let Some(m) = mains.first() {

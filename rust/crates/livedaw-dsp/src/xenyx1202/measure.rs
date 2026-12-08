@@ -261,11 +261,7 @@ pub fn tone_db(x: &[f32], sr: f64, freq: f64, t0: f64, t1: f64, search: bool) ->
         }
         2.0 * (re * re + im * im).sqrt() / wsum
     };
-    let best = if search {
-        (-4..=4).map(|d| at(freq * (1.0 + d as f64 * 1e-4))).fold(0.0, f64::max)
-    } else {
-        at(freq)
-    };
+    let best = if search { (-4..=4).map(|d| at(freq * (1.0 + d as f64 * 1e-4))).fold(0.0, f64::max) } else { at(freq) };
     amp_to_db(best)
 }
 
@@ -297,6 +293,29 @@ pub fn read_segments(x: &[f32], sr: f64, signal: Signal, from: f64, to: f64) -> 
                 let t0 = onset + CONTENT_S + s.start + s.len * from;
                 let t1 = onset + CONTENT_S + s.start + s.len * to;
                 Reading { level_db: tone_db(x, sr, s.freq, t0, t1, true), peak_db: peak_db(x, sr, t0, t1) }
+            })
+            .collect(),
+    )
+}
+
+/// The level (dB) of each segment's `n`th harmonic, over the same windows as [`read_segments`];
+/// -200 where it lies past half the sample rate.
+pub fn read_harmonic(x: &[f32], sr: f64, signal: Signal, from: f64, to: f64, n: f64) -> Option<Vec<f64>> {
+    let onset = find_marker(x, sr)?;
+    let segs = signal.segments();
+    let last = segs.last()?;
+    if (onset + CONTENT_S + last.start + last.len * to) * sr > x.len() as f64 + 1.0 {
+        return None;
+    }
+    Some(
+        segs.iter()
+            .map(|s| {
+                let (t0, t1) = (onset + CONTENT_S + s.start + s.len * from, onset + CONTENT_S + s.start + s.len * to);
+                if s.freq * n < sr * 0.45 {
+                    tone_db(x, sr, s.freq * n, t0, t1, true)
+                } else {
+                    -200.0
+                }
             })
             .collect(),
     )
@@ -439,7 +458,8 @@ pub struct CompFit {
 /// (dBFS on Sidecar's scale); the knee `knee` wide, or fitted too.
 pub fn fit_comp(input_db: &[f64], change_db: &[f64], knee: Option<f64>) -> CompFit {
     let n = input_db.len().max(1) as f64;
-    let makeup = |t: f64, r: f64, w: f64| input_db.iter().zip(change_db).map(|(x, c)| c - comp_gain_db(*x, t, r, w)).sum::<f64>() / n;
+    let makeup =
+        |t: f64, r: f64, w: f64| input_db.iter().zip(change_db).map(|(x, c)| c - comp_gain_db(*x, t, r, w)).sum::<f64>() / n;
     let err = |t: f64, r: f64, w: f64| {
         let m = makeup(t, r, w);
         input_db.iter().zip(change_db).map(|(x, c)| (comp_gain_db(*x, t, r, w) + m - c).powi(2)).sum::<f64>()
@@ -498,8 +518,32 @@ pub fn clip_curve(a: f64, knee_db: f64) -> f64 {
     y / pre
 }
 
+/// The fundamental's peak of a sine of peak `a` (a fraction of the ceiling) through the clip.
+/// The clip's harmonics are what a converter's or an oversampler's filters change, so the
+/// fit reads the fundamental, which they leave alone, rather than the waveform's peaks.
+pub fn clip_fundamental(a: f64, knee_db: f64) -> f64 {
+    clip_harmonics(a, knee_db).0
+}
+
+/// The fundamental's and the third harmonic's peaks of a sine of peak `a` through the clip
+/// (fractions of the ceiling). The third is what shows the knee: the fundamental hardly moves
+/// with it (0.05 dB between a knee of 3 and 2.25 dB).
+pub fn clip_harmonics(a: f64, knee_db: f64) -> (f64, f64) {
+    // A quarter cycle is enough: the curve is odd and the sine symmetric (midpoint rule).
+    const N: usize = 128;
+    let (mut h1, mut h3) = (0.0, 0.0);
+    for i in 0..N {
+        let th = (i as f64 + 0.5) / N as f64 * std::f64::consts::FRAC_PI_2;
+        let y = clip_curve(a * th.sin(), knee_db);
+        h1 += y * th.sin();
+        h3 += y * (3.0 * th).sin();
+    }
+    (h1 * 2.0 / N as f64, (h3 * 2.0 / N as f64).abs())
+}
+
 /// The channel's soft clip read off the level steps: the gain from the file to the recording
-/// under the ceiling, the ceiling (the recording's dB), the knee and the worst miss (dB).
+/// under the ceiling, the ceiling (its peak, as the recording's dB), the knee and the worst
+/// miss (dB, on the fundamentals).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClipFit {
     pub gain_db: f64,
@@ -510,7 +554,10 @@ pub struct ClipFit {
 
 /// Fits the soft clip to a recording of [`Signal::Levels`] (`played_db`: each step's level in the
 /// file); None if the steps never reach the ceiling (GAIN too low) or the quiet ones are lost.
-pub fn fit_clip(played_db: &[f64], readings: &[Reading]) -> Option<ClipFit> {
+/// The ceiling and the knee are fitted together on the steps' fundamentals and third harmonics
+/// (`h3_db`, [`read_harmonic`]; the highest peak only starts the search). The harmonic counts
+/// from 60 dB under the fundamental, so noise and the mixer's own small distortion stay out.
+pub fn fit_clip(played_db: &[f64], readings: &[Reading], h3_db: &[f64]) -> Option<ClipFit> {
     let top = played_db.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let mut gains: Vec<f64> = played_db
         .iter()
@@ -523,21 +570,53 @@ pub fn fit_clip(played_db: &[f64], readings: &[Reading]) -> Option<ClipFit> {
     }
     gains.sort_by(f64::total_cmp);
     let gain = gains[gains.len() / 2];
-    let ceiling = readings.iter().map(|r| r.peak_db).fold(f64::NEG_INFINITY, f64::max);
     let last = readings.last()?;
     if last.level_db > top + gain - 1.5 {
         return None; // the loudest step isn't squeezed: the ceiling wasn't reached
     }
-    let pts: Vec<(f64, f64)> = played_db
+    let peak = readings.iter().map(|r| r.peak_db).fold(f64::NEG_INFINITY, f64::max);
+    // Each step's sine without the clip, and its fundamental and third harmonic with it (dB).
+    let pts: Vec<(f64, f64, f64)> = played_db
         .iter()
         .zip(readings)
-        .map(|(p, r)| (db_to_amp(p + gain - ceiling), db_to_amp(r.peak_db - ceiling)))
-        .filter(|(a, _)| *a > 0.3)
+        .zip(h3_db)
+        .map(|((p, r), h3)| (p + gain, r.level_db, *h3))
+        .filter(|(x, _, _)| *x >= peak - 12.0)
         .collect();
-    let err = |k: f64| pts.iter().map(|(a, y)| (amp_to_db(clip_curve(*a, k)) - amp_to_db(*y)).powi(2)).sum::<f64>();
-    let knee = (1..=240).map(|i| i as f64 * 0.05).min_by(|a, b| err(*a).total_cmp(&err(*b)))?;
-    let worst = pts.iter().map(|(a, y)| (amp_to_db(clip_curve(*a, knee)) - amp_to_db(*y)).abs()).fold(0.0, f64::max);
-    Some(ClipFit { gain_db: gain, ceiling_db: ceiling, knee_db: knee, worst_db: worst })
+    let misses = |c: f64, k: f64, x: f64, y: f64, h3: f64| {
+        let (m1, m3) = clip_harmonics(db_to_amp(x - c), k);
+        let floor = y - 60.0;
+        (c + amp_to_db(m1) - y, (c + amp_to_db(m3)).max(floor) - h3.max(floor))
+    };
+    // A dB on the harmonic weighs a tenth of one on the fundamental.
+    let err = |c: f64, k: f64| {
+        pts.iter()
+            .map(|(x, y, h3)| {
+                let (e1, e3) = misses(c, k, *x, *y, *h3);
+                e1 * e1 + 0.01 * e3 * e3
+            })
+            .sum::<f64>()
+    };
+    let best = |cs: Vec<f64>, ks: Vec<f64>| {
+        let mut b = (f64::INFINITY, 0.0, 0.0);
+        for &c in &cs {
+            for &k in &ks {
+                let e = err(c, k);
+                if e < b.0 {
+                    b = (e, c, k);
+                }
+            }
+        }
+        (b.1, b.2)
+    };
+    // Coarse (0.25 dB), then fine (0.01 dB) around the best.
+    let (c, k) = best((-12..=12).map(|i| peak + i as f64 * 0.25).collect(), (1..=48).map(|i| i as f64 * 0.25).collect());
+    let (c, k) = best(
+        (-25..=25).map(|i| c + i as f64 * 0.01).collect(),
+        (-25..=25).map(|i| k + i as f64 * 0.01).filter(|k| *k >= 0.01).collect(),
+    );
+    let worst = pts.iter().map(|(x, y, h3)| misses(c, k, *x, *y, *h3).0.abs()).fold(0.0, f64::max);
+    Some(ClipFit { gain_db: gain, ceiling_db: c, knee_db: k, worst_db: worst })
 }
 
 /// The compressor's times read off a recording of [`Signal::Jumps`]: the time the gain takes for
@@ -603,6 +682,12 @@ pub fn fit_times(x: &[f32], sr: f64) -> Option<TimesFit> {
 /// The 1 kHz level (dB) of every `hop_s` of a recording of [`Signal::Tone`], from its marker on.
 pub fn tone_track(x: &[f32], sr: f64, hop_s: f64) -> Vec<f64> {
     let Some(onset) = find_marker(x, sr) else { return Vec::new() };
+    tone_track_at(x, sr, hop_s, onset)
+}
+
+/// [`tone_track`] from a marker found elsewhere (`onset`, s): the other channel of a stereo take,
+/// where this one was silent when the marker played (the pan take starts hard left).
+pub fn tone_track_at(x: &[f32], sr: f64, hop_s: f64, onset: f64) -> Vec<f64> {
     let mut out = Vec::new();
     let mut t = onset + CONTENT_S;
     while (t + hop_s) * sr <= x.len() as f64 {
@@ -622,7 +707,7 @@ pub fn plateaus(track: &[f64], min_frames: usize, tol_db: f64, floor_db: f64) ->
             let mut s = run.clone();
             s.sort_by(f64::total_cmp);
             let m = s[s.len() / 2];
-            if out.last().map_or(true, |l| (l - m).abs() > 2.0 * tol_db) {
+            if out.last().is_none_or(|l| (l - m).abs() > 2.0 * tol_db) {
                 out.push(m);
             }
         }
@@ -695,7 +780,7 @@ impl Take {
     /// The louder channel (the channel is panned to the centre: both carry it).
     fn mono(&self) -> &[f32] {
         let power = |c: &Vec<f32>| c.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
-        self.channels.iter().max_by(|a, b| power(*a).total_cmp(&power(*b))).map_or(&[][..], |c| c.as_slice())
+        self.channels.iter().max_by(|a, b| power(a).total_cmp(&power(b))).map_or(&[][..], |c| c.as_slice())
     }
 
     /// Whether the recording itself hits its full scale (the USB codec clipped).
@@ -757,7 +842,10 @@ pub fn analyze(takes: &[Take], source: &'static str) -> Report {
             lines.push(format!("{}: not a take of the session, left out", t.name));
         }
         if t.clipped() {
-            lines.push(format!("{}: the recording reaches its full scale (the USB codec clipped): pull MAIN MIX down and record it again", t.name));
+            lines.push(format!(
+                "{}: the recording reaches its full scale (the USB codec clipped): pull MAIN MIX down and record it again",
+                t.name
+            ));
         }
     }
 
@@ -830,8 +918,13 @@ pub fn analyze(takes: &[Take], source: &'static str) -> Report {
     let levels = |t: &Take| read_segments(t.mono(), t.sr, Signal::Levels, 0.55, 0.95);
     let played: Vec<f64> = Signal::Levels.segments().iter().map(|s| s.level_db).collect();
     if let Some(zero) = take("comp0").and_then(levels) {
-        match fit_clip(&played, &zero) {
-            None => lines.push("comp0: the steps don't reach the mixer's ceiling (turn GAIN up, record again) or the quiet ones are lost".into()),
+        let h3 = take("comp0")
+            .and_then(|t| read_harmonic(t.mono(), t.sr, Signal::Levels, 0.55, 0.95, 3.0))
+            .unwrap_or_else(|| vec![-200.0; zero.len()]);
+        match fit_clip(&played, &zero, &h3) {
+            None => lines.push(
+                "comp0: the steps don't reach the mixer's ceiling (turn GAIN up, record again) or the quiet ones are lost".into(),
+            ),
             Some(clip) => {
                 lines.push(format!(
                     "comp0: the ceiling {:.1} dB in the recording, {:.1} dB over the file under it; the soft clip bends {:.1} dB under the ceiling (worst miss {:.2} dB)",
@@ -912,7 +1005,12 @@ pub fn analyze(takes: &[Take], source: &'static str) -> Report {
             let pts: Vec<(f32, f32)> = MAIN_MARKS.iter().zip(&p).map(|((pos, _), v)| (*pos, (v - zero) as f32)).collect();
             lines.push(format!(
                 "main: {}",
-                MAIN_MARKS.iter().zip(&pts).map(|((_, mark), (_, db))| format!("{mark} -> {db:+.1}")).collect::<Vec<_>>().join(", ")
+                MAIN_MARKS
+                    .iter()
+                    .zip(&pts)
+                    .map(|((_, mark), (_, db))| format!("{mark} -> {db:+.1}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
             cal.main_law = law_points(&pts);
             measured.push("main_law");
@@ -936,17 +1034,23 @@ pub fn analyze(takes: &[Take], source: &'static str) -> Report {
         }
     }
     if let Some(t) = take("pan") {
-        let read = |c: usize| {
-            let x = t.channels.get(c).map_or(&[][..], |v| v.as_slice());
-            tone_track(x, t.sr, 0.05)
+        // One marker for both sides: it plays hard left, so the right side has none of its own.
+        let onset = t.channels.iter().find_map(|c| find_marker(c, t.sr));
+        let read = |c: usize| match (t.channels.get(c), onset) {
+            (Some(x), Some(onset)) => tone_track_at(x, t.sr, 0.05, onset),
+            _ => Vec::new(),
         };
         let (l, r) = (read(0), read(1));
         // The stops: where the balance (L less R, within 60 dB) holds still while the tone plays.
         // Hard left is the most left, and so on.
         let level: Vec<f64> = l.iter().zip(&r).map(|(a, b)| a.max(*b)).collect();
         let top = level.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let balance: Vec<f64> =
-            l.iter().zip(&r).zip(&level).map(|((a, b), v)| if *v > top - 30.0 { (a - b).clamp(-60.0, 60.0) } else { -10_000.0 }).collect();
+        let balance: Vec<f64> = l
+            .iter()
+            .zip(&r)
+            .zip(&level)
+            .map(|((a, b), v)| if *v > top - 30.0 { (a - b).clamp(-60.0, 60.0) } else { -10_000.0 })
+            .collect();
         let held = plateaus(&balance, 20, 0.15, -1_000.0);
         if held.len() >= 3 && top > -150.0 {
             let pick = |want: f64| {
@@ -1066,10 +1170,14 @@ mod tests {
     #[test]
     fn a_band_is_found_again_from_its_own_response() {
         let freqs = sweep_freqs();
-        for (band, hz, q, g) in [(Band::Low, 95.0, 0.8, 13.0), (Band::Mid, 2_100.0, 1.3, -12.0), (Band::High, 9_500.0, 0.6, 14.0)] {
+        for (band, hz, q, g) in [(Band::Low, 95.0, 0.8, 13.0), (Band::Mid, 2_100.0, 1.3, -12.0), (Band::High, 9_500.0, 0.6, 14.0)]
+        {
             let resp: Vec<f64> = freqs.iter().map(|f| band_db(band, hz, q, g, *f)).collect();
             let fit = fit_band(band, &freqs, &resp);
-            assert!((fit.hz / hz - 1.0).abs() < 0.01 && (fit.q / q - 1.0).abs() < 0.02 && (fit.gain_db - g).abs() < 0.05, "{band:?}: {fit:?}");
+            assert!(
+                (fit.hz / hz - 1.0).abs() < 0.01 && (fit.q / q - 1.0).abs() < 0.02 && (fit.gain_db - g).abs() < 0.05,
+                "{band:?}: {fit:?}"
+            );
             assert!(fit.worst_db < 0.05);
         }
     }
@@ -1086,7 +1194,10 @@ mod tests {
         let mid = read_segments(&recorded(&y, 0.05, -6.0), SR, Signal::Sweep, 0.4, 0.95).unwrap();
         let resp: Vec<f64> = flat.iter().zip(&mid).map(|(a, b)| b.level_db - a.level_db).collect();
         let fit = fit_band(Band::Mid, &sweep_freqs(), &resp);
-        assert!((fit.hz / 2500.0 - 1.0).abs() < 0.01 && (fit.q / 0.8 - 1.0).abs() < 0.03 && (fit.gain_db - 15.0).abs() < 0.1, "{fit:?}");
+        assert!(
+            (fit.hz / 2500.0 - 1.0).abs() < 0.01 && (fit.q / 0.8 - 1.0).abs() < 0.03 && (fit.gain_db - 15.0).abs() < 0.1,
+            "{fit:?}"
+        );
     }
 
     #[test]
@@ -1096,13 +1207,17 @@ mod tests {
         let mut out = [0.0f32; 3];
         crate::wing::dynamics::static_curve_in(super::super::DYN_MODELS, 0, &[10.0], &[-40.0, -25.0, -5.0], &mut out);
         for (x, o) in [-40.0f64, -25.0, -5.0].iter().zip(out) {
-            let ours = x + comp_gain_db(*x, s.threshold_db as f64, s.ratio as f64, ESTIMATES.comp_knee_db as f64) + s.makeup_db as f64;
+            let ours =
+                x + comp_gain_db(*x, s.threshold_db as f64, s.ratio as f64, ESTIMATES.comp_knee_db as f64) + s.makeup_db as f64;
             assert!((ours - o as f64).abs() < 0.01, "{x}: {ours} vs {o}");
         }
         let x: Vec<f64> = (0..50).map(|i| -55.0 + i as f64).collect();
         let c: Vec<f64> = x.iter().map(|v| comp_gain_db(*v, -18.0, 3.0, 4.0) + 2.0).collect();
         let fit = fit_comp(&x, &c, None);
-        assert!((fit.threshold_db + 18.0).abs() < 0.2 && (fit.ratio - 3.0).abs() < 0.05 && (fit.makeup_db - 2.0).abs() < 0.05, "{fit:?}");
+        assert!(
+            (fit.threshold_db + 18.0).abs() < 0.2 && (fit.ratio - 3.0).abs() < 0.05 && (fit.makeup_db - 2.0).abs() < 0.05,
+            "{fit:?}"
+        );
         assert!((fit.knee_db - 4.0).abs() < 0.5);
         let none = fit_comp(&x, &vec![0.5; x.len()], Some(6.0));
         assert_eq!((none.ratio, none.threshold_db), (1.0, 0.0));
@@ -1114,31 +1229,56 @@ mod tests {
         assert!((clip_curve(0.5, 3.0) - 0.5).abs() < 1e-12);
         assert!((clip_curve(10.0, 3.0) - 1.0).abs() < 1e-12);
         assert!(clip_curve(0.8, 3.0) < 0.8 && (clip_curve(0.8, 1.0) - 0.8).abs() < 1e-12);
+        // The fundamental: the sine itself under the knee, 4/pi of the ceiling far past it.
+        assert!((clip_fundamental(0.5, 3.0) - 0.5).abs() < 1e-12);
+        assert!((clip_fundamental(1000.0, 3.0) - 4.0 / std::f64::consts::PI).abs() < 0.01);
         // The levels staircase through a clip 4 dB in, recorded 20 dB down: found again.
         let played: Vec<f64> = Signal::Levels.segments().iter().map(|s| s.level_db).collect();
         let readings: Vec<Reading> = played
             .iter()
             .map(|p| {
-                let y = amp_to_db(clip_curve(db_to_amp(p + 6.0), 4.0)) - 20.0;
-                Reading { level_db: y, peak_db: y }
+                let a = db_to_amp(p + 6.0);
+                Reading { level_db: amp_to_db(clip_fundamental(a, 4.0)) - 20.0, peak_db: amp_to_db(clip_curve(a, 4.0)) - 20.0 }
             })
             .collect();
-        let fit = fit_clip(&played, &readings).unwrap();
-        assert!((fit.gain_db + 14.0).abs() < 1e-6 && (fit.ceiling_db + 20.0).abs() < 1e-6, "{fit:?}");
-        assert!((fit.knee_db - 4.0).abs() < 0.06, "{fit:?}");
+        let h3: Vec<f64> = played.iter().map(|p| amp_to_db(clip_harmonics(db_to_amp(p + 6.0), 4.0).1) - 20.0).collect();
+        let fit = fit_clip(&played, &readings, &h3).unwrap();
+        assert!((fit.gain_db + 14.0).abs() < 1e-6 && (fit.ceiling_db + 20.0).abs() < 0.02, "{fit:?}");
+        assert!((fit.knee_db - 4.0).abs() < 0.03 && fit.worst_db < 0.01, "{fit:?}");
+        // A filtered recording (the peaks 0.5 dB high): the fundamentals still give the clip.
+        let filtered: Vec<Reading> =
+            readings.iter().map(|r| Reading { level_db: r.level_db, peak_db: r.peak_db + 0.5 }).collect();
+        let fit = fit_clip(&played, &filtered, &h3).unwrap();
+        assert!((fit.ceiling_db + 20.0).abs() < 0.02 && (fit.knee_db - 4.0).abs() < 0.03, "{fit:?}");
         // Never reaching the ceiling: nothing to read.
         let clean: Vec<Reading> = played.iter().map(|p| Reading { level_db: p - 30.0, peak_db: p - 30.0 }).collect();
-        assert!(fit_clip(&played, &clean).is_none());
+        assert!(fit_clip(&played, &clean, &vec![-200.0; clean.len()]).is_none());
+        // The third harmonic: none under the knee, and it tells the knee apart where the
+        // fundamental hardly does.
+        assert!(clip_harmonics(0.5, 3.0).1 < 1e-12);
+        let h3_at = |k: f64| amp_to_db(clip_harmonics(1.0, k).1);
+        assert!(h3_at(3.0) - h3_at(2.25) > 2.0, "{} {}", h3_at(3.0), h3_at(2.25));
     }
 
     #[test]
     fn plateaus_and_laws() {
         let mut track = Vec::new();
         for (v, n) in [(-10.0, 40), (-12.0, 5), (-20.0, 60), (-20.05, 30), (-35.0, 25), (-200.0, 40), (-40.0, 10)] {
-            track.extend(std::iter::repeat(v).take(n));
+            track.extend(std::iter::repeat_n(v, n));
         }
         assert_eq!(plateaus(&track, 20, 0.15, -100.0), vec![-10.0, -20.0, -35.0]);
-        let law = law_points(&[(1.0, 15.0), (0.9, 10.0), (0.8, 6.0), (0.7, 2.0), (0.6, -1.0), (0.5, -5.0), (0.4, -10.0), (0.3, -18.0), (0.2, -28.0), (0.1, -45.0)]);
+        let law = law_points(&[
+            (1.0, 15.0),
+            (0.9, 10.0),
+            (0.8, 6.0),
+            (0.7, 2.0),
+            (0.6, -1.0),
+            (0.5, -5.0),
+            (0.4, -10.0),
+            (0.3, -18.0),
+            (0.2, -28.0),
+            (0.1, -45.0),
+        ]);
         assert_eq!(law[0], (0.0, -90.0));
         assert_eq!(law[7], (1.0, 15.0));
         assert!(law.windows(2).all(|w| w[1].0 > w[0].0 && w[1].1 > w[0].1));
