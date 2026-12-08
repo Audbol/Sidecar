@@ -129,6 +129,8 @@ it gives back the table Sidecar runs on. The engine test
 - Absolute levels in dBu at the jacks (the USB codec's full scale, the meter's 0, where the CLIP
   LED lights): those need a voltmeter at MAIN OUT with a low tone. The table doesn't depend on
   them: its levels are placed against the mixer's ceiling.
+- Attack times under about 2.5 ms: the times are read over 4 ms windows, so a faster attack shows
+  as 2.5 ms. The table gets Sidecar's own settings for the times read (a little under them).
 - The pan law's level at the centre against a channel without pan: the `pan` take reports how
   much louder each hard side is than the centre (3 dB for the constant-power law the guide gives).
 - The stereo channels, the FX send and the 2-track return: the same EQ-free paths, with their
