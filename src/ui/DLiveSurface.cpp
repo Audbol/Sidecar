@@ -628,7 +628,7 @@ namespace dl
         for (auto* e : xml->getChildWithTagNameIterator ("SoftKey"))
         {
             auto& k = softKeys[(size_t) juce::jlimit (0, kSoftKeys - 1, e->getIntAttribute ("n"))];
-            k.kind = (SoftKey::Kind) juce::jlimit (0, (int) SoftKey::ClearPafl, e->getIntAttribute ("kind"));
+            k.kind = (SoftKey::Kind) juce::jlimit (0, (int) SoftKey::SpillActive, e->getIntAttribute ("kind"));
             k.index = e->getIntAttribute ("index");
             k.slot.kind = (Slot::Kind) juce::jlimit (0, (int) Slot::Dca, e->getIntAttribute ("slotKind"));
             k.slot.index = e->getIntAttribute ("slotIndex");
@@ -677,6 +677,7 @@ namespace dl
             case SoftKey::ScenePrev: return "Scene Prev";
             case SoftKey::Talk:      return "Talk";
             case SoftKey::ClearPafl: return "Clear PAFL";
+            case SoftKey::SpillActive: return "Spill Active";
         }
         return {};
     }
@@ -686,6 +687,122 @@ namespace dl
         for (const auto* list : { &ctx.engine.getChannels(), &ctx.engine.getAux(), &ctx.engine.getBuses(), &ctx.engine.getMains(), &ctx.engine.getMatrices() })
             for (const auto& s : *list)
                 s->params.solo = false;
+    }
+
+    //==========================================================================
+    void Desk::pressDcaMix (UiContext& ctx, int dca)
+    {
+        // With Spill Active off a DCA's Mix key does nothing.
+        if (! spillActive (ctx.settings) || ! juce::isPositiveAndBelow (dca, ctx.engine.getNumDcas()))
+            return;
+        spillDca = spillDca == dca ? -1 : dca;
+        rebindStrips();
+    }
+
+    bool Desk::endSpill() noexcept
+    {
+        const bool was = spillDca >= 0;
+        spillDca = -1;
+        return was;
+    }
+
+    Slot Desk::baseSlot (int strip, const Slot& current, const Slot& shown) const
+    {
+        const auto was = juce::isPositiveAndBelow (strip, (int) beforeSpill.size()) ? beforeSpill[(size_t) strip] : current;
+        return was.kind != Slot::None && isFrozen (was) ? was : shown;
+    }
+
+    void Desk::noteSpill (bool spilling, const std::vector<Slot>& current)
+    {
+        if (! spilling)
+            beforeSpill.clear();
+        else if (beforeSpill.empty())
+            beforeSpill = current;
+    }
+
+    std::vector<std::optional<Slot>> Desk::spillStrips (UiContext& ctx, const std::vector<Slot>& base, int perBank)
+    {
+        std::vector<std::optional<Slot>> out;
+        auto& e = ctx.engine;
+        auto& prefs = ctx.settings;
+        if (spillDca >= e.getNumDcas() || ! spillActive (prefs))
+            spillDca = -1;
+        if (spillDca < 0 || perBank <= 0)
+            return out;
+        const int total = (int) base.size(), banks = total / perBank;
+        const auto same = [] (const Slot& a, const Slot& b) { return a.kind == b.kind && a.index == b.index; };
+        const Slot master { Slot::Dca, spillDca };
+        int dcaAt = -1;
+        for (int i = 0; i < total && dcaAt < 0; ++i)
+            if (same (base[(size_t) i], master))
+                dcaAt = i;
+
+        // The banks: Auto, those the DCA isn't on (every bank when that leaves none); Manual,
+        // the ones chosen. Right To Left fills them from the right-hand one.
+        std::vector<int> bankOrder;
+        const bool manual = prefs.getBoolValue (kSpillManual, false);
+        const int chosen = prefs.getIntValue (kSpillBanks, 1);
+        for (int b = 0; b < banks; ++b)
+            if (manual ? (chosen >> b & 1) != 0 : (dcaAt < 0 || dcaAt / perBank != b))
+                bankOrder.push_back (b);
+        if (bankOrder.empty())
+            for (int b = 0; b < banks; ++b)
+                bankOrder.push_back (b);
+        if (prefs.getBoolValue (kSpillRightToLeft, false))
+            std::reverse (bankOrder.begin(), bankOrder.end());
+
+        // The strips it takes: Frozen Strips In Spill keeps frozen strips, Place DCA On Surface
+        // the DCA's own strip.
+        const bool keepFrozen = prefs.getBoolValue (kSpillFrozen, false), placeDca = prefs.getBoolValue (kSpillPlaceDca, false);
+        std::vector<int> places;
+        for (const int b : bankOrder)
+            for (int i = b * perBank; i < (b + 1) * perBank; ++i)
+                if (! (keepFrozen && base[(size_t) i].kind != Slot::None && isFrozen (base[(size_t) i])) && ! (placeDca && i == dcaAt))
+                    places.push_back (i);
+        out.assign ((size_t) total, std::nullopt);
+        if (placeDca && dcaAt < 0 && ! places.empty())
+        {
+            // Spilled from a SoftKey: the DCA goes on the spill's last strip.
+            out[(size_t) places.back()] = master;
+            places.pop_back();
+        }
+
+        // The members: inputs, FX returns, mixes, mains, matrices (Numerical), or in the order
+        // the strips show them, then the layers, layer by layer (Strip).
+        std::vector<Slot> members;
+        const std::pair<Slot::Kind, const MixerEngine::StripList*> lists[] = { { Slot::Channel, &e.getChannels() }, { Slot::FxReturn, &e.getAux() },
+                                                                             { Slot::Bus, &e.getBuses() }, { Slot::Main, &e.getMains() },
+                                                                             { Slot::Matrix, &e.getMatrices() } };
+        for (const auto& [kind, list] : lists)
+            for (size_t i = 0; i < list->size(); ++i)
+                if ((*list)[i]->params.dcaMask.contains (spillDca))
+                    members.push_back ({ kind, (int) i });
+        if (prefs.getBoolValue (kSpillOrderStrip, false))
+        {
+            auto scan = base;
+            const auto& setup = getSetup();
+            for (int l = 0; l < setup.getNumLayers(); ++l)
+                for (int b = 0; b < setup.getNumBanks(); ++b)
+                    for (int i = 0; i < setup.getNumStrips(); ++i)
+                        scan.push_back (setup.getSlot (b, l, i));
+            const auto rank = [&] (const Slot& m)
+            {
+                for (size_t i = 0; i < scan.size(); ++i)
+                    if (same (scan[i], m))
+                        return (int) i;
+                return (int) scan.size();
+            };
+            std::vector<std::pair<int, Slot>> ranked;
+            for (const auto& m : members)
+                ranked.push_back ({ rank (m), m });
+            std::stable_sort (ranked.begin(), ranked.end(), [] (const auto& a, const auto& b) { return a.first < b.first; });
+            for (size_t i = 0; i < members.size(); ++i)
+                members[i] = ranked[i].second;
+        }
+        // Strips past the members are left empty; members past the strips aren't shown.
+        for (size_t p = 0; p < places.size(); ++p)
+            out[(size_t) places[p]] = p < members.size() ? members[p] : Slot {};
+        return out;
     }
 
     void Desk::pressSoftKey (UiContext& ctx, int index)
@@ -713,13 +830,21 @@ namespace dl
                     ctx.engine.getDca (k.index).mute = ! ctx.engine.getDca (k.index).mute.load();
                 break;
             case SoftKey::Mix:
-                setMixOnFaders (getMixOnFaders() == k.slot.index ? -1 : k.slot.index);
+                if (k.slot.kind == Slot::Dca)
+                    pressDcaMix (ctx, k.slot.index); // a DCA's Mix: its spill
+                else
+                    setMixOnFaders (getMixOnFaders() == k.slot.index ? -1 : k.slot.index);
                 break;
             case SoftKey::SceneGo:   sceneGo(); break;
             case SoftKey::SceneNext: sceneStep (1); break;
             case SoftKey::ScenePrev: sceneStep (-1); break;
             case SoftKey::Talk:      ctx.engine.talkKey (0, true); ctx.engine.talkKey (0, false); break;
             case SoftKey::ClearPafl: clearPafl (ctx); break;
+            case SoftKey::SpillActive:
+                ctx.settings.setValue (kSpillActive, ! spillActive (ctx.settings));
+                if (endSpill())
+                    rebindStrips();
+                break;
         }
     }
 
@@ -736,7 +861,8 @@ namespace dl
                 return false;
             case SoftKey::MuteGroup: return ctx.engine.muteGroups.contains (k.index);
             case SoftKey::DcaMute:   return juce::isPositiveAndBelow (k.index, ctx.engine.getNumDcas()) && ctx.engine.getDca (k.index).mute.load();
-            case SoftKey::Mix:       return getMixOnFaders() == k.slot.index;
+            case SoftKey::Mix:       return k.slot.kind == Slot::Dca ? getSpill() == k.slot.index : getMixOnFaders() == k.slot.index;
+            case SoftKey::SpillActive: return spillActive (ctx.settings);
             case SoftKey::Talk:      return ctx.engine.isTalkOn (0);
             case SoftKey::ClearPafl: return ctx.engine.anySoloActive.load();
             case SoftKey::Unused:
@@ -781,8 +907,8 @@ namespace dl
         {
             group ("Mains", Slot::Main, (int) ctx.engine.getMains().size());
             group ("Matrices", Slot::Matrix, (int) ctx.engine.getMatrices().size());
-            group ("DCAs", Slot::Dca, ctx.engine.getNumDcas());
         }
+        group ("DCAs", Slot::Dca, ctx.engine.getNumDcas()); // a Mix SoftKey on a DCA spills it
     }
 
     static Slot decodeSlot (int id, int base)
@@ -806,6 +932,7 @@ namespace dl
             kPrev,
             kTalk,
             kClear,
+            kSpill,
             kGroupBase = 1000,
             kDcaBase = 2000,
             kMuteBase = 10000,
@@ -820,6 +947,7 @@ namespace dl
         menu.addItem (kPrev, "Scene Prev", true, k.kind == SoftKey::ScenePrev);
         menu.addItem (kTalk, "Talk", true, k.kind == SoftKey::Talk);
         menu.addItem (kClear, "Clear PAFL", true, k.kind == SoftKey::ClearPafl);
+        menu.addItem (kSpill, "DCA Spill Active", true, k.kind == SoftKey::SpillActive);
         {
             juce::PopupMenu mute;
             addSlotMenus (mute, ctx, kMuteBase, k.kind == SoftKey::Mute ? k.slot : Slot {}, false);
@@ -845,6 +973,7 @@ namespace dl
             else if (r == kPrev) picked.kind = SoftKey::ScenePrev;
             else if (r == kTalk) picked.kind = SoftKey::Talk;
             else if (r == kClear) picked.kind = SoftKey::ClearPafl;
+            else if (r == kSpill) picked.kind = SoftKey::SpillActive;
             else if (r >= kMixBase) { picked.kind = SoftKey::Mix; picked.slot = decodeSlot (r, kMixBase); }
             else if (r >= kMuteBase) { picked.kind = SoftKey::Mute; picked.slot = decodeSlot (r, kMuteBase); }
             else if (r >= kDcaBase) { picked.kind = SoftKey::DcaMute; picked.index = r - kDcaBase; }
@@ -949,7 +1078,7 @@ namespace dl
             return st != nullptr && ctx.getSelectedStrip && ctx.getSelectedStrip() == st;
         };
         sel.onClick = [this] { pressSel(); };
-        mix.isOn = [this] { return slot.kind == Slot::Bus && surface.getMixOnFaders() == slot.index; };
+        mix.isOn = [this] { return (slot.kind == Slot::Bus && surface.getMixOnFaders() == slot.index) || (slot.kind == Slot::Dca && surface.getSpill() == slot.index); };
         mix.onClick = [this] { pressMix(); };
         pafl.isOn = [this]
         {
@@ -1003,6 +1132,11 @@ namespace dl
 
     void StripUnit::pressMix()
     {
+        if (slot.kind == Slot::Dca)
+        {
+            surface.pressDcaMix (ctx, slot.index); // DCA/MCA Spills
+            return;
+        }
         auto* st = strip();
         if (st == nullptr)
             return;
@@ -1805,6 +1939,7 @@ void DLiveSurface::pressHome()
     displayFunction = DisplayFunction::Name;
     setLatch (Latch::None);
     endGeq();
+    endSpill();
     bindStrips();
     processing->setView (1);
     selectPage ("Page Processing", Page::Processing);
@@ -1812,15 +1947,17 @@ void DLiveSurface::pressHome()
 
 void DLiveSurface::bindStrips()
 {
+    // A strip frozen in layers stays where it is; a DCA spill goes over the layout.
+    std::vector<dl::Slot> base, current;
     for (int i = 0; i < kStrips; ++i)
     {
-        // A strip frozen in layers stays where it is.
-        auto& unit = *strips[(size_t) i];
-        if (unit.getSlot().kind == dl::Slot::None || ! isFrozen (unit.getSlot()))
-            unit.setSlot (assignments.getShownSlot (0, bank, i, (int) ctx.engine.getMains().size()));
-        else
-            unit.rebind();
+        current.push_back (strips[(size_t) i]->getSlot());
+        base.push_back (baseSlot (i, current.back(), assignments.getShownSlot (0, bank, i, (int) ctx.engine.getMains().size())));
     }
+    const auto spill = spillStrips (ctx, base, kStrips);
+    noteSpill (! spill.empty(), current);
+    for (int i = 0; i < kStrips; ++i)
+        strips[(size_t) i]->setSlot (spill.empty() || ! spill[(size_t) i].has_value() ? base[(size_t) i] : *spill[(size_t) i]);
     processing->mixChanged();
 }
 
@@ -1841,6 +1978,7 @@ void DLiveSurface::bindPeq()
 void DLiveSurface::setBank (int b)
 {
     bank = juce::jlimit (0, kBanks - 1, b);
+    endSpill(); // a layer key ends a DCA spill
     bindStrips();
 }
 
