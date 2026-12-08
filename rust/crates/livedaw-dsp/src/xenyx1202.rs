@@ -153,10 +153,15 @@ pub struct CompSetting {
 
 /// The COMP knob's law ([`Calibration::comp`]): 0 is off (1:1), the marks in between on straight lines.
 pub fn comp_setting(knob: f32) -> CompSetting {
+    comp_setting_on(&CAL, knob)
+}
+
+/// [`comp_setting`] on calibration `cal`.
+pub fn comp_setting_on(cal: &Calibration, knob: f32) -> CompSetting {
     let x = knob.clamp(0.0, 10.0) / 2.0;
-    let i = (x.floor() as usize).min(CAL.comp.len() - 2);
+    let i = (x.floor() as usize).min(cal.comp.len() - 2);
     let t = x - i as f32;
-    let (a, b) = (CAL.comp[i], CAL.comp[i + 1]);
+    let (a, b) = (cal.comp[i], cal.comp[i + 1]);
     let mix = |p: f32, q: f32| p + (q - p) * t;
     CompSetting {
         threshold_db: dbfs(mix(a.threshold_dbu, b.threshold_dbu)),
@@ -291,9 +296,9 @@ mod tests {
 
     #[test]
     fn the_comp_knob_is_off_at_zero_and_works_harder_turned_up() {
-        let off = comp_setting(0.0);
+        let off = comp_setting_on(&ESTIMATES, 0.0);
         assert_eq!((off.threshold_db, off.ratio, off.makeup_db), (0.0, 1.0, 0.0));
-        let (a, b) = (comp_setting(4.0), comp_setting(10.0));
+        let (a, b) = (comp_setting_on(&ESTIMATES, 4.0), comp_setting_on(&ESTIMATES, 10.0));
         assert!(b.threshold_db < a.threshold_db && b.ratio > a.ratio && b.makeup_db > a.makeup_db);
         assert!((b.ratio - 4.0).abs() < 1e-6 && (b.threshold_db + 25.0).abs() < 1e-6);
     }
@@ -320,7 +325,7 @@ mod tests {
         // The estimates keep the law Sidecar always had: -2.5 dB of threshold, 0.3 of ratio
         // and 0.35 dB of makeup per step of the knob, from 0 dBFS (+22 dBu).
         for k in [0.0f32, 1.0, 2.5, 5.0, 7.3, 9.9, 10.0] {
-            let s = comp_setting(k);
+            let s = comp_setting_on(&ESTIMATES, k);
             assert!((s.threshold_db + 2.5 * k).abs() < 1e-4, "{k}: {s:?}");
             assert!((s.ratio - (1.0 + 0.3 * k)).abs() < 1e-4 && (s.makeup_db - 0.35 * k).abs() < 1e-4, "{k}: {s:?}");
         }
@@ -370,9 +375,16 @@ mod tests {
     fn the_compressor_runs_on_the_tables_law() {
         let mut out = [0.0f32; 2];
         assert!(crate::wing::dynamics::static_curve_in(DYN_MODELS, 0, &[10.0], &[-5.0, -40.0], &mut out));
-        // COMP 10: -25 dBFS, 4:1, 3.5 dB makeup: 20 dB over loses 15.
-        assert!((out[0] + 16.5).abs() < 0.1, "{out:?}");
-        assert!((out[1] + 36.5).abs() < 0.1, "under the threshold only the makeup: {out:?}");
+        // COMP 10 of the table in use: its threshold, ratio and makeup, the table's knee.
+        let s = comp_setting(10.0);
+        for (x, o) in [-5.0f64, -40.0].iter().zip(out) {
+            let want = x + measure::comp_gain_db(*x, s.threshold_db as f64, s.ratio as f64, CAL.comp_knee_db as f64) + s.makeup_db as f64;
+            assert!((o as f64 - want).abs() < 0.1, "{x}: {o} vs {want}");
+        }
+        // The estimates' COMP 10: -25 dBFS, 4:1, 3.5 dB makeup: 20 dB over loses 15.
+        let e = comp_setting_on(&ESTIMATES, 10.0);
+        let at = |x: f64| x + measure::comp_gain_db(x, e.threshold_db as f64, e.ratio as f64, 6.0) + e.makeup_db as f64;
+        assert!((at(-5.0) + 16.5).abs() < 0.1 && (at(-40.0) + 36.5).abs() < 0.1);
     }
 
     #[test]

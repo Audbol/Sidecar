@@ -26,6 +26,18 @@ The engine side is the same as for any console.
    (`kProfileXenyx1202`), and the C++ `InterfaceKind`.
 4. Rust tests next to the other profile tests: the counts, the laws, the
    blocks' behaviour.
+5. Everything about the sound that only a real mixer settles in one table (the
+   Q1202USB's `Calibration`: EQ corners and widths, the compressor knob's law,
+   the soft clip's knee, the pan and fader laws, levels in dBu against the
+   mixer's ceiling), Sidecar's estimates first, so measured values replace them
+   in one place. The Q1202USB's measurement kit (`xenyx1202::measure`, the
+   `q1202_measure` example, `tools/q1202/MEASURING.md`) is the pattern for
+   measuring one with the mixer's own USB audio.
+6. The jacks: a mixer's outputs are the strips' own outputs (`output_left` /
+   `output_right`) and the monitor paths' (`monitor_output_*`, `phones.output_*`),
+   set when a console is made (`xenyx1202_factory_jacks`, called from the engine's
+   reset). Use the output patch only for copies, an output wired in parallel with
+   another (the Q1202USB's 2-TRACK OUT and USB send both carry MAIN MIX).
 
 What the engine does not know (sends live apart from the strip parameters, so a
 mixer's fixed routing, such as "the FX knob is a post-level send to the one FX
@@ -82,8 +94,17 @@ private:
   instead of dangling. The tapes are bound by `addTape` already.
 - **Routing labels** (`routingSpec`): the rows of the INPUTS grid (strips; a
   stereo return such as 2-TRACK has `stereoReturn` set and a name of its own),
-  the columns of the OUTPUTS grid (a name and the strip's output port), and the
-  line under the page's title for each.
+  the columns of the OUTPUTS grid, and the line under the page's title for each.
+  A column (`AnalogRoutingSpec::Signal`) is a name and either the output it is on
+  (`out`: a strip's or a monitor path's own) or, for a copy in the output patch,
+  the signal it copies (`source`) and the same signal kept silent (`muted`;
+  `mutedNow` says which a new copy takes). The Q1202USB's recording send mutes
+  that way: its copies name a second main, which the mixer hasn't, so they keep
+  their ports and play nothing.
+- **Patch jacks** (optional): the Q1202USB makes each output and stereo input jack
+  a `Hotspot` that opens a menu of the interface's ports (`interfaceOutputs()`,
+  `interfaceInputs()`: ports 0 to n-1, the interface's or at least the console's
+  own), draws a ring on a plugged one and puts the plugs in `panelArtKey`.
 
 ## 3. What the template gives for free
 

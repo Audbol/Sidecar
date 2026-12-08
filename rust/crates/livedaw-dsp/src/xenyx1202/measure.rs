@@ -368,7 +368,7 @@ pub fn fit_band(band: Band, freqs: &[f64], resp_db: &[f64]) -> BandFit {
     let err = |hz: f64, q: f64, g: f64| -> f64 {
         freqs.iter().zip(resp_db).map(|(f, r)| (band_db(band, hz, q, g, *f) - r).powi(2)).sum()
     };
-    let g0 = resp_db.iter().copied().fold(0.0, |m, r| if r.abs() > m.abs() { r } else { m });
+    let g0 = resp_db.iter().copied().fold(0.0f64, |m, r| if r.abs() > m.abs() { r } else { m });
     let (lo_hz, hi_hz) = match band {
         Band::Low => (20.0, 1_000.0),
         Band::Mid => (200.0, 10_000.0),
@@ -695,7 +695,7 @@ impl Take {
     /// The louder channel (the channel is panned to the centre: both carry it).
     fn mono(&self) -> &[f32] {
         let power = |c: &Vec<f32>| c.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
-        self.channels.iter().max_by(|a, b| power(a).total_cmp(&power(b))).map_or(&[][..], |c| c.as_slice())
+        self.channels.iter().max_by(|a, b| power(*a).total_cmp(&power(*b))).map_or(&[][..], |c| c.as_slice())
     }
 
     /// Whether the recording itself hits its full scale (the USB codec clipped).
@@ -1113,7 +1113,7 @@ mod tests {
     fn the_clip_curve_is_straight_to_its_knee_and_flat_at_the_ceiling() {
         assert!((clip_curve(0.5, 3.0) - 0.5).abs() < 1e-12);
         assert!((clip_curve(10.0, 3.0) - 1.0).abs() < 1e-12);
-        assert!(clip_curve(0.8, 3.0) < 0.8 && clip_curve(0.8, 1.0) == 0.8);
+        assert!(clip_curve(0.8, 3.0) < 0.8 && (clip_curve(0.8, 1.0) - 0.8).abs() < 1e-12);
         // The levels staircase through a clip 4 dB in, recorded 20 dB down: found again.
         let played: Vec<f64> = Signal::Levels.segments().iter().map(|s| s.level_db).collect();
         let readings: Vec<Reading> = played

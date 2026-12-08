@@ -178,7 +178,8 @@ fn ctrl_room_and_phones_follow_their_source_and_hear_the_two_track_beside_it() {
     assert!((db(out[ctrl] / out[0])).abs() < 0.5, "CTRL ROOM hears the main mix at 0 dB: {out:?}");
     assert!((db(out[phones] / out[0])).abs() < 0.5 && (db(out[two_tr] / out[0])).abs() < 0.1, "{out:?}");
     // FX TO CTRL: the FX send alone (nothing sent to it yet).
-    let c = &rig.engine.controls;
+    let engine = rig.engine.clone();
+    let c = &engine.controls;
     c.speakers.source.store(monitor_source_index(StripKind::Bus, 0), Relaxed);
     c.phones.source.source.store(monitor_source_index(StripKind::Bus, 0), Relaxed);
     let out = rig.run(60, 0.1);
