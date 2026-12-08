@@ -2717,6 +2717,8 @@ extern "C"
     bool ld_y01v_library_fits (LdY01V*, int32_t kind, int32_t strip);
     /** EQ or dynamics program `number` onto a strip (its function call goes out over MIDI). */
     bool ld_y01v_library_recall (LdY01V*, int32_t kind, int32_t number, int32_t strip);
+    /** The surface recalled effects program `number` (1-99) into EFFECT `slot` (0-1): its function call goes out. */
+    void ld_y01v_effect_recalled (LdY01V*, int32_t number, int32_t slot);
     /** A strip's EQ or dynamics into user program `number` (empty title: a default one). */
     bool ld_y01v_library_store (LdY01V*, int32_t kind, int32_t number, int32_t strip, const char* title, size_t len);
     /** A program as it is (an effect's): its model's token and values. */

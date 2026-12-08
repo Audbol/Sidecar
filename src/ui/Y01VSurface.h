@@ -366,6 +366,15 @@ namespace y01v
         void drawEffectEdit();
         void buildPrePost();
         void drawPrePost();
+        /** AUX page 3, AUX 1-2 or 3-4 PAN (p.102): the channels' pans to a paired AUX. */
+        void buildAuxPan();
+        void drawAuxPan();
+        /** The AUX pair `pair` (0: 1/2, 1: 3/4) links each channel's and return's sends to its
+            two AUXes (p.101): level, PRE/POST, INPUT PAN LINK and a mono source's pan; the
+            left's go onto the right, or with `fromRight` the right's onto the left. */
+        void linkAuxSends (int pair, bool fromRight);
+        /** INPUT PAN LINK on the AUX pair `pair`'s PAN page. */
+        KnobBinding auxPanLink (int pair);
         void buildOscillator();
         void drawOscillator();
         void buildPreferences();

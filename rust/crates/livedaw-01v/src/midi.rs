@@ -13,7 +13,8 @@
 //!     7-bit values or bits, by Sidecar's addresses (`params`), and requests of
 //!     them (`3n`), the system memory (the setup) too;
 //!   * function calls (type 2): scene recall and store, the effects library's
-//!     recall, titles;
+//!     recall and store (`recall_effect`, `store_effect`: presets 1-42 the
+//!     01V's types, user programs 43-99), titles;
 //!   * key remote (type 0x43): the ON and SOLO keys here, the others to the app.
 //!   * function calls of the libraries (p.283): EQ and dynamics programs
 //!     recalled onto a channel (both ways), stored from one, their titles
@@ -22,8 +23,9 @@
 //!     header `LM  8B34` and a type letter, pp.286-288): scene memories (127
 //!     the edit buffer), the setup, both tables, the EQ and dynamics libraries'
 //!     programs (1-80; 41-80 written) and a channel's current EQ and dynamics,
-//!     an effect's current settings, REMOTE's banks (INTERNAL PARAMETER, MMC's
-//!     locate points, USER DEFINE).
+//!     the effects library's programs (1-99; 43-99 written) and an effect's
+//!     current settings, REMOTE's banks (INTERNAL PARAMETER, MMC's locate
+//!     points, USER DEFINE).
 //! * REMOTE's MIDI Machine Control and USER DEFINE strings (`remote`), sent for
 //!   the surface's keys and faders; a control change received while USER
 //!   DEFINE learns goes into the selected string.
@@ -39,6 +41,7 @@ use crate::library::{self, Kind, Library};
 use crate::params::{self, is_stereo_input, BUSES, EFFECTS, OPTION_CH, RETURNS, SIZE, STEREO};
 use crate::remote::{self, Remote};
 use livedaw_engine::Engine;
+use livedaw_promix::console::{param_step, step_param};
 use livedaw_promix::midi::{frame_dump, parse_frame};
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering::Relaxed;
@@ -459,15 +462,16 @@ pub enum Event {
     SetTitle(u8, String),
     /// A scene's title requested (0-99, 127 the edit buffer); answered with `title`.
     TitleRequest(u8),
-    /// An effects library recall (`program` 0-98) into EFFECT 1 or 2 (0-1).
+    /// An effects library recall (`program` 0-98) into EFFECT 1 or 2 (0-1). No longer
+    /// sent: the protocol recalls effects programs itself (`Midi::recall_effect`).
     RecallEffect(u8, u8),
     /// A key the protocol doesn't handle: its key number and bit (SEL, the function keys).
     Key(u8, u8),
 }
 
 /// The formats a dump can have: its 7-bit bytes first, then its nibble-pair
-/// bytes (pp.286-289). The effects library's programs (E 0-98) aren't answered:
-/// the effects' presets are the surface's; their current-settings forms are.
+/// bytes (pp.286-289). An effects program (E 0-98) has the form of an effect's
+/// current settings (E 112-113): its type and its parameters (`effect_bytes`).
 fn dump_shape(kind: u8) -> Option<(usize, usize)> {
     Some(match kind {
         b'M' => (SCENE_TITLE, SIZE),
@@ -706,6 +710,11 @@ impl Midi {
                     }
                 }
             }
+            0x80 | 0x90 => {
+                if let Some((note, velocity)) = self.note_of(msg) {
+                    c.ufx.notes.push(note, velocity);
+                }
+            }
             0xb0 if msg.len() >= 3 && self.learn.is_some() => {
                 // USER DEFINE (p.238): the control change goes into the selected string.
                 let Some((control, part)) = self.learn else { return };
@@ -729,6 +738,21 @@ impl Midi {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A note on or off on the receive channel (note, velocity; 0 off, as a note on at
+    /// velocity 0 is): the effects take it (MIDI data format 1.1.1-1.1.2: FREEZE's MIDI
+    /// TRG, the dynamic types' SOURCE MIDI; `livedaw_dsp::y01v::fx`). No OMNI for notes.
+    fn note_of(&self, msg: &[u8]) -> Option<(u8, u8)> {
+        let (&status, &note, &velocity) = (msg.first()?, msg.get(1)?, msg.get(2)?);
+        if status & 0xf != self.setup.rx_channel {
+            return None;
+        }
+        match status & 0xf0 {
+            0x90 => Some((note & 0x7f, velocity & 0x7f)),
+            0x80 => Some((note & 0x7f, 0)),
+            _ => None,
         }
     }
 
@@ -874,7 +898,12 @@ impl Midi {
                     }
                 }
             }
-            0x03 if channel < 2 && number < 99 => self.events.push_back(Event::RecallEffect(number, channel)),
+            0x03 if channel < 2 && number < 99 => {
+                self.recall_effect(c, number + 1, channel as usize);
+            }
+            0x13 if channel < 2 && number < 99 => {
+                self.store_effect(c, number + 1, channel as usize);
+            }
             // Stored from a channel into 41-80, keeping a program's title.
             0x11 | 0x12 => {
                 let kind = if function == 0x11 { Kind::Eq } else { Kind::Dynamics };
@@ -988,9 +1017,14 @@ impl Midi {
             // A library program's title: on Rx CH, none for an empty one (p.283).
             0x02 if data.len() >= 2 && (0x31..=0x33).contains(&data[0]) => {
                 let kind = Kind::of((data[0] - 0x31) as i32).unwrap_or(Kind::Eq);
-                if let Some(p) = self.library.program(kind, data[1].wrapping_add(1)) {
+                let n = data[1].wrapping_add(1);
+                let title = match (kind, library::effect_preset(n)) {
+                    (Kind::Effect, Some(spec)) => Some(spec.name.to_string()),
+                    _ => self.library.program(kind, n).map(|p| p.title),
+                };
+                if let Some(title) = title {
                     let mut d = vec![data[0], data[1]];
-                    d.extend(p.title.bytes().map(seven_bit).take(library::TITLE));
+                    d.extend(title.bytes().map(seven_bit).take(library::TITLE));
                     self.out.push_back(param_message(self.setup.rx_channel, 0x02, &d));
                 }
             }
@@ -1039,6 +1073,18 @@ impl Midi {
                     &program_title(""),
                     &(a..a + params::DYN_LEN).map(|k| params::get(c, k)).collect::<Vec<_>>(),
                 )
+            }
+            b'E' if number < library::FX_LAST => {
+                let n = number + 1;
+                let (title, token, values) = match library::effect_preset(n) {
+                    Some(spec) => (spec.name.to_string(), spec.token.to_string(), None),
+                    None => match self.library.program(Kind::Effect, n) {
+                        Some(p) => (p.title, p.token, Some(p.values)),
+                        None => return,
+                    },
+                };
+                let Some(data) = effect_bytes(c, &token, values.as_deref()) else { return };
+                dump(channel, b'E', number, &program_title(&title), &data)
             }
             b'E' if (112..=113).contains(&number) => {
                 let a = params::fx_address((number - 112) as usize);
@@ -1107,6 +1153,15 @@ impl Midi {
                     self.remember(c);
                 }
             }
+            b'E' if number < library::FX_LAST => {
+                let title: String = seven.iter().map(|&b| b as char).collect();
+                if let Some((token, values)) = effect_of_bytes(c, &data) {
+                    let p = library::Program { title: title.trim_end().to_string(), token, values };
+                    if number + 1 > library::FX_PRESETS && self.library.store(Kind::Effect, number + 1, p) {
+                        self.memory_version += 1;
+                    }
+                }
+            }
             b'E' if (112..=113).contains(&number) => {
                 let a = params::fx_address((number - 112) as usize);
                 for (k, &v) in data.iter().enumerate() {
@@ -1116,6 +1171,63 @@ impl Midi {
             }
             _ => {}
         }
+    }
+
+    /// Effects program `n` (1-99) into EFFECT `slot` (0-1), as the library page recalls it
+    /// (p.134): a preset's type at its initial values, a user program's type and values.
+    /// False for an empty program, a type Effect 1 doesn't run, or another slot.
+    pub fn recall_effect(&mut self, c: &Engine, n: u8, slot: usize) -> bool {
+        let (token, values) = match library::effect_preset(n) {
+            Some(spec) => (spec.token.to_string(), None),
+            None => match self.library.program(Kind::Effect, n) {
+                Some(p) => (p.token, Some(p.values)),
+                None => return false,
+            },
+        };
+        if slot > 1 || (slot == 0 && library::effect2_only(&token)) {
+            return false;
+        }
+        let Some(model) = c.fx_models().iter().position(|m| m.token == token) else { return false };
+        if !c.set_fx_model(slot, model, values.is_none()) {
+            return false;
+        }
+        if let (Some(values), Some(p)) = (values, c.controls.fx.get(slot)) {
+            for (x, v) in p.values.iter().zip(values) {
+                x.store(v);
+            }
+        }
+        self.remember(c);
+        true
+    }
+
+    /// EFFECT `slot`'s type and values into user program `n` (43-99, p.135), keeping the
+    /// program's title (a new one takes the type's name). False otherwise.
+    pub fn store_effect(&mut self, c: &Engine, n: u8, slot: usize) -> bool {
+        if !(library::FX_PRESETS + 1..=library::FX_LAST).contains(&n) || slot > 1 {
+            return false;
+        }
+        let Some(p) = c.controls.fx.get(slot) else { return false };
+        let models = c.fx_models();
+        let spec = &models[p.model_index_in(models)];
+        if library::effect_number(spec.token).is_none() {
+            return false; // no effect (NONE, EXT)
+        }
+        let title = self.library.program(Kind::Effect, n).map_or_else(|| spec.name.to_string(), |old| old.title);
+        let values = p.values.iter().take(spec.params.len()).map(|x| x.load()).collect();
+        let stored = self.library.store(Kind::Effect, n, library::Program { title, token: spec.token.to_string(), values });
+        if stored {
+            self.memory_version += 1;
+        }
+        stored
+    }
+
+    /// The surface recalled effects program `n` (1-99) into EFFECT `slot`: its function
+    /// call goes out (with parameter change Tx, p.283).
+    pub fn effect_recalled(&mut self, c: &Engine, n: u8, slot: usize) {
+        if self.setup.param_tx && (1..=library::FX_LAST).contains(&n) && slot < 2 {
+            self.out.push_back(param_message(self.setup.tx_channel, 0x02, &[0x03, n - 1, slot as u8]));
+        }
+        self.remember(c);
     }
 
     /// Sends the console's changes since the last poll: a control change for
@@ -1221,6 +1333,40 @@ fn kind_letter(kind: Kind) -> u8 {
     }
 }
 
+/// An effects program's bytes, as an effect's current settings are (`params`' EFFECT
+/// block): the type's number among the console's effects, then each parameter's step
+/// in two 7-bit bytes (`values`, or the type's initial values), 41 in all.
+fn effect_bytes(c: &Engine, token: &str, values: Option<&[f32]>) -> Option<Vec<u8>> {
+    let models = c.fx_models();
+    let model = models.iter().position(|m| m.token == token)?;
+    let spec = &models[model];
+    let mut out = vec![model as u8];
+    for (i, p) in spec.params.iter().enumerate().take(params::FX_VALUES) {
+        let step = param_step(p, values.and_then(|v| v.get(i).copied()).unwrap_or(p.default));
+        out.extend([(step >> 7 & 0x7f) as u8, (step & 0x7f) as u8]);
+    }
+    out.resize(params::FX_LEN, 0);
+    Some(out)
+}
+
+/// An effects program from its bytes (`effect_bytes`): its type's token and values. None
+/// unless the type is one of the 01V's.
+fn effect_of_bytes(c: &Engine, data: &[u8]) -> Option<(String, Vec<f32>)> {
+    let spec = c.fx_models().get(*data.first()? as usize)?;
+    library::effect_number(spec.token)?;
+    let values = spec
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let at = 1 + 2 * i;
+            let step = data.get(at).zip(data.get(at + 1)).map_or(0, |(&h, &l)| (h as u16 & 0x7f) << 7 | l as u16 & 0x7f);
+            step_param(p, step)
+        })
+        .collect();
+    Some((spec.token.to_string(), values))
+}
+
 fn program_title(title: &str) -> Vec<u8> {
     let mut t: Vec<u8> = title.bytes().map(seven_bit).take(PROGRAM_TITLE).collect();
     t.resize(PROGRAM_TITLE, b' ');
@@ -1262,6 +1408,21 @@ mod tests {
         m.setup.cc_rx = true;
         m.setup.param_tx = true;
         m
+    }
+
+    #[test]
+    fn notes_on_the_receive_channel_go_to_the_effects() {
+        let mut m = Midi::default();
+        m.setup.rx_channel = 2;
+        assert_eq!(m.note_of(&[0x92, 60, 100]), Some((60, 100)));
+        assert_eq!(m.note_of(&[0x92, 60, 0]), Some((60, 0)), "velocity 0: off");
+        assert_eq!(m.note_of(&[0x82, 60, 64]), Some((60, 0)));
+        assert_eq!(m.note_of(&[0x91, 60, 100]), None, "another channel");
+        assert_eq!(m.note_of(&[0x92, 60]), None, "cut short");
+        // Received: nothing goes out for it.
+        let e = y01v();
+        m.receive(&e, &[0x92, 60, 100]);
+        assert!(m.take_out().is_none());
     }
 
     #[test]
@@ -1454,7 +1615,7 @@ mod tests {
         m.receive(&e, &[0xf0, 0x43, 0x10, 0x3e, 0x04, 0x02, 0x10, 8, 0x7f, 0xf7]);
         assert_eq!(m.take_event(), Some(Event::StoreScene(8)));
         m.receive(&e, &[0xf0, 0x43, 0x10, 0x3e, 0x04, 0x02, 0x03, 20, 1, 0xf7]);
-        assert_eq!(m.take_event(), Some(Event::RecallEffect(20, 1)));
+        assert_eq!((m.take_event(), fx_token(&e, 1)), (None, "O1ROT"), "program 21, recalled here");
         m.receive(&e, &[0xf0, 0x43, 0x10, 0x3e, 0x04, 0x02, 0x30, 3, b'S', b'O', b'N', b'G', 0xf7]);
         assert_eq!(m.take_event(), Some(Event::SetTitle(3, "SONG".into())));
         m.receive(&e, &[0xf0, 0x43, 0x30, 0x3e, 0x04, 0x02, 0x30, 3, 0xf7]);
@@ -1594,6 +1755,69 @@ mod tests {
         m.library_recalled(&e, Kind::Dynamics, 7, params::STEREO);
         assert_eq!(drain(&mut m), vec![func(0x02, 6, 22)]);
         assert_eq!(strip_function_channel(params::OPTION_CH + 7), Some(30));
+    }
+
+    fn fx_token(e: &Engine, slot: usize) -> &'static str {
+        let models = e.fx_models();
+        models[e.controls.fx[slot].model_index_in(models)].token
+    }
+
+    #[test]
+    fn the_effects_library_by_midi() {
+        let e = y01v();
+        let mut m = all_on();
+        m.poll(&e);
+        assert_eq!((library::effect_preset(1).unwrap().token, library::effect_preset(42).unwrap().token), ("O1HALL", "O1FRZ"));
+        assert_eq!((library::effect_number("O1ROT"), library::effect_preset(43)), (Some(21), None));
+        // Program 42 (FREEZE) runs on EFFECT 2 only.
+        let before = fx_token(&e, 0);
+        m.receive(&e, &func(0x03, 41, 0));
+        assert_eq!(fx_token(&e, 0), before, "not on EFFECT 1");
+        m.receive(&e, &func(0x03, 41, 1));
+        assert_eq!(fx_token(&e, 1), "O1FRZ");
+        m.poll(&e);
+        assert!(drain(&mut m).is_empty(), "a received recall isn't sent back");
+        // EFFECT 2 stored into 50, titled by its type; a preset is read only.
+        e.controls.fx[1].values[2].store(100.0); // START
+        m.receive(&e, &func(0x13, 49, 1));
+        let p = m.library.program(Kind::Effect, 50).unwrap();
+        assert_eq!((p.title.as_str(), p.token.as_str(), p.values[2]), ("Freeze", "O1FRZ", 100.0));
+        let v = m.memory_version;
+        m.receive(&e, &func(0x13, 10, 1));
+        assert_eq!(m.memory_version, v, "a preset is read only");
+        // Back with its values, after a preset.
+        m.receive(&e, &func(0x03, 0, 1));
+        assert_eq!((fx_token(&e, 1), e.controls.fx[1].values[2].load()), ("O1HALL", e.controls.fx[1].values[2].load()));
+        m.receive(&e, &func(0x03, 49, 1));
+        assert_eq!((fx_token(&e, 1), e.controls.fx[1].values[2].load()), ("O1FRZ", 100.0));
+        m.poll(&e);
+        drain(&mut m);
+        // A preset's title is its type's name.
+        m.receive(&e, &[0xf0, 0x43, 0x30, 0x3e, 0x04, 0x02, 0x33, 0, 0xf7]);
+        let mut want = vec![0xf0, 0x43, 0x10, 0x3e, 0x04, 0x02, 0x33, 0];
+        want.extend(library::effect_preset(1).unwrap().name.bytes().take(library::TITLE));
+        want.push(0xf7);
+        assert_eq!(drain(&mut m), vec![want]);
+        // The surface's recall goes out as its function call.
+        m.effect_recalled(&e, 50, 1);
+        assert_eq!(drain(&mut m), vec![func(0x03, 49, 1)]);
+        // Programs dump, a preset's and a user one's (none for an empty one), into another console.
+        for n in [49, 0, 60] {
+            m.receive(&e, &request(0, b'E', n));
+        }
+        let dumps = drain(&mut m);
+        assert_eq!(dumps.len(), 2);
+        assert_eq!(
+            dumps.iter().map(|d| parse_dump(d).map(|p| (p.1, p.2, p.4.len()))).collect::<Vec<_>>(),
+            vec![Some((b'E', 49, 41)), Some((b'E', 0, 41))]
+        );
+        let (e2, mut m2) = (y01v(), Midi::default());
+        for d in &dumps {
+            m2.receive(&e2, d);
+        }
+        let back = m2.library.program(Kind::Effect, 50).unwrap();
+        assert_eq!((back.title.as_str(), back.token.as_str(), back.values[2]), ("Freeze", "O1FRZ", 100.0));
+        assert!(m2.library.program(Kind::Effect, 1).is_none(), "a preset isn't written");
     }
 
     #[test]

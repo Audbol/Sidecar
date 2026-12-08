@@ -474,6 +474,20 @@ pub unsafe extern "C" fn ld_y01v_library_recall(p: *mut LdY01V, kind: i32, numbe
     })
 }
 
+/// The surface recalled effects program `number` (1-99: 1-42 the presets, the 01V's types)
+/// into EFFECT `slot` (0-1): its function call goes out over MIDI (with parameter change
+/// Tx, p.283).
+///
+/// # Safety
+/// `p` is from `ld_y01v_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y01v_effect_recalled(p: *mut LdY01V, number: i32, slot: i32) {
+    let (Some(p), Ok(n), Ok(s)) = (p.as_mut(), u8::try_from(number), usize::try_from(slot)) else { return };
+    guard((), || {
+        p.with(|e, m| m.effect_recalled(e, n, s));
+    })
+}
+
 /// Stores strip `strip`'s EQ or dynamics into user program `number` (41-80), titled
 /// `title` (empty: a default title). False on a preset, or a block it doesn't fit.
 ///

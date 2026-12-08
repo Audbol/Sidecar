@@ -699,6 +699,18 @@ namespace y01v
             return on;
         }
 
+        /** A mono source's pan to an AUX pair (the AUX PAN pages, p.102): its send to the pair's
+            left AUX's own, or with INPUT PAN LINK (the send's panLink) the channel's pan. */
+        KnobBinding auxPanBinding (Strip& s, ld::SendParams& send)
+        {
+            auto own = bindPan01V ("PAN", send.pan), linked = bindPan01V ("PAN", s.params.pan);
+            auto b = own;
+            b.get = [&send, own, linked] { return send.panLink.load() ? linked.get() : own.get(); };
+            b.set = [&send, own, linked] (float v) { send.panLink.load() ? linked.set (v) : own.set (v); };
+            b.text = [&send, own, linked] { return send.panLink.load() ? linked.text() : own.text(); };
+            return b;
+        }
+
         KnobBinding prePostBinding (ld::SendParams& send, const char* post = "PST")
         {
             KnobBinding b;
@@ -1005,7 +1017,7 @@ namespace y01v
     {
         switch (function)
         {
-            case Function::Send:    return sendBus() < 0 ? 1 : effectSlot() >= 0 ? 3 : 2;
+            case Function::Send:    return sendBus() < 0 ? 1 : 3; // EFFECT: EDIT, LIBRARY, PRE/POST; AUX: PRE/POST, SEND, PAN
             case Function::Utility: return 3;
             case Function::OptionIO: return 5;   // IN METER, CH 17-24, OUT METER, OUT SELECT, INPUT SWAP (pp.51, 58, 85, 219)
             case Function::PanRouting: return 4; // PANPOT, routing, BUS MASTER, OMNI OUT SELECT (pp.47, 49, 109, 116)
@@ -1195,6 +1207,8 @@ namespace y01v
                 // EFFECT: EDIT, LIBRARY, PRE/POST (pp.134-136). AUX: PRE/POST first (p.97).
                 if (sendBus() >= 0 && page == (effectSlot() >= 0 ? 2 : 0))
                     buildPrePost();
+                else if (effectSlot() < 0 && sendBus() >= 0 && page == 2)
+                    buildAuxPan();
                 else if (effectSlot() >= 0)
                     page == 0 ? buildEffectEdit() : buildLibrary (2);
                 else
@@ -2460,34 +2474,52 @@ namespace y01v
     }
 
     // EFFECT page 2, the library (p.134): the 01V's types, in its list order.
+    // The effects presets, 1-42: every type in the 01V's order, on both effects' pages, so a
+    // program has one number (p.134; livedaw_01v::library::effect_preset).
     juce::Array<int> Display::libraryModels() const
     {
         juce::Array<int> list;
         const auto& table = models::table (models::Fx);
         for (int i = 0; i < (int) table.size(); ++i)
-        {
-            const auto& token = table[(size_t) i].token;
-            if (models::consoleOf (token) != "01V")
-                continue;
-            // HQ.PITCH, the dual pitch and FREEZE run on Effect 2 only (p.134).
-            if (effectSlot() == 0 && (token == "O1HQP" || token == "O1DUALP" || token == "O1FRZ"))
-                continue;
-            list.add (i);
-        }
+            if (models::consoleOf (table[(size_t) i].token) == "01V")
+                list.add (i);
         return list;
     }
+
+    namespace
+    {
+        /** HQ.PITCH, the dual pitch and FREEZE run on Effect 2 only: a program of them recalls
+            only there (pp.119, 134). */
+        bool effect2Only (const juce::String& token) { return token == "O1HQP" || token == "O1DUALP" || token == "O1FRZ"; }
+
+        void refuseOnEffect1 (juce::Component& c)
+        {
+            juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                              .withTitle ("EFFECT 1")
+                                              .withMessage ("This program runs on Effect 2 only.")
+                                              .withButton ("OK")
+                                              .withAssociatedComponent (&c),
+                                          nullptr);
+        }
+    } // namespace
 
     void Display::recallLibrary()
     {
         const auto list = libraryModels();
         if (! juce::isPositiveAndBelow (library, list.size()) || effectSlot() < 0)
             return;
-        const int slot = effectSlot(), model = list[library];
-        const auto recall = [safe = juce::Component::SafePointer<Display> (this), slot, model]
+        const int slot = effectSlot(), model = list[library], number = library + 1;
+        if (slot == 0 && effect2Only (models::model (models::Fx, model).token))
+        {
+            refuseOnEffect1 (*this);
+            return;
+        }
+        const auto recall = [safe = juce::Component::SafePointer<Display> (this), slot, model, number]
         {
             if (safe != nullptr)
             {
                 safe->ctx.engine.getFx().setModel (slot, model);
+                safe->ctx.engine.getYamaha01V().effectRecalled (number, slot);
                 safe->fxScroll = 0;
                 safe->rebuild();
             }
@@ -2566,6 +2598,51 @@ namespace y01v
         }
         for (int c = 0; c < 7; ++c)
             dottedV (87 + c * 29, 13, kDotsH - 1);
+    }
+
+    // AUX page 3, AUX 1-2 or 3-4 PAN (p.102): empty unless the pair is made. CH 1-12 have one
+    // pan each, CH 13/14, 15/16 and the returns two (the inner their left side's, the outer
+    // their right's: here side by side). The pans sit as PAN/ROUT page 1's.
+    void Display::buildAuxPan()
+    {
+        const int bus = sendBus(), pair = (bus - kAuxBus) / 2;
+        if (! juce::isPositiveAndBelow (pair, 2) || ! isPaired (6 + pair))
+            return;
+        const int left = kAuxBus + pair * 2;
+        for (int i = 0; i < 16; ++i)
+        {
+            juce::String name;
+            auto* s = sendColumn (i, name);
+            if (s == nullptr)
+                continue;
+            const int cx = 71 + (i % 8) * 286 / 10, y = i < 8 ? 20 : 56, h = i < 8 ? 26 : 24;
+            if (i < 12)
+                add (Cell::Dial, { cx - 14, y, 28, h }, auxPanBinding (*s, s->sends[(size_t) left]));
+            else
+                for (int side = 0; side < 2; ++side)
+                    add (Cell::Dial, { cx - 14 + side * 14, y, 14, h }, bindPan01V (side == 0 ? "PAN L" : "PAN R", s->sends[(size_t) (left + side)].pan));
+        }
+        add (Cell::Switch, { 254, 0, 24, 9 }, auxPanLink (pair));
+    }
+
+    void Display::drawAuxPan()
+    {
+        const int pair = (sendBus() - kAuxBus) / 2;
+        header ("AUX" + juce::String (pair * 2 + 1) + "-" + juce::String (pair * 2 + 2) + " PAN");
+        if (! juce::isPositiveAndBelow (pair, 2) || ! isPaired (6 + pair))
+            return;
+        text (164, 1, "INPUT PAN LINK");
+        for (int i = 0; i < 16; ++i)
+        {
+            juce::String name;
+            if (sendColumn (i, name) == nullptr)
+                continue;
+            const int cx = 71 + (i % 8) * 286 / 10;
+            const bool tiny = name.length() > 4;
+            text (cx - textWidth (name, tiny) / 2, i < 8 ? 13 : 49, name, tiny);
+        }
+        for (int c = 0; c < 7; ++c)
+            dottedV (85 + c * 286 / 10, 12, kDotsH - 1);
     }
 
     // UTILITY page 1, the oscillator (p.204).
@@ -3015,7 +3092,9 @@ namespace y01v
         }
 
         // REMOTE page 1's parameters (pp.195-196). A strip here is a code: 0-21 the channels,
-        // 22-23 the returns, 24-27 AUX 1-4, 28-31 BUS 1-4, 32-33 EFFECT 1-2, 34 ST OUT.
+        // 22-23 the returns, 24-27 AUX 1-4, 28-31 BUS 1-4, 32-33 EFFECT 1-2, 34 ST OUT. The
+        // outputs' delays are ST OUT's: n 0-1 its L and R, 2-5 OMNI OUT 1-4 (DELAY page 4's).
+        // New kinds go at the end: REMOTE's bulk dump keeps them as numbers.
         enum RemoteWhat
         {
             rNone,
@@ -3033,16 +3112,23 @@ namespace y01v
             rDelayOn,
             rEqOn,
             rDynOn,
-            rDyn // a dynamics parameter by its place (n): RATIO, KNEE/HOLD, THRESHOLD, ATTACK, G/RANGE, REL/DECAY
+            rDyn, // a dynamics parameter by its place (n): RATIO, KNEE/HOLD, THRESHOLD, ATTACK, G/RANGE, REL/DECAY
+            rDelayMix,
+            rDelayFb,
+            rAuxPan // n: the AUX pair (0 1/2, 1 3/4) * 2 + the side (a stereo source's inner 0, outer 1)
         };
 
         struct RemoteTarget
         {
             juce::String a, b, c;
             int what, strip, n;
-            /** Not in the lists before the dynamics were added (the settings' version 1 indexes). */
-            bool added = false;
+            /** The settings' version whose lists first had it: 1, 2 with the dynamics, 3 with the
+                delays' MIX and FB GAIN, the outputs' delays, BALANCE. */
+            int since = 1;
         };
+
+        /** The settings' version of today's lists. */
+        constexpr int kRemoteVersion = 3;
 
         juce::String remoteStripName (int s)
         {
@@ -3081,7 +3167,14 @@ namespace y01v
                             v.push_back ({ "FADER", sends[n], remoteStripName (s), rSend, s, n });
                 for (int s = 0; s < 14; ++s)
                     v.push_back ({ "DELAY", "TIME", remoteStripName (s), rDelayTime, s, 0 });
-                v.push_back ({ "DELAY", "TIME", "ST OUT", rDelayTime, 34, 0 });
+                // ST OUT L was the one ST OUT before (version 2).
+                static const char* const outputs[] = { "ST OUT L", "ST OUT R", "OMNI1", "OMNI2", "OMNI3", "OMNI4" };
+                for (int o = 0; o < 6; ++o)
+                    v.push_back ({ "DELAY", "TIME", outputs[o], rDelayTime, 34, o, o == 0 ? 1 : 3 });
+                for (int s = 0; s < 14; ++s)
+                    v.push_back ({ "DELAY", "MIX", remoteStripName (s), rDelayMix, s, 0, 3 });
+                for (int s = 0; s < 14; ++s)
+                    v.push_back ({ "DELAY", "FB GAIN", remoteStripName (s), rDelayFb, s, 0, 3 });
                 static const char* const bands[] = { "LOW", "L-MID", "H-MID", "HIGH" };
                 static const char* const rows[] = { "F ", "G ", "Q " };
                 for (int band = 0; band < 4; ++band)
@@ -3099,7 +3192,7 @@ namespace y01v
                 static const char* const dyn[] = { "RATIO", "KNEE/HOLD", "THRESHOLD", "ATTACK", "G/RANGE", "REL/DECAY" };
                 for (int k = 0; k < 6; ++k)
                     for (int s : { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 24, 25, 26, 27, 34 })
-                        v.push_back ({ "DYNAMICS", dyn[k], remoteStripName (s), rDyn, s, k, true });
+                        v.push_back ({ "DYNAMICS", dyn[k], remoteStripName (s), rDyn, s, k, 2 });
                 for (int slot = 0; slot < 2; ++slot)
                     for (int n = 0; n < 19; ++n)
                         v.push_back ({ "EFFECT", "EFFECT" + juce::String (slot + 1), "PARAM" + juce::String (n + 1), rFx, slot, n });
@@ -3107,6 +3200,26 @@ namespace y01v
                     v.push_back ({ "PAN", "CHANNEL", remoteStripName (s), rPan, s, 0 });
                 for (int s = 28; s < 32; ++s)
                     v.push_back ({ "PAN", "BUS TO ST", remoteStripName (s), rPan, s, 0 });
+                v.push_back ({ "PAN", "BALANCE", "ST OUT", rPan, 34, 0, 3 });
+                // The AUX PAN pages' (p.102): CH 1-12 one each, 13/14, 15/16 and the returns two.
+                for (int pair = 0; pair < 2; ++pair)
+                {
+                    const auto what = "AUX" + juce::String (pair * 2 + 1) + "," + juce::String (pair * 2 + 2);
+                    for (int s : { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 22, 23 })
+                    {
+                        if (s < 12)
+                        {
+                            v.push_back ({ "PAN", what, remoteStripName (s), rAuxPan, s, pair * 2, 3 });
+                            continue;
+                        }
+                        for (int side = 0; side < 2; ++side)
+                        {
+                            const auto name = s < 14 ? "CH" + juce::String (13 + 2 * (s - 12) + side)
+                                                     : "RTN" + juce::String (s - 21) + (side == 0 ? " L" : " R");
+                            v.push_back ({ "PAN", what, name, rAuxPan, s, pair * 2 + side, 3 });
+                        }
+                    }
+                }
                 return v;
             }();
             static const std::vector<RemoteTarget> keys = [sendable]
@@ -3126,7 +3239,9 @@ namespace y01v
                             v.push_back ({ "PRE/POST", sends[n], remoteStripName (s), rPrePost, s, n });
                 for (int s = 0; s < 14; ++s)
                     v.push_back ({ "DELAY", "CHANNEL", remoteStripName (s), rDelayOn, s, 0 });
-                v.push_back ({ "DELAY", "OUTPUT", "ST OUT", rDelayOn, 34, 0 });
+                static const char* const outputs[] = { "ST OUT L", "ST OUT R", "OMNI1", "OMNI2", "OMNI3", "OMNI4" };
+                for (int o = 0; o < 6; ++o)
+                    v.push_back ({ "DELAY", "OUTPUT", outputs[o], rDelayOn, 34, o, o == 0 ? 1 : 3 });
                 for (int s = 0; s < 24; ++s)
                     v.push_back ({ "EQ", "CHANNEL", remoteStripName (s), rEqOn, s, 0 });
                 for (int s : { 24, 25, 26, 27, 34 })
@@ -3140,12 +3255,12 @@ namespace y01v
             return on ? keys : faders;
         }
 
-        /** A version 1 setting's index (the lists before the dynamics) as today's. */
-        int remoteTargetOfVersion1 (bool on, int index)
+        /** An index in the lists of the settings' `version` as today's. */
+        int remoteTargetOfVersion (bool on, int version, int index)
         {
             const auto& list = remoteTargets (on);
             for (int i = 0, old = 0; i < (int) list.size(); ++i)
-                if (! list[(size_t) i].added && old++ == index)
+                if (list[(size_t) i].since <= version && old++ == index)
                     return i;
             return 0;
         }
@@ -3222,7 +3337,7 @@ namespace y01v
     // The panel's own state.
     void Display::savePanel()
     {
-        juce::StringArray v { "2" };
+        juce::StringArray v { juce::String (kRemoteVersion) };
         for (int g : panel.faderGroup)
             v.add (juce::String (g));
         for (int g : panel.muteGroup)
@@ -3446,9 +3561,9 @@ namespace y01v
         juce::StringArray v;
         v.addTokens (ctx.settings.getValue (kPanelKey), " ", "");
         v.removeEmptyStrings();
-        if (v.size() != 1 + 14 + 14 + 6 + 10 + 3 + 120 || (v[0] != "1" && v[0] != "2"))
+        const int version = v[0].getIntValue();
+        if (v.size() != 1 + 14 + 14 + 6 + 10 + 3 + 120 || version < 1 || version > kRemoteVersion)
             return;
-        const bool version1 = v[0] == "1"; // before REMOTE's dynamics
         int at = 1;
         const auto next = [&v, &at] { return v[at++].getIntValue(); };
         for (auto& g : panel.faderGroup)
@@ -3466,7 +3581,7 @@ namespace y01v
             for (int i = 0; i < 30; ++i)
             {
                 const int t = next();
-                bank[(size_t) i] = juce::jlimit (0, (int) remoteTargets (i >= 15).size() - 1, version1 ? remoteTargetOfVersion1 (i >= 15, t) : t);
+                bank[(size_t) i] = juce::jlimit (0, (int) remoteTargets (i >= 15).size() - 1, remoteTargetOfVersion (i >= 15, version, t));
             }
     }
 
@@ -3577,7 +3692,67 @@ namespace y01v
             if (panel.pair[(size_t) pair])
                 if (const auto [a, b] = pairStrips (ctx.engine, pair); a != nullptr && b != nullptr)
                     linkStrips (*a, *b, pair < 6);
+        for (int pair = 0; pair < 2; ++pair)
+            if (panel.pair[(size_t) (6 + pair)])
+                linkAuxSends (pair, false);
         linksPrimed = false;
+    }
+
+    void Display::linkAuxSends (int pair, bool fromRight)
+    {
+        const int left = kAuxBus + pair * 2;
+        const auto each = [this, left, fromRight] (Strip& s)
+        {
+            auto* a = &s.sends[(size_t) left];
+            auto* b = &s.sends[(size_t) left + 1];
+            if (fromRight)
+                std::swap (a, b);
+            const auto f = [this] (std::atomic<float>& x, std::atomic<float>& y)
+            {
+                y = x.load();
+                twinFloats.push_back ({ &x, &y, x.load() });
+            };
+            const auto t = [this] (std::atomic<bool>& x, std::atomic<bool>& y)
+            {
+                y = x.load();
+                twinBools.push_back ({ &x, &y, x.load() });
+            };
+            f (a->levelDb, b->levelDb);
+            t (a->panLink, b->panLink);
+            b->mode = a->mode.load();
+            twinInts.push_back ({ &a->mode, &b->mode, a->mode.load() });
+            // A stereo source's two pans are its sides' (p.102): the left AUX's send holds the
+            // inner, the right's the outer. A mono source has one.
+            if (! s.params.stereo.load())
+                f (a->pan, b->pan);
+        };
+        for (const auto& s : ctx.engine.getChannels())
+            each (*s);
+        for (const auto& s : ctx.engine.getAux())
+            each (*s);
+    }
+
+    KnobBinding Display::auxPanLink (int pair)
+    {
+        const int left = kAuxBus + pair * 2;
+        KnobBinding b;
+        b.label = "INPUT PAN LINK";
+        b.steps = 2.0f;
+        b.get = [this, left]
+        {
+            const auto& channels = ctx.engine.getChannels();
+            return ! channels.empty() && channels.front()->sends[(size_t) left].panLink.load() ? 1.0f : 0.0f;
+        };
+        b.set = [this, left] (float v)
+        {
+            // The mono channels' (the stereo ones keep their two pans).
+            for (const auto& s : ctx.engine.getChannels())
+                if (! s->params.stereo.load())
+                    for (int bus : { left, left + 1 })
+                        s->sends[(size_t) bus].panLink = v >= 0.5f;
+        };
+        b.text = [b] { return juce::String (b.get() >= 0.5f ? "ON" : "OFF"); };
+        return b;
     }
 
     void Display::setPair (int pair, bool on, bool fromSecond)
@@ -3587,6 +3762,8 @@ namespace y01v
         if (on && fromSecond)
             if (const auto [a, b] = pairStrips (ctx.engine, pair); a != nullptr && b != nullptr)
                 linkStrips (*b, *a, pair < 6); // copies the second onto the first; relink() makes the pair
+        if (on && fromSecond && (pair == 6 || pair == 7))
+            linkAuxSends (pair - 6, true);
         panel.pair[(size_t) pair] = on;
         if (on && pair < 6)
         {
@@ -4566,8 +4743,7 @@ namespace y01v
     // REMOTE page 1 (pp.194-200): what the 14 faders, the master and their [ON] keys work while the
     // page shows, in four banks. Sidecar's reading where the manual gives only the lists: a fader
     // works the whole of its parameter's range; a dynamics parameter is the one in that place of
-    // the processor's type. The delays' MIX and FB GAIN, the OMNI OUTs' delays, the aux pans and
-    // BALANCE aren't offered.
+    // the processor's type; the delays' MIX and FB GAIN are the channels' (the outputs have none).
     void Display::initRemoteBank (int bank)
     {
         auto& b = panel.remote[(size_t) juce::jlimit (0, 3, bank)];
@@ -4633,6 +4809,9 @@ namespace y01v
             const auto& spec = models::model (models::Fx, model);
             return t.n < (int) spec.params.size() ? bindModelParam (fx.params (t.strip).values[t.n], spec.params[(size_t) t.n]) : KnobBinding();
         }
+        // The outputs' delays: DELAY page 4's.
+        if (t.strip == 34 && (t.what == rDelayTime || t.what == rDelayOn))
+            return t.what == rDelayTime ? outputDelayTime (t.n) : outputDelayOn (t.n);
         auto* s = remoteStrip (t.strip);
         if (s == nullptr)
             return {};
@@ -4642,7 +4821,9 @@ namespace y01v
         {
             case rFader:     return bindFader ("FADER", p.faderDb);
             case rSend:      return bindFader ("SEND", s->sends[(size_t) bus].levelDb);
-            case rDelayTime: return delayBinding (p.input, this, t.strip == 34 ? 300.0f : 250.0f);
+            case rDelayTime: return delayBinding (p.input, this);
+            case rDelayMix:  return delayMixBinding (p.input);
+            case rDelayFb:   return delayFbBinding (p.input);
             case rEq:
             {
                 static const char* const prefixes[] = { "l", "lm", "hm", "h" };
@@ -4656,6 +4837,11 @@ namespace y01v
                 return att;
             }
             case rPan:     return bindPan01V ("PAN", p.pan);
+            case rAuxPan:
+            {
+                const int left = kAuxBus + (t.n / 2) * 2;
+                return p.stereo.load() ? bindPan01V ("PAN", s->sends[(size_t) (left + t.n % 2)].pan) : auxPanBinding (*s, s->sends[(size_t) left]);
+            }
             case rOn:      return onBinding (p);
             case rBusToSt: return bindBool ("TO ST", s->mains[0].on);
             case rPhase:   return bindBool ("PHASE", p.input.invert, "REV", "NOR");
@@ -5026,9 +5212,15 @@ namespace y01v
             const int model = models::findModel (models::Fx, p->token), slot = effectSlot();
             if (model < 0 || slot < 0)
                 return;
+            if (slot == 0 && effect2Only (p->token))
+            {
+                refuseOnEffect1 (*this);
+                return;
+            }
             fx.setModel (slot, model);
             for (int i = 0; i < juce::jmin ((int) p->values.size(), (int) ld::kMaxFxParams); ++i)
                 fx.params (slot).values[i] = p->values[(size_t) i];
+            ctx.engine.getYamaha01V().effectRecalled (number, slot);
             fxScroll = 0;
         }
         else
@@ -5970,6 +6162,11 @@ namespace y01v
                 if (sendBus() >= 0 && page == (effectSlot() >= 0 ? 2 : 0))
                 {
                     drawPrePost();
+                    break;
+                }
+                if (effectSlot() < 0 && sendBus() >= 0 && page == 2)
+                {
+                    drawAuxPan();
                     break;
                 }
                 if (effectSlot() >= 0)

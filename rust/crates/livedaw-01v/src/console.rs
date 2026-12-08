@@ -3,7 +3,9 @@
 //! (`livedaw_engine::console_io`).
 //!
 //! The text is the surface's: its fader and [ON] groups and pairs first (44
-//! numbers after `y01vgroups1`, the surface's own), then `key=value` words:
+//! numbers after `y01vgroups1`, the surface's own; the engine plays the AUX
+//! pairs, the 41st and 42nd, on the AUX buses' `pair_side`), then `key=value`
+//! words:
 //!
 //! * `omni=1,0,0,0` and `omnims=12.5,0,0,0`: OMNI OUT 1-4's delays, on and in
 //!   ms (DELAY page 4, p.117);
@@ -33,6 +35,11 @@ pub const DIGITAL_IN_PORT: i32 = 26;
 /// The delay unit the 01V's delays are in: ms (`livedaw_dsp::delay::DELAY_MODES`).
 const DELAY_MODE_MS: i32 = 2;
 
+/// Where SETUP page 4's AUX 1/2 and 3/4 pair switches are among the numbers after
+/// `y01vgroups1`: after 14 fader groups, 14 [ON] groups, 6 group switches and the six
+/// channel pairs.
+const AUX_PAIRS_AT: usize = 1 + 14 + 14 + 6 + 6;
+
 /// The monitor's SOURCE switches, as `monitor=` bits.
 pub mod monitor {
     pub const STEREO: u32 = 1;
@@ -55,6 +62,8 @@ pub struct State {
     pub listen_pfl: bool,
     pub cascade: bool,
     pub flip: bool,
+    /// AUX 1/2 and 3/4 paired (SETUP page 4, p.101).
+    pub aux_pairs: [bool; 2],
 }
 
 /// A delay word's value: 0-300 ms.
@@ -65,7 +74,13 @@ fn ms(v: &str) -> f32 {
 impl State {
     pub fn from_text(text: &str) -> State {
         let mut s = State::default();
-        for word in text.split_whitespace() {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        if words.first() == Some(&"y01vgroups1") {
+            for (i, on) in s.aux_pairs.iter_mut().enumerate() {
+                *on = words.get(AUX_PAIRS_AT + i).is_some_and(|w| w.parse::<i32>().is_ok_and(|v| v != 0));
+            }
+        }
+        for word in words {
             let Some((key, value)) = word.split_once('=') else { continue };
             let list = || value.split(',').map(str::trim);
             match key {
@@ -157,6 +172,14 @@ pub fn apply(e: &Engine, text: &str) {
             None => main.delay_right.store(-1.0),
         }
     }
+    // The AUX pairs: the left bus and the right of a stereo image (`Strip::pair_side`).
+    for (pair, &on) in s.aux_pairs.iter().enumerate() {
+        for side in 0..2 {
+            if let Some(bus) = e.strip_at(StripKind::Bus, y01v::AUX + 2 * pair + side) {
+                bus.pair_side.store(if on { side as u32 + 1 } else { 0 }, Relaxed);
+            }
+        }
+    }
     io.set_cascade(s.cascade_port(), 0, s.cascade);
     io.monitor_pfl.store(s.listen_pfl, Relaxed);
     match s.monitor {
@@ -211,6 +234,22 @@ mod tests {
         apply(&e, groups);
         assert_eq!(e.controls.speakers.source.load(Relaxed), 7);
         assert_eq!(io.monitor_sources[0].load(Relaxed), -1);
+    }
+
+    #[test]
+    fn the_aux_pairs_make_their_buses_a_pair() {
+        let e = y01v();
+        let side = |aux: usize| e.strip_at(StripKind::Bus, y01v::AUX + aux).unwrap().pair_side.load(Relaxed);
+        // 34 group numbers, the six channel pairs, then AUX 1/2 on, AUX 3/4 off, the BUS pairs.
+        let groups = |a: u8, b: u8| format!("y01vgroups1 {}{a} {b} 0 0", "0 ".repeat(40));
+        apply(&e, &groups(1, 0));
+        assert_eq!(State::from_text(&groups(1, 0)).aux_pairs, [true, false]);
+        assert_eq!([side(0), side(1), side(2), side(3)], [1, 2, 0, 0]);
+        apply(&e, &groups(0, 1));
+        assert_eq!([side(0), side(1), side(2), side(3)], [0, 0, 1, 2]);
+        // A short or foreign text: no pairs.
+        assert_eq!(State::from_text("y01vgroups1 1 1").aux_pairs, [false, false]);
+        assert_eq!(State::from_text(&groups(1, 1).replace("y01vgroups1", "x")).aux_pairs, [false, false]);
     }
 
     #[test]

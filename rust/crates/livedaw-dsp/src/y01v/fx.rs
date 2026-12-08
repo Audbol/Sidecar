@@ -7,8 +7,13 @@
 //! The manual gives ranges, not steps: the steps are Sidecar's reading. Kept on
 //! the panel but not modelled: NOTE and TEMPO (the delays and rates are set
 //! directly), the reverbs' gate, E/R DLY, E/R BAL and DENSITY, early reflections'
-//! TYPE and ER NUM, the delays' HPF and LPF, pitch MODE, SOURCE = MIDI, and the
-//! amp's and distortion's named types beyond their drive character.
+//! TYPE and ER NUM, the delays' HPF and LPF, pitch MODE, and the amp's and
+//! distortion's named types beyond their drive character.
+//!
+//! MIDI notes (the console's receive channel, MIDI data format 1.1.1-1.1.2) reach
+//! the device (`FxAlgo::midi_note`): FREEZE's MIDI TRG starts its play, a note off
+//! stops a MOMENT play; DYNA.FILTER, DYNA.FLANGE and DYNA.PHASER with SOURCE MIDI
+//! sweep by the note's velocity while it is held, and fall back by DECAY after.
 
 use crate::model::{ModelCategory, ModelSpec, ParamKind, ParamSpec, Params};
 use crate::promix::fx::{damping_hz, Stage, TapMode, Taps, HPF_FREQS, LPF_FREQS};
@@ -253,7 +258,22 @@ static MULTI: [ParamSpec; 12] = [
     lin("r2", "RESO. 2", "", 0.0, 20.0, 21, 5.0),
     lin("r3", "RESO. 3", "", 0.0, 20.0, 21, 5.0),
 ];
-static FREEZE: [ParamSpec; 7] = [
+/// FREEZE's MIDI TRG: OFF, a note from C1 to C6 (by Yamaha's names, C3 the middle C,
+/// note 60: C1 is note 36), or ALL.
+pub const MIDI_TRG_NOTES: &[&str] = &[
+    "OFF", "C1", "C#1", "D1", "D#1", "E1", "F1", "F#1", "G1", "G#1", "A1", "A#1", "B1", "C2", "C#2", "D2", "D#2", "E2", "F2",
+    "F#2", "G2", "G#2", "A2", "A#2", "B2", "C3", "C#3", "D3", "D#3", "E3", "F3", "F#3", "G3", "G#3", "A3", "A#3", "B3", "C4",
+    "C#4", "D4", "D#4", "E4", "F4", "F#4", "G4", "G#4", "A4", "A#4", "B4", "C5", "C#5", "D5", "D#5", "E5", "F5", "F#5", "G5",
+    "G#5", "A5", "A#5", "B5", "C6", "ALL",
+];
+/// The MIDI note of MIDI TRG choice `i` (1 C1 .. 61 C6), None for OFF and ALL.
+pub fn midi_trg_note(i: usize) -> Option<u8> {
+    (1..=61).contains(&i).then(|| 35 + i as u8)
+}
+/// MIDI TRG's ALL.
+pub const MIDI_TRG_ALL: usize = 62;
+
+static FREEZE: [ParamSpec; 8] = [
     ch("rec", "REC", &["OFF", "ON"], 0.0),
     ch("ply", "PLAY", &["OFF", "ON"], 0.0),
     lin("st", "START", "ms", 0.0, 2970.0, 2971, 0.0),
@@ -261,6 +281,8 @@ static FREEZE: [ParamSpec; 7] = [
     lin("lop", "LOOP", "ms", 0.0, 2970.0, 2971, 0.0),
     lin("num", "LOOP NUM", "", 0.0, 100.0, 101, 0.0),
     ch("mode", "PLY MODE", &["MOMENT", "CONTI."], 1.0),
+    // Last: a scene's FREEZE from before it has it OFF.
+    ch("mtrg", "MIDI TRG", MIDI_TRG_NOTES, 0.0),
 ];
 
 const fn fx(token: &'static str, name: &'static str, params: &'static [ParamSpec]) -> ModelSpec {
@@ -453,9 +475,23 @@ struct Chain {
     env_rel: f32,
     sense: f32,
     down: bool,
+    /// SOURCE MIDI, and the held note's velocity (0-1; 0 none).
+    midi: bool,
+    held: f32,
     sr: f32,
     a: Vec<f32>,
     b: Vec<f32>,
+}
+
+/// A dynamic type's envelope after `peak` (SOURCE INPUT) or, with SOURCE MIDI, the
+/// held note's velocity (`held`, 0-1, reaching the whole sweep at 127 whatever the
+/// SENSE), falling by `rel` once no note is held.
+fn dyna_env(env: f32, peak: f32, rel: f32, midi: bool, held: f32, sense: f32) -> f32 {
+    match (midi, held > 0.0) {
+        (false, _) => peak.max(env * rel),
+        (true, true) => held / sense.max(1.0e-3),
+        (true, false) => env * rel,
+    }
 }
 
 /// A phaser's STAGE, as its choice writes it (the 01V's list and the DM2000's).
@@ -589,6 +625,8 @@ impl Chain {
             env_rel: 0.999,
             sense: 1.0,
             down: false,
+            midi: false,
+            held: 0.0,
             sr: ctx.sample_rate,
             a: vec![0.0; n],
             b: vec![0.0; n],
@@ -713,6 +751,7 @@ impl FxAlgo for Chain {
                 self.sense = (f("sns") * 0.08).max(0.05);
                 self.down = f("dir") > 0.5;
                 self.env_rel = (-1.0 / (0.001 * f("dcy") * self.sr)).exp();
+                self.midi = f("src") > 0.5;
             }
             "O1DYNPH" => {
                 let s = &mut self.stages[0];
@@ -722,6 +761,7 @@ impl FxAlgo for Chain {
                 self.sense = (f("sns") * 0.08).max(0.05);
                 self.down = f("dir") > 0.5;
                 self.env_rel = (-1.0 / (0.001 * f("dcy") * self.sr)).exp();
+                self.midi = f("src") > 0.5;
             }
             // Delay line only: set above.
             "O1MONO" | "O1STDLY" | "O1ECHO" | "O1LCR" => {}
@@ -742,6 +782,12 @@ impl FxAlgo for Chain {
         }
     }
 
+    fn midi_note(&mut self, _note: u8, velocity: u8) {
+        if matches!(self.token, "O1DYNFL" | "O1DYNPH") {
+            self.held = f32::from(velocity) / 127.0;
+        }
+    }
+
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         let n = left.len().min(self.a.len());
         let (left, right) = (&mut left[..n], &mut right[..n]);
@@ -751,7 +797,7 @@ impl FxAlgo for Chain {
                 peak = peak.max(l.abs().max(r.abs()));
             }
             let rel = self.env_rel.powi(n as i32);
-            self.env = peak.max(self.env * rel);
+            self.env = dyna_env(self.env, peak, rel, self.midi, self.held, self.sense);
             self.sweep();
         }
         if let Some(d) = &mut self.dist {
@@ -863,6 +909,9 @@ struct Small {
     env_rel: f32,
     sense: f32,
     down: bool,
+    /// DYNA.FILTER's SOURCE MIDI, and the held note's velocity (0-1; 0 none).
+    midi: bool,
+    held: f32,
     eq: [Svf; 2],
     eq_g: f32,
     eq_k: f32,
@@ -872,6 +921,12 @@ struct Small {
     write: usize,
     rec: bool,
     play: bool,
+    /// The PLAY switch, and a play a MIDI note started (MIDI TRG).
+    switch: bool,
+    note_play: bool,
+    /// PLY MODE (0 MOMENT, 1 CONTI., the DM2000's 2 INPUT); MIDI TRG's choice (`MIDI_TRG_NOTES`).
+    mode: usize,
+    trg: usize,
     read: f32,
     start: f32,
     end: f32,
@@ -908,6 +963,8 @@ impl Small {
             env_rel: 0.999,
             sense: 1.0,
             down: false,
+            midi: false,
+            held: 0.0,
             eq: Default::default(),
             eq_g: 0.1,
             eq_k: 1.0,
@@ -916,6 +973,10 @@ impl Small {
             write: 0,
             rec: false,
             play: false,
+            switch: false,
+            note_play: false,
+            mode: 1,
+            trg: 0,
             read: 0.0,
             start: 0.0,
             end: 1.0,
@@ -951,6 +1012,7 @@ impl FxAlgo for Small {
                 self.level[0] = 0.01 * f("lev");
                 self.down = f("dir") > 0.5;
                 self.env_rel = (-1.0 / (0.001 * f("dcy") * self.sr)).exp();
+                self.midi = f("src") > 0.5;
             }
             "O1MULTI" => {
                 for (i, (t, fr, l, r)) in
@@ -983,11 +1045,18 @@ impl FxAlgo for Small {
                 if self.rec && !was {
                     self.write = 0;
                 }
-                let playing = f("ply") > 0.5;
-                if playing && !self.play {
+                let switch = f("ply") > 0.5;
+                if switch && !self.play {
                     self.read = f("st") * 0.001 * self.sr;
                 }
-                self.play = playing;
+                // The PLAY switch going off stops a play a note started too.
+                if self.switch && !switch {
+                    self.note_play = false;
+                }
+                self.switch = switch;
+                self.play = switch || self.note_play;
+                self.mode = p.choice("mode");
+                self.trg = p.choice("mtrg");
                 self.start = f("st") * 0.001 * self.sr;
                 self.end = (f("en") * 0.001 * self.sr).max(self.start + 1.0);
                 self.loop_at = f("lop") * 0.001 * self.sr;
@@ -1035,8 +1104,9 @@ impl FxAlgo for Small {
             "O1DYNF" => {
                 let (offset, kind, k, level, sr, sense, down, rel) =
                     (self.offset, self.kind[0], self.k[0], self.level[0], self.sr, self.sense, self.down, self.env_rel);
+                let (midi, held) = (self.midi, self.held);
                 for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-                    self.env = (l.abs().max(r.abs())).max(self.env * rel);
+                    self.env = dyna_env(self.env, l.abs().max(r.abs()), rel, midi, held, sense);
                     let e = (self.env * sense).min(1.0) * if down { -1.0 } else { 1.0 };
                     let g = coef(offset * 2f32.powf(3.0 * e), sr);
                     *l = level * pick(kind, self.filters[0][0].run(*l, g, k));
@@ -1104,6 +1174,30 @@ impl FxAlgo for Small {
                     }
                 }
             }
+        }
+    }
+
+    fn midi_note(&mut self, note: u8, velocity: u8) {
+        match self.token {
+            "O1DYNF" => self.held = f32::from(velocity) / 127.0,
+            "O1FRZ" => {
+                if velocity == 0 {
+                    // Any note off stops a MOMENT play.
+                    if self.mode == 0 && self.note_play {
+                        self.note_play = false;
+                        self.play = self.switch;
+                    }
+                    return;
+                }
+                let hit = self.trg == MIDI_TRG_ALL || midi_trg_note(self.trg) == Some(note);
+                // Not without a sample, nor in another PLY MODE (the DM2000's INPUT).
+                if hit && self.write > 0 && self.mode < 2 {
+                    self.note_play = true;
+                    self.play = true;
+                    self.read = self.start;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1257,5 +1351,87 @@ mod tests {
         let (mut a, mut b) = (vec![0.0f32; 256], vec![0.0f32; 256]);
         dev.process(&mut a, &mut b);
         assert!(a.iter().all(|v| (*v - 0.5).abs() < 1.0e-6), "{:?}", &a[..4]);
+    }
+
+    #[test]
+    fn a_midi_note_plays_freeze() {
+        let (mut dev, model) = device("O1FRZ");
+        let spec = &FX_MODELS[model];
+        let mut values = [0.0; MAX_FX_PARAMS];
+        spec.defaults_into(&mut values);
+        let set = |values: &mut [f32; MAX_FX_PARAMS], id: &str, v: f32| values[spec.param_index(id).unwrap()] = v;
+        let play = |dev: &mut Box<dyn FxAlgo>| {
+            let (mut a, mut b) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+            dev.process(&mut a, &mut b);
+            a[63]
+        };
+        assert_eq!((MIDI_TRG_NOTES[1], MIDI_TRG_NOTES[61], MIDI_TRG_NOTES.len()), ("C1", "C6", 63));
+        assert_eq!(
+            (midi_trg_note(1), midi_trg_note(25), midi_trg_note(0), midi_trg_note(MIDI_TRG_ALL)),
+            (Some(36), Some(60), None, None)
+        );
+        // C3 (note 60) triggers; nothing recorded yet, nothing plays.
+        set(&mut values, "mtrg", 25.0);
+        set(&mut values, "mode", 0.0); // MOMENT
+        dev.set_params(&Params::new(spec, &values));
+        dev.midi_note(60, 100);
+        assert_eq!(play(&mut dev), 0.0, "no sample");
+        set(&mut values, "rec", 1.0);
+        dev.set_params(&Params::new(spec, &values));
+        let (mut l, mut r) = (vec![0.5f32; 256], vec![0.5f32; 256]);
+        dev.process(&mut l, &mut r);
+        set(&mut values, "rec", 0.0);
+        dev.set_params(&Params::new(spec, &values));
+        assert_eq!(play(&mut dev), 0.0, "stopped");
+        dev.midi_note(61, 100);
+        assert_eq!(play(&mut dev), 0.0, "another note");
+        dev.midi_note(60, 100);
+        assert_eq!(play(&mut dev), 0.5, "C3 plays it");
+        dev.midi_note(30, 0);
+        assert_eq!(play(&mut dev), 0.0, "MOMENT: any note off stops it");
+        // CONTI.: a note off leaves it playing; ALL takes any note; OFF none.
+        set(&mut values, "mode", 1.0);
+        set(&mut values, "mtrg", MIDI_TRG_ALL as f32);
+        dev.set_params(&Params::new(spec, &values));
+        dev.midi_note(90, 1);
+        dev.midi_note(90, 0);
+        assert_eq!(play(&mut dev), 0.5);
+        set(&mut values, "ply", 1.0);
+        dev.set_params(&Params::new(spec, &values));
+        set(&mut values, "ply", 0.0);
+        set(&mut values, "mtrg", 0.0);
+        dev.set_params(&Params::new(spec, &values));
+        assert_eq!(play(&mut dev), 0.0, "the PLAY switch off stops it");
+        dev.midi_note(60, 100);
+        assert_eq!(play(&mut dev), 0.0, "MIDI TRG OFF");
+    }
+
+    #[test]
+    fn a_dynamic_type_sweeps_by_velocity_with_source_midi() {
+        for token in ["O1DYNF", "O1DYNFL", "O1DYNPH"] {
+            let (mut dev, model) = device(token);
+            let spec = &FX_MODELS[model];
+            let mut values = [0.0; MAX_FX_PARAMS];
+            spec.defaults_into(&mut values);
+            values[spec.param_index("src").unwrap()] = 1.0; // MIDI
+            dev.set_params(&Params::new(spec, &values));
+            let tone = |dev: &mut Box<dyn FxAlgo>| {
+                let mut out = Vec::new();
+                for block in 0..40 {
+                    let mut l: Vec<f32> =
+                        (0..256).map(|i| 0.25 * (TAU * 440.0 * (block * 256 + i) as f32 / 48000.0).sin()).collect();
+                    let mut r = l.clone();
+                    dev.process(&mut l, &mut r);
+                    out.extend(l);
+                }
+                out
+            };
+            let rest = tone(&mut dev);
+            dev.midi_note(60, 127);
+            let held = tone(&mut dev);
+            let differs = rest[5000..].iter().zip(&held[5000..]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(differs > 0.01, "{token}: a held note moves the sweep ({differs})");
+            assert!(held.iter().all(|v| v.is_finite()), "{token}");
+        }
     }
 }

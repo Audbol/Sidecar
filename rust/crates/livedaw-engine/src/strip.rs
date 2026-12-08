@@ -320,6 +320,11 @@ pub struct Strip {
     /// is on (either side at 0: none); below 0, the default, the left's. Outside the C ABI:
     /// the console's crate sets it.
     pub delay_right: AtomicF32,
+    /// A mono bus as one side of a stereo pair (a 01V's AUX 1/2 or 3/4 paired, Owner's
+    /// Manual p.101): 0, the default, none; 1 the pair's left (its odd bus), 2 its right.
+    /// The 01V's AUX sends read it (`engine.rs`, `y01v_aux_gains`). Outside the C ABI: the
+    /// console's crate sets it.
+    pub pair_side: AtomicU32,
     /// What a Source Selector leaves of its sends (`dlive::selector_destination`): 1 for
     /// the sends no selector holds, written by the audio thread.
     pub(crate) selector_gain: [crate::atomic::AtomicF32; crate::dlive::NUM_SELECTOR_DESTINATIONS],
@@ -464,6 +469,7 @@ impl Strip {
             dlive: Default::default(),
             pro2: crate::pro2::Pro2StripParams::factory(spec, kind, slot),
             delay_right: AtomicF32::new(-1.0),
+            pair_side: AtomicU32::new(0),
             selector_gain: std::array::from_fn(|_| crate::atomic::AtomicF32::new(1.0)),
             amm: AmmStripParams::default(),
             pdc: StripPdc::default(),

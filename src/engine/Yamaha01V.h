@@ -140,6 +140,8 @@ public:
     }
     bool fits (int kind, int strip) const { return ld::ld_y01v_library_fits (handle, kind, strip); }
     bool recall (int kind, int number, int strip) { return ld::ld_y01v_library_recall (handle, kind, number, strip); }
+    /** The surface recalled effects program `number` (1-99) into EFFECT `slot` (0-1): its function call goes out over MIDI. */
+    void effectRecalled (int number, int slot) { ld::ld_y01v_effect_recalled (handle, number, slot); }
     bool store (int kind, int number, int strip, const juce::String& title)
     {
         return ld::ld_y01v_library_store (handle, kind, number, strip, title.toRawUTF8(), title.getNumBytesAsUTF8());

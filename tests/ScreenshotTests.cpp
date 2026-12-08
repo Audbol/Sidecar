@@ -912,9 +912,54 @@ public:
         expectEquals (display.getPage(), 0);
         skin.findKey ("AUX 1")->onClick();
         expectEquals (display.getPage(), 0);
-        expectEquals (display.getNumPages(), 2);
+        expectEquals (display.getNumPages(), 3);
         skin.findKey ("AUX 1")->onClick();
         expectEquals (display.getNumFields(), 16); // AUX PRE/POST: both returns can
+
+        // AUX page 3, AUX1-2 PAN (p.102): empty until AUX 1/2 are paired; then a pan each for
+        // CH 1-12, two for 13/14, 15/16 and the returns, and INPUT PAN LINK.
+        skin.findKey ("AUX 1")->onClick();
+        expectEquals (display.getPage(), 2);
+        expectEquals (display.getNumFields(), 0);
+        display.setPair (6, true);
+        display.rebuild();
+        display.tickLinks(); // primes the links
+        expectEquals (display.getNumFields(), 12 + 4 * 2 + 1);
+        shot ("y01v-aux-pan.png");
+        // The pair's sends move together; a mono channel's pan is one, a stereo one's two apart.
+        const float levelBefore = channels[2]->sends[4].levelDb.load();
+        channels[2]->sends[4].levelDb = -12.0f;
+        display.focusField (2); // CH 3
+        display.turn (-40);
+        display.focusField (13); // CH 13/14's outer
+        display.turn (40);
+        display.tickLinks();
+        expectWithinAbsoluteError (channels[2]->sends[5].levelDb.load(), -12.0f, 0.001f);
+        expectWithinAbsoluteError (channels[2]->sends[4].pan.load(), -100.0f, 0.001f);
+        expectWithinAbsoluteError (channels[2]->sends[5].pan.load(), -100.0f, 0.001f);
+        expectWithinAbsoluteError (channels[12]->sends[5].pan.load(), 100.0f, 0.001f);
+        expectWithinAbsoluteError (channels[12]->sends[4].pan.load(), 0.0f, 0.001f);
+        // The pair in the console text, where the engine plays it (livedaw_01v::console: the 41st number).
+        expectEquals (juce::StringArray::fromTokens (engine.getConsoleText(), " ", "")[41], juce::String ("1"));
+        // INPUT PAN LINK: CH 3's pan to the pair is its channel pan.
+        display.focusField (display.findField ("INPUT PAN LINK"));
+        display.enter();
+        expect (channels[2]->sends[4].panLink.load() && channels[2]->sends[5].panLink.load());
+        expect (! channels[12]->sends[4].panLink.load(), "the stereo channels keep their two pans");
+        channels[2]->params.pan = 50.0f;
+        display.focusField (2);
+        expectEquals (display.getFocusText(), juce::String ("R8"));
+        display.focusField (display.findField ("INPUT PAN LINK"));
+        display.enter();
+        expectEquals (display.getFocusText(), juce::String ("OFF"));
+        display.setPair (6, false);
+        channels[2]->params.pan = 0.0f;
+        for (int bus : { 4, 5 })
+        {
+            channels[2]->sends[(size_t) bus].levelDb = levelBefore;
+            channels[2]->sends[(size_t) bus].pan = 0.0f;
+            channels[12]->sends[(size_t) bus].pan = 0.0f;
+        }
 
         // OPTION I/O: 1-8 are CH 17-24, the rest do nothing.
         skin.findKey ("OPTION I/O")->onClick();

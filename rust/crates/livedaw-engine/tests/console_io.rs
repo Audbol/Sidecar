@@ -64,6 +64,30 @@ impl Rig {
         }
         out
     }
+
+    /// Runs `blocks` blocks with each `(port, level)` held, 0 on the other ports.
+    fn run_levels(&mut self, blocks: usize, levels: &[(usize, f32)]) -> Vec<Vec<f32>> {
+        for (i, v) in self.inputs.iter_mut().enumerate() {
+            v.fill(levels.iter().find(|(port, _)| *port == i).map_or(0.0, |&(_, x)| x));
+        }
+        let ins: Vec<*const f32> = self.inputs.iter().map(|v| v.as_ptr()).collect();
+        let mut out = vec![Vec::new(); self.outputs.len()];
+        for _ in 0..blocks {
+            let outs: Vec<*mut f32> = self.outputs.iter_mut().map(|v| v.as_mut_ptr()).collect();
+            unsafe { self.engine.process(&ins, &outs, BLOCK) };
+            for (o, v) in out.iter_mut().zip(&self.outputs) {
+                o.extend_from_slice(v);
+            }
+        }
+        out
+    }
+
+    /// OMNI OUT 1 and 2 (AUX 1 and 2) settled with `levels` held.
+    fn omni_1_2(&mut self, levels: &[(usize, f32)]) -> [f32; 2] {
+        self.run_levels(20, levels);
+        let out = self.run_levels(1, levels);
+        [OMNI1, OMNI1 + 1].map(|port| out[port][BLOCK - 1])
+    }
 }
 
 fn first_over(v: &[f32], x: f32) -> Option<usize> {
@@ -121,6 +145,61 @@ fn the_monitor_takes_several_sources() {
     assert!((port[MONITOR[0]][port[MONITOR[0]].len() - 1] - 0.25).abs() < 0.01);
     rig.engine.reset();
     assert_eq!(rig.engine.console_io.monitor_sources[0].load(Relaxed), -1, "a reset clears them");
+}
+
+/// CH 13/14's jacks (the stereo channel's two ports).
+const CH13: usize = 12;
+
+#[test]
+fn a_mono_aux_takes_a_stereo_channel_whole_and_a_pair_makes_an_image() {
+    let mut rig = Rig::new();
+    let channels = rig.engine.strips(StripKind::Channel);
+    let (ch1, st) = (channels[0].clone(), channels[y01v::STEREO].clone());
+    st.params.mute.store(false, Relaxed);
+    st.params.fader_db.store(0.0);
+    for aux in [y01v::AUX, y01v::AUX + 1] {
+        for s in [&ch1, &st] {
+            let send = s.sends.get_or_create(aux).unwrap();
+            send.enabled.store(true, Relaxed);
+            send.level_db.store(0.0);
+        }
+        let bus = rig.engine.strips(StripKind::Bus)[aux].clone();
+        bus.params.mute.store(false, Relaxed);
+        bus.params.fader_db.store(0.0);
+    }
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    // Unpaired, mono: a stereo channel's two sides summed, a mono one's pan left alone.
+    let [left, _] = rig.omni_1_2(&[(CH13, 0.25)]);
+    let [right, _] = rig.omni_1_2(&[(CH13 + 1, 0.5)]);
+    let [both, _] = rig.omni_1_2(&[(CH13, 0.25), (CH13 + 1, 0.5)]);
+    assert!(near(left, 0.25) && near(right, 0.5) && near(both, 0.75), "L {left}, R {right}, both {both}");
+    ch1.params.pan.store(100.0);
+    let [mono, _] = rig.omni_1_2(&[(0, 0.5)]);
+    assert!(near(mono, 0.5), "CH 1 panned right, still whole on AUX 1: {mono}");
+
+    // AUX 1/2 paired: the left and right of an image.
+    let buses = rig.engine.strips(StripKind::Bus);
+    buses[y01v::AUX].pair_side.store(1, Relaxed);
+    buses[y01v::AUX + 1].pair_side.store(2, Relaxed);
+    // A stereo channel's inner pan at L16, its outer at R16: its sides apart.
+    st.sends.find(y01v::AUX).unwrap().pan.store(-100.0);
+    st.sends.find(y01v::AUX + 1).unwrap().pan.store(100.0);
+    let image = rig.omni_1_2(&[(CH13, 0.25), (CH13 + 1, 0.5)]);
+    assert!(near(image[0], 0.25) && near(image[1], 0.5), "13 on AUX 1, 14 on AUX 2: {image:?}");
+    // Both at CENTER: mono on both.
+    st.sends.find(y01v::AUX).unwrap().pan.store(0.0);
+    st.sends.find(y01v::AUX + 1).unwrap().pan.store(0.0);
+    let centre = rig.omni_1_2(&[(CH13, 0.25), (CH13 + 1, 0.5)]);
+    assert!(near(centre[0], 0.75) && near(centre[1], 0.75), "{centre:?}");
+    // A mono channel by its send to AUX 1's pan, the console's mono law (L8: +1.6 dB / -6 dB).
+    ch1.sends.find(y01v::AUX).unwrap().pan.store(-50.0);
+    let placed = rig.omni_1_2(&[(0, 0.5)]);
+    let law = livedaw_dsp::util::wing_mono_pan(-0.5);
+    assert!(near(placed[0], 0.5 * law.0) && near(placed[1], 0.5 * law.1), "{placed:?}");
+    // INPUT PAN LINK: by the channel's pan (hard right).
+    ch1.sends.find(y01v::AUX).unwrap().pan_link.store(true, Relaxed);
+    let linked = rig.omni_1_2(&[(0, 0.5)]);
+    assert!(near(linked[0], 0.0) && near(linked[1], 0.5 * std::f32::consts::SQRT_2), "{linked:?}");
 }
 
 #[test]
