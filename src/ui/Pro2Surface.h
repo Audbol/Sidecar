@@ -72,6 +72,7 @@ namespace pro2
         XfadeGroups, // Crossfade Groups: what a crossfade event takes (pp.195-197)
         ShowEditor,  // Show Editor: settings as they are now pasted into scenes (p.86, Appendix K)
         Sheet,       // the Input, Output, Group and Effects Sheets: names and colours (pp.75, 86, 150, 213)
+        Presets,     // the Preset Manager: the user library (pp.88, 199-202)
         kCount
     };
 
@@ -232,6 +233,17 @@ namespace pro2
         /** The sheets: 0 Input Sheet, 1 Output Sheet, 2 Group Sheet, 3 Effects Sheet. */
         void showSheet (int);
         int getSheet() const noexcept { return sheet; }
+        // The user library (pp.88, 199-202): its folder (Documents/Sidecar/Library/PRO2 unless set), whether one is
+        // loaded, its presets, the Preset Manager's message and the preset window open (0 none, 1 New, 2 Load,
+        // 3 Import, 4 Save As, 5 delete?, 6 Save Preset, 7 Load Preset, 8 overwrite preset?).
+        void setPresetFolder (const juce::File&);
+        juce::File getPresetFolder() const;
+        ld::LdPro2Library* getLibrary();
+        int getPresetCount() { return getLibrary() != nullptr ? ld::ld_pro2_library_count (getLibrary()) : 0; }
+        juce::String getPresetMessage() const { return presetMessage; }
+        int getPresetWindow() const noexcept { return presetWindow; }
+        /** store preset and load preset in the status bar (and the scope screens'): their windows. */
+        void openPresetWindow (bool load);
         /** The screen's name in the status bar ("Channels 9 - 16", "Automation"). */
         juce::String getTitle() const;
         /** The structure, the selection or the page changed: the page's controls again. */
@@ -422,6 +434,21 @@ namespace pro2
             int fillGroup = -1;
         };
         std::vector<SheetItem> sheetItems();
+        void pagePresets();
+        void presetWindowDraw();
+        /** What store preset and load preset work on, by the page: a channel's detail area (or all of it), the selected
+            output's GEQ, the effects unit, or a scope screen (kind -1: none). */
+        struct PresetContext
+        {
+            int kind = -1;
+            state::StripRef strip;
+            int areas = 0, unit = 0;
+            juce::String what;
+        };
+        PresetContext presetContext() const;
+        bool presetFits (int i, const PresetContext&);
+        void presetOk();
+        void useLibrary (ld::LdPro2Library*, const juce::File&);
         /** A value with < and > (and, `coarse`, << and >>) either side: `step` gets -10, -1, 1 or 10. */
         void stepper (juce::Rectangle<float>, const juce::String& name, const juce::String& value, std::function<void (int)> step, bool coarse = false);
         /** A crossfade's curve (% of travel in % of time) going up or down, with its progress (-1: none) as a blue bar. */
@@ -467,9 +494,20 @@ namespace pro2
         juce::String editorMessage;
         // The sheets: which, the line being named, and the line whose name list or palette is open (-1: none).
         int sheet = 0, sheetRow = -1, sheetPick = -1, sheetPalette = -1;
+        // The user library and the Preset Manager.
+        struct LibraryFree
+        {
+            void operator() (ld::LdPro2Library* l) const noexcept { ld::ld_pro2_library_free (l); }
+        };
+        std::unique_ptr<ld::LdPro2Library, LibraryFree> library;
+        juce::File libraryFile, presetFolder;
+        bool libraryTried = false, presetOverwrite = false;
+        int presetWindow = 0, presetRow = -1, presetPick = -1;
+        juce::String presetMessage;
+        juce::File presetPickFile;
         bool menuOpen = false, keyShown = false, sipAsk = false;
         // The Store Scene and Edit Scene Properties windows' name and notes (`editing`: 0 none, 1 store, 2 edit, 3 an
-        // event's name and notes, 4 a crossfade group's name, 5 a sheet's line).
+        // event's name and notes, 4 a crossfade group's name, 5 a sheet's line, 6 a preset window's).
         juce::TextEditor nameEditor, notesEditor;
         juce::Rectangle<float> nameArea, notesArea;
         int editing = 0, storeOption = -1;

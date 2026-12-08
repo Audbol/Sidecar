@@ -1,6 +1,6 @@
 //! C ABI for a PRO2's events, crossfades, crossfade groups and safe scene
-//! (`livedaw_session::pro2_events`, `pro2_scenes::recall_safe`), and its Show Editor
-//! (`pro2_editor`). Message thread only. Mirrored in `include/livedaw_engine.h`.
+//! (`livedaw_session::pro2_events`, `pro2_scenes::recall_safe`), its Show Editor
+//! (`pro2_editor`) and its user library (`pro2_presets`). Message thread only. Mirrored in `include/livedaw_engine.h`.
 //!
 //! A scene argument is a scene's index; -1 is the cue list's GLOBAL CROSSFADE AND EVENTS scene.
 
@@ -8,6 +8,7 @@ use super::guard;
 use crate::session::{str_arg, LdShow, LdString, LdStripRef};
 use livedaw_engine::Engine;
 use livedaw_session::pro2_editor::{self as editor, Source};
+use livedaw_session::pro2_presets::{Label, Library, StoreError};
 use livedaw_session::pro2_events::{self as ev, Crossfade, Gpio, Member, MidiSpec, Pro2Event};
 use std::time::Instant;
 
@@ -502,6 +503,182 @@ pub unsafe extern "C" fn ld_show_pro2_editor_paste(
 #[no_mangle]
 pub extern "C" fn ld_pro2_editor_parts(kind: i32) -> i32 {
     livedaw_engine::StripKind::from_i32(kind).map_or(0, editor::parts_of)
+}
+
+// ---- the user library (presets) -------------------------------------------------------------
+
+unsafe fn lib<'a>(l: *mut Library) -> Option<&'a mut Library> {
+    l.as_mut()
+}
+
+unsafe fn write_error(out: *mut *mut LdString, s: String) {
+    if let Some(out) = out.as_mut() {
+        *out = LdString::new(s);
+    }
+}
+
+/// A new, empty preset library. Free with ld_pro2_library_free.
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_library_new(name: *const u8, name_len: usize, author: *const u8, author_len: usize) -> *mut Library {
+    Box::into_raw(Box::new(Library::new(&str_arg(name, name_len), &str_arg(author, author_len))))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_library_free(l: *mut Library) {
+    if !l.is_null() {
+        drop(Box::from_raw(l));
+    }
+}
+
+/// A library file (null with `error`).
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_library_load(path: *const u8, len: usize, error: *mut *mut LdString) -> *mut Library {
+    let path = str_arg(path, len).into_owned();
+    match guard(Err("Load failed".to_owned()), || Library::load(std::path::Path::new(&path))) {
+        Ok(l) => Box::into_raw(Box::new(l)),
+        Err(m) => {
+            write_error(error, m);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// SAVE or Save As: to the file (false with `error`).
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_library_save(l: *mut Library, path: *const u8, len: usize, error: *mut *mut LdString) -> bool {
+    let Some(l) = lib(l) else { return false };
+    let path = str_arg(path, len).into_owned();
+    match guard(Err("Save failed".to_owned()), || l.save(std::path::Path::new(&path))) {
+        Ok(()) => true,
+        Err(m) => {
+            write_error(error, m);
+            false
+        }
+    }
+}
+
+/// Import: every preset of `other` into `l`; how many.
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_library_import(l: *mut Library, other: *const Library) -> i32 {
+    match (lib(l), other.as_ref()) {
+        (Some(l), Some(o)) => l.import(o) as i32,
+        _ => 0,
+    }
+}
+
+/// The library's name (0) or author (1).
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_library_text(l: *mut Library, which: i32) -> *mut LdString {
+    LdString::new(lib(l).map(|l| if which == 0 { l.name.clone() } else { l.author.clone() }).unwrap_or_default())
+}
+
+/// Changed since it was saved.
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_library_dirty(l: *mut Library) -> bool {
+    lib(l).is_some_and(|l| l.dirty)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_library_count(l: *mut Library) -> i32 {
+    lib(l).map_or(0, |l| l.presets.len() as i32)
+}
+
+/// A preset's kind (kPro2Preset*), channel type and areas (a channel preset's). False: none.
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_preset_kind(l: *mut Library, i: i32, strip: *mut i32, areas: *mut i32) -> i32 {
+    let Some(p) = lib(l).and_then(|l| l.presets.get(usize::try_from(i).ok()?)) else { return -1 };
+    if let Some(s) = strip.as_mut() {
+        *s = p.strip;
+    }
+    if let Some(a) = areas.as_mut() {
+        *a = p.areas;
+    }
+    p.kind
+}
+
+/// A preset's type (0), name (1), notes (2), author (3) or time (4).
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_preset_text(l: *mut Library, i: i32, which: i32) -> *mut LdString {
+    let text = lib(l).and_then(|l| l.presets.get(usize::try_from(i).ok()?)).map(|p| match which {
+        0 => p.type_text(),
+        1 => p.name.clone(),
+        2 => p.notes.clone(),
+        3 => p.author.clone(),
+        _ => p.time.clone(),
+    });
+    LdString::new(text.unwrap_or_default())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_library_delete(l: *mut Library, i: i32) -> bool {
+    match (lib(l), usize::try_from(i)) {
+        (Some(l), Ok(i)) => l.delete(i),
+        _ => false,
+    }
+}
+
+/// STORE PRESET: of kind (kPro2Preset*) from the channel `strip` (its `areas`; a GEQ's output), the
+/// effects unit `unit` (0-based), or the scope screen `unit` (0 Recall Scope, 1 Store Scope). `text`
+/// holds name, notes, author and time, each `lens` long. The preset's place; -1 nothing to store,
+/// -2 one of that type has the name (store again with overwrite).
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_preset_store(
+    l: *mut Library,
+    s: *mut LdShow,
+    e: *const Engine,
+    kind: i32,
+    strip: LdStripRef,
+    areas: i32,
+    unit: i32,
+    text: *const *const u8,
+    lens: *const usize,
+    overwrite: bool,
+) -> i32 {
+    use livedaw_session::pro2_presets::kind as k;
+    let (Some(l), Some(s), Some(e)) = (lib(l), show(s), eng(e)) else { return -1 };
+    let arg = |n: usize| if text.is_null() || lens.is_null() { String::new() } else { str_arg(*text.add(n), *lens.add(n)).into_owned() };
+    let (name, notes, author, time) = (arg(0), arg(1), arg(2), arg(3));
+    let label = Label { name: &name, notes: &notes, author: &author, time: &time };
+    let r = guard(Err(StoreError::Nothing), || match kind {
+        k::CHANNEL => l.store_channel(e, &strip.to_ref(), areas, label, overwrite),
+        k::GEQ => l.store_geq(e, &strip.to_ref(), label, overwrite),
+        k::EFFECT => l.store_effect(e, &mut s.bridge, usize::try_from(unit).unwrap_or(usize::MAX), label, overwrite),
+        k::SCOPE => {
+            let scope = if unit == 1 { s.show.pro2.store_scope.clone() } else { s.show.pro2.recall_scope.clone() };
+            l.store_scope(&scope, label, overwrite)
+        }
+        _ => Err(StoreError::Nothing),
+    });
+    match r {
+        Ok(i) => i as i32,
+        Err(StoreError::Exists) => -2,
+        Err(StoreError::Nothing) => -1,
+    }
+}
+
+/// LOAD PRESET: preset `i` onto the channel `strip`, into effects unit `unit`, or into scope screen
+/// `unit` (0 Recall Scope, 1 Store Scope), by its kind. Whether it went.
+#[no_mangle]
+pub unsafe extern "C" fn ld_pro2_preset_load(l: *mut Library, s: *mut LdShow, e: *const Engine, i: i32, strip: LdStripRef, unit: i32) -> bool {
+    use livedaw_session::pro2_presets::kind as k;
+    let (Some(l), Some(s), Some(e), Ok(i)) = (lib(l), show(s), eng(e), usize::try_from(i)) else { return false };
+    let Some(kind) = l.presets.get(i).map(|p| p.kind) else { return false };
+    guard(false, || match kind {
+        k::CHANNEL => l.load_channel(i, e, &strip.to_ref()),
+        k::GEQ => l.load_geq(i, e, &strip.to_ref()),
+        k::EFFECT => usize::try_from(unit).is_ok_and(|u| l.load_effect(i, e, &mut s.bridge, u).is_ok()),
+        _ => match l.load_scope(i) {
+            Some(scope) => {
+                if unit == 1 {
+                    s.show.pro2.store_scope = scope;
+                } else {
+                    s.show.pro2.recall_scope = scope;
+                }
+                true
+            }
+            None => false,
+        },
+    })
 }
 
 #[cfg(test)]

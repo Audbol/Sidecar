@@ -54,6 +54,17 @@ pub struct Clip {
     strip: Element,
 }
 
+impl Clip {
+    pub(crate) fn new(kind: StripKind, areas: i32, strip: Element) -> Self {
+        Self { kind, areas: areas & area::of(kind), strip }
+    }
+
+    /// The channel's settings it holds (a `<Strip>`).
+    pub(crate) fn strip(&self) -> &Element {
+        &self.strip
+    }
+}
+
 /// Copy: `areas` of the channel `from` (those its kind has). None: no such channel, or none of
 /// the areas.
 pub fn copy(engine: &Engine, from: &StripRef, areas: i32) -> Option<Clip> {
@@ -112,21 +123,26 @@ pub fn paste(engine: &Engine, clip: &Clip, to: &StripRef) -> bool {
     if to.kind != clip.kind {
         return false; // only across channels of the same type (p.87)
     }
+    let applied = apply_to(engine, to, |e| take_areas(e, &clip.strip, clip.areas, clip.kind));
+    // An aux send's mode goes to both of a linked pair, as its MODE switch sends it.
+    if let Some(s) = StripIndex::new(engine).find(to).filter(|_| applied && clip.areas & area::CONFIG != 0 && to.kind == StripKind::Bus) {
+        engine.pro2_set_mix_mode(s, s.pro2.mix_mode.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    applied
+}
+
+/// The channel `to` as it is now, changed by `change` and applied (not its name or groups).
+pub(crate) fn apply_to(engine: &Engine, to: &StripRef, change: impl FnOnce(&mut Element)) -> bool {
     let index = StripIndex::new(engine);
     let Some(s) = index.find(to).cloned() else { return false };
     let mut e = now(engine, &index, &s);
-    take_areas(&mut e, &clip.strip, clip.areas, clip.kind);
+    change(&mut e);
     e.set("ref", to);
     let mut state = Element::new("State");
     state.set("version", console::CONSOLE_VERSION).set("sections", section::ALL);
     state.add(e);
     let sections = section::ALL & !(section::NAME | section::GROUPS);
-    let applied = console::apply(engine, &state, sections, Some(std::slice::from_ref(to)), false, None, &mut NoPlugins);
-    // An aux send's mode goes to both of a linked pair, as its MODE switch sends it.
-    if clip.areas & area::CONFIG != 0 && s.kind() == StripKind::Bus {
-        engine.pro2_set_mix_mode(&s, s.pro2.mix_mode.load(std::sync::atomic::Ordering::Relaxed));
-    }
-    applied.strips_applied > 0
+    console::apply(engine, &state, sections, Some(std::slice::from_ref(to)), false, None, &mut NoPlugins).strips_applied > 0
 }
 
 /// Paste To All: `clip` onto every other channel of its kind (not `from`, the one copied from).

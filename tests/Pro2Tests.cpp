@@ -264,6 +264,56 @@ public:
         skin.setUnitName ("fx.1", {});
         skin.setGroupName (ui::pro2::kVcas, {});
         expect (screen.press ("home"));
+        screen.press ("home");
+
+        // The user library (pp.88, 199-202): without one, store preset opens the Preset Manager; New makes one; channel 1's
+        // Config stored and loaded onto channel 2; a name taken asks first; a scope preset; Delete; Load again.
+        const auto presetDir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sidecar-pro2-presets");
+        presetDir.deleteRecursively();
+        screen.setPresetFolder (presetDir);
+        screen.showPage (Page::Default);
+        rig.selected = &ch1;
+        skin.setArea (ui::pro2::Area::Config);
+        const bool hadLibrary = screen.getLibrary() != nullptr;
+        if (! hadLibrary)
+            expect (screen.press ("store preset") && screen.getPage() == Page::Presets, "no library yet: the Preset Manager");
+        screen.showPage (Page::Presets);
+        expect (screen.press ("presets New") && screen.getPresetWindow() == 1);
+        screen.setStoreText ("Tour", "Engineer");
+        expect (screen.press ("preset OK") && screen.getPresetWindow() == 0);
+        expect (screen.getLibrary() != nullptr && presetDir.getChildFile ("Tour.pro2lib").existsAsFile());
+        expectEquals (screen.getPresetCount(), 0);
+        screen.showPage (Page::Default);
+        ch1.params.input.trimDb = 6.0f;
+        ch2.params.input.trimDb = 0.0f;
+        expect (screen.press ("store preset") && screen.getPresetWindow() == 6);
+        screen.setStoreText ("Singer", "for the second set");
+        expect (screen.press ("preset OK") && screen.getPresetCount() == 1);
+        expect (screen.press ("store preset"));
+        screen.setStoreText ("Singer", {});
+        expect (screen.press ("preset OK") && screen.getPresetWindow() == 8, "the name is taken: overwrite?");
+        expect (screen.press ("preset OK") && screen.getPresetCount() == 1);
+        rig.selected = &ch2;
+        expect (screen.press ("load preset") && screen.getPresetWindow() == 7);
+        expect (screen.press ("preset line 1") && screen.press ("preset OK"));
+        expectEquals (ch2.params.input.trimDb.load(), 6.0f, "channel 2 took the Config");
+        // A scope preset, from the Recall Scope screen's STORE PRESET.
+        screen.showPage (Page::RecallScope);
+        expect (screen.press ("STORE PRESET") && screen.getPresetWindow() == 6);
+        screen.setStoreText ("Festival", {});
+        expect (screen.press ("preset OK") && screen.getPresetCount() == 2);
+        save (screen, "pro2-scope-preset.png");
+        // The Preset Manager: SAVE, Delete, Load.
+        screen.showPage (Page::Presets);
+        save (screen, "pro2-preset-manager.png");
+        expect (screen.press ("presets SAVE") && screen.getPresetMessage().startsWith ("Saved"));
+        expect (screen.press ("preset row 1") && screen.press ("presets Delete") && screen.press ("preset OK") && screen.getPresetCount() == 1);
+        expect (screen.press ("presets Load") && screen.press ("preset line 1") && screen.press ("preset OK"));
+        expectEquals (screen.getPresetCount(), 2, "the saved file again");
+        ch1.params.input.trimDb = 0.0f;
+        ch2.params.input.trimDb = 0.0f;
+        presetDir.deleteRecursively();
+        screen.showPage (Page::Default);
 
         show.setPro2Locked (0, true);
         const auto xml = show.toXml();

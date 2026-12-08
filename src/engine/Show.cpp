@@ -1104,6 +1104,29 @@ int Show::pro2EditorPaste (const std::vector<ld::LdPro2Source>& sources, int par
     return n;
 }
 
+int Show::pro2PresetStore (ld::LdPro2Library* library, int kind, const state::StripRef& strip, int areas, int unit, const juce::StringArray& text,
+                           bool overwrite)
+{
+    std::string utf8[4];
+    const uint8_t* ptrs[4] {};
+    size_t lens[4] {};
+    for (int i = 0; i < 4; ++i)
+    {
+        utf8[i] = text[i].toStdString();
+        ptrs[i] = reinterpret_cast<const uint8_t*> (utf8[i].data());
+        lens[i] = utf8[i].size();
+    }
+    return ld::ld_pro2_preset_store (library, handle, engine.getHandle(), kind, strip.toC(), areas, unit, ptrs, lens, overwrite);
+}
+
+bool Show::pro2PresetLoad (ld::LdPro2Library* library, int i, const state::StripRef& strip, int unit)
+{
+    const bool done = ld::ld_pro2_preset_load (library, handle, engine.getHandle(), i, strip.toC(), unit);
+    if (done && ld::ld_pro2_preset_kind (library, i, nullptr, nullptr) == ld::kPro2PresetScope)
+        changed();
+    return done;
+}
+
 void Show::sendTakenMidi()
 {
     if (const auto midi = takeString (ld::ld_show_take_midi (handle)); midi.isNotEmpty() && onSceneMidi)

@@ -8,6 +8,7 @@
 
 #include "ui/Pro2Surface.h"
 
+#include "engine/AppPaths.h"
 #include "engine/DirectOut.h"
 #include "engine/MixerEngine.h"
 #include "engine/Models.h"
@@ -95,7 +96,7 @@ namespace
     }
 
     const char* const kPageNames[] = { "", "Console Overview", "Automation", "Effects", "Graphic EQs", "Patching", "VCA Groups", "Hardware Safe", "Mute Groups",
-                                       "Recall Scope", "Store Scope", "Monitors", "Crossfade Groups", "Show Editor", "Naming Sheet" };
+                                       "Recall Scope", "Store Scope", "Monitors", "Crossfade Groups", "Show Editor", "Naming Sheet", "Preset Manager" };
     static_assert (std::size (kPageNames) == (size_t) Page::kCount);
 
     const juce::Colour kPink (0xffe86aa8);
@@ -1018,11 +1019,16 @@ void Screen::render()
         case Page::XfadeGroups: pageXfadeGroups(); break;
         case Page::ShowEditor: pageShowEditor(); break;
         case Page::Sheet:      pageSheet(); break;
+        case Page::Presets:    pagePresets(); break;
         case Page::kCount:     break;
     }
     if (surface.isStorePending())
         storeWindow();
     else if (editing == 1)
+        editing = 0;
+    if (presetWindow != 0)
+        presetWindowDraw();
+    else if (editing == 6)
         editing = 0;
     statusBar();
     if (statusMenu != 0)
@@ -1065,7 +1071,17 @@ void Screen::statusBar()
         fill (nav, juce::Colour (0xff30333c), 12.0f);
         text (nav, i == 0 ? "<" : ">", kDim, 14.0f, juce::Justification::centred, true);
     }
-    text ({ 180.0f, 0.0f, 400.0f, 44.0f }, getTitle(), kText, 25.0f, juce::Justification::centredLeft, true);
+    text ({ 180.0f, 0.0f, 340.0f, 44.0f }, getTitle(), kText, 25.0f, juce::Justification::centredLeft, true);
+    // The user library buttons (p.88): store preset and load preset, for what the page shows.
+    for (int i = 0; i < 2; ++i)
+    {
+        const juce::Rectangle<float> r (524.0f, 4.0f + 19.0f * (float) i, 72.0f, 17.0f);
+        const bool live = presetContext().kind >= 0;
+        fill (r, live ? juce::Colour (0xff3b3f4a) : juce::Colour (0xff2c2f37), 3.0f);
+        text (r, i == 0 ? "store preset" : "load preset", live ? kText : kDim, 9.5f, juce::Justification::centred, live);
+        if (live)
+            spot (i == 0 ? "store preset" : "load preset", r, [this, i] { openPresetWindow (i == 1); });
+    }
 
     const juce::Rectangle<float> scene (600.0f, 7.0f, 230.0f, 30.0f);
     fill (scene, juce::Colour (0xff06070c), 2.0f);
@@ -3015,6 +3031,383 @@ void Screen::pageSheet()
     }
 }
 
+//==============================================================================
+// The user library (pp.88, 199-202).
+void Screen::setPresetFolder (const juce::File& f)
+{
+    presetFolder = f;
+    rebuild();
+}
+
+juce::File Screen::getPresetFolder() const
+{
+    return presetFolder != juce::File() ? presetFolder : paths::documents().getChildFile ("Library").getChildFile ("PRO2");
+}
+
+ld::LdPro2Library* Screen::getLibrary()
+{
+    // The library last used comes back (the app's settings keep its file).
+    if (library == nullptr && ! libraryTried)
+    {
+        libraryTried = true;
+        const auto last = ctx.settings.getValue ("pro2.library");
+        if (const auto f = juce::File::isAbsolutePath (last) ? juce::File (last) : juce::File(); f.existsAsFile())
+        {
+            const auto path = f.getFullPathName().toStdString();
+            if (auto* l = ld::ld_pro2_library_load (reinterpret_cast<const uint8_t*> (path.data()), path.size(), nullptr))
+                useLibrary (l, f);
+        }
+    }
+    return library.get();
+}
+
+void Screen::useLibrary (ld::LdPro2Library* l, const juce::File& f)
+{
+    library.reset (l);
+    libraryFile = f;
+    libraryTried = true;
+    ctx.settings.setValue ("pro2.library", f.getFullPathName());
+}
+
+Screen::PresetContext Screen::presetContext() const
+{
+    PresetContext c;
+    switch (page)
+    {
+        case Page::Default:
+        case Page::Overview:
+            if (auto* s = surface.selected())
+            {
+                c.kind = ld::kPro2PresetChannel;
+                c.strip = state::StripRef::of (*s);
+                c.areas = copyAreaOf (surface.getArea());
+                if (c.areas == 0)
+                    c.areas = ld::kPro2AreaAll;
+                c.what = (s->getKind() == StripKind::Main ? "MST" + juce::String (s->getNumber()) : kindId (*s)) + "  " + copyAreaName (c.areas);
+            }
+            break;
+        case Page::Geq:
+            if (auto* s = surface.selectedMix(); s != nullptr && Pro2Surface::hasGeq (*s))
+            {
+                c.kind = ld::kPro2PresetGeq;
+                c.strip = state::StripRef::of (*s);
+                c.what = "GEQ of " + kindId (*s);
+            }
+            break;
+        case Page::Effects:
+            c.kind = ld::kPro2PresetEffect;
+            c.unit = fxUnit;
+            c.what = "FX " + juce::String (fxUnit + 1);
+            break;
+        case Page::RecallScope:
+        case Page::StoreScope:
+            c.kind = ld::kPro2PresetScope;
+            c.unit = page == Page::StoreScope ? 1 : 0;
+            c.what = page == Page::StoreScope ? "Store Scope" : "Recall Scope";
+            break;
+        default: break;
+    }
+    return c;
+}
+
+bool Screen::presetFits (int i, const PresetContext& c)
+{
+    int32_t strip = -1;
+    const int kind = ld::ld_pro2_preset_kind (getLibrary(), i, &strip, nullptr);
+    return kind == c.kind && (kind != ld::kPro2PresetChannel || strip == (int32_t) c.strip.kind);
+}
+
+void Screen::openPresetWindow (bool load)
+{
+    if (getLibrary() == nullptr)
+    {
+        // A library first (p.88): the Preset Manager, to make or load one.
+        presetMessage = "Make (New) or Load a preset library first";
+        showPage (Page::Presets);
+        return;
+    }
+    presetWindow = load ? 7 : 6;
+    presetPick = -1;
+    setStoreText ({}, {});
+    rebuild();
+}
+
+void Screen::pagePresets()
+{
+    // The Preset Manager (pp.199-202): New, Load, SAVE (red with unsaved changes), Save As, Delete, Import; the library's
+    // name and author; its presets by Type, Name, Notes, Author and Time; a line of status.
+    auto* l = getLibrary();
+    const bool dirty = l != nullptr && ld::ld_pro2_library_dirty (l);
+    const std::pair<const char*, int> buttons[] = { { "New", 1 }, { "Load", 2 }, { "SAVE", 0 }, { "Save As", 4 }, { "Delete", 5 }, { "Import", 3 } };
+    for (size_t b = 0; b < std::size (buttons); ++b)
+    {
+        const auto name = juce::String (buttons[b].first);
+        const int window = buttons[b].second;
+        const bool live = b < 2 || (l != nullptr && (window != 5 || juce::isPositiveAndBelow (presetRow, getPresetCount())));
+        const auto colour = name == "SAVE" && dirty ? kRed : kBlue;
+        button ({ 8.0f + 104.0f * (float) b, 50.0f, 98.0f, 26.0f }, "presets " + name, name, live, live ? colour : kDim, live ? std::function<void()> ([this, window]
+        {
+            if (window == 0 && libraryFile != juce::File())
+            {
+                const auto path = libraryFile.getFullPathName().toStdString();
+                ld::LdString* error = nullptr;
+                presetMessage = ld::ld_pro2_library_save (library.get(), reinterpret_cast<const uint8_t*> (path.data()), path.size(), &error) ? "Saved " + libraryFile.getFileName()
+                                                                                                                                             : takeString (error);
+                rebuild();
+                return;
+            }
+            presetWindow = window == 0 ? 4 : window;
+            presetPick = -1;
+            presetPickFile = juce::File();
+            presetOverwrite = false;
+            setStoreText (window == 1 ? juce::String ("Libraryname") : juce::String(), window == 1 ? juce::String ("Author") : juce::String());
+            rebuild();
+        })
+                                                                                                                                         : std::function<void()> {});
+    }
+    text ({ 640.0f, 50.0f, 370.0f, 26.0f }, l != nullptr ? takeString (ld::ld_pro2_library_text (l, 0)) + "   by " + takeString (ld::ld_pro2_library_text (l, 1)) : juce::String ("No library loaded"),
+          kText, 13.0f, juce::Justification::centredLeft, true);
+
+    const juce::Rectangle<float> head (8.0f, 86.0f, 1008.0f, 20.0f);
+    fill (head, juce::Colour (0xff2c3070));
+    const float cols[] = { 12.0f, 200.0f, 420.0f, 720.0f, 860.0f };
+    const char* const titles[] = { "Type", "Name", "Notes", "Author", "Time" };
+    for (int c = 0; c < 5; ++c)
+        text ({ cols[c], 86.0f, 190.0f, 20.0f }, titles[c], kText, 11.0f, juce::Justification::centredLeft, true);
+    const int count = getPresetCount();
+    for (int i = 0; i < count && i < 28; ++i)
+    {
+        const juce::Rectangle<float> r (8.0f, 110.0f + 22.0f * (float) i, 1008.0f, 20.0f);
+        fill (r, i == presetRow ? kStripSel : kStrip);
+        for (int c = 0; c < 5; ++c)
+            text ({ cols[c], r.getY(), (c < 4 ? cols[c + 1] : 1010.0f) - cols[c] - 6.0f, 20.0f }, takeString (ld::ld_pro2_preset_text (l, i, c == 0 ? 0 : c)), kText, 11.0f,
+                  juce::Justification::centredLeft);
+        spot ("preset row " + juce::String (i + 1), r, [this, i]
+        {
+            presetRow = i;
+            rebuild();
+        });
+    }
+    if (count == 0)
+        text ({ 12.0f, 112.0f, 900.0f, 20.0f }, l != nullptr ? juce::String ("No presets yet: store preset on a channel, a GEQ, an effect or a scope screen")
+                                                             : juce::String ("New makes a library, Load opens one"), kDim, 12.0f);
+    text ({ 8.0f, 734.0f, 1008.0f, 22.0f }, presetMessage, kYellow, 12.0f, juce::Justification::centredLeft, true);
+}
+
+void Screen::presetWindowDraw()
+{
+    // New, Load, Import, Save As and Delete (pp.201-202); Save Preset and Load Preset (p.88); the overwrite question.
+    auto* l = library.get();
+    const PresetContext c = presetContext();
+    static const char* const titles[] = { "", "Enter new Library name", "Load File", "Import", "Save File", "Delete preset", "Save Preset", "Load Preset", "Overwrite preset" };
+    const juce::Rectangle<float> w (262.0f, 150.0f, 500.0f, 420.0f);
+    fill (w.expanded (2.0f), kLilac, 3.0f);
+    fill (w, juce::Colour (0xffeef0f6), 2.0f);
+    fill (w.withHeight (22.0f), juce::Colour (0xff3a48c8), 2.0f);
+    text (w.withHeight (22.0f).reduced (8.0f, 0.0f), titles[presetWindow] + (c.kind >= 0 && presetWindow >= 6 ? "  -  " + c.what : juce::String()), juce::Colours::white, 12.0f,
+          juce::Justification::centredLeft, true);
+    spot ("preset window", w, [] {});
+    const auto label = [&] (float y, const juce::String& t) { text ({ w.getX() + 16.0f, y, 300.0f, 16.0f }, t, kDim.darker (0.4f), 11.0f, juce::Justification::centredLeft, true); };
+    const auto fields = [&] (const juce::String& first, const juce::String& second)
+    {
+        editing = 6;
+        label (w.getY() + 30.0f, first);
+        nameArea = { w.getX() + 16.0f, w.getY() + 48.0f, w.getWidth() - 32.0f, 22.0f };
+        fill (nameArea, juce::Colours::white);
+        if (second.isNotEmpty())
+        {
+            label (w.getY() + 76.0f, second);
+            notesArea = { w.getX() + 16.0f, w.getY() + 94.0f, w.getWidth() - 32.0f, 22.0f };
+            fill (notesArea, juce::Colours::white);
+        }
+    };
+    const auto list = [&] (const std::vector<juce::String>& lines, float y0)
+    {
+        for (int i = 0; i < (int) lines.size() && i < 12; ++i)
+        {
+            const juce::Rectangle<float> r (w.getX() + 16.0f, y0 + 24.0f * (float) i, w.getWidth() - 32.0f, 22.0f);
+            fill (r, i == presetPick ? juce::Colour (0xff3a48c8) : juce::Colours::white, 2.0f);
+            text (r.reduced (6.0f, 0.0f), lines[(size_t) i], i == presetPick ? juce::Colours::white : kInk, 11.0f, juce::Justification::centredLeft);
+            spot ("preset line " + juce::String (i + 1), r, [this, i]
+            {
+                presetPick = i;
+                rebuild();
+            });
+        }
+        if (lines.empty())
+            text ({ w.getX() + 16.0f, y0, w.getWidth() - 32.0f, 22.0f }, "Nothing to choose", kDim.darker (0.3f), 11.0f, juce::Justification::centredLeft);
+    };
+    switch (presetWindow)
+    {
+        case 1: fields ("Libraryname", "Author"); break;
+        case 4: fields ("Save this file as:", {}); break;
+        case 6:
+            fields ("Preset Name", "Notes");
+            label (w.getY() + 124.0f, "Author: " + (l != nullptr ? takeString (ld::ld_pro2_library_text (l, 1)) : juce::String()));
+            break;
+        case 2:
+        case 3:
+        {
+            std::vector<juce::String> names;
+            for (const auto& f : getPresetFolder().findChildFiles (juce::File::findFiles, false, "*.pro2lib"))
+                names.push_back (f.getFileNameWithoutExtension());
+            std::sort (names.begin(), names.end());
+            list (names, w.getY() + 30.0f);
+            if (juce::isPositiveAndBelow (presetPick, (int) names.size()))
+                presetPickFile = getPresetFolder().getChildFile (names[(size_t) presetPick] + ".pro2lib");
+            break;
+        }
+        case 5: text ({ w.getX() + 16.0f, w.getY() + 40.0f, w.getWidth() - 32.0f, 40.0f }, "Are you sure you want to delete this preset?", kInk, 12.0f); break;
+        case 7:
+        {
+            std::vector<juce::String> lines;
+            for (int i = 0; i < getPresetCount(); ++i)
+                if (presetFits (i, c))
+                    lines.push_back (takeString (ld::ld_pro2_preset_text (l, i, 1)) + "   (" + takeString (ld::ld_pro2_preset_text (l, i, 0)) + ")");
+            list (lines, w.getY() + 30.0f);
+            break;
+        }
+        case 8: text ({ w.getX() + 16.0f, w.getY() + 40.0f, w.getWidth() - 32.0f, 40.0f }, "There is already a preset of that name. Overwrite it?", kInk, 12.0f); break;
+        default: break;
+    }
+    if (presetWindow == 1 || presetWindow == 4)
+        button ({ w.getX() + 16.0f, w.getY() + 130.0f, 200.0f, 22.0f }, "preset Overwrite", "Overwrite existing?", presetOverwrite, kOrange, [this]
+        {
+            presetOverwrite = ! presetOverwrite;
+            rebuild();
+        });
+    if (presetMessage.isNotEmpty())
+        text ({ w.getX() + 16.0f, w.getBottom() - 70.0f, w.getWidth() - 32.0f, 30.0f }, presetMessage, kRed, 11.0f, juce::Justification::centredLeft, true);
+    button ({ w.getRight() - 196.0f, w.getBottom() - 34.0f, 86.0f, 26.0f }, "preset OK", "OK", false, kGreen, [this] { presetOk(); });
+    button ({ w.getRight() - 102.0f, w.getBottom() - 34.0f, 86.0f, 26.0f }, "preset CANCEL", "CANCEL", false, kRed, [this]
+    {
+        presetWindow = 0;
+        editing = 0;
+        presetMessage = {};
+        rebuild();
+    });
+}
+
+void Screen::presetOk()
+{
+    const auto name = nameEditor.getText().trim(), notes = notesEditor.getText().trim();
+    const auto utf8 = [] (const juce::String& s) { return s.toStdString(); };
+    const auto file = [this] (const juce::String& n) { return getPresetFolder().getChildFile (juce::File::createLegalFileName (n) + ".pro2lib"); };
+    const auto done = [this] (const juce::String& m)
+    {
+        presetWindow = 0;
+        editing = 0;
+        presetMessage = m;
+        surface.refreshAll();
+        rebuild();
+    };
+    auto* l = library.get();
+    const PresetContext c = presetContext();
+    switch (presetWindow)
+    {
+        case 1: // New
+        case 4: // Save As
+        {
+            if (name.isEmpty())
+                return;
+            const auto f = file (name);
+            if (f.existsAsFile() && ! presetOverwrite)
+            {
+                presetMessage = "A library of that name exists: tick Overwrite existing?";
+                rebuild();
+                return;
+            }
+            const auto author = presetWindow == 1 ? utf8 (notes) : (l != nullptr ? takeString (ld::ld_pro2_library_text (l, 1)).toStdString() : std::string());
+            const auto n = utf8 (name);
+            // Save As keeps the presets: the current library saved under the new name, then loaded from there.
+            auto* fresh = presetWindow == 1 ? ld::ld_pro2_library_new (reinterpret_cast<const uint8_t*> (n.data()), n.size(), reinterpret_cast<const uint8_t*> (author.data()), author.size())
+                                            : l;
+            const auto path = f.getFullPathName().toStdString();
+            ld::LdString* error = nullptr;
+            if (! ld::ld_pro2_library_save (fresh, reinterpret_cast<const uint8_t*> (path.data()), path.size(), &error))
+            {
+                if (fresh != l)
+                    ld::ld_pro2_library_free (fresh);
+                presetMessage = takeString (error);
+                rebuild();
+                return;
+            }
+            if (fresh == l)
+            {
+                library.release();
+                fresh = ld::ld_pro2_library_load (reinterpret_cast<const uint8_t*> (path.data()), path.size(), nullptr);
+                ld::ld_pro2_library_free (l);
+            }
+            useLibrary (fresh, f);
+            presetRow = -1;
+            done ((presetWindow == 1 ? "New library " : "Saved as ") + f.getFileName());
+            return;
+        }
+        case 2: // Load
+        case 3: // Import
+        {
+            if (presetPickFile == juce::File())
+                return;
+            const auto path = presetPickFile.getFullPathName().toStdString();
+            ld::LdString* error = nullptr;
+            auto* loaded = ld::ld_pro2_library_load (reinterpret_cast<const uint8_t*> (path.data()), path.size(), &error);
+            if (loaded == nullptr)
+            {
+                presetMessage = takeString (error);
+                rebuild();
+                return;
+            }
+            if (presetWindow == 2)
+            {
+                useLibrary (loaded, presetPickFile);
+                presetRow = -1;
+                done ("Loaded " + presetPickFile.getFileName());
+            }
+            else
+            {
+                const int n = ld::ld_pro2_library_import (l, loaded);
+                ld::ld_pro2_library_free (loaded);
+                done ("Imported " + juce::String (n) + " presets");
+            }
+            return;
+        }
+        case 5: // Delete
+            ld::ld_pro2_library_delete (l, presetRow);
+            presetRow = -1;
+            done ("Deleted");
+            return;
+        case 6: // Save Preset
+        case 8: // ... over the one of that name
+        {
+            if (name.isEmpty() || c.kind < 0)
+                return;
+            const auto author = takeString (ld::ld_pro2_library_text (l, 1));
+            const juce::StringArray text { name, notes, author, juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H:%M") };
+            const int i = ctx.show.pro2PresetStore (l, c.kind, c.strip, c.areas, c.unit, text, presetWindow == 8);
+            if (i == -2)
+            {
+                presetWindow = 8; // the name kept in its field
+                rebuild();
+                return;
+            }
+            done (i >= 0 ? "Stored " + name : juce::String ("Nothing to store here"));
+            return;
+        }
+        case 7: // Load Preset
+        {
+            int k = -1;
+            for (int i = 0, n = 0; i < getPresetCount() && k < 0; ++i)
+                if (presetFits (i, c) && n++ == presetPick)
+                    k = i;
+            if (k < 0)
+                return;
+            done (ctx.show.pro2PresetLoad (l, k, c.strip, c.unit) ? "Loaded " + takeString (ld::ld_pro2_preset_text (l, k, 1)) : juce::String ("It doesn't fit here"));
+            return;
+        }
+        default: return;
+    }
+}
+
 void Screen::setAutomationMessage (const juce::String& m)
 {
     automationMessage = m;
@@ -3251,9 +3644,9 @@ void Screen::pageScope (bool store)
         ctx.show.clearPro2Scope (store);
         rebuild();
     });
-    // The presets are the Preset Manager's (not built): drawn only.
-    button ({ 760.0f, 50.0f, 96.0f, 24.0f }, "STORE PRESET", "STORE PRESET", false, kDim, {});
-    button ({ 862.0f, 50.0f, 92.0f, 24.0f }, "LOAD PRESET", "LOAD PRESET", false, kDim, {});
+    // STORE PRESET and LOAD PRESET (p.183): the selection as a preset of the user library.
+    button ({ 760.0f, 50.0f, 96.0f, 24.0f }, "STORE PRESET", "STORE PRESET", false, kLilac, [this] { openPresetWindow (false); });
+    button ({ 862.0f, 50.0f, 92.0f, 24.0f }, "LOAD PRESET", "LOAD PRESET", false, kLilac, [this] { openPresetWindow (true); });
     button ({ 960.0f, 50.0f, 56.0f, 24.0f }, "KEY", "KEY", keyShown, kLilac, [this] { setKeyShown (! keyShown); });
 
     constexpr float cell = 24.0f, rowH = 12.0f, labels = 30.0f, head = 13.0f;
@@ -4216,7 +4609,7 @@ void Screen::guiMenu()
     subs[4] = { { "Automation", go (Page::Automation) }, { "Show Editor", go (Page::ShowEditor) }, { "Crossfade Groups", go (Page::XfadeGroups) }, { "Hardware Safe", go (Page::Safes) }, { "Store Scope", go (Page::StoreScope) }, { "Recall Scope", go (Page::RecallScope) } };
     subs[5] = { { "General", {} }, { "Admin", {} }, { "Upgrade", {} }, { "Shutdown System", {} } };
     const std::vector<Option> options { { "Default", go (Page::Default) }, { "Files", {} }, { "Input Channels", {}, 0 }, { "Mix & Outputs", {}, 1 },
-                                        { "Control Groups", {}, 2 }, { "Rack Units", {}, 3 }, { "Automation", {}, 4 }, { "Preset Manager", {} },
+                                        { "Control Groups", {}, 2 }, { "Rack Units", {}, 3 }, { "Automation", {}, 4 }, { "Preset Manager", go (Page::Presets) },
                                         { "Console Overview", go (Page::Overview) }, { "Monitors", go (Page::Monitors) }, { "Assignable Controls", {} },
                                         { "Patching", go (Page::Patching) }, { "Preferences", {}, 5 }, { "Lock", {} } };
 

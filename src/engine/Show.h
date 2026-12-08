@@ -409,6 +409,13 @@ public:
     int pro2EditorPaste (const std::vector<ld::LdPro2Source>& sources, int parts, const std::vector<int>& scenes);
     /** The Show Editor's sections (ld::kPro2Edit*) a strip of this kind (StripKind as an int) has. */
     static int getPro2EditorParts (int kind) noexcept { return ld::ld_pro2_editor_parts (kind); }
+    /** STORE PRESET into a PRO2 user library: of `kind` (ld::kPro2Preset*) from the channel `strip` (its `areas`), the
+        effects unit or the scope screen `unit` (0 Recall, 1 Store). text: name, notes, author, time. The preset's
+        place; -1 nothing to store, -2 the name is taken (again with `overwrite`). */
+    int pro2PresetStore (ld::LdPro2Library*, int kind, const state::StripRef& strip, int areas, int unit, const juce::StringArray& text,
+                         bool overwrite);
+    /** LOAD PRESET: preset `i` onto the channel, into the effects unit or scope screen `unit`, by its kind. */
+    bool pro2PresetLoad (ld::LdPro2Library*, int i, const state::StripRef& strip, int unit);
 
     //==============================================================================
     // Snippets
