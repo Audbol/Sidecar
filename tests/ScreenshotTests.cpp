@@ -2192,6 +2192,15 @@ public:
         // is Record-Ready (flashing), a channel's [AUTO] arms it (orange), PLAY records (pp.197-199).
         {
             using AK = D::AutomixKey;
+            // Ticks a pass along until `done` (or two seconds): the machine may be slow.
+            const auto playUntil = [&lcd] (const std::function<bool()>& done)
+            {
+                for (int i = 0; i < 100 && ! done(); ++i)
+                {
+                    juce::Thread::sleep (20);
+                    lcd.automixTick();
+                }
+            };
             auto& fader = channels[0]->params.faderDb;
             fader = 0.0f;
             auto* wasSelected = rig.ctx.getSelectedStrip ? rig.ctx.getSelectedStrip() : nullptr;
@@ -2208,8 +2217,7 @@ public:
             expect (! lcd.automixIs (AK::Run) && lcd.automixAutoLamp (0) == 1);
             fader = 0.0f;
             lcd.automixPress (AK::Play);
-            juce::Thread::sleep (30);
-            lcd.automixTick();
+            playUntil ([&] { return std::abs (fader.load() + 12.0f) < 0.01f; });
             expectWithinAbsoluteError (fader.load(), -12.0f, 0.01f, "the take plays back");
             lcd.automixPress (AK::Stop);
             lcd.automixPress (AK::Undo);
@@ -2255,8 +2263,7 @@ public:
             lcd.automixPress (AK::Play);
             lcd.automixHold (1, true);
             other = -20.0f;
-            juce::Thread::sleep (30);
-            lcd.automixTick();
+            playUntil ([&] { return std::abs (fader.load() + 12.0f) < 0.01f; });
             expectWithinAbsoluteError (fader.load(), -12.0f, 0.01f, "not held: its take plays");
             expectWithinAbsoluteError (other.load(), -20.0f, 0.01f, "held: what it does now");
             lcd.automixHold (1, false);
@@ -2265,8 +2272,7 @@ public:
             fader = 0.0f;
             other = 0.0f;
             lcd.automixPress (AK::Play);
-            juce::Thread::sleep (100); // past the punch's time
-            lcd.automixTick();
+            playUntil ([&] { return std::abs (fader.load() + 12.0f) < 0.01f && std::abs (other.load() + 20.0f) < 0.01f; }); // past the punch's time
             expectWithinAbsoluteError (fader.load(), -12.0f, 0.01f);
             expectWithinAbsoluteError (other.load(), -20.0f, 0.01f);
             lcd.automixPress (AK::Stop);
@@ -2316,8 +2322,7 @@ public:
             pan = 0.0f;
             eqOn = eqWas;
             lcd.automixPress (AK::Play);
-            juce::Thread::sleep (30);
-            lcd.automixTick();
+            playUntil ([&] { return std::abs (pan.load() + 30.0f) < 0.01f; });
             expectWithinAbsoluteError (pan.load(), -30.0f, 0.01f, "the pan's take plays back");
             expect (eqOn.load() == eqWas, "OVERWRITE EQ off: the EQ ON wasn't recorded");
             lcd.automixPress (AK::Stop);
@@ -2339,9 +2344,9 @@ public:
 
             // Edit Safe (p.200): a safe channel records nothing; the safes don't change while recording;
             // a double ENTER on a button asks to make every channel safe.
-            lcd.showPage (Group::Automix, 1);
-            expectEquals (lcd.getTabName (1), juce::String ("FADER1-48"));
-            expectEquals (lcd.getTabName (2), juce::String ("FADER49-96"));
+            lcd.showPage (Group::Automix, 2);
+            expectEquals (lcd.getTabName (2), juce::String ("FADER1-48"));
+            expectEquals (lcd.getTabName (3), juce::String ("FADER49-96"));
             lcd.setFocus (1);
             lcd.enter();
             expect (lcd.isAutomixSafe (1) && ! lcd.isAutomixSafe (0));
@@ -2388,7 +2393,105 @@ public:
             for (size_t i = 0; i < 48; ++i)
                 channels[i]->params.faderDb = 0.0f;
             lcd.showPage (Group::Automix, 0);
+
+            // The memories (p.173): a take stored, the current one cleared, the memory recalled;
+            // PROTECT refuses STORE and CLEAR.
+            lcd.automixPress (AK::Rec);
+            lcd.automixPressAuto (0);
+            lcd.automixPress (AK::Play);
+            fader = -10.0f;
+            lcd.automixTick();
+            lcd.automixPress (AK::Stop);
+            const int events = lcd.getAutomixEvents();
+            expect (events >= 1);
+            expect (lcd.storeAutomix (3, "VERSE") && lcd.isAutomixStored (3) && ! lcd.isAutomixStored (2));
+            expectEquals (lcd.getAutomixTitle (3), juce::String ("VERSE"));
+            expect (lcd.getAutomixBytes (3) > 0 && lcd.getAutomixBytes (-3) < lcd.getAutomixBytes (-4));
+            lcd.automixPress (AK::Clear);
+            expectEquals (lcd.getAutomixEvents(), 0);
+            expect (lcd.recallAutomix (3));
+            expectEquals (lcd.getAutomixEvents(), events, "recalled");
+            lcd.setAutomixMemory (3);
+            lcd.showPage (Group::Automix, 1);
+            expectEquals (lcd.getTabName (1), juce::String ("MEMORY"));
+            page ("dm2000-lcd-automix-memory.png");
+            expect (lcd.protectAutomix (3, true) && ! lcd.storeAutomix (3, "X") && ! lcd.clearAutomix (3));
+            expect (lcd.protectAutomix (3, false) && lcd.clearAutomix (3) && ! lcd.isAutomixStored (3));
+
+            // EVENT EDIT (p.213): CH1's fader events listed; a row's dB stepped.
+            lcd.setEventFilter (1);
+            const int faderEvents = lcd.getEventCount();
+            expect (faderEvents >= 1);
+            lcd.setEventRow (faderEvents - 1);
+            expectEquals (lcd.getEventText (faderEvents - 1, 1), juce::String ("CH01"));
+            expectEquals (lcd.getEventText (faderEvents - 1, 3), juce::String ("-10.0"));
+            lcd.nudgeEvent (3, 1);
+            expect (lcd.getEventText (lcd.getEventRow(), 3) != "-10.0", "stepped");
+            lcd.showPage (Group::Automix, 5);
+            expectEquals (lcd.getTabName (5), juce::String ("EVENT EDIT"));
+            page ("dm2000-lcd-automix-event-edit.png");
+
+            // EVENT JOB (p.209): CH1's fader events copied to CH2, then erased from both.
+            auto& job = lcd.getAutomixJob();
+            job.kind = 1;
+            job.channels.fill (0);
+            job.channels[0] = 1;
+            job.params.fill (0);
+            job.params[0] = 1;
+            job.times = { 0.0, 86399.0, 0.0, 0.0, 0.0 };
+            job.destChannel = 1;
+            expect (lcd.runAutomixJob(), "COPY");
+            lcd.setEventChannel (1);
+            expect (lcd.getEventCount() >= faderEvents, "copied to CH2");
+            job.kind = 0;
+            job.channels[1] = 1;
+            expect (lcd.runAutomixJob(), "ERASE");
+            lcd.setEventChannel (-1);
+            expectEquals (lcd.getEventCount(), 0, "erased");
+            lcd.showPage (Group::Automix, 4);
+            page ("dm2000-lcd-automix-event-job.png");
+
+            // PREFER3's Mix Update Confirmation (p.277): a stop that recorded asks; NO keeps the old.
+            lcd.setAutomixSetting (6, 1.0);
+            const int before = lcd.getAutomixEvents();
+            lcd.automixPress (AK::Rec);
+            lcd.automixPress (AK::Play);
+            fader = -20.0f;
+            lcd.automixTick();
+            lcd.automixPress (AK::Stop);
+            expect (lcd.isConfirming(), "Mix Update Confirmation");
+            lcd.answer (false);
+            lcd.automixTick();
+            expectEquals (lcd.getAutomixEvents(), before, "the take not kept");
+            lcd.setAutomixSetting (6, 0.0);
+            lcd.showPage (Group::Setup, 2);
+            expectEquals (lcd.getTabName (2), juce::String ("PREFER3"));
+
+            // TIME REF and TIME SIG (pp.201-202).
+            lcd.setAutomixSetting (0, 3);
+            lcd.setAutomixSetting (1, 4);
+            lcd.showPage (Group::Setup, 3);
+            expectEquals (lcd.getTabName (3), juce::String ("TIME REF"));
+            expect (lcd.getAutomixSetting (0) == 3.0 && lcd.getAutomixSetting (1) == 4.0, "MTC at 25 frames");
+            page ("dm2000-lcd-time-ref.png");
+            lcd.setAutomixSetting (0, 0);
+            lcd.setAutomixSetting (1, 0);
+            expectEquals (lcd.getSignatureCount(), 1);
+            expect (lcd.setSignature (1, 9, 3, 4) && lcd.getSignatureCount() == 2 && lcd.getSignature (1)[1] == 3, "3/4 from bar 9");
+            lcd.showPage (Group::Setup, 4);
+            page ("dm2000-lcd-time-sig.png");
+            lcd.setSignature (1, 9, 0, 4);
+            expectEquals (lcd.getSignatureCount(), 1);
+
+            // CH1 unarmed again, the Automix cleared.
+            lcd.automixPress (AK::Rec);
+            lcd.automixPressAuto (0);
+            lcd.automixPress (AK::Rec);
+            lcd.automixPress (AK::Clear);
+            fader = 0.0f;
+            lcd.showPage (Group::Automix, 0);
         }
+
 
         // LOCATOR [IN] and [OUT] (p.258): the recorder's loop points; [SET] first stores one.
         {

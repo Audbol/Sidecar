@@ -340,13 +340,16 @@ const std::vector<Display::Tab>& Display::tabsOf (Group g)
         put (Group::OutputPatch, { { "SLOT1-2", &D::buildOutPatch, &D::drawOutPatch, 0 }, { "SLOT3-4", &D::buildOutPatch, &D::drawOutPatch, 1 }, { "SLOT5-6", &D::buildOutPatch, &D::drawOutPatch, 2 }, { "OMNI OUT", &D::buildOutPatch, &D::drawOutPatch, 3 }, { "D.OUT1-48", &D::buildDirectOut, &D::drawDirectOut, 0 }, { "D.OUT49-96", &D::buildDirectOut, &D::drawDirectOut, 1 }, { "2TR OUT", &D::buildOutPatch, &D::drawOutPatch, 4 }, { "INS IN", &D::buildOutInsert, &D::drawOutInsert, 0 }, { "OUT LIB", &D::buildLibrary, &D::drawLibrary, (int) Library::OutputPatch } });
         put (Group::Pair, { { "CH1-48", &D::buildPair, &D::drawPair, 0 }, { "CH49-96", &D::buildPair, &D::drawPair, 1 }, { "OUTPUT", &D::buildPair, &D::drawPair, 2 } });
         put (Group::Midi, { { "SETUP", &D::buildMidiSetup, &D::drawMidiSetup, 0 }, { "PGM ASGN", &D::buildMidiProgram, &D::drawMidiProgram, 0 }, { "CTL ASGN", &D::buildMidiControl, &D::drawMidiControl, 0 }, { "BULK", &D::buildBulk, &D::drawBulk, 0 } });
-        put (Group::Setup, { { "PREFER1", &D::buildPrefs, &D::drawPrefs, 0 }, { "PREFER2", &D::buildPrefs, &D::drawPrefs, 1 } });
+        // PREFER3 and the Automix's TIME REF and TIME SIG (pp.201-202, 277).
+        put (Group::Setup, { { "PREFER1", &D::buildPrefs, &D::drawPrefs, 0 }, { "PREFER2", &D::buildPrefs, &D::drawPrefs, 1 }, { "PREFER3", &D::buildAutomixPrefs, &D::drawAutomixPrefs, 0 },
+                             { "TIME REF", &D::buildTimeRef, &D::drawTimeRef, 0 }, { "TIME SIG", &D::buildTimeSig, &D::drawTimeSig, 0 } });
         put (Group::Utility, { { "OSCILLATOR", &D::buildOscillator, &D::drawOscillator, 0 }, { "CH STATUS", &D::buildChannelStatus, &D::drawChannelStatus, 0 } });
         put (Group::Dio, { { "WORD CLOCK", &D::buildWordClock, &D::drawWordClock, 0 } });
         put (Group::UserKeys, { { "USER DEF", &D::buildUserKeys, &D::drawUserKeys, 0 } });
         put (Group::Remote, { { "REMOTE1", &D::buildRemote, &D::drawRemote, 0 }, { "REMOTE2", &D::buildRemote, &D::drawRemote, 1 }, { "REMOTE3", &D::buildRemote, &D::drawRemote, 2 }, { "REMOTE4", &D::buildRemote, &D::drawRemote, 3 } });
-        // MAIN and the Fader Edit pages of the Input Channels (pp.194, 199-200).
-        put (Group::Automix, { { "MAIN", &D::buildAutomix, &D::drawAutomix, 0 }, { "FADER1-48", &D::buildFaderEdit, &D::drawFaderEdit, 0 }, { "FADER49-96", &D::buildFaderEdit, &D::drawFaderEdit, 1 } });
+        // MAIN, MEMORY, the Fader Edit pages of the Input Channels, EVENT JOB and EVENT EDIT (pp.194-214).
+        put (Group::Automix, { { "MAIN", &D::buildAutomix, &D::drawAutomix, 0 }, { "MEMORY", &D::buildAutomixMemory, &D::drawAutomixMemory, 0 }, { "FADER1-48", &D::buildFaderEdit, &D::drawFaderEdit, 0 },
+                               { "FADER49-96", &D::buildFaderEdit, &D::drawFaderEdit, 1 }, { "EVENT JOB", &D::buildEventJob, &D::drawEventJob, 0 }, { "EVENT EDIT", &D::buildEventEdit, &D::drawEventEdit, 0 } });
         put (Group::TrackArming, { { "ARM 1-24", &D::buildArming, &D::drawArming, 0 }, { "ARM25-48", &D::buildArming, &D::drawArming, 1 }, { "ARM49-64", &D::buildArming, &D::drawArming, 2 } });
         put (Group::Locator, { { "LOCATE", &D::buildLocator, &D::drawLocator, 0 } });
         put (Group::Data, { { "SAVE", &D::buildData, &D::drawData, 0 } });
@@ -1823,52 +1826,554 @@ void Display::automixModes (int y)
     t.dotted = true;
 }
 
+namespace
+{
+    // A cell the wheel steps one at a time: `step` gets -1 or +1.
+    KnobBinding stepBinding (std::function<void (int)> step, std::function<juce::String()> text = {})
+    {
+        KnobBinding b;
+        b.get = [] { return 0.5f; };
+        b.set = [step] (float v)
+        {
+            if (const int d = juce::roundToInt ((v - 0.5f) * 2.0f); d != 0)
+                step (d);
+        };
+        b.text = text ? std::move (text) : [] { return juce::String(); };
+        b.steps = 3.0f;
+        return b;
+    }
+
+    const juce::StringArray& referenceNames()
+    {
+        static const juce::StringArray names { "INTERNAL", "SMPTE", "MIDI CLOCK", "MTC", "MIDI", "RECORDER" };
+        return names;
+    }
+
+    const juce::StringArray& frameNames()
+    {
+        static const juce::StringArray names { "30", "30D", "29.97", "29.97D", "25", "24" };
+        return names;
+    }
+
+    juce::String kilobytes (juce::int64 bytes) { return juce::String ((bytes + 1023) / 1024) + "K"; }
+}
+
 void Display::buildAutomix (int)
 {
-    const auto flag = [this] (AutomixKey k, juce::Rectangle<int> r, const juce::String& caption)
-    {
-        add (Cell::Toggle, r, flagBinding ([this, k] { return automixIs (k); }, [this, k] { automixPress (k); }), caption);
-    };
-    flag (AutomixKey::Enable, { 8, 44, 48, 14 }, "ENABLE");
-    flag (AutomixKey::AutoRec, { 60, 44, 54, 14 }, "AUTO REC");
-    // REC from stop is Record-Ready (lit here while it flashes on the panel); PLAY starts the pass,
-    // recording if it is (p.197).
-    add (Cell::Toggle, { 118, 44, 30, 14 }, flagBinding ([this] { return automixLit (AutomixKey::Rec) != 0; }, [this] { automixPress (AutomixKey::Rec); }), "REC");
-    button ({ 152, 44, 34, 14 }, "PLAY", [this] { automixPress (AutomixKey::Play); });
-    button ({ 190, 44, 34, 14 }, "STOP", [this] { automixPress (AutomixKey::Stop); });
-    flag (AutomixKey::Clock, { 228, 44, 84, 14 }, "SCENE CLOCK");
+    automixTransport (44);
+    add (Cell::Toggle, { 228, 44, 84, 14 }, flagBinding ([this] { return automixIs (AutomixKey::Clock); }, [this] { automixPress (AutomixKey::Clock); }), "SCENE CLOCK");
     // OVERWRITE (p.196). SURROUND isn't here: Sidecar's DM2000 has no surround pan.
     static const std::pair<AutomixKey, const char*> over[] = { { AutomixKey::Fader, "FADER" }, { AutomixKey::On, "ON" }, { AutomixKey::Pan, "PAN" },
                                                                { AutomixKey::Aux, "AUX" }, { AutomixKey::AuxOn, "AUX ON" }, { AutomixKey::Eq, "EQ" } };
     for (int i = 0; i < 6; ++i)
-        flag (over[i].first, { 8 + i * 51, 92, 46, 12 }, over[i].second);
-    automixModes (122);
-    // ABORT while a run goes (the take thrown away), UNDO while stopped (p.197).
-    button ({ 210, 151, 34, 14 }, "ABORT", [this] { if (automixIs (AutomixKey::Run)) automixPress (AutomixKey::Undo); });
-    button ({ 246, 151, 32, 14 }, "UNDO", [this] { if (! automixIs (AutomixKey::Run)) automixPress (AutomixKey::Undo); });
-    button ({ 280, 151, 34, 14 }, "CLEAR", [this] { automixPress (AutomixKey::Clear); });
+    {
+        const auto k = over[i].first;
+        add (Cell::Toggle, { 8 + i * 51, 92, 46, 12 }, flagBinding ([this, k] { return automixIs (k); }, [this, k] { automixPress (k); }), over[i].second);
+    }
+    automixLower (122);
+    // NEW: a recall of the last scene at the start, after a question (p.197).
+    button ({ 8, 176, 30, 13 }, "NEW", [this]
+    {
+        if (automixIs (AutomixKey::Run))
+            return showMessage ("Not while running.");
+        confirm ("Start a new Automix?", [this] { automixPress (AutomixKey::New); });
+    });
+    // INSERT (p.203): into Insert mode between IN and OUT; again, the armed channels' values put in.
+    button ({ 42, 176, 40, 13 }, "INSERT", [this]
+    {
+        if (automixIs (AutomixKey::Insert))
+            automixPress (AutomixKey::Insert);
+        else if (! beginAutomixInsert (insertIn, insertOut))
+            showMessage ("Not while running; OUT after IN.");
+    });
+    add (Cell::Text, { 104, 177, 92, 11 }, bindTimeValue ("IN", [this] { return insertIn; }, [this] (double v) { setAutomixInsertPoints (v, juce::jmax (v, insertOut)); }, 0.0, 86399.0), "IN").dotted = true;
+    add (Cell::Text, { 220, 177, 92, 11 }, bindTimeValue ("OUT", [this] { return insertOut; }, [this] (double v) { setAutomixInsertPoints (insertIn, v); }, 0.0, 86399.0), "OUT").dotted = true;
 }
 
 void Display::drawAutomix (int)
 {
-    pageTitle ("AUTOMIX", automixIs (AutomixKey::Rec) ? "RECORDING" : automixIs (AutomixKey::Run) ? "RUNNING" : automixLit (AutomixKey::Rec) == 2 ? "REC READY" : "STOPPED");
-    int safe = 0;
-    for (int ch = 0; ch < 96; ++ch)
-        safe += isAutomixSafe (ch) ? 1 : 0;
+    const bool insert = automixIs (AutomixKey::Insert);
+    pageTitle ("AUTOMIX", insert ? "INSERT" : automixIs (AutomixKey::Rec) ? "RECORDING" : automixIs (AutomixKey::Run) ? "RUNNING" : automixLit (AutomixKey::Rec) == 2 ? "REC READY" : "STOPPED");
     text (8, 62, "TIME CODE " + automixCounter());
-    text (8, 73, "EVENTS " + juce::String (getAutomixEvents()) + "  CLOCK " + juce::String (automixIs (AutomixKey::Clock) ? "SCENE" : "INTERNAL") + "  SAFE CH " + juce::String (safe), true);
+    text (184, 63, getAutomixTitle (-1).substring (0, 16), true);
+    // SIZE and FREE (p.194): the current Automix, the undo buffer, what is left and its bar.
+    const auto kb = [] (juce::int64 bytes) { return juce::String ((bytes + 1023) / 1024) + "K"; };
+    const auto free = getAutomixBytes (-3), whole = juce::jmax ((juce::int64) 1, getAutomixBytes (-4));
+    text (8, 74, "SIZE " + kb (getAutomixBytes (-1)) + "/" + kb (getAutomixBytes (-2)) + "  FREE " + kb (free) + "  " + referenceNames()[juce::jlimit (0, 5, (int) getAutomixSetting (0))] + " " + frameNames()[juce::jlimit (0, 5, (int) getAutomixSetting (1))], true);
+    box ({ 236, 74, 78, 5 });
+    fill ({ 237, 75, (int) (76 * free / whole), 3 });
     frame ({ 4, 84, 312, 26 }, "OVERWRITE");
-    frame ({ 4, 114, 124, 24 }, "FADER EDIT");
-    frame ({ 134, 114, 100, 24 }, "TOUCH SENSE");
-    frame ({ 240, 114, 76, 24 }, "UPDATE");
-    frame ({ 4, 144, 200, 24 }, "EDIT OUT");
-    text (134, 155, "TIME", true);
-    text (8, 178, "A take records the faders and ONs and the pans AUX sends and EQ.", true);
-    text (8, 186, "It replaces what it passes. RELATIVE moves a fader take by its move.", true);
-    text (8, 194, "TOUCH: a held fader records. LATCH: a touched one to the end. The", true);
-    text (8, 202, "other values record from their first move. RETURN and TAKEOVER: a", true);
-    text (8, 210, "fader at its punch out. TO END: a stop keeps what it left to the end.", true);
-    text (8, 218, "REC, then [AUTO] arms a channel, PLAY records. Safe ones never do.", true);
+    drawAutomixLower (122);
+    text (90, 179, "IN", true);
+    text (202, 179, "OUT", true);
+    if (insert)
+    {
+        double from = 0.0, to = 0.0;
+        ld::ld_dm2000_automix_insert_range (automix.get(), &from, &to);
+        text (8, 198, "INSERT " + automixTimeText (from) + " TO " + automixTimeText (to) + ".", true);
+        text (8, 206, "INSERT again puts the armed channels' values in; ABORT leaves.", true);
+    }
+    else
+    {
+        text (8, 198, "REC, then [AUTO] arms a channel, PLAY records. Safe ones never do.", true);
+        text (8, 206, "INSERT: the armed channels' values between IN and OUT.", true);
+    }
+    text (8, 214, "TIME REF, TIME SIG and PREFER3: SETUP.", true);
+}
+
+// The Main and Memory pages' lower half (p.194): the modes, ABORT, UNDO and CLEAR.
+void Display::automixLower (int y)
+{
+    automixModes (y);
+    // ABORT while a pass runs (the take thrown away) or in Insert mode, UNDO while stopped (p.197).
+    button ({ 210, y + 29, 34, 14 }, "ABORT", [this] { if (automixIs (AutomixKey::Run) || automixIs (AutomixKey::Insert)) automixPress (AutomixKey::Undo); });
+    button ({ 246, y + 29, 32, 14 }, "UNDO", [this] { if (! automixIs (AutomixKey::Run)) automixPress (AutomixKey::Undo); });
+    button ({ 280, y + 29, 34, 14 }, "CLEAR", [this] { automixPress (AutomixKey::Clear); });
+}
+
+void Display::drawAutomixLower (int y)
+{
+    frame ({ 4, y - 8, 124, 24 }, "FADER EDIT");
+    frame ({ 134, y - 8, 100, 24 }, "TOUCH SENSE");
+    frame ({ 240, y - 8, 76, 24 }, "UPDATE");
+    frame ({ 4, y + 22, 200, 24 }, "EDIT OUT");
+    text (134, y + 33, "TIME", true);
+}
+
+// ENABLE, AUTO REC, REC, PLAY and STOP, on the Main and Memory pages (p.197).
+void Display::automixTransport (int y)
+{
+    add (Cell::Toggle, { 8, y, 48, 14 }, flagBinding ([this] { return automixIs (AutomixKey::Enable); }, [this] { automixPress (AutomixKey::Enable); }), "ENABLE");
+    add (Cell::Toggle, { 60, y, 54, 14 }, flagBinding ([this] { return automixIs (AutomixKey::AutoRec); }, [this] { automixPress (AutomixKey::AutoRec); }), "AUTO REC");
+    // REC from stop is Record-Ready (lit here while it flashes on the panel).
+    add (Cell::Toggle, { 118, y, 30, 14 }, flagBinding ([this] { return automixLit (AutomixKey::Rec) != 0; }, [this] { automixPress (AutomixKey::Rec); }), "REC");
+    button ({ 152, y, 34, 14 }, "PLAY", [this] { automixPress (AutomixKey::Play); });
+    button ({ 190, y, 34, 14 }, "STOP", [this] { automixPress (AutomixKey::Stop); });
+}
+
+void Display::buildAutomixMemory (int)
+{
+    // The 16 memories (p.173): the wheel chooses, the buttons work on the one chosen.
+    auto number = bindInt ("MEMORY", [this] { return automixMemory; }, [this] (int v) { setAutomixMemory (v); }, 0, 15, [] (int) { return juce::String(); });
+    add (Cell::Text, { 66, 63, 246, 10 }, std::move (number), "MEMORY").dotted = true;
+    const auto safe = juce::Component::SafePointer<Display> (this);
+    const auto name = [] (int m) { return "Automix " + juce::String (m + 1).paddedLeft ('0', 2); };
+    button ({ 4, 30, 56, 13 }, "RECALL", [this, name]
+    {
+        const int m = automixMemory;
+        if (! isAutomixStored (m))
+            return showMessage ("No data.");
+        confirm ("Recall " + name (m) + "?", [this, m]
+        {
+            if (! recallAutomix (m))
+                showMessage ("Not while running.");
+        });
+    });
+    button ({ 4, 46, 56, 13 }, "STORE", [this, safe, name]
+    {
+        const int m = automixMemory;
+        if (isAutomixProtected (m))
+            return showMessage ("This memory is protected.");
+        const auto done = [safe, m] (const juce::String& t)
+        {
+            if (safe != nullptr && ! safe->storeAutomix (m, t))
+                safe->showMessage ("Not stored: running, or no room.");
+        };
+        // Store Confirmation (p.275): on, the Title Edit window first.
+        if (getParentComponent() != nullptr && preference (Pref::StoreConfirmation))
+            askForText (*getParentComponent(), "TITLE EDIT", name (m) + ":", getAutomixTitle (-1), [done] (const juce::String& t) { done (t.substring (0, 16)); });
+        else
+            done (getAutomixTitle (-1));
+    });
+    button ({ 4, 62, 56, 13 }, "TITLE", [this, safe, name]
+    {
+        const int m = automixMemory;
+        if (! isAutomixStored (m) || isAutomixProtected (m))
+            return showMessage (isAutomixStored (m) ? "This memory is protected." : "No data.");
+        if (getParentComponent() != nullptr)
+            askForText (*getParentComponent(), "TITLE EDIT", name (m) + ":", getAutomixTitle (m), [safe, m] (const juce::String& t)
+            {
+                if (safe != nullptr)
+                    safe->setAutomixTitle (m, t);
+            });
+    });
+    button ({ 4, 78, 56, 13 }, "CLEAR", [this, name]
+    {
+        const int m = automixMemory;
+        if (! isAutomixStored (m) || isAutomixProtected (m))
+            return showMessage (isAutomixStored (m) ? "This memory is protected." : "No data.");
+        confirm ("Clear " + name (m) + "?", [this, m] { clearAutomix (m); });
+    });
+    button ({ 4, 94, 56, 13 }, "PROTECT", [this]
+    {
+        if (isAutomixStored (automixMemory))
+            protectAutomix (automixMemory, ! isAutomixProtected (automixMemory));
+    });
+    automixTransport (116);
+    automixLower (148);
+}
+
+void Display::drawAutomixMemory (int)
+{
+    pageTitle ("AUTOMIX MEMORY", automixCounter());
+    text (66, 30, "No. TITLE", true);
+    text (232, 30, "SIZE", true);
+    box ({ 64, 37, 250, 76 });
+    for (int row = 0; row < 6; ++row)
+    {
+        const int m = automixMemory - 2 + row, y = 41 + row * 12;
+        if (! juce::isPositiveAndBelow (m, 16))
+            continue;
+        text (68, y, juce::String (m + 1).paddedLeft ('0', 2));
+        if (! isAutomixStored (m))
+        {
+            text (84, y, "NO DATA", true);
+            continue;
+        }
+        text (84, y, getAutomixTitle (m).substring (0, 16));
+        text (232, y, kilobytes (getAutomixBytes (m)), true);
+        if (isAutomixProtected (m))
+            text (296, y, "P", true);
+    }
+    for (int i = 0; i < 4; ++i)
+        vLine (58 + i, 68 - i, 68 + i);
+    text (8, 200, "CURRENT " + getAutomixTitle (-1).substring (0, 16) + "  " + kilobytes (getAutomixBytes (-1)) + "  FREE " + kilobytes (getAutomixBytes (-3)), true);
+    drawAutomixLower (148);
+}
+
+void Display::buildEventJob (int)
+{
+    using S = juce::String;
+    if (jobParameters)
+    {
+        // The PARAMETERS window (p.211): what the Job works on, then EXEC (after a question) or BACK.
+        static const char* const fixed[] = { "FADER", "ON", "PAN", "EQ", "CH", "GATE", "COMP", "EQ", "SCENE" };
+        const auto param = [this] (int i, juce::Rectangle<int> r, const juce::String& caption)
+        {
+            auto b = flagBinding ([this, i] { return job.params[(size_t) i] != 0; }, [this, i] { job.params[(size_t) i] = job.params[(size_t) i] != 0 ? 0 : 1; });
+            add (Cell::Toggle, r, std::move (b), caption);
+        };
+        for (int i = 0; i < 4; ++i)
+            param (i, { 8 + i * 40, 40, 36, 11 }, fixed[i]);
+        for (int i = 4; i < 9; ++i)
+            param (i, { 44 + (i - 4) * 40, 58, 36, 11 }, fixed[i]);
+        for (int i = 0; i < 8; ++i)
+            param (9 + i, { 44 + i * 33, 76, 30, 11 }, S (i + 1));
+        for (int i = 0; i < 12; ++i)
+            param (17 + i, { 44 + i * 22, 94, 20, 11 }, S (i + 1));
+        for (int i = 0; i < 12; ++i)
+            param (29 + i, { 44 + i * 22, 112, 20, 11 }, S (i + 1));
+        button ({ 8, 134, 44, 13 }, "ALL", [this] { job.params.fill (1); refresh(); });
+        button ({ 56, 134, 44, 13 }, "NONE", [this] { job.params.fill (0); refresh(); });
+        button ({ 200, 196, 52, 14 }, "BACK", [this] { jobParameters = false; rebuild(); });
+        button ({ 256, 196, 56, 14 }, "EXEC", [this]
+        {
+            static const char* const jobs[] = { "Erase", "Copy", "Move", "Trim" };
+            confirm (S (jobs[juce::jlimit (0, 3, job.kind)]) + " the events chosen?", [this]
+            {
+                jobParameters = false;
+                if (! runAutomixJob())
+                    showMessage ("Not done: running, nothing chosen, or no room.");
+                rebuild();
+            });
+        });
+        return;
+    }
+    // The channels (the Input Channels: Sidecar's Automix records those), ALL SELECT, ALL CLEAR.
+    for (int i = 0; i < 96; ++i)
+    {
+        KnobBinding b;
+        b.get = [this, i] { return job.channels[(size_t) i] != 0 ? 1.0f : 0.0f; };
+        b.set = [this, i] (float v) { job.channels[(size_t) i] = v >= 0.5f ? 1 : 0; };
+        b.text = [] { return juce::String(); };
+        b.steps = 2.0f;
+        add (Cell::Mark, { 22 + (i % 24) * 12, 40 + (i / 24) * 12, 7, 7 }, std::move (b));
+    }
+    button ({ 8, 90, 66, 12 }, "ALL SELECT", [this] { job.channels.fill (1); refresh(); });
+    button ({ 78, 90, 62, 12 }, "ALL CLEAR", [this] { job.channels.fill (0); refresh(); });
+    // TIME SETTING: IN and OUT; [ENTER] on one takes the timecode now (p.209).
+    const auto time = [this] (int i, juce::Rectangle<int> r, const juce::String& caption)
+    {
+        auto& c = add (Cell::Text, r, bindTimeValue (caption, [this, i] { return job.times[(size_t) i]; }, [this, i] (double v) { job.times[(size_t) i] = v; }, 0.0, 86399.0), caption);
+        c.dotted = true;
+        if (i <= 2)
+            c.press = [this, i]
+            {
+                job.times[(size_t) i] = ld::ld_dm2000_automix_time (automix.get());
+                refresh();
+            };
+    };
+    time (0, { 28, 118, 92, 11 }, "IN");
+    time (1, { 150, 118, 92, 11 }, "OUT");
+    static const char* const kinds[] = { "ERASE", "COPY", "MOVE/MERGE", "TRIM" };
+    static const int kx[] = { 8, 54, 100, 166 }, kw[] = { 42, 42, 62, 42 };
+    for (int k = 0; k < 4; ++k)
+        add (Cell::Toggle, { kx[k], 138, kw[k], 12 }, flagBinding ([this, k] { return job.kind == k; }, [this, k] { job.kind = k; rebuild(); }), kinds[k]);
+    if (job.kind == 1 || job.kind == 2)
+    {
+        // SOURCE (CURRENT or a memory), and the destination's TIME and first CH (p.210).
+        auto source = bindInt ("SOURCE", [this] { return job.source; }, [this] (int v) { job.source = v; }, -1, 15, [] (int v) { return v < 0 ? juce::String ("CURRENT") : "MEM " + juce::String (v + 1).paddedLeft ('0', 2); });
+        add (Cell::Text, { 40, 162, 50, 11 }, std::move (source), "SOURCE").dotted = true;
+        time (2, { 122, 162, 92, 11 }, "TIME");
+        auto ch = bindInt ("CH", [this] { return job.destChannel; }, [this] (int v) { job.destChannel = v; }, 0, 95, [] (int v) { return "CH" + juce::String (v + 1); });
+        add (Cell::Text, { 236, 162, 30, 11 }, std::move (ch), "CH").dotted = true;
+    }
+    else if (job.kind == 3)
+    {
+        // TRIM EDIT: the times to reach the trim and to leave it, and LEVEL, -96 to +96 dB (p.210).
+        time (3, { 40, 162, 92, 11 }, "TRIM IN");
+        time (4, { 166, 162, 92, 11 }, "TRIM OUT");
+        KnobBinding level;
+        level.label = "LEVEL";
+        level.get = [this] { return (job.trimDb + 96.0f) / 192.0f; };
+        level.set = [this] (float v) { job.trimDb = std::round (juce::jlimit (0.0f, 1.0f, v) * 384.0f) * 0.5f - 96.0f; };
+        level.text = [this] { return (job.trimDb > 0.0f ? "+" : "") + juce::String (job.trimDb, 1); };
+        level.steps = 385.0f;
+        add (Cell::Text, { 268, 178, 36, 11 }, std::move (level), "LEVEL").dotted = true;
+    }
+    button ({ 256, 196, 56, 14 }, "EXEC", [this] { jobParameters = true; rebuild(); });
+}
+
+void Display::drawEventJob (int)
+{
+    if (jobParameters)
+    {
+        pageTitle ("EVENT JOB", "PARAMETERS");
+        text (8, 30, "What the Job works on:", true);
+        text (8, 60, "LIB", true);
+        text (8, 78, "FX LIB", true);
+        text (8, 96, "AUX", true);
+        text (8, 114, "AUX ON", true);
+        text (8, 160, "SURR, MATRIX, REMOTE, EFFECT and PLUG-IN events: none here.", true);
+        return;
+    }
+    pageTitle ("EVENT JOB", automixCounter());
+    for (int r = 0; r < 4; ++r)
+        text (2, 40 + r * 12, juce::String (r * 24 + 1), true);
+    for (int i = 0; i < 24; i += 4)
+        text (21 + i * 12, 31, juce::String (i + 1), true);
+    frame ({ 4, 108, 312, 26 }, "TIME SETTING");
+    text (10, 120, "IN", true);
+    text (130, 120, "OUT", true);
+    if (job.kind == 1 || job.kind == 2)
+    {
+        int picked = 0;
+        for (auto c : job.channels)
+            picked += c != 0 ? 1 : 0;
+        const double length = juce::jmax (0.0, job.times[1] - job.times[0]);
+        text (8, 164, "SOURCE", true);
+        text (98, 164, "TIME", true);
+        text (222, 164, "CH", true);
+        text (122, 176, "(" + automixTimeText (job.times[2] + length) + ")", true);
+        text (236, 176, "(CH" + juce::String (juce::jmin (96, job.destChannel + juce::jmax (1, picked))) + ")", true);
+        if (job.kind == 2)
+            text (8, 186, job.source < 0 ? "MOVE: the events go to TIME and CH." : "MERGE: the memory's events join the current Automix.", true);
+    }
+    else if (job.kind == 3)
+    {
+        text (8, 164, "TRIM", true);
+        text (136, 164, "OUT", true);
+        text (8, 180, "TRIM IN and OUT: the times to reach LEVEL dB and to leave it.", true);
+    }
+    else
+        text (8, 164, "ERASE: the events chosen between IN and OUT go.", true);
+    text (8, 200, "EXEC: choose the parameters, then do it.", true);
+}
+
+void Display::buildEventEdit (int)
+{
+    // The event select buttons (p.214), down the right.
+    static const char* const filters[] = { "SCN/LIB", "FADER", "ON", "PAN", "EQ-ON", "EQ-FREQ", "EQ-Q", "EQ-GAIN", "AUX", "AUX ON" };
+    for (int f = 0; f < 10; ++f)
+        add (Cell::Toggle, { 266, 30 + f * 13, 48, 11 }, flagBinding ([this, f] { return eventFilter == f; }, [this, f] { setEventFilter (f); }), filters[f]);
+    // The row chosen: its four columns, each stepped by the wheel (TIME by frames).
+    static const int xs[] = { 10, 66, 94, 160 }, ws[] = { 54, 26, 64, 64 };
+    for (int c = 0; c < 4; ++c)
+        add (Cell::Text, { xs[c], 93, ws[c], 9 }, stepBinding ([this, c] (int d) { nudgeEvent (c, d); }, [this, c] { return getEventCount() > 0 ? getEventText (eventRow, c) : juce::String(); }), "").dotted = true;
+    // The buttons scroll the list with the wheel (p.213).
+    const auto scroll = [this] (int d) { setEventRow (eventRow + d); };
+    static const char* const ops[] = { "DUPLICATE", "DELETE", "INSERT", "SYNC", "LOCATE" };
+    static const int ox[] = { 4, 62, 104, 146, 178 }, ow[] = { 56, 40, 40, 30, 40 };
+    for (int op = 0; op < 5; ++op)
+    {
+        auto& b = button ({ ox[op], 160, ow[op], 13 }, ops[op], [this, op] { if (! eventOp (op)) showMessage ("Not while running, or no event."); });
+        b.binding = stepBinding (scroll);
+    }
+    add (Cell::Toggle, { 220, 160, 42, 13 }, flagBinding ([this] { return eventChannel >= 0; }, [this]
+    {
+        int ch = -1;
+        if (eventChannel < 0)
+            if (auto* s = selected(); s != nullptr && s->getKind() == StripKind::Channel)
+                ch = s->getNumber() - 1;
+        setEventChannel (ch);
+    }), "SEL CH");
+    // CAPTURE, the Capture memory chosen and its time (p.214).
+    button ({ 4, 180, 48, 13 }, "CAPTURE", [this] { captureTimecode(); });
+    auto number = bindInt ("No.", [this] { return (int) getAutomixSetting (11); }, [this] (int v) { setAutomixSetting (11, v); }, 0, 7, [] (int v) { return juce::String (v + 1); });
+    add (Cell::Text, { 70, 181, 12, 11 }, std::move (number), "No.").dotted = true;
+    auto captured = bindTimeValue ("CAPTURED", [this] { return getAutomixSetting (12 + (int) getAutomixSetting (11)); }, [this] (double v) { setAutomixSetting (12 + (int) getAutomixSetting (11), v); }, 0.0, 86399.0);
+    add (Cell::Text, { 88, 181, 92, 11 }, std::move (captured), "CAPTURED").dotted = true;
+}
+
+void Display::drawEventEdit (int)
+{
+    pageTitle ("EVENT EDIT", automixCounter());
+    static const char* const heads[] = { "RECALL", "dB", "ON/OFF", "L-C-R", "BAND ON/OFF", "BAND Hz", "BAND Q", "BAND dB", "AUX dB", "AUX ON/OFF" };
+    text (10, 30, "TIME CODE   CH   " + juce::String (heads[juce::jlimit (0, 9, eventFilter)]), true);
+    box ({ 4, 37, 258, 119 });
+    const int n = getEventCount();
+    static const int xs[] = { 10, 66, 94, 160 };
+    for (int row = 0; row < 13; ++row)
+    {
+        const int r = eventRow - 6 + row, y = 39 + row * 9;
+        if (! juce::isPositiveAndBelow (r, n) || r == eventRow)
+            continue;
+        for (int c = 0; c < 4; ++c)
+            text (xs[c] + 1, y + 1, getEventText (r, c), true);
+    }
+    if (n > 0)
+        for (int i = 0; i < 4; ++i)
+            vLine (5 + i, 97 - 3 + i, 97 + 3 - i);
+    else
+        text (100, 95, "NO EVENT", true);
+    text (184, 183, n == 0 ? "0/0" : juce::String (eventRow + 1) + "/" + juce::String (n), true);
+    text (56, 183, "No.", true);
+    text (8, 200, (eventChannel < 0 ? juce::String ("ALL CHANNELS") : "CH" + juce::String (eventChannel + 1)) + ". The wheel on a column edits it, on a button", true);
+    text (8, 208, "scrolls. INSERT and LOCATE use the Capture memory's time.", true);
+}
+
+void Display::buildTimeRef (int)
+{
+    // TIME REFERENCE and FRAMES (p.201): not while a pass runs.
+    for (int r = 0; r < 6; ++r)
+        add (Cell::Toggle, { 10 + (r % 3) * 100, 50 + (r / 3) * 18, 92, 13 }, flagBinding ([this, r] { return (int) getAutomixSetting (0) == r; }, [this, r] { setAutomixSetting (0, r); }), referenceNames()[r]);
+    for (int f = 0; f < 6; ++f)
+        add (Cell::Toggle, { 10 + f * 50, 114, 46, 13 }, flagBinding ([this, f] { return (int) getAutomixSetting (1) == f; }, [this, f] { setAutomixSetting (1, f); }), frameNames()[f]);
+    add (Cell::Text, { 90, 144, 96, 11 }, bindAutomixTime ("INT START", 2), "INT START").dotted = true;
+    add (Cell::Text, { 90, 160, 96, 11 }, bindAutomixTime ("OFFSET", 3), "OFFSET").dotted = true;
+}
+
+void Display::drawTimeRef (int)
+{
+    pageTitle ("TIME REFERENCE", automixCounter());
+    frame ({ 4, 40, 312, 50 }, "SOURCE");
+    frame ({ 4, 104, 312, 28 }, "FRAME RATE");
+    text (8, 146, "INT START TIME", true);
+    text (8, 162, "OFFSET", true);
+    text (8, 186, "INTERNAL: Sidecar's own generator. MTC, MIDI CLOCK, MIDI (either):", true);
+    text (8, 194, "the console's MIDI port. RECORDER: Sidecar's recorder. SMPTE: no", true);
+    text (8, 202, "SMPTE input here, so it waits. Not changed while a pass runs.", true);
+}
+
+void Display::buildTimeSig (int)
+{
+    // The Time Signature map (p.202) for MIDI CLOCK: the entry chosen, its BAR, BEAT and NOTE.
+    auto row = bindInt ("ENTRY", [this] { return signatureRow; }, [this] (int v) { signatureRow = juce::jlimit (0, juce::jmax (0, getSignatureCount() - 1), v); }, 0, 31, [] (int) { return juce::String(); });
+    add (Cell::Text, { 66, 75, 200, 10 }, std::move (row), "ENTRY").dotted = true;
+    const auto field = [this] (int which, juce::Rectangle<int> r, const juce::String& caption, int lo, int hi)
+    {
+        auto b = bindInt (
+            caption, [this, which] { return getSignature (signatureRow)[(size_t) which]; },
+            [this, which] (int value)
+            {
+                auto v = getSignature (signatureRow);
+                v[(size_t) which] = value;
+                setSignature (signatureRow, v[0], v[1], v[2]);
+            },
+            lo, hi, [] (int v) { return juce::String (v); });
+        add (Cell::Text, r, std::move (b), caption).dotted = true;
+    };
+    field (0, { 30, 156, 24, 11 }, "BAR", 1, 999);
+    field (1, { 92, 156, 16, 11 }, "BEAT", 1, 16);
+    field (2, { 146, 156, 16, 11 }, "NOTE", 2, 16);
+    button ({ 196, 154, 54, 14 }, "INSERT", [this]
+    {
+        const int n = getSignatureCount();
+        const auto last = getSignature (n - 1);
+        if (setSignature (n, last[0] + 4, last[1], last[2]))
+            signatureRow = n;
+        refresh();
+    });
+    button ({ 256, 154, 56, 14 }, "DELETE", [this]
+    {
+        const auto v = getSignature (signatureRow);
+        if (signatureRow > 0 && setSignature (signatureRow, v[0], 0, v[2]))
+            signatureRow = juce::jmax (0, signatureRow - 1);
+        refresh();
+    });
+}
+
+void Display::drawTimeSig (int)
+{
+    pageTitle ("TIME SIGNATURE", automixCounter());
+    text (68, 30, "No.   BAR   BEAT", true);
+    box ({ 64, 37, 204, 94 });
+    for (int r = 0; r < 7; ++r)
+    {
+        const int e = signatureRow - 3 + r;
+        if (e < 0 || e >= getSignatureCount())
+            continue;
+        const auto v = getSignature (e);
+        text (68, 41 + r * 12, juce::String (e + 1).paddedLeft ('0', 2) + "   " + juce::String (v[0]).paddedLeft ('0', 3) + "   " + juce::String (v[1]) + "/" + juce::String (v[2]));
+    }
+    for (int i = 0; i < 4; ++i)
+        vLine (58 + i, 80 - i, 80 + i);
+    text (8, 158, "BAR", true);
+    text (64, 158, "BEAT", true);
+    text (116, 158, "NOTE", true);
+    text (8, 186, "MIDI CLOCK counts bars and beats by this map. The first entry, at", true);
+    text (8, 194, "bar 1, stays.", true);
+}
+
+void Display::buildAutomixPrefs (int)
+{
+    // PREFER3 (p.277): the Automix's preferences Sidecar has.
+    static const std::pair<int, const char*> prefs[] = { { 6, "Mix Update Confirmation" }, { 7, "Copy Initial Fader" }, { 8, "Auto Inc TC Capture" },
+                                                         { 9, "Clear Edit Channel after REC" }, { 10, "Timecode Display Relative" }, { 4, "Receive Full Frame Message" } };
+    for (int i = 0; i < 6; ++i)
+    {
+        const int which = prefs[i].first;
+        add (Cell::Check, { 10, 44 + i * 20, 9, 9 }, flagBinding ([this, which] { return getAutomixSetting (which) != 0.0; }, [this, which] { setAutomixSetting (which, getAutomixSetting (which) != 0.0 ? 0.0 : 1.0); }), prefs[i].second);
+    }
+    // Drop Out Time: how long timecode may stop before the pass does (Sidecar's 0.05-2 s).
+    KnobBinding drop;
+    drop.label = "DROP OUT";
+    drop.get = [this] { return (float) ((getAutomixSetting (5) - 0.05) / 1.95); };
+    drop.set = [this] (float v) { setAutomixSetting (5, 0.05 + std::round ((double) juce::jlimit (0.0f, 1.0f, v) * 39.0) * 0.05); };
+    drop.text = [this] { return juce::String (getAutomixSetting (5), 2) + "s"; };
+    drop.steps = 40.0f;
+    add (Cell::Text, { 80, 166, 36, 11 }, std::move (drop), "DROP OUT").dotted = true;
+}
+
+void Display::drawAutomixPrefs (int)
+{
+    pageTitle ("PREFERENCES3");
+    for (const auto& c : cells)
+        if (c.kind == Cell::Check)
+            text (c.area.getRight() + 5, c.area.getY() + 2, c.caption, true);
+    text (10, 168, "Drop Out Time", true);
+}
+
+int Display::getSignatureCount() const
+{
+    int n = 0, v[3] {};
+    while (ld::ld_dm2000_automix_signature (automix.get(), n, &v[0], &v[1], &v[2]))
+        ++n;
+    return n;
+}
+
+std::array<int, 3> Display::getSignature (int index) const
+{
+    std::array<int, 3> v { 1, 4, 4 };
+    ld::ld_dm2000_automix_signature (automix.get(), index, &v[0], &v[1], &v[2]);
+    return v;
+}
+
+bool Display::setSignature (int index, int bar, int beats, int note)
+{
+    const bool ok = ld::ld_dm2000_automix_set_signature (automix.get(), index, bar, beats, note);
+    refresh();
+    return ok;
 }
 
 void Display::buildFaderEdit (int arg)
