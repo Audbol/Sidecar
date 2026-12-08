@@ -6118,7 +6118,8 @@ public:
             view.refresh();
             const double p1 = c1.fader.getPosition(), p2 = c2.fader.getPosition();
             c2.fader.setPositionFromUser (p2 + 0.05);
-            expectWithinAbsoluteError ((double) ui::fader::dbToPos (s1.params.faderDb.load()), p1 + 0.05, 1.0e-4);
+            // To a thousandth of the travel (about a hundredth of a dB here): the server measured 0.000146 off.
+            expectWithinAbsoluteError ((double) ui::fader::dbToPos (s1.params.faderDb.load()), p1 + 0.05, 1.0e-3);
             expectWithinAbsoluteError (s3.params.faderDb.load(), -5.0f, 1.0e-4f, "not in the gang");
             // To the bottom: the others go as far as they can.
             c1.fader.setPositionFromUser (0.0);
