@@ -99,6 +99,8 @@ pub struct StripConsole {
     cause: AtomicU64,
     /// The monitor stage's solo ramp to the PHONES (the SPEAKERS use the strip's own).
     pub(crate) solo_ramp_b: AtomicF32,
+    /// A PRO2 input channel's direct output solo ramps to solo buses A and B.
+    pub(crate) direct_solo_ramp: [AtomicF32; 2],
 }
 
 impl StripConsole {

@@ -1358,6 +1358,10 @@ void Screen::detailArea (juce::Rectangle<float> r)
             if (sideChainIn (d))
                 setSideChainWidth (d, (sideChainWidth (d) + 1) % 3);
         });
+        // LISTEN (pp.255, 105): the side chain on the solo bus, one on the console at a time.
+        const int mode = gate ? ld::kListenGateKey : ld::kListenDynKey;
+        button ({ row.getX(), row.getY() + 44.0f, 62.0f, 16.0f }, "SC LISTEN", "LISTEN", ctx.engine.getAnalysis().isListening (*s, mode), kYellow,
+                 [this, s, mode] { ctx.engine.getAnalysis().toggleListen (*s, mode); });
         dial ({ row.getX() + 66.0f, row.getY(), 60.0f, 62.0f }, "sc freq", bindFreq ("FREQ", d.scFreq, 50.0f, 15000.0f, 1000.0f), juce::Colour (0xff8a8f9c));
         const juce::Rectangle<float> graph (row.getX() + 130.0f, row.getY() + 2.0f, row.getWidth() - 130.0f, 56.0f);
         fill (graph, juce::Colour (0xff05061a));
@@ -1450,6 +1454,12 @@ void Screen::detailArea (juce::Rectangle<float> r)
                 auto row2 = top (60.0f);
                 button ({ row2.getX(), row2.getY() + 2.0f, 46.0f, 16.0f }, "DIR MUTE", "MUTE", extra.directMute.load(), kRed, [&extra] { toggle (extra.directMute); });
                 button ({ row2.getX(), row2.getY() + 24.0f, 70.0f, 16.0f }, "DIR MODE", directModeName (extra.directMode.load()), true, juce::Colour (0xffc9ccd8), [strip] { cycleDirectMode (*strip); });
+                // Its SOLO and SOLO B (p.105, Appendix H): one of the channel's solo sources.
+                const int dirSolo = extra.directSolo.load();
+                button ({ row2.getX() + 50.0f, row2.getY() + 2.0f, 46.0f, 16.0f }, "DIR SOLO", "SOLO", (dirSolo & ld::kPro2DirectSoloOn) != 0, kYellow,
+                         [this, strip] { ld::ld_engine_pro2_press_direct_solo (ctx.engine.getHandle(), strip->getHandle()); });
+                button ({ row2.getX() + 98.0f, row2.getY() + 2.0f, 22.0f, 16.0f }, "DIR SOLO B", "B", (dirSolo & ld::kPro2DirectSoloB) != 0, kYellow,
+                         [&extra] { extra.directSolo.fetch_xor (ld::kPro2DirectSoloB); });
                 auto level = bindDirectLevel (*s);
                 text ({ row2.getX() + 74.0f, row2.getY() + 22.0f, 60.0f, 14.0f }, level.text(), kYellow, 11.0f, juce::Justification::centred, true);
                 dial ({ row2.getRight() - 60.0f, row2.getY(), 58.0f, 58.0f }, "DIR LEVEL", std::move (level), juce::Colour (0xff8a8f9c), false);

@@ -80,7 +80,28 @@ namespace pro2
     {
         downAt = juce::Time::getMillisecondCounter();
         held = false;
+        if (onDown)
+            onDown();
         juce::Button::mouseDown (e);
+    }
+
+    void Key::latchOrHold (std::function<void()> toggle)
+    {
+        onDown = [this, toggle]
+        {
+            pressed = true;
+            pressTurnedOn = ! (isOn && isOn());
+            if (pressTurnedOn)
+                toggle();
+        };
+        onClick = [this, toggle]
+        {
+            const bool longPress = takeHeld();
+            if (! std::exchange (pressed, false))
+                return toggle();
+            if ((longPress || ! pressTurnedOn) && isOn && isOn())
+                toggle();
+        };
     }
 
     void Key::mouseUp (const juce::MouseEvent& e)
@@ -1021,13 +1042,13 @@ void Pro2Surface::buildStrip (Bay bay, int i, int cx, bool withMeter)
         auto* s = stripAt (bay, i);
         return s != nullptr && s->params.solo.load();
     };
-    solo.onClick = [this, bay, i, dcaShown]
+    solo.latchOrHold ([this, bay, i, dcaShown]
     {
         if (dcaShown())
             ctx.engine.getDca (i).solo = ! ctx.engine.getDca (i).solo.load();
         else if (auto* s = stripAt (bay, i))
             pressSolo (*s);
-    };
+    });
     if (withMeter)
         meter ({ cx + 9, kMuteY, 9, 44 }, [this, bay, i]
         {
@@ -1237,7 +1258,12 @@ void Pro2Surface::buildDetail()
     auto& scIn = key ("SC IN", kBlue, Shape::Cap, { ax + 112, 338, 24, 11 }, "IN");
     scIn.isOn = ifSelected ([slotOf] (Strip& s) { return sideChainIn (slotOf (s)); });
     scIn.onClick = onSelected ([slotOf] (Strip& s) { setSideChainIn (slotOf (s), ! sideChainIn (slotOf (s))); });
-    key ("SC LISTEN", kYellow, Shape::Cap, { ax + 48, 353, 28, 12 }, "LSTN");
+    // LSTN: the side chain listen (pp.255, 105), one on the console at a time; it takes over the
+    // solo bus while on (Sidecar's reading, as the other consoles' key solos).
+    auto& listen = key ("SC LISTEN", kYellow, Shape::Cap, { ax + 48, 353, 28, 12 }, "LSTN");
+    const auto listenMode = [this] (Strip& s) { return showGate && s.getKind() == StripKind::Channel ? ld::kListenGateKey : ld::kListenDynKey; };
+    listen.isOn = ifSelected ([this, listenMode] (Strip& s) { return ctx.engine.getAnalysis().isListening (s, listenMode (s)); });
+    listen.onClick = onSelected ([this, listenMode] (Strip& s) { ctx.engine.getAnalysis().toggleListen (s, listenMode (s)); });
     auto& width = key ("SC WIDTH", kCream, Shape::Cap, { ax + 80, 353, 28, 12 }, "WDTH");
     width.onClick = onSelected ([slotOf] (Strip& s)
     {
@@ -1397,7 +1423,7 @@ void Pro2Surface::buildOutputs()
             mute.onClick = [this, row, i] { if (auto* s = outputAt (row, i)) s->params.mute = ! s->params.mute.load(); };
             auto& solo = key ("SOLO " + name, kYellow, Shape::Cap, { cx - 19, y0 + 56, 24, 16 }, "SOLO");
             solo.isOn = [this, row, i] { auto* s = outputAt (row, i); return s != nullptr && s->params.solo.load(); };
-            solo.onClick = [this, row, i] { if (auto* s = outputAt (row, i)) pressSolo (*s); };
+            solo.latchOrHold ([this, row, i] { if (auto* s = outputAt (row, i)) pressSolo (*s); });
             meter ({ cx + 8, y0 + 22, 9, 78 }, [this, row, i]
             {
                 auto* s = outputAt (row, i);
@@ -2586,10 +2612,13 @@ void Pro2Surface::paint (juce::Graphics& g)
                 g.fillEllipse (led.expanded (3.0f));
             }
         }
-        // The side chain listen lamps (no listen in the engine yet: dark).
-        g.setColour (juce::Colour (0xff6b5a1c));
-        g.fillEllipse ((float) kAx + 15.0f, 231.0f, 8.0f, 8.0f);
-        g.fillEllipse ((float) kAx + 15.0f, 297.0f, 8.0f, 8.0f);
+        // The side chain listen lamps, the compressor's and the gate's.
+        const auto& analysis = ctx.engine.getAnalysis();
+        for (const auto& [mode, y] : { std::pair { (int) ld::kListenDynKey, 231.0f }, std::pair { (int) ld::kListenGateKey, 297.0f } })
+        {
+            g.setColour (s != nullptr && analysis.isListening (*s, mode) ? juce::Colour (0xffffd84a) : juce::Colour (0xff6b5a1c));
+            g.fillEllipse ((float) kAx + 15.0f, y, 8.0f, 8.0f);
+        }
         // The safes' lamps.
         for (int i = 0; i < kNumSafes; ++i)
         {

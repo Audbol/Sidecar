@@ -209,6 +209,60 @@ fn an_inputs_solo_holds_off_the_outputs_and_the_vcas() {
 }
 
 #[test]
+fn a_direct_outputs_solo_is_an_inputs_and_one_source_a_channel() {
+    use livedaw_engine::pro2::direct_solo;
+    let mut rig = Rig::new();
+    let e = rig.engine.clone();
+    let m = &e.pro2.monitor;
+    rig.amps[0] = 0.25;
+    rig.amps[1] = 0.5;
+    let ch = rig.ch(0);
+    ch.main_send(0).unwrap().on.store(false, Relaxed);
+    ch.pro2.direct_db.store(-6.0206);
+    let master = e.strips(StripKind::Main)[0].clone();
+    master.params.solo.store(true, Relaxed);
+    rig.run(8);
+    assert!(near(rig.peak(A_L), 0.5), "the master's solo {}", rig.peak(A_L));
+    // The direct output's solo holds the master's off. PFL: its tap before its level.
+    ch.pro2.direct_solo.store(direct_solo::ON, Relaxed);
+    rig.run(4);
+    assert!(near(rig.peak(A_L), 0.25), "PFL {}", rig.peak(A_L));
+    assert!(e.pro2_bus_soloed(MON_A));
+    // AFL: what the direct output sends, after its level and MUTE.
+    m.solo[MON_A].store(0, Relaxed);
+    rig.run(4);
+    assert!(near(rig.peak(A_L), 0.125), "AFL {}", rig.peak(A_L));
+    ch.pro2.direct_mute.store(true, Relaxed);
+    rig.run(4);
+    assert!(rig.peak(A_L) < 1e-5, "muted {}", rig.peak(A_L));
+    ch.pro2.direct_mute.store(false, Relaxed);
+    // B sends it to solo bus B.
+    ch.pro2.direct_solo.store(direct_solo::ON | direct_solo::B, Relaxed);
+    rig.run(4);
+    assert!(near(rig.peak(B_L), 0.125), "B {}", rig.peak(B_L));
+    ch.pro2.direct_solo.store(0, Relaxed);
+    rig.run(4);
+    assert!(near(rig.peak(A_L), rig.peak(ST_L)), "the master's again {}", rig.peak(A_L));
+
+    // Pressed with ADD off, it cancels the others; the channel's own solo and it take turns.
+    e.pro2_press_direct_solo(&ch);
+    assert!(!master.params.solo.load(Relaxed), "self-cancelling");
+    ch.params.solo.store(true, Relaxed);
+    assert!(e.pro2_solo_added(Some(&*ch), usize::MAX));
+    assert_eq!(ch.pro2.direct_solo.load(Relaxed) & direct_solo::ON, 0, "one source a channel");
+    e.pro2_press_direct_solo(&ch);
+    assert!(!ch.params.solo.load(Relaxed));
+    // An output can't solo while it is on; CLEAR ends it.
+    master.params.solo.store(true, Relaxed);
+    assert!(!e.pro2_solo_added(Some(&*master), usize::MAX));
+    e.pro2_clear_solos(MON_A);
+    assert_eq!(ch.pro2.direct_solo.load(Relaxed), 0);
+    e.pro2_press_direct_solo(&ch);
+    e.pro2_press_direct_solo(&ch);
+    assert_eq!(ch.pro2.direct_solo.load(Relaxed), 0, "a second press");
+}
+
+#[test]
 fn the_output_switches_route_mute_dim_and_sum() {
     let mut rig = Rig::new();
     let e = rig.engine.clone();

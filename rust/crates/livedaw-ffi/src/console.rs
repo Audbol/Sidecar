@@ -305,6 +305,16 @@ pub unsafe extern "C" fn ld_engine_pro2_bus_soloed(e: *const Engine, bus: i32) -
     guard(false, || e.pro2_bus_soloed(usize::try_from(bus).unwrap_or(0)))
 }
 
+/// SOLO of a PRO2 input channel's direct output, on or off (`Engine::pro2_press_direct_solo`).
+///
+/// # Safety
+/// `e` and `s` are valid.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_pro2_press_direct_solo(e: *const Engine, s: *const Strip) {
+    let (Some(e), Some(s)) = (engine(e), strip(s)) else { return };
+    guard((), || e.pro2_press_direct_solo(s));
+}
+
 /// A press of a PRO2's talk osc/routing group switch (`pro2::talk_group`); false when it did
 /// nothing (both internal switches off, or INP).
 ///

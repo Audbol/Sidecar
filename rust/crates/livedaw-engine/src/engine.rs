@@ -3245,13 +3245,14 @@ impl Engine {
     ///   its delay (its path's, 0 to 500 ms).
     /// * The talk external output: the generator (OSC EXT) and the talk mic (TALK EXT).
     unsafe fn build_monitor_pro2(&self, topo: &Topology, a: &mut AudioState, n: usize, solo: SoloBlock, talk: &TalkBlock) {
-        use crate::pro2::{generator, knob_gain, output, output_matrix, solo_buses, source, MON_A, MON_B};
+        use crate::pro2::{direct_soloed_on, generator, knob_gain, output, output_matrix, solo_buses, source, MON_A, MON_B};
         let c = &self.controls;
         let m = &self.pro2.monitor;
         let listen = self.analysis.listen_overrides_solo();
-        let any_solo = solo.any_solo || listen;
-        c.any_solo_active.store(any_solo, Relaxed);
         let broadcast = m.broadcast();
+        let any_direct = !listen && topo.inputs().any(|s| direct_soloed_on(s, broadcast) != 0);
+        let any_solo = solo.any_solo || listen || any_direct;
+        c.any_solo_active.store(any_solo, Relaxed);
         let pfl = [m.is_pfl(MON_A), m.is_pfl(MON_B)];
         let (pfl_gain, afl_gain) = (knob_gain(m.pfl_db.load()), knob_gain(m.afl_db.load()));
 
@@ -3264,8 +3265,11 @@ impl Engine {
         // The hierarchy: the buses an input's own solo is on hold off the others.
         let mut held = 0u32;
         if any_solo && !listen {
-            for s in topo.inputs().filter(|s| s.params.solo.load(Relaxed) && s.console.is_soloed()) {
-                held |= m.system(solo_buses(&s.params, broadcast));
+            for s in topo.inputs() {
+                if s.params.solo.load(Relaxed) && s.console.is_soloed() {
+                    held |= m.system(solo_buses(&s.params, broadcast));
+                }
+                held |= m.system(direct_soloed_on(s, broadcast));
             }
         }
         let mut solo_paths = 0u32;
@@ -3307,6 +3311,40 @@ impl Engine {
                 } else {
                     s.console.solo_ramp_b.store(target);
                 }
+            }
+        }
+
+        // The input channels' direct output solos (p.105), inputs' solos: PFL the direct
+        // output's signal at its tap-off point before its level and MUTE (mono), AFL what it
+        // sends (Sidecar's reading).
+        let block = a.block_counter;
+        for s in topo.inputs().filter(|s| s.kind() == StripKind::Channel) {
+            let route = if listen { 0 } else { direct_soloed_on(s, broadcast) };
+            solo_paths |= route;
+            let p = &s.pro2;
+            let level =
+                if p.direct_mute.load(Relaxed) { 0.0 } else { db_to_gain(p.direct_db.load().min(crate::pro2::DIRECT_MAX_DB)) };
+            for (path, bus) in a.monitor.iter_mut().enumerate() {
+                let target = match route & (1 << path) {
+                    0 => 0.0,
+                    _ if pfl[path] => pfl_gain,
+                    _ => afl_gain * level,
+                };
+                let ramp = &s.console.direct_solo_ramp[path];
+                let last = ramp.load();
+                if target != 0.0 || last != 0.0 {
+                    let [l, r] = bus;
+                    for side in 0..2 {
+                        let Some(x) = pro2_direct_tap(s, side, block, n) else { continue };
+                        if pfl[path] {
+                            add_with_gain_ramp(&mut l[..n], x, 0.5 * last, 0.5 * target);
+                            add_with_gain_ramp(&mut r[..n], x, 0.5 * last, 0.5 * target);
+                        } else {
+                            add_with_gain_ramp(if side == 0 { &mut l[..n] } else { &mut r[..n] }, x, last, target);
+                        }
+                    }
+                }
+                ramp.store(target);
             }
         }
 
@@ -4453,19 +4491,12 @@ fn pro2_sis(main: &Strip, index: usize, s: &Strip) -> bool {
 /// # Safety
 /// Audio thread, after every stage.
 unsafe fn pro2_direct_out<'a>(s: &Strip, side: usize, last: &mut f32, scratch: &'a mut [f32], block: u64, n: usize) -> &'a [f32] {
-    use crate::pro2::{direct_mode, DIRECT_MAX_DB};
+    use crate::pro2::DIRECT_MAX_DB;
     let p = &s.pro2;
     let gain = if p.direct_mute.load(Relaxed) { 0.0 } else { db_to_gain(p.direct_db.load().min(DIRECT_MAX_DB)) };
     let out = &mut scratch[..n];
     out.fill(0.0);
-    let d = s.dsp();
-    let signal = match p.direct_mode.load(Relaxed) {
-        _ if d.idle() => None,
-        direct_mode::POST_FADE => Some(d.post(side, n)),
-        direct_mode::PRE_PROCESSING => s.taps.read(crate::strip::tap::IN, block, side, n),
-        _ => Some(d.pfl(side, n)),
-    };
-    match signal {
+    match pro2_direct_tap(s, side, block, n) {
         Some(x) => {
             add_with_gain_ramp(out, x, *last, gain);
             *last = gain;
@@ -4473,6 +4504,22 @@ unsafe fn pro2_direct_out<'a>(s: &Strip, side: usize, last: &mut f32, scratch: &
         None => *last = 0.0,
     }
     out
+}
+
+/// A PRO2 input channel's direct output signal at its tap-off point (`pro2::direct_mode`),
+/// before its level and MUTE; None while the channel is idle.
+///
+/// # Safety
+/// Audio thread, after the channel ran.
+unsafe fn pro2_direct_tap(s: &Strip, side: usize, block: u64, n: usize) -> Option<&[f32]> {
+    use crate::pro2::direct_mode;
+    let d = s.dsp();
+    match s.pro2.direct_mode.load(Relaxed) {
+        _ if d.idle() => None,
+        direct_mode::POST_FADE => Some(d.post(side, n)),
+        direct_mode::PRE_PROCESSING => s.taps.read(crate::strip::tap::IN, block, side, n),
+        _ => Some(d.pfl(side, n)),
+    }
 }
 
 /// # Safety

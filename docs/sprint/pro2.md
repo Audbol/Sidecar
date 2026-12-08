@@ -39,6 +39,16 @@ Facts come from the PRO2 Owner's Manual (pages given); nothing of the maker's so
   GEQ, an effects unit or a scope screen's selection; the scope screens' STORE PRESET and LOAD
   PRESET work too. A name already taken asks before it overwrites.
 
+## Changelog lines after test.4
+
+- PRO2: an input channel's direct output has its own SOLO and SOLO B (on the channel's
+  configuration area). It solos like an input: the outputs' solos wait for it, and it takes turns
+  with the channel's own solo. PFL plays the direct output's signal before its level, AFL what it
+  sends.
+- PRO2: side chain listen. LISTEN on the compressor's and gate's side chain areas, and the surface's
+  LSTN key, put the side chain on the solo bus. Their lamps light.
+- PRO2: the surface's SOLO keys latch at a short press and act only while held at a long one.
+
 ## PLAN.md items finished or found
 
 - Finished: "events and crossfade groups (pp.185-198) with lock and Show Editor (p.86)" — events,
@@ -46,14 +56,20 @@ Facts come from the PRO2 Owner's Manual (pages given); nothing of the maker's so
 - Finished: "scene 0" (p.165).
 - Finished: "the naming, group and effects sheets" (p.213).
 - Finished: "Preset Manager (pp.199-202), with the scope screens' STORE PRESET and LOAD PRESET".
+- Mostly finished: "the other solos" — the direct outputs' SOLO and SOLO B, side chain listen as a
+  solo and the latch-or-hold SOLO key are done. Left: an output's direct input SOLO and SOLO B
+  (Sidecar's outputs have no direct input patch yet, so there is nothing for them to play) and the
+  talk osc/routing INP switch (Sidecar's talk and generator play on outputs only).
 - Found: a recall during a crossfade ends the crossfades of the controls the new scene sets;
   those it leaves (safes, recall scope) carry on. The manual doesn't say; this is Sidecar's reading.
 
 ## Completion estimate
 
-About 87 % (was about 80 %): events, crossfades, lock, the safe scene and the Show Editor were the
-largest missing part of the automation section; the sheets fill in the naming screens and the user
-library the presets. Still missing: the other solos, surround, and smaller screens and keys.
+About 88 % (was about 87 % at test.4): events, crossfades, lock, the safe scene and the Show Editor
+were the largest missing part of the automation section; the sheets fill in the naming screens and
+the user library the presets; since test.4 the direct outputs' solos, side chain listen and the
+latch-or-hold SOLO keys. Still missing: surround, an output's direct input (and its solos), INP, and
+smaller screens and keys.
 
 ## Changes to shared files
 
@@ -85,6 +101,9 @@ library the presets. Still missing: the other solos, surround, and smaller scree
   than the channel banks and the VCA Groups screen?
 - Is NOW during a paused crossfade the only way on, or does NOW also recall the highlighted scene
   at the same time? (Sidecar: it only carries on.)
+- Does side chain listen add to the solo bus, or replace the other solos while it's on? Does it go
+  to B when the channel's B is on? (Sidecar: it replaces them, on monitor A.)
+- Does a direct output's solo start SIP? (Sidecar: no.)
 
 ## Show Editor and the sheets: notes
 
@@ -117,6 +136,27 @@ library the presets. Still missing: the other solos, surround, and smaller scree
   The status bar's store preset and load preset sit left of the current scene; the GEQ rack's and
   the effect window's own preset buttons aren't drawn (the status bar's work there).
 
+## The other solos: notes
+
+- Shared files: `livedaw-engine/src/engine.rs` (`build_monitor_pro2`, the PRO2's own monitor stage,
+  adds the direct output solos; `pro2_direct_out` shares its tap with the new `pro2_direct_tap`);
+  `livedaw-engine/src/solo.rs` (`StripConsole::direct_solo_ramp`, crate-only); the header
+  (`Pro2StripParams::directSolo` appended, so the struct is 60 bytes, not 56; `kPro2DirectSolo*`;
+  `ld_engine_pro2_press_direct_solo`); `livedaw-ffi/src/console.rs` (that function);
+  `livedaw-session/src/console.rs` (the direct output's SOLO B saved as `dirB` on `<Pro2>`).
+- **ABI:** `Pro2StripParams` grew, so `LD_ABI_VERSION`/`kAbiVersion` should go from 60 to 61. Not
+  done on this branch: it is pinned in `tests/RecorderTests.cpp` too, and other sprints may change
+  structs, so the lead can bump it once at the merge (the header, `livedaw-ffi/src/lib.rs` and
+  `tests/RecorderTests.cpp`).
+- Sidecar's readings: a direct output's solo is an input's (p.105 puts it with the input channel's
+  sources), so it holds off the outputs' and VCA-only solos, and it takes turns with the channel's
+  own solo. It doesn't start SIP. Its PFL is the signal at the direct output's tap-off point before
+  its level and MUTE (mono); its AFL is what the direct output sends. SOLO B is part of a scene, as
+  Appendix F lists it; its SOLO isn't, like a strip's own. Side chain listen is the engine's key
+  listen: one on the console at a time (p.105). While it's on, it replaces the solo bus on monitor A,
+  as the other consoles' key solos do. The surface's SOLO keys latch-or-hold (p.103). A press longer
+  than half a second is a hold. The screen's SOLO buttons stay plain switches.
+
 ## Test runs
 
 - 2026-12-08, slot pro2, the whole branch: build OK; LiveDAWTests "PRO2" (events, crossfades, lock,
@@ -125,3 +165,6 @@ library the presets. Still missing: the other solos, surround, and smaller scree
 - 2026-12-08, slot pro2, with the user library: build OK; LiveDAWTests "PRO2" passed; the Rust tests
   passed (with `pro2_presets`) on a rerun. The first run had three `livedaw-ffi` tests time out under
   the server's load (the recorder, the WING and X32 servers); they passed on the rerun.
+- 2026-12-08, slot pro2, main (f581bdbc) merged in, with the other solos: build OK; LiveDAWTests
+  "PRO2" passed; `cargo test -p livedaw-engine -p livedaw-session -p livedaw-ffi` passed (with the
+  new `a_direct_outputs_solo_is_an_inputs_and_one_source_a_channel`).

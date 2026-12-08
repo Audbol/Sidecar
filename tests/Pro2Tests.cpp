@@ -315,6 +315,46 @@ public:
         presetDir.deleteRecursively();
         screen.showPage (Page::Default);
 
+        // The other solos (pp.103-105, 255): channel 1's direct output SOLO and B on its Config area, one source a
+        // channel; the side chain LISTEN; the surface's SOLO key, latched by a short press, momentary at a long one.
+        rig.selected = &ch1;
+        skin.setArea (ui::pro2::Area::Config);
+        screen.rebuild();
+        auto& dir1 = ui::pro2::pro2Of (ch1);
+        ch1.params.solo = true;
+        expect (screen.press ("DIR SOLO") && (dir1.directSolo.load() & ld::kPro2DirectSoloOn) != 0 && ! ch1.params.solo.load(), "one source a channel");
+        expect (ld::ld_engine_pro2_bus_soloed (engine.getHandle(), 0));
+        expect (screen.press ("DIR SOLO B") && (dir1.directSolo.load() & ld::kPro2DirectSoloB) != 0);
+        expect (screen.press ("DIR SOLO B") && screen.press ("DIR SOLO") && dir1.directSolo.load() == 0);
+        skin.setArea (ui::pro2::Area::Gate);
+        screen.rebuild();
+        expect (screen.press ("SC LISTEN") && engine.getAnalysis().isListening (ch1, ld::kListenGateKey));
+        expect (screen.press ("SC LISTEN") && ! engine.getAnalysis().isListening());
+        auto* soloKey = skin.findKey ("SOLO L0");
+        auto* first = skin.stripAt (ui::pro2::Bay::Input, 0);
+        expect (soloKey != nullptr && first != nullptr);
+        if (soloKey != nullptr && first != nullptr)
+        {
+            first->params.solo = false;
+            soloKey->onDown();
+            expect (first->params.solo.load(), "on as the key goes down");
+            soloKey->setHeld (false);
+            soloKey->onClick();
+            expect (first->params.solo.load(), "a short press latches");
+            soloKey->onDown();
+            soloKey->setHeld (false);
+            soloKey->onClick();
+            expect (! first->params.solo.load(), "a short press of a lit key cancels");
+            soloKey->onDown();
+            soloKey->setHeld (true);
+            soloKey->onClick();
+            expect (! first->params.solo.load(), "a long press: off at the release");
+            soloKey->onClick();
+            expect (first->params.solo.load(), "a click alone toggles");
+            first->params.solo = false;
+        }
+        skin.setArea (ui::pro2::Area::Config);
+
         show.setPro2Locked (0, true);
         const auto xml = show.toXml();
         MixerEngine e2 (0);
