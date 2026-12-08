@@ -18,7 +18,7 @@ use livedaw_dsp::delay::{delay_to_ms, ms_to_delay};
 use livedaw_dsp::fader::FADER_MIN;
 use livedaw_engine::keytap::KeySource;
 use livedaw_engine::params::DynSlotParams;
-use livedaw_engine::profile::{x32_output_signal, x32_ports, X32_FACTORY_OUTPUTS};
+use livedaw_engine::profile::{x32_output_signal, x32_ports, X32_FACTORY_CARD, X32_FACTORY_OUTPUTS};
 use livedaw_engine::routing::DirectSource;
 use livedaw_engine::sends::send_mode;
 use livedaw_engine::strip::tap;
@@ -184,6 +184,10 @@ pub enum Bind {
     /// The monitor (`/config/solo`): 0 level, 1 mute, 2 dim, 3 dim
     /// attenuation (as the X32's negative dB), 4 mono; the engine's.
     Monitor(u8),
+    /// `/-prefs/clockrate`: the audio interface's rate (44.1 kHz as 44K1, any
+    /// other as 48K). A remote's set changes nothing: the interface's rate is
+    /// set on the computer (the screen's SETUP > global).
+    ClockRate,
 }
 
 /// An X32 key source (`keysrc`: 0 the strip itself, 1-32 In01-32, 33-38 Aux
@@ -484,16 +488,27 @@ const EQ_IDS: [[&str; 4]; 6] = [
     ["6t", "6f", "6g", "6q"],
 ];
 
-/// The interface ports as the X32 numbers its inputs (OSC document p.22, the
-/// head amps): local 1-32, AES50 A 1-48, AES50 B 1-48, the card's 1-32, aux in
-/// 1-6, from engine input 0 on (step 10a).
+/// The X32's inputs as the engine numbers them (OSC document p.22, the head
+/// amps): its own local 1-32, AES50 A 1-48, AES50 B 1-48 and aux in 1-6 from
+/// engine input 0 on (step 10a); the card's 1-32 the computer's interface
+/// (INTERFACE 1-32, `livedaw_engine::profile::x32_ports::CARD`).
 pub mod ports {
     pub const LOCAL: i32 = 0;
     pub const AES50_A: i32 = 32;
     pub const AES50_B: i32 = 80;
-    pub const CARD: i32 = 128;
+    pub const CARD: i32 = livedaw_engine::sources::INTERFACE_SOURCE_BASE;
     pub const AUX_IN: i32 = 160;
 }
+
+/// The output blocks: their node, first engine output, blocks and outputs a block.
+const OUTPUT_BLOCKS: [(&str, i32, usize, i32); 4] = [
+    ("OUT", x32_ports::LOCAL_OUT, 4, 4),
+    ("AES50A", x32_ports::AES50_A, 6, 8),
+    ("AES50B", x32_ports::AES50_B, 6, 8),
+    ("CARD", x32_ports::CARD, 4, 8),
+];
+const OUT_BLOCKS: [&str; 4] = ["1-4", "5-8", "9-12", "13-16"];
+const NET_BLOCKS: [&str; 6] = ["1-8", "9-16", "17-24", "25-32", "33-40", "41-48"];
 
 /// Input `offset` (0-7) of an IN / PLAY block set to `choice`; None for the
 /// user inputs (UIN, the user in routing Sidecar doesn't have).
@@ -687,7 +702,7 @@ fn prefs(b: &mut Builder) {
     b.leaf(p, "ledbright", t, lin(10.0, 100.0, 19), Bind::State, real(100.0));
     b.leaf(p, "lamp", t, lin(10.0, 100.0, 10), Bind::State, real(50.0));
     b.leaf(p, "lampon", t, ONOFF, Bind::State, int(0));
-    b.leaf(p, "clockrate", t, Ty::Enum(&["48K", "44K1"]), Bind::State, int(0));
+    b.leaf(p, "clockrate", t, Ty::Enum(&["48K", "44K1"]), Bind::ClockRate, int(0));
     b.leaf(p, "clocksource", t, Ty::Enum(&["INT", "AES50A", "AES50B", "Exp Card"]), Bind::State, int(0));
     for (name, on) in [
         ("confirm_general", 1),
@@ -947,13 +962,16 @@ fn config(b: &mut Builder) {
         }
     }
     // The routing blocks (OSC document p.22), as a full-size X32 has them
-    // (the owner's choice, November 2026; an X32 Compact, with 16 local
-    // inputs, takes 17-32 from AES50 A). The IN / PLAY blocks feed the
-    // channels (step 10a), the others the outputs (10b).
+    // (the owner's choice, November 2026), but for the card: it is the
+    // computer's interface, so the channels take inputs 1-32 from it and its
+    // outputs play the output signals (the owner, December 2026:
+    // `X32_FACTORY_CARD`). The IN / PLAY blocks feed the channels (step 10a),
+    // the others the outputs (10b). The server keeps them, and reads them back
+    // from the engine when a show changes it (`Console::sync_routing`).
     b.leaf("/config/routing", "routswitch", t, Ty::Enum(&["REC", "PLAY"]), Bind::RoutSwitch, int(0));
     let blocks = ["1-8", "9-16", "17-24", "25-32"];
     for (k, name) in blocks.iter().enumerate() {
-        b.leaf("/config/routing/IN", name, t, ROUTING_IN, Bind::RoutingIn(k), int(k as i32));
+        b.leaf("/config/routing/IN", name, t, ROUTING_IN, Bind::RoutingIn(k), int(16 + k as i32));
     }
     b.leaf("/config/routing/IN", "AUX", t, ROUTING_AUX, Bind::RoutingIn(4), int(0));
     for (node, factory) in [("AES50A", [20, 21, 20, 21, 22, 23]), ("AES50B", [20, 21, 20, 21, 22, 23])] {
@@ -962,7 +980,7 @@ fn config(b: &mut Builder) {
         }
     }
     for (k, name) in blocks.iter().enumerate() {
-        b.leaf("/config/routing/CARD", name, t, ROUTING_NET, Bind::Outputs, int(k as i32));
+        b.leaf("/config/routing/CARD", name, t, ROUTING_NET, Bind::Outputs, int(X32_FACTORY_CARD[k]));
     }
     for (k, name) in ["1-4", "5-8", "9-12", "13-16"].iter().enumerate() {
         let ty = if k % 2 == 0 { ROUTING_OUT_A } else { ROUTING_OUT_B };
@@ -1218,11 +1236,18 @@ fn key_filter(b: &mut Builder, f: &str, t: Target) {
 #[derive(Debug, Default)]
 pub struct State {
     values: Mutex<HashMap<usize, Val>>,
+    /// What the routing blocks decided in the engine when the map last
+    /// looked (`Console::routing_print`).
+    seen: Mutex<Vec<i32>>,
 }
 
 impl State {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<usize, Val>> {
         self.values.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn seen(&self) -> std::sync::MutexGuard<'_, Vec<i32>> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn get(&self, i: usize) -> Option<Val> {
@@ -1249,7 +1274,7 @@ pub struct Console<'a> {
 
 impl<'a> Console<'a> {
     pub fn new(engine: &'a Engine, state: &'a State) -> Self {
-        Self {
+        let c = Self {
             engine,
             state,
             tree: Tree::get(),
@@ -1258,6 +1283,91 @@ impl<'a> Console<'a> {
             bus: engine.strips(StripKind::Bus),
             main: engine.strips(StripKind::Main),
             mtx: engine.strips(StripKind::Matrix),
+        };
+        c.sync_routing();
+        c
+    }
+
+    /// What the routing blocks decide in the engine: the channels' and aux
+    /// ins' sources, and the outputs the blocks patch.
+    fn routing_print(&self) -> Vec<i32> {
+        let patch = self.engine.output_patch();
+        let inputs = self.ch.iter().chain(&self.aux).map(|s| s.params.input_left.load(Relaxed));
+        let outputs = OUTPUT_BLOCKS.iter().flat_map(|&(_, base, blocks, size)| (0..blocks as i32 * size).map(move |k| base + k));
+        inputs.chain(outputs.map(|port| patch.get(port))).collect()
+    }
+
+    /// Reads the routing blocks back from the engine when what they decide
+    /// changed behind the map's back (a show or scene loaded, the app's
+    /// routing pages): the server keeps them, and shows don't save them.
+    fn sync_routing(&self) {
+        if self.engine.profile() != livedaw_engine::Profile::X32 {
+            return;
+        }
+        let print = self.routing_print();
+        {
+            let mut seen = self.state.seen();
+            if *seen == print {
+                return;
+            }
+            *seen = print;
+        }
+        self.read_back_routing();
+    }
+
+    /// The engine holds what the map just wrote: nothing to read back.
+    fn note_routing(&self) {
+        if self.engine.profile() == livedaw_engine::Profile::X32 {
+            *self.state.seen() = self.routing_print();
+        }
+    }
+
+    /// Each routing block takes the choice that explains most of what its
+    /// ports carry (channel n its input n, aux in k its aux input k, each
+    /// output what the block plays there), keeping its own unless another
+    /// explains more. The IN or PLAY blocks, as `routswitch` picks them.
+    fn read_back_routing(&self) {
+        let group = if self.value_at("/config/routing/routswitch") == 1 { "PLAY" } else { "IN" };
+        for (b, name) in ["1-8", "9-16", "17-24", "25-32", "AUX"].iter().enumerate() {
+            let (strips, count) = if b < 4 { (self.ch.get(8 * b..).unwrap_or(&[]), 8) } else { (&self.aux[..], 6) };
+            let input = |k: i32| strips.get(k as usize).map(|s| s.params.input_left.load(Relaxed));
+            self.pick(&format!("/config/routing/{group}/{name}"), |c| {
+                let port = |k| if b < 4 { in_block_port(c, k) } else { aux_port(c, k) };
+                (0..count).filter(|&k| port(k).is_some() && input(k) == port(k)).count()
+            });
+        }
+        let patch = self.engine.output_patch();
+        for (node, base, blocks, size) in OUTPUT_BLOCKS {
+            for b in 0..blocks {
+                let (name, four) = if node == "OUT" { (OUT_BLOCKS[b], Some(b % 2 == 1)) } else { (NET_BLOCKS[b], None) };
+                let first = base + b as i32 * size;
+                self.pick(&format!("/config/routing/{node}/{name}"), |c| {
+                    (0..size)
+                        .filter(|&k| {
+                            let source = self.block_source(c, k, four);
+                            source >= 0 && patch.get(first + k) == source
+                        })
+                        .count()
+                });
+            }
+        }
+    }
+
+    /// Sets the kept block at `path` to the choice `score` rates highest,
+    /// keeping its own on a tie.
+    fn pick(&self, path: &str, score: impl Fn(i32) -> usize) {
+        let Some(Found::Leaf(i)) = self.tree.find(path) else { return };
+        let Ty::Enum(names) = self.tree.entries[i].ty else { return };
+        let current = self.get(i).int();
+        let (mut best, mut most) = (current, score(current));
+        for c in 0..names.len() as i32 {
+            let n = score(c);
+            if n > most {
+                (best, most) = (c, n);
+            }
+        }
+        if best != current {
+            self.state.set(i, Val::Int(best));
         }
     }
 
@@ -1325,7 +1435,9 @@ impl<'a> Console<'a> {
         if let Some(partner) = self.linked_partner(&e.path) {
             self.set_one(partner, v.clone());
         }
-        self.set_one(i, v)
+        let v = self.set_one(i, v);
+        self.note_routing();
+        v
     }
 
     fn set_one(&self, i: usize, v: Val) -> Val {
@@ -1541,7 +1653,7 @@ impl<'a> Console<'a> {
             patch.set(AUX_OUT + k, self.output_signal("aux", k + 1));
             self.apply_signal_settings(AUX_OUT + k, Some(("aux", k + 1)));
         }
-        let names = ["1-8", "9-16", "17-24", "25-32", "33-40", "41-48"];
+        let names = NET_BLOCKS;
         for (group, base, blocks) in [("AES50A", AES50_A, 6), ("AES50B", AES50_B, 6), ("CARD", CARD, 4)] {
             for (b, name) in names.iter().enumerate().take(blocks) {
                 let choice = self.value_at(&format!("/config/routing/{group}/{name}"));
@@ -1583,6 +1695,7 @@ impl<'a> Console<'a> {
             }
             Bind::TapeGain(port) => return Some(Val::Real(self.engine.usb().rec_trim(port).clamp(-6.0, 24.0))),
             Bind::AutomixEnable(k) => return on(self.engine.controls.automix_enable.get(k)?.load(Relaxed)),
+            Bind::ClockRate => return Some(Val::Int(i32::from(self.engine.sample_rate().round() as i64 == 44100))),
             Bind::Monitor(k) => {
                 let c = &self.engine.controls;
                 return match k {
@@ -1762,6 +1875,7 @@ impl<'a> Console<'a> {
                 self.engine.usb().set_rec_trim(port, v.real().clamp(-6.0, 24.0));
                 return true;
             }
+            Bind::ClockRate => return true,
             Bind::Monitor(k) => {
                 let c = &self.engine.controls;
                 match k {

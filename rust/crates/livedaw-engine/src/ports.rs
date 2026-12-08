@@ -113,8 +113,10 @@ pub static WING_PORT_GROUPS: &[PortGroup] = &[
 /// menus are laid out by place: `routing::Group`), named and numbered as the
 /// X32 numbers its ports (`profile::x32_ports`, `livedaw-x32`'s `map::ports`):
 /// inputs local 1-32, AES50 A and B 1-48, the card's 1-32, aux in 1-6; outputs
-/// local 1-16, aux out 1-6, AES50 A and B, the card, P16 1-16. The places the
-/// X32 has nothing for (AES/EBU in, ST CONNECT's inputs, USB AUDIO, DANTE) are n/a.
+/// local 1-16, aux out 1-6, AES50 A and B, the card, P16 1-16. The card is the
+/// computer's interface (INTERFACE 1-32), so the INTERFACE place stays empty, as
+/// VIRGIL's does (Virgil is the Universal Mixer's). The places the X32 has
+/// nothing for (AES/EBU in, ST CONNECT's inputs, USB AUDIO, DANTE) are n/a.
 pub static X32_PORT_GROUPS: &[PortGroup] = &[
     PortGroup::new("LOCAL IN", "LCL", IN, Some(0), 32),
     PortGroup::new("AUX IN", "AUX", IN, Some(160), 6),
@@ -122,7 +124,8 @@ pub static X32_PORT_GROUPS: &[PortGroup] = &[
     PortGroup::new("OSCILLATOR", "OSC", IN, Some(OSC_SOURCE_BASE), NUM_OSCILLATORS as i32),
     PortGroup::new("AES50 A", "A", BOTH, Some(32), WING_BLOCK),
     PortGroup::new("AES50 B", "B", BOTH, Some(80), WING_BLOCK),
-    PortGroup::new("CARD", "CARD", BOTH, Some(128), 32),
+    // The card slot: the computer's interface, INTERFACE 1-32 in and out.
+    PortGroup::new("CARD", "CARD", BOTH, Some(INTERFACE_SOURCE_BASE), 32),
     PortGroup::new("P16", "P16", OUT, Some(160), 16),
     PortGroup::new("USB AUDIO", "USB", BOTH, None, 32),
     PortGroup::new("WLIVE PLAY", "PLAY", IN, Some(PLAYBACK_SOURCE_BASE), NUM_PLAYBACK_CHANNELS as i32),
@@ -529,9 +532,14 @@ mod tests {
                 assert!(source_index(i).is_some() || strip_source(i).is_some(), "{} {}", group.prefix, n + 1);
             }
         }
-        // As livedaw-x32 numbers them: AES50 A 1 is input 33, the card's 1 is 129, aux in 1 161.
+        // As livedaw-x32 numbers them: AES50 A 1 is input 33, aux in 1 161; the
+        // card's 1 is INTERFACE 1, in and out.
+        let interface = crate::sources::INTERFACE_SOURCE_BASE;
         assert_eq!(group_of(g, false, 32).map(|(g, n)| (g.prefix, n)), Some(("A", 0)));
-        assert_eq!(group_of(g, false, 128).map(|(g, n)| (g.prefix, n)), Some(("CARD", 0)));
+        assert_eq!(group_of(g, false, 128), None);
+        assert_eq!(group_of(g, false, interface).map(|(g, n)| (g.prefix, n)), Some(("CARD", 0)));
+        assert_eq!(group_of(g, true, interface + 31).map(|(g, n)| (g.name, n)), Some(("CARD", 31)));
+        assert_eq!(group_of(g, false, interface + 32), None);
         assert_eq!(group_of(g, false, 160).map(|(g, n)| (g.prefix, n)), Some(("AUX", 0)));
         assert_eq!(group_of(g, true, 17).map(|(g, n)| (g.name, n)), Some(("AUX OUT", 1)));
         assert_eq!(group_of(g, true, 160).map(|(g, n)| (g.name, n)), Some(("P16", 0)));

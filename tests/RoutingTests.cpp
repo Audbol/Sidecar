@@ -137,7 +137,7 @@ public:
             routing::setProfile (ld::kProfileX32);
             expectEquals (juce::String (routing::info (Group::Aes50C).name), juce::String ("CARD"));
             expectEquals (inputPortName (32), juce::String ("A 1"));
-            expectEquals (inputPortName (128), juce::String ("CARD 1"));
+            expectEquals (inputPortName (ld::kInterfaceSourceBase), juce::String ("CARD 1")); // the card is the computer's interface
             expectEquals (inputPortName (161), juce::String ("AUX 2"));
             expect (routing::groupOfOutput (17) == Group::AuxOut);
             expectEquals (routing::outputNumber (17), 2);

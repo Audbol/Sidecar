@@ -62,6 +62,7 @@ public:
             usbTrim (display, engine);
             automix (display, engine);
             outputInvert (display, engine);
+            foreignBlock (display, engine);
         }
         {
             beginTest ("SETUP > global: the console's clock is kept between runs");
@@ -221,6 +222,44 @@ public:
         display.getEncoder (0).turn.set (0.0f);
         ch[0]->params.postInsert().weight = 0.0f;
         expect (! display.createComponentSnapshot (display.getLocalBounds()).isNull(), "the page draws");
+        display.showScreen (S::Home, 0);
+    }
+
+    void foreignBlock (ui::x32::Display& display, MixerEngine& engine)
+    {
+        using S = ui::x32::Display::Screen;
+        beginTest ("HOME: another console's EQ shows its own parameters, six per layer");
+        auto& s = *engine.getChannels()[0];
+        const auto& all = models::tableAll (models::ChannelEq);
+        int wing = -1;
+        for (size_t i = 0; i < all.size(); ++i)
+            if (all[i].foreign && all[i].token == "STD")
+                wing = (int) i;
+        expect (wing >= (int) models::table (models::ChannelEq).size(), "the WING's EQ, past the X32's own");
+        if (wing < 0)
+            return;
+        const auto& m = all[(size_t) wing];
+        const int was = s.params.eq().model.load();
+        s.setModel (ModelBlock::Eq, wing);
+        display.showScreen (S::Home, 4);
+        expectEquals (display.getEncoder (0).pushLabel, juce::String ("EQ"));
+        expectEquals (display.getEncoder (1).turn.label, m.params[1].label);
+        display.getEncoder (1).turn.set (0.0f);
+        const float low = s.params.eq().values[1].load();
+        display.getEncoder (1).turn.set (1.0f);
+        expect (s.params.eq().values[1].load() > low, "the encoder turns the WING's parameter");
+        const bool on = s.params.eq().on.load();
+        display.pushEncoder (0);
+        expect (s.params.eq().on.load() != on, "the first push turns the block over");
+        display.pushEncoder (0);
+        expect (m.params.size() > 6, "the WING's EQ has more than six parameters");
+        display.setLayer (1);
+        expectEquals (display.getEncoder (0).turn.label, m.params[6].label);
+        expect (! display.createComponentSnapshot (display.getLocalBounds()).isNull(), "the page draws");
+        // Back to the X32's own EQ: its own page.
+        s.setModel (ModelBlock::Eq, was);
+        display.showScreen (S::Home, 4);
+        expectEquals (display.getEncoder (0).pushLabel, juce::String ("LOW CUT"));
         display.showScreen (S::Home, 0);
     }
 

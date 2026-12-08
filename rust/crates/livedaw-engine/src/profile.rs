@@ -571,14 +571,16 @@ pub fn x32_output_signal(signal: i32) -> i32 {
     }
 }
 
-/// The interface outputs as the X32 numbers its own: local 1-16, aux out
-/// 1-6, AES50 A 1-48, AES50 B 1-48, the card's 1-32, P16 1-16 (from 0).
+/// The X32's outputs as the engine numbers them: its own local 1-16, aux out
+/// 1-6, AES50 A 1-48, AES50 B 1-48 and P16 1-16 (from 0), and the card's 1-32,
+/// which is the computer's audio interface (INTERFACE 1-32: the X32 has the
+/// devices' groups, `ProfileSpec::device_ports`).
 pub mod x32_ports {
     pub const LOCAL_OUT: i32 = 0;
     pub const AUX_OUT: i32 = 16;
     pub const AES50_A: i32 = 32;
     pub const AES50_B: i32 = 80;
-    pub const CARD: i32 = 128;
+    pub const CARD: i32 = crate::sources::INTERFACE_SOURCE_BASE;
     pub const P16: i32 = 160;
 }
 
@@ -586,19 +588,27 @@ pub mod x32_ports {
 /// 1-14, then Main L and R on 15-16, as a full-size X32 has them.
 pub const X32_FACTORY_OUTPUTS: [i32; 16] = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 1, 2];
 
+/// Sidecar's factory card blocks (`/config/routing/CARD/1-8` .. `25-32`): the
+/// card is the computer's interface, so its outputs 1-16 play the output signals
+/// 1-16 (`OUT1-8`, `OUT9-16`), 17-24 the aux outputs' signals and the monitor
+/// (`AUX1-6/Mon`) and 25-32 the local inputs 25-32 (`AN25-32`, as a real X32's
+/// factory has them), where a real X32's card records the local inputs 1-32.
+pub const X32_FACTORY_CARD: [i32; 4] = [20, 21, 24, 3];
+
 /// A new X32's output patch (`ProfileSpec::factory_outputs`), as its factory
-/// routing blocks give it: local outputs 1-16 and AES50 A and B 1-16 and 17-32
-/// the output signals 1-16 (`OUT1-8`, `OUT9-16`); the card's 1-32 the local
-/// inputs 1-32 (`AN1-8` ...). P16 and the aux outputs start OFF.
+/// routing blocks give it: local outputs 1-16, AES50 A and B 1-16 and 17-32
+/// and the card's 1-16 the output signals 1-16 (`OUT1-8`, `OUT9-16`); the
+/// card's 25-32 the local inputs 25-32 (`X32_FACTORY_CARD`). P16 and the aux
+/// outputs (and so the card's 17-22) start OFF.
 fn x32_factory_outputs(_spec: &ProfileSpec, patch: &crate::routing::OutputPatch) {
     use x32_ports::*;
     for (k, &signal) in X32_FACTORY_OUTPUTS.iter().enumerate() {
         let source = x32_output_signal(signal);
-        for port in [LOCAL_OUT, AES50_A, AES50_A + 16, AES50_B, AES50_B + 16] {
+        for port in [LOCAL_OUT, AES50_A, AES50_A + 16, AES50_B, AES50_B + 16, CARD] {
             patch.set(port + k as i32, source);
         }
     }
-    for k in 0..32 {
+    for k in 24..32 {
         patch.set(CARD + k, k);
     }
 }
@@ -970,7 +980,9 @@ static X32: ProfileSpec = ProfileSpec {
     bus_fader: None,
     pan: PanLaw::WING,
     port_groups: X32_PORT_GROUPS,
-    device_ports: false,
+    // Its card slot is the computer's interface (`x32_ports::CARD`); VIRGIL
+    // only in the Universal Mixer's routing (the owner, 2026-12-08).
+    device_ports: true,
     models: &livedaw_dsp::x32::MODELS,
     remotes: Remotes { midi: Some(MidiProtocol::X32), network: &[NetworkProtocol::X32Osc] },
     palette: Palette::X32,

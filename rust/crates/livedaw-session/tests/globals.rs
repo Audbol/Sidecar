@@ -194,6 +194,31 @@ fn old_shows_move_their_ports_to_the_interface() {
     assert_eq!(again.sources().params()[i].gain_db.load(), 30.0);
 }
 
+/// An X32 show from before: the X32's card slot is the computer's interface
+/// now, so what the interface played on the X32's own ports moves to the card
+/// (INTERFACE, `x32_ports::CARD`) and sounds as before.
+#[test]
+fn old_x32_shows_move_their_ports_to_the_card() {
+    use livedaw_engine::profile::x32_ports::{CARD, LOCAL_OUT};
+    use livedaw_engine::routing::strip_source_input;
+    let bus1 = strip_source_input(StripKind::Bus, 0, 0);
+    let old = xml::parse(&format!(
+        r#"<Console version="4" profile="x32"><Config/><Channels>
+             <Strip id="1"><Route inL="0" outL="-1"/></Strip>
+           </Channels><Patch><Out port="0" src="{bus1}"/></Patch></Console>"#
+    ))
+    .unwrap();
+    let engine = Engine::new(0);
+    console::load_console(&engine, &old, &mut NoPlugins, false);
+    assert_eq!(engine.profile(), livedaw_engine::Profile::X32);
+    let ch = engine.channel_at(0).unwrap();
+    assert_eq!(ch.params.input_left.load(Relaxed), CARD, "LOCAL IN 1 was the interface's input 1: the card's 1");
+    assert_eq!(engine.output_patch().get(CARD + LOCAL_OUT), bus1, "local output 1 was the interface's output 1");
+    assert_eq!(engine.output_patch().get(LOCAL_OUT), -1);
+    let saved = console::save_console(&engine, &mut NoPlugins);
+    assert_eq!(saved.int_or("devicePorts", 0), 1);
+}
+
 #[test]
 fn scenes_recall_the_monitor_paths_with_routing() {
     let engine = Engine::new(0);
