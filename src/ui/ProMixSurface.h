@@ -241,6 +241,8 @@ namespace promix
         };
 
         const std::vector<Field>& getFields() const noexcept { return fields; }
+        /** The LCD's dots as last painted (240 x 64, row by row, 1 a dark dot), for tests. */
+        const std::vector<uint8_t>& getDots() const noexcept { return shownDots; }
         int getCursor() const noexcept { return focus; }
         /** Whether field `f` shows a choice waiting for ENTER, flashing. */
         bool isFlashing (const Field& f) const;
@@ -258,6 +260,17 @@ namespace promix
         void paintPage (juce::Graphics&);
         /** METER, PAN, COMP's first pages and EQ, dot for dot as photographed; false for any other page. */
         bool paintExactPage (juce::Graphics&);
+        /** The pages laid out dot for dot from the User's Guide's pictures, in the photographed
+            pages' style; false for a page that isn't (yet). */
+        bool paintGuidePage (juce::Graphics&);
+        /** A program list (COMP's, an effect's, the EQ library's) on the dots: `rows` rows from
+            `y0`, the chosen one inverted under the cursor (framed when the cursor is elsewhere);
+            `centred` keeps the chosen one in the middle row (COMP's), else it scrolls. */
+        void paintProgramList (juce::Graphics&, const Field& list, int rows, int y0, int width, bool focused, bool centred) const;
+        /** A meter at a page's right on the dots (RTN, SEND3, COMP's GR / OUT): its scale, its rules. */
+        void paintMeterScale (juce::Graphics&, int scaleX, std::initializer_list<int> ticks) const;
+        /** A field box in the page's fractions, from a rectangle on the LCD's dots. */
+        juce::Rectangle<float> dotBox (int x, int y, int w, int h) const;
         juce::Image lowRes, dotsImage;
         std::vector<uint8_t> shownDots;
         /** Draws the page on the LCD's dots: true when a dot changed (the dots' image then follows). */
@@ -301,8 +314,8 @@ namespace promix
         void runCcOut();
         /** Saves what the app settings keep of the Setup Memory (ProMixMidi::panelKey). */
         void savePanel();
-        /** The EQ program last recalled on each EQ strip (-1 none): the LIBRARY list's current one (p.22). */
-        std::array<int, 20> eqRecalled;
+        /** Saves the Backup Memory (PEAK HOLD, the EQ strips' current programs, MEMORY PROTECT). */
+        void saveBackup();
         /** BULK DUMP/REQUEST going out INTERVAL TIME apart (p.85), and what it says when done. */
         bool bulkRunning = false;
         juce::String bulkDone;
@@ -333,8 +346,8 @@ namespace promix
         void leavingPage();
         /** PAN's and PHASE's cursor on SEL CH's control (pp.20, 26). */
         void followStrip();
-        /** METER's PEAK HOLD (p.19), and the peaks it holds (cleared when the page goes). */
-        bool peakHold = false;
+        /** METER's PEAK HOLD (p.19; the console's Backup Memory), and the peaks it holds (cleared when the page goes). */
+        bool peakHold() const;
         mutable std::array<int, 16> peaks {};
         std::array<int, 15> titleChars {};
         /** What TITLE EDIT names: a memory (-1), or a program of library 0-2 (its number, its target), and where it came from. */
@@ -400,7 +413,8 @@ public:
     static constexpr const char* protectKey = "promix.memoryProtect";
     static constexpr const char* libraryKey = "promix.library"; // ProMixMidi::libraryKey
     int getMemory() const noexcept { return memory; }
-    void setMemory (int m) { memory = juce::jlimit (0, 50, m); repaint(); }
+    /** The memory shown (0-50), kept in the console's Backup Memory. */
+    void setMemory (int m);
     void store();
     void recall();
 

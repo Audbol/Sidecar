@@ -125,6 +125,77 @@ public:
         for (int f = 0; f < 16 && 2 + f < v.size(); ++f)
             setLocalLevel (f, v[2 + f].getIntValue());
     }
+    /** The Backup Memory (Add-21; Sidecar's 72 bytes, livedaw-promix `Backup`): MEMORY
+        PROTECT of 01-25 and 26-50, the memory number shown, METER's PEAK HOLD and each EQ
+        strip's current EQ program; kept in the app settings (ProMixMidi::backupKey). */
+    enum BackupByte
+    {
+        BackupProtect = 0, // and 1
+        BackupMemory = 2,
+        BackupPeakHold = 3,
+        BackupEq = 4 // to 23: CH1-16, ST IN, RTN1-2, ST OUT; 0x7f none
+    };
+    std::vector<uint8_t> getBackup() const
+    {
+        std::vector<uint8_t> out (72);
+        out.resize ((size_t) juce::jmax (0, ld::ld_promix_backup (handle, out.data(), out.size())));
+        return out;
+    }
+    void setBackup (const std::vector<uint8_t>& b) { ld::ld_promix_set_backup (handle, b.data(), b.size()); }
+    int backupByte (int i) const
+    {
+        const auto b = getBackup();
+        return juce::isPositiveAndBelow (i, (int) b.size()) ? b[(size_t) i] : 0;
+    }
+    void setBackupByte (int i, int value)
+    {
+        auto b = getBackup();
+        if (juce::isPositiveAndBelow (i, (int) b.size()))
+        {
+            b[(size_t) i] = (uint8_t) juce::jlimit (0, 127, value);
+            setBackup (b);
+        }
+    }
+    /** MEMORY PROTECT of memories 01-25 (`half` 0) or 26-50 (1), p.65. */
+    bool isProtected (int half) const { return backupByte (BackupProtect + juce::jlimit (0, 1, half)) != 0; }
+    void setProtected (int half, bool on) { setBackupByte (BackupProtect + juce::jlimit (0, 1, half), on ? 1 : 0); }
+    /** The scene memory number shown (0-50). */
+    int shownMemory() const { return backupByte (BackupMemory); }
+    void setShownMemory (int m) { setBackupByte (BackupMemory, juce::jlimit (0, 50, m)); }
+    /** METER's PEAK HOLD (p.19). */
+    bool peakHold() const { return backupByte (BackupPeakHold) != 0; }
+    void setPeakHold (bool on) { setBackupByte (BackupPeakHold, on ? 1 : 0); }
+    /** EQ strip `strip`'s (0-19) current EQ program (0-49; -1 none): the one last recalled or stored on it (p.22). */
+    int eqCurrent (int strip) const
+    {
+        const int v = juce::isPositiveAndBelow (strip, 20) ? backupByte (BackupEq + strip) : 0x7f;
+        return v < 50 ? v : -1;
+    }
+    void setEqCurrent (int strip, int program)
+    {
+        if (juce::isPositiveAndBelow (strip, 20))
+            setBackupByte (BackupEq + strip, juce::isPositiveAndBelow (program, 50) ? program : 0x7f);
+    }
+    /** The Backup Memory as text (its bytes as numbers), for the app settings, and back
+        (empty or short: left as it is). */
+    juce::String getBackupText() const
+    {
+        juce::StringArray v;
+        for (auto b : getBackup())
+            v.add (juce::String ((int) b));
+        return v.joinIntoString (" ");
+    }
+    void setBackupText (const juce::String& text)
+    {
+        juce::StringArray v;
+        v.addTokens (text, " ", "");
+        v.removeEmptyStrings();
+        std::vector<uint8_t> b;
+        for (const auto& x : v)
+            b.push_back ((uint8_t) juce::jlimit (0, 127, x.getIntValue()));
+        if (! b.empty())
+            setBackup (b);
+    }
     /** Bumped when received MIDI, a RESET or an initialization changes what the app keeps. */
     uint64_t memoryVersion() const { return ld::ld_promix_memory_version (handle); }
     /** Initialization (p.92): the user programs, both tables and the Edit Buffer as a new
