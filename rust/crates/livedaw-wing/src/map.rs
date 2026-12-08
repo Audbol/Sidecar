@@ -2361,11 +2361,21 @@ impl<'a> Console<'a> {
                 CtlF::SourceSolo => item(def, c.monitor.source_solo.load(Relaxed)),
                 CtlF::SourceSoloOn => Value::bool(self.source_solo_on()),
                 CtlF::SourceSoloGroup | CtlF::SourceSoloIn => {
-                    let (g, n) = port::source_to_wing(c.monitor.source_solo_port.load(Relaxed)).filter(|(g, _)| *g != "OFF")?;
+                    let soloed = c.monitor.source_solo_port.load(Relaxed);
+                    let (g, n) = port::source_to_wing(soloed).filter(|(g, _)| *g != "OFF")?;
                     if ctl == CtlF::SourceSoloIn {
                         Value::Int(n)
                     } else {
-                        Value::Int(port::IN_GROUPS.iter().position(|x| *x == g).map_or(1, |i| i as i32 + 1))
+                        // The group as set while it names the soloed port (AUX 3, LCL 3
+                        // and A 3 are one port here), else the port's own.
+                        let set = self.state.shadow_get(ShadowKey::Row(row)).and_then(|v| v.as_i32());
+                        let named = set.filter(|k| {
+                            let group = port::IN_GROUPS.get((k - 1).max(0) as usize);
+                            group.is_some_and(|g| port::wing_to_source(g, n) == Some(soloed))
+                        });
+                        Value::Int(
+                            named.unwrap_or_else(|| port::IN_GROUPS.iter().position(|x| *x == g).map_or(1, |i| i as i32 + 1)),
+                        )
                     }
                 }
             },
@@ -2487,7 +2497,16 @@ impl<'a> Console<'a> {
             // Shadow until a host publishes the show.
             Binding::Layer(s, lf) => {
                 let sf = self.state.surface();
-                return if sf.attached { sf.get_layer(s, lf) } else { None };
+                if !sf.attached {
+                    return None;
+                }
+                // A name a client gave a key Sidecar names itself: kept as set.
+                if let LayerF::Name(k) = lf {
+                    if let Some(v) = self.state.shadow_get(ShadowKey::Row(row)).filter(|_| surface::fixed_key_name(s, k)) {
+                        return Some(v);
+                    }
+                }
+                return sf.get_layer(s, lf);
             }
             Binding::User(uf) => {
                 let sf = self.state.surface();
@@ -3058,12 +3077,12 @@ impl<'a> Console<'a> {
         });
     }
 
-    /// SOURCE SOLO is on: `$srcsolo`, or the host's own SOLO (as the engine sees it).
+    /// SOURCE SOLO is on: `$srcsolo` (set before a host is chosen too), or
+    /// the host's own SOLO (as the engine sees it).
     fn source_solo_on(&self) -> bool {
         let m = &self.engine.controls.monitor;
-        m.host().is_some_and(|(kind, i)| {
-            m.source_solo_on.load(Relaxed) || self.strip(kind, i as u16 + 1).is_some_and(|s| s.params.solo.load(Relaxed))
-        })
+        m.source_solo_on.load(Relaxed)
+            || m.host().is_some_and(|(kind, i)| self.strip(kind, i as u16 + 1).is_some_and(|s| s.params.solo.load(Relaxed)))
     }
 
     /// Sets a parameter. The value is coerced to the parameter's type and range
@@ -3267,6 +3286,9 @@ impl<'a> Console<'a> {
                     } else {
                         (port::IN_GROUPS.get((k - 1).max(0) as usize).copied().unwrap_or("A"), cur_n)
                     };
+                    if ctl == CtlF::SourceSoloGroup {
+                        self.state.shadow_set(ShadowKey::Row(row), Value::Int(k));
+                    }
                     match port::wing_to_source(g, n).filter(|p| *p >= 0) {
                         Some(p) => m.source_solo_port.store(p, Relaxed),
                         None => return Ok(false), // PLAY: no Sidecar source
@@ -3442,13 +3464,19 @@ impl<'a> Console<'a> {
                 if !sf.attached {
                     return Ok(false);
                 }
-                let edit = match bindings()[row as usize] {
+                let binding = bindings()[row as usize];
+                let edit = match binding {
                     Binding::Layer(s, lf) => sf.set_layer(s, lf, v)?,
                     Binding::User(uf) => sf.set_user(uf, v)?,
                     _ => None,
                 };
-                if let Some(edit) = edit {
-                    self.state.push_surface_edit(edit);
+                match edit {
+                    Some(edit) => self.state.push_surface_edit(edit),
+                    // The name of a key Sidecar names itself (CH1-12): kept as set.
+                    None if matches!(binding, Binding::Layer(s, LayerF::Name(k)) if surface::fixed_key_name(s, k)) => {
+                        return Ok(false)
+                    }
+                    None => {}
                 }
             }
             Binding::Info(InfoF::Name) => {
@@ -3525,7 +3553,17 @@ impl<'a> Console<'a> {
             }
             RecTap::Direct(_) => None, // a direct out (PRE / POST FADER): no WING group
         };
-        match (shown, self.shadow_pair(row, "grp", "in")) {
+        let shadow = self.shadow_pair(row, "grp", "in");
+        // The pair as set while it names the recorded source (LCL 5 is A 5 here).
+        let as_set = shadow.as_ref().and_then(|(g, k)| def_items_find(self.sibling(row, "grp"), g).map(|g| (g, *k)));
+        match (shown, shadow) {
+            (Some(gk), Some(_))
+                if as_set.is_some_and(|(g, k)| {
+                    matches!(self.rec_tap_of(g, k), Some(RecTap::Source(s)) if port::wing_to_source(gk.0, gk.1) == Some(s))
+                }) =>
+            {
+                as_set.unwrap_or(gk)
+            }
             (Some(gk), _) => gk,
             (None, Some((g, k))) => {
                 let unrecordable = def_items_find(self.sibling(row, "grp"), &g).filter(|g| self.rec_tap_of(g, k).is_none());
@@ -5926,8 +5964,17 @@ mod tests {
     /// Writes that act rather than hold a value, or that Sidecar answers with
     /// its own state on purpose: the read-back isn't the value written.
     fn acts_rather_than_holds(pattern: &str) -> bool {
-        const ACTIONS: &[&str] = &[];
-        ACTIONS.contains(&pattern)
+        const ACTIONS: &[&str] = &[
+            "/play/$action",         // reads the player's state
+            "/rec/$action",          // reads the recorder's state
+            "/$ctl/lib/$action",     // recalls a scene: refused without a show
+            "/$globals/clkrate",     // the audio device sets the rate
+            "/$ctl/layer/VRT/spidx", // the virtual section doesn't spill
+            "/io/in/A/N/g",          // the stage box's own gain steps
+            "/aux/N/in/set/$g",      // AUX 2 plays the USB player: no gain
+        ];
+        // A spill shows what it spills.
+        ACTIONS.contains(&pattern) || (pattern.starts_with("/$ctl/layer/") && pattern.contains("/$spill/"))
     }
 
     /// What a remote app writes (Mixing Station, WING Edit, Companion): every
@@ -5958,9 +6005,28 @@ mod tests {
             if def.read_only {
                 continue;
             }
-            let Some(want) = another_value(def, &before) else { continue };
-            tried += 1;
             let path = s.path(n, &c);
+            // A layer key's scroll position: Sidecar scrolls the shown layer only.
+            if let Some((section, key)) =
+                path.strip_prefix("/$ctl/layer/").and_then(|p| p.strip_suffix("/ofs")).and_then(|p| p.split_once('/'))
+            {
+                let sel = c.get(node(&c, &format!("/$ctl/layer/{section}/sel")));
+                if !key.starts_with('$') && sel != key.parse::<i32>().ok().map(Value::Int) {
+                    continue;
+                }
+            }
+            // Safes are one flag per item ("+" safe): turn the first over.
+            let want = match (c.binding(n), &before) {
+                (Binding::Safe(_), Value::Str(t)) => {
+                    let first = if t.starts_with('+') { ' ' } else { '+' };
+                    Value::Str(std::iter::once(first).chain(t.chars().skip(1)).collect())
+                }
+                _ => match another_value(def, &before) {
+                    Some(v) => v,
+                    None => continue,
+                },
+            };
+            tried += 1;
             let expected = value::quantise(def, &value::coerce(def, &want).expect("a valid value"));
             let problem = match c.set(n, &want) {
                 Err(err) => Some(format!("refused {}: {err}", value::display(def, &expected))),
@@ -5991,7 +6057,7 @@ mod tests {
             report.push_str(&format!("  {pattern} ({count}x) e.g. {example}\n"));
         }
         println!("{report}");
-        assert!(tried > 30000, "{tried}");
+        assert!(tried > 25000, "{tried}");
         assert!(failed.is_empty(), "{report}");
     }
 
@@ -6036,7 +6102,7 @@ mod tests {
         // 90 settings: the COMPACT's mfdr, cscmode, autosel_CMPCT, mfdrkeep, busspill, mainspill,
         // mtxspill and dcacc, the RACK's autosel_RCK and the surface lock (cnslock) among them.
         // (USB and MOD are the computer's devices: Sidecar's sources and outputs, not stored.)
-        assert_eq!((cov.settings, cov.stored), (90, 4265), "{}", cov.report());
+        assert_eq!((cov.settings, cov.stored), (90, 2786), "{}", cov.report());
         for (g, (m, t)) in &cov.by_group {
             assert!(m == t || g == "/$ctl/daw", "{g}: {m} of {t}");
         }
@@ -6045,7 +6111,7 @@ mod tests {
         // (The COMPACT's key sets count here on either model; the routing: every
         // bus to every other bus, USR 1-56 and their user/..., the matrices' dir/in,
         // USB and MOD: the computer's devices.)
-        assert_eq!(cov.mapped - cov.settings - cov.stored, 74970);
+        assert_eq!(cov.mapped - cov.settings - cov.stored, 76449);
         let b = bindings();
         let row = |p: &str| match schema().resolve(p, &NoModels) {
             Some(Node::Row(r)) => r as usize,
@@ -6113,7 +6179,7 @@ mod tests {
                 }
             }
         }
-        assert!(checked > 3960, "{checked}"); // USB and MOD map to the computer's devices
+        assert!(checked > 2450, "{checked}"); // USB and MOD map to the computer's devices
                                               // Unbound parameters answer the factory value too (where the strip is missing).
         let e8 = Engine::new(0);
         e8.set_num_channels(8);

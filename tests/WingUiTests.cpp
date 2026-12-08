@@ -1111,7 +1111,7 @@ private:
                         expect (print >= win.minPrint - (key->getLabel().containsChar ('\n') ? 1.0f : 0.0f),
                                 tag + ": " + key->getLabel().replace ("\n", " ") + " prints " + juce::String (print, 1) + " px");
                     }
-                    expect (keys >= 12, tag + ": " + juce::String (keys) + " keys");
+                    expect (keys >= 7, tag + ": " + juce::String (keys) + " keys"); // five layer keys and the two arrows
                     int screenKeys = 0;
                     const juce::StringArray screenKeyNames { "HOME", "EFFECTS", "METERS", "ROUTING", "SETUP", "LIBRARY", "UTILITY" };
                     for (auto* b : findAll<juce::Button> (skin))

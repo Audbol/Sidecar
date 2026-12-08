@@ -404,8 +404,10 @@ public:
     std::function<bool()> litState;
     void pollAt (int hz) { startTimerHz (hz); }
 
-    /** Held down, or held with a right-click in the last few seconds. */
-    bool isHeld() const { return isDown() || juce::Time::getMillisecondCounter() < latchedUntil; }
+    /** Held down, or held with a right-click in the last few seconds. (Held
+        by the pointer: a click from code flashes the key down until it is
+        painted, and an unpainted key would stay down.) */
+    bool isHeld() const { return pointerDown || juce::Time::getMillisecondCounter() < latchedUntil; }
     void releaseHold()
     {
         latchedUntil = 0;
@@ -494,27 +496,33 @@ public:
             return;
         }
         downAt = juce::Time::getMillisecondCounter();
+        pointerDown = true;
         juce::Button::mouseDown (e);
     }
 
     void mouseUp (const juce::MouseEvent& e) override
     {
         if (holdDone && ! isDown())
+        {
+            pointerDown = false;
             return;
+        }
         juce::Button::mouseUp (e);
+        pointerDown = false;
     }
 
 private:
     using juce::Button::clicked;
     void clicked() override
     {
-        if (! holdDone && onPress != nullptr)
+        // The click that ends a hold isn't a press; a click from code always is.
+        if ((! holdDone || ! pointerDown) && onPress != nullptr)
             onPress();
     }
 
     void timerCallback() override
     {
-        if (isDown() && ! holdDone && juce::Time::getMillisecondCounter() - downAt >= 500u)
+        if (pointerDown && ! holdDone && juce::Time::getMillisecondCounter() - downAt >= 500u)
         {
             holdDone = true;
             if (onHold != nullptr)
@@ -531,7 +539,7 @@ private:
     }
 
     juce::uint32 downAt = 0, latchedUntil = 0;
-    bool holdDone = false, shownLatched = false;
+    bool holdDone = false, shownLatched = false, pointerDown = false;
 };
 
 //==============================================================================

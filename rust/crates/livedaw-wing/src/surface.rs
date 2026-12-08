@@ -432,6 +432,9 @@ pub struct SurfaceSection {
     /// `sel` and `spidx`.
     pub sel: i32,
     pub spill: i32,
+    /// The key `sel` names beneath a spill: what the section shows again
+    /// when a client ends the spill.
+    pub key_sel: i32,
     /// The scroll position of the shown layer (or spill).
     pub offset: i32,
     /// The WING's layer keys.
@@ -562,6 +565,13 @@ fn user_key(id: &str) -> Option<usize> {
     livedaw_session::layers::USER_KEYS.iter().position(|k| *k == id)
 }
 
+/// Key `k` of surface section `s` is one Sidecar names itself (CH1-12,
+/// DCA): not a USER key or a virtual layer, which clients rename.
+pub fn fixed_key_name(s: u8, k: u8) -> bool {
+    let section = s as usize;
+    section != VRT && keys(section).get(k as usize).is_some_and(|id| user_key(id).is_none())
+}
+
 /// Where a key's own name is kept: the upper's, then the lower's.
 fn key_name_index(slot: CcSlot) -> usize {
     usize::from(slot == CcSlot::Down)
@@ -615,6 +625,7 @@ impl Surface {
                 let key = usize::try_from(int - 1).ok().filter(|&k| k < keys(section).len());
                 key.map(|key| {
                     sec.sel = int;
+                    sec.key_sel = int;
                     sec.spill = 0;
                     sec.offset = 0;
                     SurfaceEdit::Select { section, key }
@@ -624,7 +635,7 @@ impl Surface {
             LayerF::SpillIndex if section == VRT => None,
             LayerF::SpillIndex => spill_kind(int, None).map(|_| {
                 sec.spill = int;
-                sec.sel = if int == 0 { sec.sel } else { SEL_SPILL };
+                sec.sel = if int == 0 { sec.key_sel } else { SEL_SPILL };
                 SurfaceEdit::Spill { section, spill: int }
             }),
             LayerF::Offset(k) => (sec.spill == 0 && sec.sel == k as i32 + 1).then(|| {
@@ -1479,21 +1490,23 @@ fn publish_section(
         .collect();
     let no_spill = || SurfaceLayer { name: SPILL_NAME.into(), ..SurfaceLayer::default() };
     if !live {
-        return SurfaceSection { sel: 1, spill: 0, offset: 0, keys, spill_layer: no_spill() };
+        return SurfaceSection { sel: 1, spill: 0, key_sel: 1, offset: 0, keys, spill_layer: no_spill() };
     }
     let spill = layers.spill(section);
     let selected = layers.selected(section);
-    let sel = if spill.is_some() {
-        SEL_SPILL
-    } else {
-        // A user layer selected by its id shows on its USER key.
-        let as_key = layers.user_layers().iter().take(2).position(|l| l.id == selected).map(|u| USER_KEY_IDS[u]);
-        let id = as_key.unwrap_or(selected);
-        ids.iter().position(|k| *k == id).map_or(SEL_NO_KEY, |k| k as i32 + 1)
-    };
+    // A user layer selected by its id shows on its USER key; a layer id of
+    // another model (the full console's CH1-12 on a RACK) on the key that
+    // shows it.
+    let as_key = layers.user_layers().iter().take(2).position(|l| l.id == selected).map(|u| USER_KEY_IDS[u]);
+    let id = as_key.map_or_else(
+        || if ids.contains(&selected) { selected.to_owned() } else { layers.find_layer_for(section, console, selected).id },
+        str::to_owned,
+    );
+    let key_sel = ids.iter().position(|k| *k == id).map_or(SEL_NO_KEY, |k| k as i32 + 1);
     SurfaceSection {
-        sel,
+        sel: if spill.is_some() { SEL_SPILL } else { key_sel },
         spill: spill.as_ref().map_or(0, spill_index),
+        key_sel,
         offset: layers.offset(section),
         keys,
         spill_layer: layers.spill_layer(engine, section).map(|l| num.layer(&l)).unwrap_or_else(no_spill),
@@ -1505,9 +1518,11 @@ fn publish_section(
 fn publish_virtual(layers: &LayerSet, num: &Numbering) -> SurfaceSection {
     let compact = layers.model().has_virtual_section();
     let selected = layers.selected(VIRTUAL_SECTION);
+    let sel = if compact { VIRTUAL_KEYS.iter().position(|k| *k == selected).map_or(1, |k| k as i32 + 1) } else { 1 };
     SurfaceSection {
-        sel: if compact { VIRTUAL_KEYS.iter().position(|k| *k == selected).map_or(1, |k| k as i32 + 1) } else { 1 },
+        sel,
         spill: 0,
+        key_sel: sel,
         offset: if compact { layers.offset(VIRTUAL_SECTION) } else { 0 },
         keys: (0..NUM_VIRTUAL_LAYERS).map(|i| layers.virtual_layer(i).map(|l| num.layer(&l)).unwrap_or_default()).collect(),
         spill_layer: SurfaceLayer { name: SPILL_NAME.into(), ..SurfaceLayer::default() },
