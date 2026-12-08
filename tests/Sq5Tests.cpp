@@ -79,6 +79,8 @@ public:
         followPrefs();
         delayUnits();
         talkbackHpf();
+        brightnessPrefs();
+        outputPolarity();
     }
 
 private:
@@ -796,6 +798,82 @@ private:
         touch (d, "Frequency");
         d.getRotaryBinding().set (1.0f);
         expectWithinAbsoluteError (hpf->freqHz.load(), ld::kTalkHpfMaxHz, 1.0f);
+        rig.surface = nullptr;
+    }
+
+    void brightnessPrefs()
+    {
+        beginTest ("Brightness: the screen, the LEDs, the strip LCDs and the light bar");
+        using namespace ui::sq5;
+        Sq5Rig rig;
+        ui::Sq5Surface skin (rig.ctx);
+        rig.surface = &skin;
+        skin.setSize (1920, 1080);
+        auto& d = skin.getDisplay();
+        expectEquals (brightness::percent (rig.settings, brightness::Touchscreen), 100, "full until set");
+        expectEquals (brightness::percent (rig.settings, brightness::Balance), 50, "the balance in the middle");
+        const auto mean = [&]
+        {
+            const auto image = d.createComponentSnapshot (d.getLocalBounds(), true, 1.0f);
+            float sum = 0.0f;
+            for (int y = 0; y < image.getHeight(); y += 8)
+                for (int x = 0; x < image.getWidth(); x += 8)
+                    sum += image.getPixelAt (x, y).getPerceivedBrightness();
+            return sum;
+        };
+        auto* mix = skin.findKey ("Mix 1");
+        const auto key = mix->onColour();
+
+        d.showScreen (Screen::Home);
+        touch (d, "Brightness");
+        expect (d.getScreen() == Screen::Setup && d.findField ("LEDs") >= 0, "Home's Brightness: Surface Prefs");
+        const float screen = mean();
+        touch (d, "Touchscreen");
+        d.getRotaryBinding().set (0.0f);
+        expectEquals (brightness::percent (rig.settings, brightness::Touchscreen), 0);
+        expectEquals (d.getRotaryBinding().text(), juce::String ("0 %"));
+        expect (mean() < screen * 0.5f, "the screen dims");
+
+        touch (d, "LEDs");
+        d.getRotaryBinding().set (0.0f);
+        expectEquals (brightness::percent (rig.settings, brightness::Leds), 0);
+        expect (mix->onColour().getBrightness() < key.getBrightness() * 0.5f, "the keys' lights dim");
+        d.getRotaryBinding().set (1.0f);
+        expect (mix->onColour() == key, "and come back");
+
+        touch (d, "Light Bar Balance");
+        d.getRotaryBinding().set (0.0f);
+        expectEquals (brightness::percent (rig.settings, brightness::Balance), 0);
+        const auto normal = juce::Colour (0xff40a0a0);
+        expect (brightness::lightBarColour (normal, 50) == normal, "the balance's middle: the bar's own colour");
+        expect (brightness::lightBarColour (normal, 0).getBlue() > normal.getBlue(), "cooler");
+        expect (brightness::lightBarColour (normal, 100).getRed() > normal.getRed(), "warmer");
+        rig.surface = nullptr;
+    }
+
+    void outputPolarity()
+    {
+        beginTest ("An output socket's Polarity: its pop-up turns the hardware output over");
+        using namespace ui::sq5;
+        Sq5Rig rig;
+        ui::Sq5Surface skin (rig.ctx);
+        rig.surface = &skin;
+        skin.setSize (1920, 1080);
+        auto& d = skin.getDisplay();
+        const auto* h = rig.engine.getHandle();
+        d.showScreen (Screen::Io);
+        touch (d, "Outputs");
+        touch (d, "Sockets Local");
+        touch (d, "Socket 3");
+        expect (d.findField ("Socket Polarity") >= 0 && d.findField ("Socket 48V") < 0, "an output's pop-up: Polarity, no preamp");
+        expect (! ld::ld_engine_output_inverted (h, 2));
+        touch (d, "Socket Polarity");
+        expect (ld::ld_engine_output_inverted (h, 2), "turned over");
+        expect (! ld::ld_engine_output_inverted (h, 3), "that output only");
+        touch (d, "Socket Polarity");
+        expect (! ld::ld_engine_output_inverted (h, 2), "and back");
+        touch (d, "Socket Close");
+        expectEquals (d.findField ("Socket Polarity"), -1, "closed");
         rig.surface = nullptr;
     }
 };

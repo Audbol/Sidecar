@@ -330,3 +330,17 @@ fn a_show_with_more_fx_slots_brings_them_along() {
     console::load_console(&fresh, &xml::parse(&text).unwrap(), &mut NoPlugins, false);
     assert_eq!(fresh.num_fx(), 24);
 }
+
+#[test]
+fn output_polarity_survives_a_show_and_a_show_without_it_turns_it_back() {
+    let engine = Engine::new(0);
+    engine.console_io.set_output_inverted(3, true);
+    engine.console_io.set_output_inverted(200, true);
+    let other = round_trip(&engine);
+    assert!(other.console_io.output_inverted(3) && other.console_io.output_inverted(200));
+    assert!(!other.console_io.output_inverted(4));
+    // A show with no output turned over turns them back.
+    let text = console::save_console(&Engine::new(0), &mut NoPlugins).to_document();
+    console::load_console(&other, &xml::parse(&text).unwrap(), &mut NoPlugins, false);
+    assert!(!other.console_io.output_inverted(3) && !other.console_io.output_inverted(200));
+}

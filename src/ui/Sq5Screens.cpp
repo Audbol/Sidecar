@@ -225,6 +225,35 @@ namespace delayunits
     }
 } // namespace delayunits
 
+namespace brightness
+{
+    const char* key (int setting)
+    {
+        static const char* const keys[] = { "sq5.prefs.brightTouchscreen", "sq5.prefs.brightLeds", "sq5.prefs.brightLcds",
+                                            "sq5.prefs.lightBar", "sq5.prefs.lightBarBalance" };
+        return keys[juce::jlimit (0, numSettings - 1, setting)];
+    }
+
+    int percent (juce::PropertiesFile& settings, int setting)
+    {
+        return juce::jlimit (0, 100, settings.getIntValue (key (setting), setting == Balance ? 50 : 100));
+    }
+
+    void setPercent (juce::PropertiesFile& settings, int setting, int value) { settings.setValue (key (setting), juce::jlimit (0, 100, value)); }
+
+    float level (juce::PropertiesFile& settings, int setting)
+    {
+        const float p = (float) percent (settings, setting) / 100.0f;
+        return setting == LightBar ? p : 0.2f + 0.8f * p; // the light bar goes out; a backlight dims
+    }
+
+    juce::Colour lightBarColour (juce::Colour normal, int balance)
+    {
+        const float t = (float) (juce::jlimit (0, 100, balance) - 50) / 50.0f;
+        return t < 0.0f ? normal.interpolatedWith (juce::Colour (0xff5fa8ff), -t) : normal.interpolatedWith (juce::Colour (0xffffd8a0), t);
+    }
+} // namespace brightness
+
 namespace soft
 {
     juce::StringArray typeNames()
@@ -2247,9 +2276,22 @@ void Display::buildSurfaceSetup()
             .enabled = delayunits::isDistance (delayunits::units (ctx.settings));
         const float bx = x0 + 370.0f;
         add (Field::Header, { bx, top - 4, body.getRight() - bx, 18 }, "Brightness");
+        // Brightness: 0 to 100 % in steps of 5, as Sidecar draws the screen, the lights and the strips.
         int r = 0;
         for (const char* name : { "Touchscreen", "LEDs", "Channel Strip LCDs", "Light Bar Brightness", "Light Bar Balance" })
-            add (Field::Value, { bx + 34.0f, top + 20.0f + (float) r++ * 56.0f, 150, 46 }, name).enabled = false;
+        {
+            const int setting = r;
+            addValue ({ bx + 34.0f, top + 20.0f + (float) r++ * 56.0f, 150, 46 }, name,
+                      choiceBinding (name, 21, [this, setting] { return brightness::percent (ctx.settings, setting) / 5; },
+                                     [this, setting] (int v)
+                                     {
+                                         brightness::setPercent (ctx.settings, setting, v * 5);
+                                         if (onBrightnessChanged)
+                                             onBrightnessChanged();
+                                         repaint();
+                                     },
+                                     [] (int v) { return juce::String (v * 5) + " %"; }));
+        }
         return;
     }
 
@@ -4366,14 +4408,15 @@ void Display::buildIo()
         };
     }
 
-    // A local input socket's number opens its pop-up: 48V, Pad and Gain (p.26).
+    // A local socket's number opens its pop-up (p.28): an input's 48V, Pad and Gain, an output's Polarity.
     for (int col = 0; col < kIoCols && ioSocketFirst + col < cols; ++col)
-        if (ioTab == 0 && ioSocketType[0] == 0)
+        if (ioSocketType[ioTab == 0 ? 0 : 1] == 0)
         {
             const int x = ioSocketFirst + col;
             add (Field::Area, { r.getX() + (float) col * cw, r.getY() - 22.0f, cw, 20.0f }, "Socket " + juce::String (x + 1)).press = [this, x]
             {
                 ioSocketPopup = x;
+                ioSocketOutput = ioTab != 0;
                 rebuild();
             };
         }
@@ -4425,6 +4468,21 @@ void Display::buildIo()
             rebuild();
         };
         const int port = ioSocketPopup;
+        if (ioSocketOutput)
+        {
+            // An output socket's Polarity: the hardware output turned over (the engine's console I/O).
+            auto& polarity = add (Field::Button, { 292.0f, 196.0f, 72.0f, 32.0f }, "Socket Polarity");
+            polarity.caption = "Polarity";
+            polarity.colour = juce::Colours::orange;
+            polarity.enabled = port < ld::kPolarityPorts;
+            polarity.lit = [this, port] { return ld::ld_engine_output_inverted (ctx.engine.getHandle(), port); };
+            polarity.press = [this, port]
+            {
+                ld::ld_engine_set_output_inverted (ctx.engine.getHandle(), port, ! ld::ld_engine_output_inverted (ctx.engine.getHandle(), port));
+                repaint();
+            };
+            return;
+        }
         auto* src = port < 128 ? ctx.engine.getSource (port) : nullptr;
         auto& phantom = add (Field::Button, { 222.0f, 202.0f, 62.0f, 32.0f }, "Socket 48V");
         phantom.caption = "48V";
@@ -4602,7 +4660,7 @@ void Display::buildPatchLibrary()
 
 void Display::paintSocketPopup (juce::Graphics& g)
 {
-    // A local input socket's pop-up (p.26): the screen darkened, the panel, its title, X.
+    // A local socket's pop-up (pp.26, 28): the screen darkened, the panel, its title, X.
     g.setColour (juce::Colours::black.withAlpha (0.35f));
     g.fillRect (getLocalBounds().toFloat().withTrimmedTop ((float) kTitleBar));
     const juce::Rectangle<float> panel (176.0f, 140.0f, 304.0f, 108.0f), inner (190.0f, 168.0f, 276.0f, 72.0f);
@@ -4614,8 +4672,9 @@ void Display::paintSocketPopup (juce::Graphics& g)
     g.fillRoundedRectangle (inner, 4.0f);
     g.setColour (juce::Colours::white.withAlpha (0.6f));
     g.drawRoundedRectangle (inner, 4.0f, 1.0f);
-    text (g, { panel.getX(), panel.getY() + 4.0f, panel.getWidth(), 20.0f }, "Local Input " + juce::String (ioSocketPopup + 1), 12.0f, juce::Colours::white, juce::Justification::centred, true);
-    text (g, { 214.0f, 184.0f, 78.0f, 16.0f }, "(Hold)", 10.5f, juce::Colours::white, juce::Justification::centred, true);
+    text (g, { panel.getX(), panel.getY() + 4.0f, panel.getWidth(), 20.0f }, (ioSocketOutput ? "Local Output " : "Local Input ") + juce::String (ioSocketPopup + 1), 12.0f, juce::Colours::white, juce::Justification::centred, true);
+    if (! ioSocketOutput)
+        text (g, { 214.0f, 184.0f, 78.0f, 16.0f }, "(Hold)", 10.5f, juce::Colours::white, juce::Justification::centred, true);
     const juce::Rectangle<float> x (493.0f, 147.0f, 14.0f, 14.0f);
     g.setColour (juce::Colours::white);
     g.drawLine ({ x.getTopLeft(), x.getBottomRight() }, 2.2f);

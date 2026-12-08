@@ -92,6 +92,9 @@ namespace sq5
             addAndMakeVisible (*k);
         }
         mute.cornerRadius = 6.0f;
+        mute.onColour = [this] { return surface.ledColour (kMute); };
+        sel.onColour = [this] { return surface.ledColour (kSel); };
+        pafl.onColour = [this] { return surface.ledColour (kPafl); };
         mute.face = kFaceWhite;
         sel.face = kFaceTeal;
         pafl.face = kFaceGrey;
@@ -326,7 +329,7 @@ namespace sq5
         const auto led = [&] (float y, bool on, juce::Colour c)
         {
             juce::Rectangle<float> r (w * 0.5f - 4.0f, y, 8.0f, 8.0f);
-            g.setColour (on ? c : c.withMultipliedBrightness (0.22f));
+            g.setColour (on ? surface.ledColour (c) : c.withMultipliedBrightness (0.22f));
             g.fillEllipse (r);
             g.setColour (juce::Colours::black);
             g.drawEllipse (r, 0.8f);
@@ -347,6 +350,12 @@ namespace sq5
         // The backlight washes the colour out towards mint-white.
         g.setColour (shownColour.isTransparent() || shownColour.getPerceivedBrightness() < 0.05f ? juce::Colour (0xff101214) : shownColour.interpolatedWith (juce::Colour (0xffbffff0), 0.5f));
         g.fillRect (screen);
+        // Surface Prefs' Channel Strip LCDs (p.92): the backlight dims; the text stays dark.
+        if (surface.lcdLevel < 1.0f)
+        {
+            g.setColour (juce::Colours::black.withAlpha (1.0f - surface.lcdLevel));
+            g.fillRect (screen);
+        }
         g.setColour (juce::Colour (0xff0d2a20));
         g.setFont (type::font (screen.getHeight() * (shownValue.isNotEmpty() ? 0.42f : 0.56f), true));
         auto top = shownValue.isNotEmpty() ? screen.removeFromTop (screen.getHeight() * 0.55f) : screen;
@@ -377,6 +386,14 @@ Sq5Surface::Sq5Surface (UiContext& c)
     {
         bindStrips();
         bindKnobs();
+    };
+    // Surface Prefs' Brightness (p.92).
+    loadBrightness();
+    display.onBrightnessChanged = [this]
+    {
+        loadBrightness();
+        lightJewels();
+        repaint();
     };
     // PEQ Band Follow Screen (p.92).
     display.onPeqBand = [this] (int band)
@@ -523,7 +540,7 @@ Sq5Surface::Sq5Surface (UiContext& c)
             pressSoftKey (i, false);
         };
         k.isOn = [this, i] { return isSoftKeyLit (i); };
-        k.onColour = [this, i] { return softKeyColour (i); };
+        k.onColour = [this, i] { return ledColour (softKeyColour (i)); };
     }
 
     // The left column: View; Pre Fade, Assign, CH to All Mix; Copy, Paste, Reset; Layers.
@@ -568,7 +585,7 @@ Sq5Surface::Sq5Surface (UiContext& c)
     auto& lr = panelKey ("LR", kBlue, { 1687, 498, 52, 24 }, true, kFaceBlue);
     // In Listen Level mode it is red at all times (p.103).
     lr.isOn = [this] { return mix == 0 || isListenMode(); };
-    lr.onColour = [this] { return isListenMode() ? kLedRed : kBlue; };
+    lr.onColour = [this] { return ledColour (isListenMode() ? kLedRed : kBlue); };
     lr.onClick = [this] { setMix (0); };
     const auto mixY = [] (int m) { return m < 4 ? 552 + m * 40 : m < 8 ? 720 + (m - 4) * 44 : 900 + (m - 8) * 40; };
     for (int m = 0; m < sq5::kMixes; ++m)
@@ -576,7 +593,7 @@ Sq5Surface::Sq5Surface (UiContext& c)
         auto& k = panelKey ("Mix " + juce::String (m + 1), kBlue, { 1832, mixY (m), 56, 26 }, false, m < 4 ? kFaceMixA : m < 8 ? kFaceMixB : kFaceBlue);
         k.isOn = [this, m] { return mix == 1 + m; };
         // An Aux's key lights blue, a Group's magenta (p.87).
-        k.onColour = [m] { return sq5::isGroupMix (m) ? kMagenta : kBlue; };
+        k.onColour = [this, m] { return ledColour (sq5::isGroupMix (m) ? kMagenta : kBlue); };
         k.onClick = [this, m] { setMix (1 + m); };
         silks.push_back ({ juce::Rectangle<int> (1806, mixY (m), 24, 26).toFloat(), juce::String (m + 1), 12.0f, juce::Justification::centred });
     }
@@ -668,6 +685,7 @@ ToggleKey& Sq5Surface::panelKey (const juce::String& name, juce::Colour colour, 
     k->shape = ToggleKey::Shape::Oval;
     k->windowLit = true;
     k->face = face.isTransparent() ? kFaceGrey : face;
+    k->onColour = [this, colour] { return ledColour (colour); }; // Surface Prefs' LEDs (p.92)
     k->setBounds (r);
     addAndMakeVisible (*k);
     if (labelAbove)
@@ -1327,12 +1345,26 @@ void Sq5Surface::lightJewels()
     for (const auto& [name, colour] : jewels)
     {
         auto& k = getKnob (name);
-        const auto c = k.getBinding().isValid() ? colour : kJewelOff;
+        const auto c = k.getBinding().isValid() ? ledColour (colour) : kJewelOff;
         k.getSlider().getProperties().set ("jewel", (juce::int64) c.getARGB());
         k.getSlider().repaint();
     }
-    rotary.getSlider().getProperties().set ("jewel", (juce::int64) (rotary.getBinding().isValid() ? kJewelYellow : kJewelOff).getARGB());
+    rotary.getSlider().getProperties().set ("jewel", (juce::int64) (rotary.getBinding().isValid() ? ledColour (kJewelYellow) : kJewelOff).getARGB());
     rotary.getSlider().repaint();
+}
+
+void Sq5Surface::loadBrightness()
+{
+    using namespace sq5::brightness;
+    ledLevel = level (ctx.settings, Leds);
+    lcdLevel = level (ctx.settings, Lcds);
+    lightBarLevel = level (ctx.settings, LightBar);
+    lightBarBalance = percent (ctx.settings, Balance);
+}
+
+juce::Colour Sq5Surface::ledColour (juce::Colour c) const
+{
+    return ledLevel < 1.0f ? c.withMultipliedBrightness (ledLevel) : c;
 }
 
 void Sq5Surface::refreshAll()
@@ -1587,7 +1619,8 @@ void Sq5Surface::paint (juce::Graphics& g)
     g.setColour (juce::Colours::black);
     g.setFont (type::font (11.0f, true));
     g.drawText ("Master", tag, juce::Justification::centred);
-    g.setColour (l.sectionLine.brighter (0.4f));
+    // The lit bar is the surface's light bar: Surface Prefs' Light Bar Brightness and Balance (p.92).
+    g.setColour (sq5::brightness::lightBarColour (l.sectionLine.brighter (0.4f), lightBarBalance).withMultipliedAlpha (lightBarLevel));
     g.fillRoundedRectangle (juce::Rectangle<float> (640.0f, 460.0f, 540.0f, 4.0f), 2.0f);
 
     for (const auto& s : silks)
@@ -1595,10 +1628,10 @@ void Sq5Surface::paint (juce::Graphics& g)
 
     // The panel's little LEDs: dim until they have something to say.
     const int leds = panelLeds();
-    const auto led = [&g, leds] (float x, float y, int bit, juce::Colour c)
+    const auto led = [this, &g, leds] (float x, float y, int bit, juce::Colour c)
     {
         const bool on = (leds & (1 << bit)) != 0;
-        g.setColour (on ? c : c.withMultipliedBrightness (0.22f));
+        g.setColour (on ? ledColour (c) : c.withMultipliedBrightness (0.22f));
         g.fillEllipse (x - 4.0f, y - 4.0f, 8.0f, 8.0f);
         g.setColour (juce::Colours::black);
         g.drawEllipse (x - 4.0f, y - 4.0f, 8.0f, 8.0f, 0.8f);
@@ -1740,7 +1773,7 @@ void Sq5Surface::paint (juce::Graphics& g)
         {
             const bool on = i >= 12 - shownPafl[(size_t) ch]; // as the timer read them
             const auto c = i == 0 ? juce::Colours::red : i <= 3 ? kLedOrange : kLedGreen;
-            g.setColour (on ? c : c.withMultipliedBrightness (0.18f));
+            g.setColour (on ? ledColour (c) : c.withMultipliedBrightness (0.18f));
             g.fillEllipse (ch == 0 ? meter.getX() + 4.0f : meter.getRight() - 12.0f, y, 8.0f, 8.0f);
         }
         hw::silk (g, { meter.getX() + 12.0f, y - 2.0f, 24.0f, 12.0f }, scale[i], l, 8.5f);

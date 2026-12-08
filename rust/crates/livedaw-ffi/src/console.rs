@@ -97,6 +97,24 @@ pub unsafe extern "C" fn ld_source_initialize(e: *const Engine, index: i32) {
     }
 }
 
+/// Turns hardware output `port` over, or back (an SQ's output sockets' Polarity;
+/// `ConsoleIo::set_output_inverted`: the first `POLARITY_PORTS` outputs).
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_set_output_inverted(e: *const Engine, port: i32, on: bool) {
+    if let Some(e) = engine(e) {
+        e.console_io.set_output_inverted(port, on);
+    }
+}
+
+// The header's kPolarityPorts.
+const _: () = assert!(livedaw_engine::console_io::POLARITY_PORTS == 256);
+
+/// Hardware output `port` is turned over.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_output_inverted(e: *const Engine, port: i32) -> bool {
+    engine(e).is_some_and(|e| e.console_io.output_inverted(port))
+}
+
 /// Talkback's own HPF (an SQ's): on, and its frequency (Hz).
 #[no_mangle]
 pub unsafe extern "C" fn ld_engine_talk_filter(e: *const Engine) -> *const livedaw_engine::talk::TalkFilter {

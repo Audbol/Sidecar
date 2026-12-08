@@ -1283,7 +1283,7 @@ strips and on any Universal strip from the start:
    Momentary + Latch, SigGen on the console oscillator), Surface (Soft Controls with every
    SoftKey type of p.89; the Surface Prefs Preamp On Surface, FX Screen Follow Sel, Confirm
    Scene Operations, Safe I/O Patching, Processing Screens Follow Surface, PEQ Band Follow
-   Screen, Delay Units and Temperature act), Mixer Config (Input Stereo: the odd
+   Screen, Delay Units and Temperature, and Brightness act, Home's Brightness key opening them), Mixer Config (Input Stereo: the odd
    channel takes both sockets and the even strip goes off the surface; Bus Config; Role, with
    Reset Mix Settings and Master Fader Mode), Utility's MIDI with MMC, Add-ons and the AMM
    (the engine's D-Classic), Mix Stereo (the engine's mono output), Ganging (the display copies a linked change to the gang's other members; Direct Out links the direct out levels), Data (shows and scenes in the Library folder), SQ-Drive and its SoftKeys (the USB and multitrack recorders) and the Footswitch's assignments are real.
@@ -1378,7 +1378,7 @@ strips and on any Universal strip from the start:
      ports out, as taps). The Patch switch goes off whenever the screen is left; Safe I/O
      Patching (Surface Prefs) off removes it. Held on an open block, a sequential patch: the
      touchscreen rotary sets how many, touching the block again patches them one to one (open
-     blocks only). A local input socket's number opens its pop-up: 48V (held), Pad, Gain.
+     blocks only). A local input socket's number opens its pop-up: 48V (held), Pad, Gain; a local output socket's, its Polarity (the output turned over, saved with the show).
      Sockets in use are dark along the top. The Library key on Input Channel opens the Input
      Channel Patch library (p.25): user items (every input channel's sockets, files in the
      data folder's "SQ Input Patch Library", named with the keyboard) and two factory items,

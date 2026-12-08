@@ -31,6 +31,11 @@
   for meters and feet): the Preamp page's delay, an input's or a mix's, reads in them.
 - SQ-5: Talkback's HPF works: the talkback's own (20 Hz to 2 kHz, 24 dB/octave), on the talk signal after its
   channel's processing, apart from the channel's HPF. Saved with the show.
+- SQ-5: Surface Prefs' Brightness works, and Home's Brightness key opens it: Touchscreen dims the screen, LEDs
+  the keys, rotary centres, Pk and meter lights, Channel Strip LCDs the strips' backlights, and Light Bar
+  Brightness and Balance the lit bar under the screen and its colour, cooler or warmer.
+- SQ-5: an output socket's number on the I/O screen opens its pop-up with Polarity, which turns that output
+  over. Saved with the show.
 
 ## PLAN.md section 6
 
@@ -38,18 +43,18 @@
   the USB patch filter, the RTA's Stereo view, the scene name field.
 - Still dim, with reasons: the Soft Rotaries and SQ-Control filters (an SQ-5 has neither), the ME patch filter
   (no ME system), SLink, ME and I/O Port sockets (nothing behind them), Digital I/O's choices (Sidecar runs on
-  the audio device's clock and rate), I/O Port (no option card), output sockets' Polarity (no per-socket invert in the engine), Mix Ext In from
-  SLink, Talkback and Listen outputs on Listen Out, the brightness settings.
+  the audio device's clock and rate), I/O Port (no option card), Mix Ext In from
+  SLink, Talkback and Listen outputs on Listen Out.
 - Done since: Processing Screens Follow Surface, PEQ Band Follow Screen, Delay Units and Temperature,
-  Talkback's HPF.
+  Talkback's HPF, the brightness settings (and Home's Brightness key), output sockets' Polarity.
 - Network, Users, Sync, USB Format, Calibration and DAW Control stay dim by the owner's choice.
 
 ## Completion estimate
 
-About 91% (was 85%). The scene, naming, RTA and I/O gaps the plan listed are closed, and Surface Prefs now
-all act but brightness; what is left is mostly
-what Sidecar has no hardware or engine part for (SLink/ME/option cards, Digital I/O's clocking, talkback's own
-HPF) and the owner's checks on a real console.
+About 93% (was 85%). The scene, naming, RTA and I/O gaps the plan listed are closed, Surface Prefs all act,
+and output sockets turn over; what is left is mostly what Sidecar has no hardware or engine part for
+(SLink/ME/option cards, Digital I/O's clocking), Listen Out's Talkback and Listen outputs, and the owner's
+checks on a real console.
 
 ## Changes to shared files
 
@@ -74,6 +79,12 @@ HPF) and the owner's checks on a real console.
   `tests/console.rs`: one test. `livedaw-session/src/globals.rs`: the Talk element's `hpfOn` and `hpfHz`.
   `livedaw-ffi`: `ld_engine_talk_filter` (console.rs), and `TalkFilter`, `kTalkHpfMinHz/MaxHz` and the
   function in the header. EngineControls and TalkParams are unchanged.
+- Output sockets' Polarity, on the main branch's `console_io` (merged into this branch once, as the lead
+  asked): `livedaw-ffi` console.rs `ld_engine_set_output_inverted`, `ld_engine_output_inverted` (and a
+  compile-time check that `POLARITY_PORTS` is the header's `kPolarityPorts`, 256); their declarations and
+  `kPolarityPorts` in the header. `livedaw-session/src/globals.rs`: an `OutPolarity` element (the outputs turned
+  over) saved with the show; a show with it turns the others back, an older show without it leaves them.
+  `tests/globals.rs`: one test. The engine is unchanged.
 - `tests/ScreenshotTests.cpp` (the SQ-5 part only): the I/O patch check turns the Patch switch on and touches
   blocks by name; Data's Store New goes through the keyboard; Stereo and the Control/USB filter items are expected
   lit; the Scene Manager's Store and Go are touched twice (Confirm Scene Operations).
@@ -89,3 +100,5 @@ HPF) and the owner's checks on a real console.
 - Sequential patching on the console is "hold and turn"; Sidecar's is hold, turn, then touch the block again
   (a mouse can't hold and turn at once). Does the console's run stop at a block already patched?
 - The socket pop-up's 48V asks to be held: how long?
+- Brightness: is the "light bar" the lit strip under the screen (Sidecar takes it so), what colours does its
+  Balance run between (Sidecar: bluer to warmer white), and does each setting step in 5s from 0 to 100?

@@ -13,6 +13,7 @@
 use crate::refs::StripRef;
 use crate::xml::{fmt_f32, Element};
 use livedaw_engine::atomic::AtomicF32;
+use livedaw_engine::console_io::POLARITY_PORTS;
 use livedaw_engine::monitor::MonitorDspParams;
 use livedaw_engine::params::MonitorSourceParams;
 use livedaw_engine::sources::{source_mode, SourceParams, NUM_SOURCES, OSC_SOURCE_INDEX, USER_SIGNAL_GROUPS, USER_SIGNAL_SIDES};
@@ -390,6 +391,29 @@ fn apply_talk_tags(engine: &Engine, parent: &Element) {
     }
 }
 
+/// The hardware outputs turned over (an SQ's output sockets' Polarity):
+/// `<OutPolarity><Out port=".."/>..</OutPolarity>`.
+fn capture_output_polarity(engine: &Engine, parent: &mut Element) {
+    let io = &engine.console_io;
+    let e = parent.add_new("OutPolarity");
+    for port in (0..POLARITY_PORTS as i32).filter(|&p| io.output_inverted(p)) {
+        e.add_new("Out").set("port", port);
+    }
+}
+
+/// Restores [`capture_output_polarity`]: what it doesn't list turns back. A
+/// state without it (an older show) leaves the outputs alone.
+fn apply_output_polarity(engine: &Engine, parent: &Element) {
+    let Some(e) = parent.child("OutPolarity") else { return };
+    let io = &engine.console_io;
+    for port in 0..POLARITY_PORTS as i32 {
+        io.set_output_inverted(port, false);
+    }
+    for x in e.children_named("Out") {
+        io.set_output_inverted(x.int_or("port", -1), true);
+    }
+}
+
 /// Everything above, for show files (call after the strips exist).
 pub fn capture(engine: &Engine, parent: &mut Element) {
     let c = &engine.controls;
@@ -401,6 +425,7 @@ pub fn capture(engine: &Engine, parent: &mut Element) {
     capture_talk(engine, parent);
     capture_sources(engine, parent);
     capture_talk_tags(engine, parent);
+    capture_output_polarity(engine, parent);
 }
 
 /// Restores [`capture`]. Talk tags need the strips: call it after the
@@ -416,4 +441,5 @@ pub fn apply(engine: &Engine, parent: &Element) {
     apply_talk(engine, parent);
     apply_sources(engine, parent);
     apply_talk_tags(engine, parent);
+    apply_output_polarity(engine, parent);
 }

@@ -160,6 +160,12 @@ private:
     /** A panel key: `colour` lit, `face` idle (their backlights never go out). */
     universal::ToggleKey& panelKey (const juce::String& name, juce::Colour, juce::Rectangle<int>, bool labelAbove = true, juce::Colour face = {});
     void lightJewels();
+    /** Surface Prefs' Brightness (p.92), read again when it changes. */
+    void loadBrightness();
+    /** A lit LED's colour at the LEDs brightness. */
+    juce::Colour ledColour (juce::Colour) const;
+    float ledLevel = 1.0f, lcdLevel = 1.0f, lightBarLevel = 1.0f;
+    int lightBarBalance = 50;
     /** What a SoftKey or a footswitch does (p.89's control types). */
     void runAssign (const sq5::soft::Assign&, bool down);
     /** The panel's small LEDs now (Pk, GR, Pan, Insert Active, GEQ, PAFL), one bit each. */
