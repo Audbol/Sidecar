@@ -833,12 +833,14 @@ fn mtc_is_chased_and_stop_holds_off_until_it_stops() {
     r.faders[0] = 0.0;
     mtc(&mut r, 11.5, 200.0, 0.3);
     assert_eq!(r.faders[0], -8.0, "the data by 11.5 s set as the pass starts");
-    // STOP while MTC runs: no pass until MTC stops and comes again, or PLAY.
+    // STOP while MTC runs: no pass until MTC stops and comes again, or PLAY. (The MTC goes back
+    // to 10 s, inside the data: past a second after its end a pass stops by itself.)
     r.press(Key::Stop, 200.3);
-    mtc(&mut r, 11.8, 200.3, 0.5);
+    mtc(&mut r, 10.0, 200.3, 0.5);
     assert!(!r.am.is(Key::Run));
-    r.press(Key::Play, 200.8);
+    r.press(Key::Play, 200.9);
     assert!(r.am.is(Key::Run));
+
 }
 
 #[test]

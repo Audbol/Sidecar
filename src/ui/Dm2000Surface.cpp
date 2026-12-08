@@ -51,10 +51,12 @@ namespace dm2k
 
     void Key::refresh()
     {
-        const bool on = isOn && isOn();
-        if (on != shownOn)
+        const auto colour = lamp ? lamp() : juce::Colour();
+        const bool on = lamp ? ! colour.isTransparent() : isOn && isOn();
+        if (on != shownOn || colour != shownLamp)
         {
             shownOn = on;
+            shownLamp = colour;
             repaint();
         }
     }
@@ -101,9 +103,10 @@ namespace dm2k
             const juce::Rectangle<float> slit (body.getCentreX() - w * 0.5f, body.getY() + (shape == Shape::Square ? 4.0f : 3.5f), w, h);
             if (shownOn)
             {
-                g.setColour (led.withAlpha (0.33f));
+                const auto lit = lamp ? shownLamp : led;
+                g.setColour (lit.withAlpha (0.33f));
                 g.fillRoundedRectangle (slit.expanded (4.0f, 3.0f), 3.0f);
-                g.setColour (led);
+                g.setColour (lit);
                 g.fillRoundedRectangle (slit, 1.2f);
                 g.setColour (juce::Colours::white.withAlpha (0.65f));
                 g.fillRoundedRectangle (slit.reduced (w * 0.2f, 1.1f), 0.6f);
@@ -912,6 +915,16 @@ Dm2000Surface::Dm2000Surface (UiContext& c)
     addAndMakeVisible (bridgeKey);
     addChildComponent (bridge);
     bridge.setVisible (isMeterBridgeShown());
+    // The bridge's TIME CODE counter shows the Automix's timecode while a pass runs (p.194), the
+    // recorder's otherwise.
+    bridge.getTimeCode().text = [this, recorder = bridge.getTimeCode().text]
+    {
+        if (display.automixIs (Display::AutomixKey::Run))
+            return display.automixCounter().replaceCharacter (':', '.');
+
+        return recorder ? recorder() : juce::String();
+    };
+
 
     addAndMakeVisible (display);
     display.changed = [this]
@@ -969,7 +982,32 @@ Dm2000Surface::Dm2000Surface (UiContext& c)
         addAndMakeVisible (*enc);
         encoders.push_back (std::move (enc));
 
-        key ("AUTO " + juce::String (i), kKeyDark, kLedGreen, Shape::Square, centred (cx, 562, 30, 18));
+        // [AUTO] (p.199): an Input Channel's Automix lamp and key; it selects its channel too.
+        auto& autoKey = key ("AUTO " + juce::String (i), kKeyDark, kLedGreen, Shape::Square, centred (cx, 562, 30, 18));
+        autoKey.lamp = [this, i]
+        {
+            auto* s = stripAt (i);
+            if (s == nullptr || s->getKind() != StripKind::Channel)
+                return kLedClear;
+            const bool blink = juce::Time::getMillisecondCounter() / 250 % 2 == 0;
+            switch (display.automixAutoLamp (s->getNumber() - 1))
+            {
+                case 1:  return kLedGreen;
+                case 2:  return kLedOrange;
+                case 3:  return kLedRed;
+                case 4:  return blink ? kLedRed : kLedClear;
+                default: return kLedClear;
+            }
+        };
+        autoKey.onClick = [this, i]
+        {
+            if (auto* s = stripAt (i); s != nullptr && s->getKind() == StripKind::Channel)
+            {
+                display.automixPressAuto (s->getNumber() - 1);
+                if (ctx.selectStrip && s != selected())
+                    ctx.selectStrip (s);
+            }
+        };
         auto& sel = key ("SEL " + juce::String (i), kKeySel, kLedOrange, Shape::Block, centred (cx, 589, 40, 25));
         auto& solo = key ("SOLO " + juce::String (i), kKeySolo, kLedYellow, Shape::Block, centred (cx, 624, 40, 24));
         auto& on = key ("ON " + juce::String (i), kKeyOn, kLedYellow, Shape::Block, centred (cx, 658, 40, 24));
@@ -1565,7 +1603,18 @@ Dm2000Surface::Dm2000Surface (UiContext& c)
         const AK autoKeys[] = { AK::Enable, AK::Rec, AK::Undo, AK::AutoRec, AK::Return, AK::Relative, AK::TouchSense };
         const char* autoNames[] = { "AUTOMIX ENABLE", "AUTOMIX REC", "AUTOMIX ABORT/UNDO", "AUTOMIX AUTO-REC", "AUTOMIX RETURN", "AUTOMIX RELATIVE", "AUTOMIX TOUCH SENSE" };
         for (int i = 0; i < 7; ++i)
-            live (autoNames[i], { x + 8 + i * 32, 392, 22, 16 }, [this, k = autoKeys[i]] { display.automixPress (k); }, [this, k = autoKeys[i]] { return display.automixIs (k); });
+        {
+            // REC flashes in Record-Ready and AUTO-REC in Insert mode; [RETURN] lights for RETURN and
+            // flashes for TAKEOVER (pp.197-198).
+            const auto lampKey = autoKeys[i] == AK::Return ? AK::EditOut : autoKeys[i];
+            auto& k = live (autoNames[i], { x + 8 + i * 32, 392, 22, 16 }, [this, k = autoKeys[i]] { display.automixPress (k == AK::Return ? AK::EditOut : k); }, [this, lampKey]
+            {
+                const int lit = display.automixLit (lampKey);
+                return lit == 1 || (lit == 2 && juce::Time::getMillisecondCounter() / 250 % 2 == 0);
+            });
+            juce::ignoreUnused (k);
+        }
+
         for (int i = 0; i < 7; ++i)
             silk ((float) x + 8.0f + (float) i * 32.0f - 8.0f, 409.0f, 38.0f, 12.0f, autos[i], 5.8f, kSilk);
         silk ((float) x + 60.0f, 422.0f, 120.0f, 10.0f, "OVERWRITE", 8.0f, kSilk, juce::Justification::centred, true);

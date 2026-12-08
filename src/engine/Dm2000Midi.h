@@ -77,6 +77,10 @@ public:
 
     /** Every outgoing message (tests, monitors). */
     std::function<void (const juce::MidiMessage&)> onSend;
+    /** MTC (quarter and full frames) and MIDI Clock (clock, start, continue, stop, song position)
+        coming in: the Automix's timecode (p.201). */
+    std::function<void (const juce::MidiMessage&)> onTimecode;
+
 
     static constexpr const char* inputKey = "dm2000midi.input";
     static constexpr const char* outputKey = "dm2000midi.output";

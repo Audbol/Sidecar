@@ -769,10 +769,13 @@ public:
             using AK = ui::dm2k::Display::AutomixKey;
             d.automixPress (AK::Pan);
             expect (d.setAutomixSafe (5, true));
+            // REC (Record-Ready), CH3 armed, PLAY: the take.
             d.automixPress (AK::Rec);
+            d.automixPressAuto (2);
+            d.automixPress (AK::Play);
             ch[2]->params.faderDb = -20.0f;
             d.automixTick();
-            d.automixPress (AK::Run);
+            d.automixPress (AK::Stop);
             expectEquals (d.getAutomixEvents(), 1);
             expect (rig.show.saveToFile (file).wasOk());
         }
@@ -2185,54 +2188,71 @@ public:
         lcd.setDirectOut (0, 0);
         lcd.setOutputPatch (D::kPortOmni, 9);
 
-        // AUTOMIX: a take of a fader move plays back, UNDO restores the earlier take.
+        // AUTOMIX: a take of a fader move plays back, UNDO restores the earlier take. REC from stop
+        // is Record-Ready (flashing), a channel's [AUTO] arms it (orange), PLAY records (pp.197-199).
         {
             using AK = D::AutomixKey;
             auto& fader = channels[0]->params.faderDb;
             fader = 0.0f;
-            lcd.automixPress (AK::Run);
+            auto* wasSelected = rig.ctx.getSelectedStrip ? rig.ctx.getSelectedStrip() : nullptr;
+            skin.findKey ("LAYER 1-24")->onClick();
             lcd.automixPress (AK::Rec);
+            expect (lcd.automixLit (AK::Rec) == 2 && ! lcd.automixIs (AK::Rec) && ! lcd.automixIs (AK::Run), "Record-Ready");
+            skin.findKey ("AUTO 0")->onClick();
+            expect (lcd.automixAutoLamp (0) == 2 && lcd.automixAutoLamp (1) == 1, "CH1 armed, CH2 not");
+            lcd.automixPress (AK::Play);
+            expect (lcd.automixIs (AK::Rec) && lcd.automixIs (AK::Run) && lcd.automixAutoLamp (0) == 3, "PLAY: recording");
             fader = -12.0f;
             lcd.automixTick();
-            lcd.automixPress (AK::Rec);
-            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Stop);
+            expect (! lcd.automixIs (AK::Run) && lcd.automixAutoLamp (0) == 1);
             fader = 0.0f;
-            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Play);
             juce::Thread::sleep (30);
             lcd.automixTick();
             expectWithinAbsoluteError (fader.load(), -12.0f, 0.01f, "the take plays back");
-            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Stop);
             lcd.automixPress (AK::Undo);
             lcd.automixPress (AK::Clear);
             expect (! lcd.automixIs (AK::Rec));
+            if (wasSelected != nullptr && rig.ctx.selectStrip)
+                rig.ctx.selectStrip (wasSelected);
 
-            // AUTO-REC (p.197): REC that stays on, so every run records.
+            // AUTO-REC (p.197): every pass records; REC flashes while stopped.
             skin.findKey ("AUTOMIX AUTO-REC")->onClick();
-            expect (lcd.automixIs (AK::AutoRec) && lcd.automixIs (AK::Rec) && lcd.automixIs (AK::Run));
-            lcd.automixPress (AK::Run);
+            expect (lcd.automixIs (AK::AutoRec) && lcd.automixLit (AK::Rec) == 2 && ! lcd.automixIs (AK::Run));
+            lcd.automixPress (AK::Play);
+            expect (lcd.automixIs (AK::Rec) && lcd.automixIs (AK::Run));
+            lcd.automixPress (AK::Stop);
             expect (lcd.automixIs (AK::AutoRec) && ! lcd.automixIs (AK::Rec));
-            lcd.automixPress (AK::Run);
-            expect (lcd.automixIs (AK::Rec), "the next run records");
-            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Play);
+            expect (lcd.automixIs (AK::Rec), "the next pass records");
+            lcd.automixPress (AK::Stop);
             skin.findKey ("AUTOMIX AUTO-REC")->onClick();
-            expect (! lcd.automixIs (AK::AutoRec) && ! lcd.automixIs (AK::Rec));
+            expect (! lcd.automixIs (AK::AutoRec) && lcd.automixLit (AK::Rec) == 0);
             lcd.automixPress (AK::Clear);
 
-            // TOUCH SENSE (p.196): a take of two faders; then a pass with REC where only the held one
-            // records, the other playing its take.
+            // TOUCH SENSE (p.196): a take of two armed faders; then, unarmed, a pass with REC where
+            // only the held one records, the other playing its take.
             auto& other = channels[1]->params.faderDb;
             fader = 0.0f;
             other = 0.0f;
             lcd.automixPress (AK::Rec);
+            lcd.automixPressAuto (1);
+            lcd.automixPress (AK::Play);
             fader = -12.0f;
             other = -12.0f;
             lcd.automixTick();
-            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Stop);
             fader = 0.0f;
             other = 0.0f;
             skin.findKey ("AUTOMIX TOUCH SENSE")->onClick();
             expect (lcd.automixIs (AK::Touch));
             lcd.automixPress (AK::Rec);
+            lcd.automixPressAuto (0);
+            lcd.automixPressAuto (1);
+            expect (lcd.automixAutoLamp (0) == 1 && lcd.automixAutoLamp (1) == 1, "unarmed again");
+            lcd.automixPress (AK::Play);
             lcd.automixHold (1, true);
             other = -20.0f;
             juce::Thread::sleep (30);
@@ -2240,16 +2260,16 @@ public:
             expectWithinAbsoluteError (fader.load(), -12.0f, 0.01f, "not held: its take plays");
             expectWithinAbsoluteError (other.load(), -20.0f, 0.01f, "held: what it does now");
             lcd.automixHold (1, false);
-            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Stop);
             // Played back: the new take of the held fader, the old one of the other.
             fader = 0.0f;
             other = 0.0f;
-            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Play);
             juce::Thread::sleep (100); // past the punch's time
             lcd.automixTick();
             expectWithinAbsoluteError (fader.load(), -12.0f, 0.01f);
             expectWithinAbsoluteError (other.load(), -20.0f, 0.01f);
-            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Stop);
             lcd.automixPress (AK::Touch);
             lcd.automixPress (AK::Clear);
             fader = 0.0f;
@@ -2272,7 +2292,7 @@ public:
             page ("dm2000-lcd-automix-modes.png");
             expectWithinAbsoluteError (lcd.getAutomixReturnTime(), 2.5f, 0.001f);
             lcd.automixPress (AK::Takeover);
-            expect (lcd.automixIs (AK::Takeover) && ! skin.findKey ("AUTOMIX RETURN")->isOn());
+            expect (lcd.automixIs (AK::Takeover) && lcd.automixLit (AK::EditOut) == 2, "[RETURN] flashes for TAKEOVER");
             lcd.automixPress (AK::Takeover);
             lcd.automixPress (AK::Absolute);
             lcd.automixPress (AK::Latch);
@@ -2287,18 +2307,20 @@ public:
             skin.findKey ("OVERWRITE EQ")->onClick();
             expect (! lcd.automixIs (AK::Eq) && skin.findKey ("OVERWRITE PAN")->isOn() && skin.findKey ("OVERWRITE AUX ON")->isOn());
             lcd.automixPress (AK::Rec);
+            lcd.automixPressAuto (0);
+            lcd.automixPress (AK::Play);
             pan = -30.0f;
             eqOn = ! eqWas;
             lcd.automixTick();
-            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Stop);
             pan = 0.0f;
             eqOn = eqWas;
-            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Play);
             juce::Thread::sleep (30);
             lcd.automixTick();
             expectWithinAbsoluteError (pan.load(), -30.0f, 0.01f, "the pan's take plays back");
             expect (eqOn.load() == eqWas, "OVERWRITE EQ off: the EQ ON wasn't recorded");
-            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Stop);
             skin.findKey ("OVERWRITE EQ")->onClick();
             lcd.automixPress (AK::Clear);
             pan = 0.0f;
@@ -2307,6 +2329,7 @@ public:
             lcd.automixPress (AK::UpdateToEnd);
             expect (lcd.automixIs (AK::UpdateToEnd));
             lcd.automixPress (AK::Rec);
+            lcd.automixPress (AK::Play);
             fader = -40.0f;
             lcd.automixTick();
             lcd.automixPress (AK::Undo);
@@ -2329,10 +2352,13 @@ public:
             expect (lcd.setAutomixSafe (-1, false) && ! lcd.isAutomixSafe (1));
             expect (lcd.setAutomixSafe (1, true));
             lcd.automixPress (AK::Rec);
+            lcd.automixPressAuto (1);
+            expect (lcd.automixAutoLamp (1) == 1, "a safe channel isn't shown armed");
+            lcd.automixPress (AK::Play);
             expect (! lcd.setAutomixSafe (1, false) && lcd.isAutomixSafe (1), "not while recording");
             other = -20.0f;
             lcd.automixTick();
-            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Stop);
             expectEquals (lcd.getAutomixEvents(), 0, "the safe channel's move isn't recorded");
             other = 0.0f;
             for (int ch : { 3, 4, 10 })
@@ -2340,15 +2366,24 @@ public:
             // The bars and the arrows of a take over existing data: channel 1 above its data, 3 below.
             for (size_t i = 0; i < 48; ++i)
                 channels[i]->params.faderDb = i % 4 == 0 ? 0.0f : -10.0f - (float) (i % 9) * 4.0f;
-            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Play);
             lcd.automixPress (AK::Rec);
+            lcd.automixPress (AK::Play); // a punch in while it plays
+            expect (lcd.automixIs (AK::Rec));
             fader = 6.0f;
             channels[2]->params.faderDb = -30.0f;
             lcd.automixTick();
             lcd.setFocus (6);
             page ("dm2000-lcd-automix-fader-edit.png");
-            lcd.automixPress (AK::Run);
+            lcd.automixPress (AK::Stop);
             lcd.automixPress (AK::Clear);
+            // The channels unarmed again.
+            lcd.automixPress (AK::Rec);
+            lcd.automixPressAuto (0);
+            lcd.automixPressAuto (1);
+            lcd.automixPress (AK::Rec);
+            expect (lcd.automixAutoLamp (0) == 1 && lcd.automixAutoLamp (1) == 1 && lcd.automixLit (AK::Rec) == 0);
+
             expect (lcd.setAutomixSafe (-1, false));
             for (size_t i = 0; i < 48; ++i)
                 channels[i]->params.faderDb = 0.0f;

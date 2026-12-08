@@ -113,7 +113,20 @@ void Dm2000Midi::mmc (int command)
 void Dm2000Midi::handleMessage (int port, const juce::MidiMessage& m)
 {
     ports.noteReceived (port);
+    if (onTimecode)
+    {
+        const auto* d = m.getRawData();
+        const int n = m.getRawDataSize();
+        const bool clock = n >= 1 && (d[0] == 0xf1 || d[0] == 0xf2 || d[0] == 0xf8 || d[0] == 0xfa || d[0] == 0xfb || d[0] == 0xfc);
+        const bool fullFrame = n >= 10 && d[0] == 0xf0 && d[1] == 0x7f && d[3] == 0x01 && d[4] == 0x01;
+        if (clock || fullFrame)
+        {
+            onTimecode (m);
+            return;
+        }
+    }
     ld::ld_dm2000_midi_in (handle, m.getRawData(), (size_t) m.getRawDataSize());
+
     flush();
 }
 

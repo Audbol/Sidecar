@@ -487,7 +487,8 @@ impl Automix {
     /// An event as the list writes it.
     pub fn event_row(&self, item: Item) -> Option<Row> {
         let mix = self.takes.mix();
-        let time = |t: f64| self.tc.text(t + self.tc.offset);
+        let time = |t: f64| self.position_text(t);
+
         match item {
             Item::Move(i) => mix.moves.get(i).map(|m| Row {
                 time: time(m.t),
