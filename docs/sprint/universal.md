@@ -33,6 +33,11 @@ Branch `claude/sprint-universal-8d158e`, cut from 3617841. Slot `universal` on t
 - SCENES has UNDO RECALL: the console as it was before the last recall; pressed again, that recall again.
 - A strip's menu in the MIXER (right-click or long-press its name tab) has Rename..., Colour and Recall safe.
 
+## Changelog lines after test.4
+
+- ROUTING > INPUTS: a channel takes its source's mode, as on the WING: a stereo channel patched to a mono input
+  goes mono instead of taking the next input too.
+
 ## PLAN.md items
 
 - Section 5, COPY FROM: "still open from 2: a channel range and a tick-list in the window" is done, and step 5's
@@ -54,10 +59,12 @@ Branch `claude/sprint-universal-8d158e`, cut from 3617841. Slot `universal` on t
   band's show (dark at 1920 x 1080, light at 1280 x 720, high contrast at 1500 x 900), checking nothing is cut off;
   `LIVEDAW_UI_SNAPSHOTS=<folder>` keeps the pictures.
 - Rust `copy_console`: a range onto other channels; channels moved past the end reported.
+- The ROUTING case in UniversalUiTests: a stereo channel on a mono input goes mono; on a stereo pair it is stereo.
 
 ## Completion estimate
 
-About 78% (from 73%): COPY FROM's open items, the oscillators, the lock, a gang, block presets, a meter point and the
+About 79% (from 78%; 73% before the sprint): ROUTING's source mode since test.4.
+Before that: about 78% (from 73%): COPY FROM's open items, the oscillators, the lock, a gang, block presets, a meter point and the
 section windows' pop-ups are in; left are the hosted pages' own type, the user layers' check against real consoles, and
 COPY FROM on the consoles' own SETUP pages.
 
@@ -65,6 +72,11 @@ COPY FROM on the consoles' own SETUP pages.
 
 - Built and passed on the server: everything up to f3718ea (the lead merged it into the main branch, full tests
   passed there; the lead loosened the gang fader test's tolerance to 1.0e-3 on main: leave that line alone here).
+- d3050a0 merged into main (the lead); main merged into this branch (2026-12-08) for the engine's `patchInput`.
+- Built and tested on the slot (2026-12-08 15:28, category LiveDAW): ROUTING's channel taking its source's mode
+  (b812f91). All passed. Then main (f581bdbc) merged in (3d56eb2).
+- Pictures run on the merged branch (2026-12-08 15:45): built, every case passed. SCENES at 1280 x 720: UNDO RECALL
+  on one line in the run group, dim until a recall. Pictures deleted.
 - Pictures run (2026-12-08 10:29): built; 185 of 187 cases passed. The two failures were one fault: a strip's
   section divider 4 px above a short column when the meters collapse (fixed, `StripColumn::resized`). Looked at
   (light 1280 x 720 and dark 1920 x 1080): the USB page (whole at 1280, its keys' words fit), the gang's marks, the

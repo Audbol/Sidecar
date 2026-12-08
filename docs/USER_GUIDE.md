@@ -1030,8 +1030,9 @@ surface's ROUTING, below). **INPUTS** has the channels and aux down the side and
 the **GROUP** chosen across the top: LOCAL IN (the audio interface's inputs, AES50 B
 and C beyond 48), the oscillators, playback, the USB player, the buses', mains' and
 matrices' signals and the user signals. A tap on a point patches that source to the
-channel; a stereo source or a strip's signal takes the pair, which shows dimmer. A tap
-on a lit point takes the patch away.
+channel, and the channel takes the source's mode: a stereo source or a strip's signal
+gives it the pair, in stereo (the second side shows dimmer); a mono source the one input,
+and a stereo channel goes mono. A tap on a lit point takes the patch away.
 
 **OUTPUTS** has the interface's outputs down the side and every bus, main and matrix
 side and the two monitor paths across. A point feeds that output; an output takes one
