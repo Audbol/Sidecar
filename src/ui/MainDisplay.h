@@ -59,8 +59,8 @@ public:
     /** Turns the focused control by `steps` detents. */
     void turnFocus (int steps);
 
-    /** Touch off (SETUP + ALT + CLR SOLO): the screen ignores the mouse and the
-        status bar shows a small X. */
+    /** Touch off (SETUP + ALT + CLR SOLO; on a RACK SETUP + UTILITY + CLR
+        SOLO): the screen ignores the mouse and the status bar shows a small X. */
     void setTouchDisabled (bool);
 
     /** Surface lock (MainComponent, SurfaceLock): the screen, the knobs and
@@ -129,6 +129,8 @@ private:
     void screenKeyPressed (Screen);
     void utilityPressed();
     void clearSoloPressed();
+    /** [WING RACK] CLR SOLO with SETUP and / or UTILITY (`utilityHeld`): touch off or on. */
+    void rackTouchKeys (bool utilityHeld);
     /** The focus model's targets, in order: the parameter bar's slots, then
         the knobs on the page (top to bottom, left to right). */
     std::vector<juce::Component*> focusTargets() const;

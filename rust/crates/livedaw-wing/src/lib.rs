@@ -6,6 +6,7 @@
 //!   conversions; nodes without an equivalent answer the WING's factory
 //!   values (`data/wing_factory.tsv`) and keep what clients set.
 //! * [`host`]: the application's settings that are WING parameters.
+//! * [`wlive`]: the multitrack recorder as the WING-LIVE card's SD 1.
 //! * Remote servers that answer like a WING: discovery (UDP 2222), OSC (UDP
 //!   2223) and the Native protocol (TCP 2222, meters over UDP), plain or in a
 //!   [`websocket`] on the same port.
@@ -30,6 +31,7 @@ pub mod surface;
 pub mod sysex;
 pub mod value;
 pub mod websocket;
+pub mod wlive;
 
 pub use map::{Console, Identity, SetError, WingState};
 pub use schema::{schema, Node};

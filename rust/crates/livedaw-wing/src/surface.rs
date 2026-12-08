@@ -10,9 +10,17 @@
 //! What the nodes mean, from the protocol document's `/$ctl` tables and
 //! libwing's tree (guesses are marked):
 //!
-//! - `L`, `C`, `R` are the three fader sections (`CMPCT`, `RCK` and `EXT`,
-//!   the other models' surfaces, answer the WING's factory values and keep
-//!   what a client sets). `VRT` is the COMPACT's (and RACK's) virtual
+//! - `L`, `C`, `R` are the three fader sections. `CMPCT` is the WING
+//!   COMPACT's fader section (its nine keys: CH1-12 .. CH37-AUX, BUSES,
+//!   MAIN/MTX, DCA, USER 1, USER 2) and `RCK` the WING RACK's four-channel
+//!   section (its five: CHANNELS, AUX, BUSES, MAIN/MTX, DCA): Sidecar's left
+//!   section as that model shows it. On that model they are the surface
+//!   (`sel`, `ofs`, `spidx` as L's); on another they show the model's keys
+//!   and take fader and name edits (the left section's layers, which the
+//!   model shows once it is chosen), while `sel`, `ofs` and `spidx` read 1,
+//!   0, 0 and ignore writes, as `VRT` does on the full-size console. `EXT`
+//!   (an extender) answers the WING's factory values and keeps what a client
+//!   sets. `VRT` is the COMPACT's (and RACK's) virtual
 //!   section: its eight layers `1`-`8` are Sidecar's virtual layers (names
 //!   and faders, on either model); `sel` and `ofs` are the COMPACT's VIRTUAL
 //!   section's while the console is a COMPACT (else they read 1 and 0).
@@ -79,9 +87,12 @@ use livedaw_session::custom::{
     NUM_LAYERS, OTHER_CATEGORY, OVERVIEW_PAGE_CATEGORY, USER_LAYER,
 };
 use livedaw_session::layers::{
-    slots, ConsoleRefs, FaderRef, Layer, LayerSet, SpillKind, NUM_SECTIONS, NUM_VIRTUAL_LAYERS, VIRTUAL_KEYS, VIRTUAL_SECTION,
+    slots, ConsoleRefs, FaderRef, Layer, LayerSet, SpillKind, LEFT, NUM_SECTIONS, NUM_VIRTUAL_LAYERS, VIRTUAL_KEYS,
+    VIRTUAL_SECTION,
 };
+use livedaw_session::model::ConsoleModel;
 use livedaw_session::refs::StripRef;
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 /// The layer keys of each section in the WING's order, as Sidecar's layer ids.
@@ -99,11 +110,79 @@ const KEY_NAMES: [&[&str]; NUM_SECTIONS] = [
 ];
 /// `/$ctl/layer/VRT`: the virtual section, after L, C and R.
 pub const VRT: usize = NUM_SECTIONS;
-const NUM_SURFACE_SECTIONS: usize = NUM_SECTIONS + 1;
+/// `/$ctl/layer/CMPCT` and `RCK`: the WING COMPACT's fader section and the
+/// WING RACK's four-channel section (the left section on those models).
+pub const CMPCT: usize = VRT + 1;
+pub const RCK: usize = VRT + 2;
+const NUM_SURFACE_SECTIONS: usize = NUM_SECTIONS + 3;
+/// The surface sections' names in `/$ctl/layer`, by index.
+const SECTION_NAMES: [&str; NUM_SURFACE_SECTIONS] = ["L", "C", "R", "VRT", "CMPCT", "RCK"];
+
+/// The COMPACT's nine layer keys (livedaw-session's COMPACT layers) and the
+/// names a factory-initialized COMPACT gives them.
+const CMPCT_KEYS: [&str; 9] = ["in-1", "in-2", "in-3", "in-4", "bus-1", "out-1", "dca-1", "user-1", "user-2"];
+const CMPCT_KEY_NAMES: [&str; 9] = ["CH1-12", "CH13-24", "CH25-36", "CH37-AUX", "BUSES", "MAIN/MTX", "DCA", "", ""];
+/// The RACK's five (WING manual 5.6 p. 56, "RACK (WING RACK front panel layers)").
+const RCK_KEYS: [&str; 5] = ["inputs", "aux", "bus-1", "out-1", "dca-1"];
+const RCK_KEY_NAMES: [&str; 5] = ["CHANNELS", "AUX", "BUSES", "MAIN/MTX", "DCA"];
 
 /// The layer keys of a surface section (`VRT`: the virtual layers).
 fn keys(section: usize) -> &'static [&'static str] {
-    KEYS.get(section).copied().unwrap_or(&VIRTUAL_KEYS)
+    match section {
+        CMPCT => &CMPCT_KEYS,
+        RCK => &RCK_KEYS,
+        s => KEYS.get(s).copied().unwrap_or(&VIRTUAL_KEYS),
+    }
+}
+
+/// The names a factory-initialized console gives a section's default keys.
+fn key_names(section: usize) -> &'static [&'static str] {
+    match section {
+        CMPCT => &CMPCT_KEY_NAMES,
+        RCK => &RCK_KEY_NAMES,
+        s => KEY_NAMES.get(s).copied().unwrap_or(&[]),
+    }
+}
+
+/// The console model a surface section belongs to (CMPCT, RCK), if it
+/// isn't every model's.
+fn section_model(section: usize) -> Option<ConsoleModel> {
+    match section {
+        CMPCT => Some(ConsoleModel::Compact),
+        RCK => Some(ConsoleModel::Rack),
+        _ => None,
+    }
+}
+
+/// The show's section (livedaw-session's) a surface section stands for.
+fn layer_section(section: usize) -> usize {
+    match section {
+        VRT => VIRTUAL_SECTION,
+        CMPCT | RCK => LEFT,
+        s => s,
+    }
+}
+
+/// The surface shows the section: its selection, scroll position and spill
+/// are the console's (the virtual section on a COMPACT or RACK, CMPCT and
+/// RCK on their model, L, C and R always).
+fn is_live(layers: &LayerSet, section: usize) -> bool {
+    match section {
+        VRT => layers.model().has_virtual_section(),
+        s => section_model(s).is_none_or(|m| layers.model() == m),
+    }
+}
+
+/// The layers as `model` shows them (the COMPACT's and RACK's keys are the
+/// left section's on those models).
+fn model_view(layers: &LayerSet, model: ConsoleModel) -> Cow<'_, LayerSet> {
+    if layers.model() == model {
+        Cow::Borrowed(layers)
+    } else {
+        let mut view = layers.clone();
+        view.set_model(model);
+        Cow::Owned(view)
+    }
 }
 
 /// `$spill/name` while a section spills nothing.
@@ -244,7 +323,7 @@ pub enum UserF {
 /// Binds `/$ctl/layer/<rest>`.
 pub fn bind_layer(rest: &[&str]) -> Option<(u8, LayerF)> {
     let (section, rest) = rest.split_first()?;
-    let s = ["L", "C", "R", "VRT"].iter().position(|n| n == section)?;
+    let s = SECTION_NAMES.iter().position(|n| n == section)?;
     let number = |p: &str, max: usize| p.parse::<usize>().ok().filter(|n| (1..=max).contains(n)).map(|n| (n - 1) as u8);
     let field = |f: &str| match f {
         "type" => Some(FaderField::Type),
@@ -353,6 +432,9 @@ pub struct SurfaceSection {
     /// `sel` and `spidx`.
     pub sel: i32,
     pub spill: i32,
+    /// The key `sel` names beneath a spill: what the section shows again
+    /// when a client ends the spill.
+    pub key_sel: i32,
     /// The scroll position of the shown layer (or spill).
     pub offset: i32,
     /// The WING's layer keys.
@@ -483,6 +565,13 @@ fn user_key(id: &str) -> Option<usize> {
     livedaw_session::layers::USER_KEYS.iter().position(|k| *k == id)
 }
 
+/// Key `k` of surface section `s` is one Sidecar names itself (CH1-12,
+/// DCA): not a USER key or a virtual layer, which clients rename.
+pub fn fixed_key_name(s: u8, k: u8) -> bool {
+    let section = s as usize;
+    section != VRT && keys(section).get(k as usize).is_some_and(|id| user_key(id).is_none())
+}
+
 /// Where a key's own name is kept: the upper's, then the lower's.
 fn key_name_index(slot: CcSlot) -> usize {
     usize::from(slot == CcSlot::Down)
@@ -536,6 +625,7 @@ impl Surface {
                 let key = usize::try_from(int - 1).ok().filter(|&k| k < keys(section).len());
                 key.map(|key| {
                     sec.sel = int;
+                    sec.key_sel = int;
                     sec.spill = 0;
                     sec.offset = 0;
                     SurfaceEdit::Select { section, key }
@@ -545,7 +635,7 @@ impl Surface {
             LayerF::SpillIndex if section == VRT => None,
             LayerF::SpillIndex => spill_kind(int, None).map(|_| {
                 sec.spill = int;
-                sec.sel = if int == 0 { sec.sel } else { SEL_SPILL };
+                sec.sel = if int == 0 { sec.key_sel } else { SEL_SPILL };
                 SurfaceEdit::Spill { section, spill: int }
             }),
             LayerF::Offset(k) => (sec.spill == 0 && sec.sel == k as i32 + 1).then(|| {
@@ -561,7 +651,7 @@ impl Surface {
                 sec.keys[k as usize].name.clone_from(&name);
                 Some(SurfaceEdit::RenameVirtual { index: k as usize, name })
             }
-            LayerF::Name(k) => user_key(KEYS[section][k as usize]).map(|user| {
+            LayerF::Name(k) => user_key(keys(section)[k as usize]).map(|user| {
                 let name = text(v);
                 sec.keys[k as usize].name.clone_from(&name);
                 SurfaceEdit::RenameUser { user, name }
@@ -1338,39 +1428,8 @@ pub fn publish(engine: &Engine, layers: &LayerSet, custom: &CustomControls, cc_b
         if s == VRT {
             return publish_virtual(layers, &num);
         }
-        let defaults = layers.default_layers_for(s, &console);
-        let keys = KEYS[s]
-            .iter()
-            .zip(KEY_NAMES[s])
-            .map(|(id, wing_name)| {
-                let mut key = defaults.iter().find(|l| l.id == *id).map(|l| num.layer(l)).unwrap_or_default();
-                if user_key(id).is_none() {
-                    // The default layers' names are generated: answer the console's.
-                    (*wing_name).clone_into(&mut key.name);
-                }
-                key
-            })
-            .collect();
-        let spill = layers.spill(s);
-        let selected = layers.selected(s);
-        let sel = if spill.is_some() {
-            SEL_SPILL
-        } else {
-            // A user layer selected by its id shows on its USER key.
-            let as_key = layers.user_layers().iter().take(2).position(|l| l.id == selected).map(|u| USER_KEY_IDS[u]);
-            let id = as_key.unwrap_or(selected);
-            KEYS[s].iter().position(|k| *k == id).map_or(SEL_NO_KEY, |k| k as i32 + 1)
-        };
-        SurfaceSection {
-            sel,
-            spill: spill.as_ref().map_or(0, spill_index),
-            offset: layers.offset(s),
-            keys,
-            spill_layer: layers
-                .spill_layer(engine, s)
-                .map(|l| num.layer(&l))
-                .unwrap_or_else(|| SurfaceLayer { name: SPILL_NAME.into(), ..SurfaceLayer::default() }),
-        }
+        let view = section_model(s).map_or(Cow::Borrowed(layers), |m| model_view(layers, m));
+        publish_section(engine, &view, s, is_live(layers, s), &console, &num)
     });
     let controls = (0..NUM_LAYERS)
         .map(|l| {
@@ -1403,14 +1462,67 @@ pub fn publish(engine: &Engine, layers: &LayerSet, custom: &CustomControls, cc_b
     Surface { attached: true, sections, controls, cc_bank: cc_bank.clamp(0, NUM_BANKS - 1), num, names }
 }
 
+/// A fader section of the surface (L, C, R, CMPCT, RCK): its layer keys and,
+/// where the surface shows it (`live`), the show section's selection, spill
+/// and scroll position; else nothing selected, spilled or scrolled.
+fn publish_section(
+    engine: &Engine,
+    layers: &LayerSet,
+    s: usize,
+    live: bool,
+    console: &ConsoleRefs,
+    num: &Numbering,
+) -> SurfaceSection {
+    let section = layer_section(s);
+    let defaults = layers.default_layers_for(section, console);
+    let ids = keys(s);
+    let keys = ids
+        .iter()
+        .zip(key_names(s))
+        .map(|(id, wing_name)| {
+            let mut key = defaults.iter().find(|l| l.id == *id).map(|l| num.layer(l)).unwrap_or_default();
+            if user_key(id).is_none() {
+                // The default layers' names are generated: answer the console's.
+                (*wing_name).clone_into(&mut key.name);
+            }
+            key
+        })
+        .collect();
+    let no_spill = || SurfaceLayer { name: SPILL_NAME.into(), ..SurfaceLayer::default() };
+    if !live {
+        return SurfaceSection { sel: 1, spill: 0, key_sel: 1, offset: 0, keys, spill_layer: no_spill() };
+    }
+    let spill = layers.spill(section);
+    let selected = layers.selected(section);
+    // A user layer selected by its id shows on its USER key; a layer id of
+    // another model (the full console's CH1-12 on a RACK) on the key that
+    // shows it.
+    let as_key = layers.user_layers().iter().take(2).position(|l| l.id == selected).map(|u| USER_KEY_IDS[u]);
+    let id = as_key.map_or_else(
+        || if ids.contains(&selected) { selected.to_owned() } else { layers.find_layer_for(section, console, selected).id },
+        str::to_owned,
+    );
+    let key_sel = ids.iter().position(|k| *k == id).map_or(SEL_NO_KEY, |k| k as i32 + 1);
+    SurfaceSection {
+        sel: if spill.is_some() { SEL_SPILL } else { key_sel },
+        spill: spill.as_ref().map_or(0, spill_index),
+        key_sel,
+        offset: layers.offset(section),
+        keys,
+        spill_layer: layers.spill_layer(engine, section).map(|l| num.layer(&l)).unwrap_or_else(no_spill),
+    }
+}
+
 /// `/$ctl/layer/VRT`: the virtual layers, and on a COMPACT its VIRTUAL
 /// section's selection and scroll position.
 fn publish_virtual(layers: &LayerSet, num: &Numbering) -> SurfaceSection {
     let compact = layers.model().has_virtual_section();
     let selected = layers.selected(VIRTUAL_SECTION);
+    let sel = if compact { VIRTUAL_KEYS.iter().position(|k| *k == selected).map_or(1, |k| k as i32 + 1) } else { 1 };
     SurfaceSection {
-        sel: if compact { VIRTUAL_KEYS.iter().position(|k| *k == selected).map_or(1, |k| k as i32 + 1) } else { 1 },
+        sel,
         spill: 0,
+        key_sel: sel,
         offset: if compact { layers.offset(VIRTUAL_SECTION) } else { 0 },
         keys: (0..NUM_VIRTUAL_LAYERS).map(|i| layers.virtual_layer(i).map(|l| num.layer(&l)).unwrap_or_default()).collect(),
         spill_layer: SurfaceLayer { name: SPILL_NAME.into(), ..SurfaceLayer::default() },
@@ -1479,26 +1591,31 @@ fn new_function(num: &Numbering, slot: CcSlot, mode: &str, old: CcFunction) -> O
 fn apply(engine: &Engine, layers: &mut LayerSet, custom: &mut CustomControls, edit: SurfaceEdit, r: &mut SyncResult) {
     match edit {
         // The virtual section's selection and scroll position are the
-        // COMPACT's VIRTUAL section's (the full-size console has none).
-        SurfaceEdit::Select { section: VRT, .. } | SurfaceEdit::Offset { section: VRT, .. }
-            if !layers.model().has_virtual_section() => {}
+        // COMPACT's VIRTUAL section's (the full-size console has none); the
+        // COMPACT's and RACK's sections are the surface on that model only.
+        SurfaceEdit::Select { section, .. } | SurfaceEdit::Offset { section, .. } | SurfaceEdit::Spill { section, .. }
+            if !is_live(layers, section) => {}
         SurfaceEdit::Select { section, key } => {
-            let (section, id) = if section == VRT { (VIRTUAL_SECTION, VIRTUAL_KEYS[key]) } else { (section, KEYS[section][key]) };
+            let id = keys(section)[key];
+            let section = layer_section(section);
             if layers.shown(section) != id {
                 layers.select(section, id);
                 r.layers = true;
             }
         }
-        SurfaceEdit::Spill { section, spill } => match spill_kind(spill, None) {
-            Some(None) => r.layers |= layers.end_spill(section),
-            Some(Some(kind)) if layers.spill(section) != Some(kind) => {
-                layers.start_spill(section, kind);
-                r.layers = true;
+        SurfaceEdit::Spill { section, spill } => {
+            let section = layer_section(section);
+            match spill_kind(spill, None) {
+                Some(None) => r.layers |= layers.end_spill(section),
+                Some(Some(kind)) if layers.spill(section) != Some(kind) => {
+                    layers.start_spill(section, kind);
+                    r.layers = true;
+                }
+                _ => {}
             }
-            _ => {}
-        },
+        }
         SurfaceEdit::Offset { section, offset } => {
-            let section = if section == VRT { VIRTUAL_SECTION } else { section };
+            let section = layer_section(section);
             if layers.offset(section) != offset {
                 layers.set_offset(section, offset);
                 r.layers = true;
@@ -1527,7 +1644,9 @@ fn apply(engine: &Engine, layers: &mut LayerSet, custom: &mut CustomControls, ed
                 Some(u) => layers.user_layers().get(u).map(|l| l.faders.clone()).unwrap_or_default(),
                 None if section == VRT => layers.virtual_layer(key).map(|l| l.faders).unwrap_or_default(),
                 None => {
-                    let defaults = layers.default_layers_for(section, &ConsoleRefs::of(engine));
+                    // (The COMPACT's and RACK's keys as their model has them.)
+                    let view = section_model(section).map_or(Cow::Borrowed(&*layers), |m| model_view(layers, m));
+                    let defaults = view.default_layers_for(layer_section(section), &ConsoleRefs::of(engine));
                     let Some(l) = defaults.into_iter().find(|l| l.id == id) else { return };
                     l.faders
                 }
@@ -1550,7 +1669,7 @@ fn apply(engine: &Engine, layers: &mut LayerSet, custom: &mut CustomControls, ed
                     let id = ensure_user_layer(layers, u);
                     layers.set_user_layer_faders(&id, faders);
                 }
-                None => layers.set_default_override(if section == VRT { VIRTUAL_SECTION } else { section }, id, faders),
+                None => layers.set_default_override(layer_section(section), id, faders),
             }
             r.layers = true;
         }

@@ -40,6 +40,55 @@ private:
 
 class MonitorEqView;
 
+/** The MONITORS screen's left column (manual chapter 7, fig. 72): TALK A /
+    TALK B (the talk keys, with their SWITCH MODE), PHONES / SPEAKERS /
+    PH+SPK (the solo bus, and the path DIM, MUTE, MONO and LR SWAP act on),
+    DIM, MUTE, MONO, LR SWAP. The WING RACK's FADERS screen has it too
+    ("includes the left toolbar also found in the MONITOR screen", manual
+    5.1 p. 30). It sits at the page's x = 8, 80 WING px wide and 672 tall
+    (firmware 3.1); its keys are placed in the page's WING px. */
+class MonitorToolbar final : public juce::Component, private juce::Timer
+{
+public:
+    explicit MonitorToolbar (UiContext&);
+
+    /** PHONES (0) or SPEAKERS (1) was picked: the MONITORS page shows that path. */
+    std::function<void (int path)> onPathPicked;
+
+    /** Where it goes on a page (in the page's coordinates). */
+    static juce::Rectangle<int> pageArea();
+
+    int getNumKeys() const noexcept { return (int) tools.size(); }
+    juce::String getKeyName (int i) const { return tools[(size_t) i].text; }
+    bool isKeyLit (int i) const { return tools[(size_t) i].lit && tools[(size_t) i].lit(); }
+    /** A key's area (this component's coordinates). */
+    juce::Rectangle<int> getKeyArea (int i) const { return tools[(size_t) i].area; }
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+private:
+    struct ToolKey
+    {
+        juce::String text;
+        Icon icon;
+        juce::Colour colour;
+        std::function<bool()> lit;
+        std::function<void()> press;
+        juce::Rectangle<int> area;
+        int talkPath = -1; // TALK A / TALK B: press and release go to the engine
+    };
+
+    void timerCallback() override;
+
+    UiContext& ctx;
+    std::vector<ToolKey> tools;
+    int pressedTalk = -1;
+    juce::uint32 shownLit = 0;
+};
+
 /** MONITORS (manual chapter 7, figs. 72-73), opened by SETUP's MONITORS key and
     the MONITORING/TALKBACK VIEW key:
       - the toolbar: TALK A / TALK B (the talk keys, with their SWITCH MODE),
@@ -76,19 +125,7 @@ public:
     bool isEqShown() const noexcept;
 
 private:
-    struct ToolKey
-    {
-        juce::String text;
-        Icon icon;
-        juce::Colour colour;
-        std::function<bool()> lit;
-        std::function<void()> press;
-        juce::Rectangle<int> area;
-        int talkPath = -1; // TALK A / TALK B: press and release go to the engine
-    };
-
     void timerCallback() override;
-    void paintToolbar (juce::Graphics&);
     void paintTalk (juce::Graphics&);
     void paintPath (juce::Graphics&);
     void paintEqKey (juce::Graphics&);
@@ -112,10 +149,10 @@ private:
     ld::TalkPathParams& talkPath() const noexcept;
 
     UiContext& ctx;
-    int talkTab = 0, pathTab = 0, pressedTalk = -1;
+    int talkTab = 0, pathTab = 0;
     bool draggingDist = false;
-    std::vector<ToolKey> tools;
-    juce::Rectangle<int> toolbar, talkTabs, talkArea, pathTabs, pathHeader, pathArea, levelHeader, levelArea, talkTabKeys[2], pathTabKeys[2];
+    MonitorToolbar toolbar;
+    juce::Rectangle<int> talkTabs, talkArea, pathTabs, pathHeader, pathArea, levelHeader, levelArea, talkTabKeys[2], pathTabKeys[2];
     juce::Rectangle<int> switchHeader, switchBox, autoDimHeader, autoDimBox, sourceBox, directBox, sendLevelsRow, busGrid, mtxGrid, mainGrid, talkChannelField, sourceField, directField,
         eqKey, dimBox, distBox, distSlider, invertKey, delayKey, meterArea, faderArea;
     std::vector<juce::Rectangle<int>> busTiles, mtxTiles, mainTiles;

@@ -119,6 +119,7 @@ private:
     CustomControlSection& controls;
     Mode mode = Mode::Channels;
     bool active = false, viewOpened = false, spillShown = false;
+    juce::String shownLayer; // the channels' layer at the last refresh
 
     juce::OwnedArray<SurfaceKey> layerKeys;
     SurfaceKey shiftLeft { "4" }, shiftRight { "4" };

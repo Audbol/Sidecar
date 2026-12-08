@@ -587,17 +587,18 @@ private:
 };
 
 //==============================================================================
-MonitorsPage::MonitorsPage (UiContext& c) : ctx (c)
+//==============================================================================
+MonitorToolbar::MonitorToolbar (UiContext& c) : ctx (c)
 {
     auto& e = ctx.engine;
     auto flip = [] (std::atomic<bool>& b) { b = ! b.load(); };
     // PHONES / SPEAKERS / PH+SPK pick the solo bus (the path the keys below act
-    // on) and show that path's settings.
+    // on); the MONITORS page shows that path's settings.
     auto pickPath = [this] (int choice)
     {
         ctx.engine.setSoloBus (choice);
-        if (choice != 2)
-            showPathTab (choice);
+        if (choice != 2 && onPathPicked)
+            onPathPicked (choice);
     };
     tools = {
         { "TALK A", Icon::ChevronUp, talkYellow, [&e] { return e.isTalkOn (0); }, nullptr, {}, 0 },
@@ -610,6 +611,132 @@ MonitorsPage::MonitorsPage (UiContext& c) : ctx (c)
         { "MONO", Icon::Circle, monoOrange, [&e] { return e.monitorMono.load(); }, [&e, flip] { flip (e.monitorMono); }, {} },
         { "LR SWAP", Icon::WidthArrows, monoOrange, [&e] { return e.monitorSwap.load(); }, [&e, flip] { flip (e.monitorSwap); }, {} },
     };
+    startTimerHz (20);
+}
+
+juce::Rectangle<int> MonitorToolbar::pageArea()
+{
+    return wingRect (8.0f, 0.0f, 80.0f, 672.0f);
+}
+
+void MonitorToolbar::resized()
+{
+    // [WING] firmware 3.1: keys 72 x 70 at x = 12 of the page, in three groups.
+    static constexpr float tops[] = { 4.0f, 74.0f, 160.0f, 230.0f, 300.0f, 386.0f, 456.0f, 526.0f, 596.0f };
+    const auto origin = getPosition();
+    for (size_t i = 0; i < tools.size() && i < std::size (tops); ++i)
+        tools[i].area = wingRect (12.0f, tops[i], 72.0f, 70.0f) - origin;
+}
+
+void MonitorToolbar::timerCallback()
+{
+    // The keys follow the surface and the engine (TALK held there, a solo bus chosen elsewhere).
+    juce::uint32 lit = 0;
+    for (size_t i = 0; i < tools.size(); ++i)
+        if (tools[i].lit && tools[i].lit())
+            lit |= 1u << i;
+    if (lit != shownLit)
+    {
+        shownLit = lit;
+        repaint();
+    }
+}
+
+void MonitorToolbar::mouseDown (const juce::MouseEvent& e)
+{
+    // The TALK keys go down and up like the surface's (SWITCH MODE).
+    for (auto& t : tools)
+        if (t.talkPath >= 0 && t.area.contains (e.getPosition()))
+        {
+            pressedTalk = t.talkPath;
+            ctx.engine.talkKey (pressedTalk, true);
+            repaint();
+            return;
+        }
+}
+
+void MonitorToolbar::mouseUp (const juce::MouseEvent& e)
+{
+    if (pressedTalk >= 0)
+    {
+        ctx.engine.talkKey (pressedTalk, false);
+        pressedTalk = -1;
+        repaint();
+        return;
+    }
+    for (auto& t : tools)
+        if (t.area.contains (e.getPosition()) && t.press)
+        {
+            t.press();
+            repaint();
+            return;
+        }
+}
+
+void MonitorToolbar::paint (juce::Graphics& g)
+{
+    g.setColour (Dark::body);
+    g.fillAll();
+    for (auto& t : tools)
+    {
+        const bool lit = t.lit && t.lit();
+        // [WING] a 2 px black frame; unlit: the colour at a fifth, its print in the colour.
+        auto r = t.area.toFloat();
+        g.setColour (juce::Colours::black);
+        g.fillRect (r);
+        r = r.reduced (wingPx (2.0f));
+        g.setColour (lit ? t.colour : t.colour.withMultipliedBrightness (0.22f));
+        g.fillRect (r);
+        const auto ink = lit ? juce::Colours::black : t.colour;
+        auto label = r.removeFromBottom (wingPx (24.0f));
+        auto icon = r.withSizeKeepingCentre (wingPx (32.0f), wingPx (32.0f)).translated (0.0f, wingPx (4.0f));
+        g.setColour (ink);
+        juce::Path p;
+        if (t.icon == Icon::ChevronUp)
+        {
+            // TALK: a filled triangle up.
+            p.addTriangle (icon.getX(), icon.getCentreY() + icon.getHeight() * 0.22f, icon.getRight(), icon.getCentreY() + icon.getHeight() * 0.22f,
+                           icon.getCentreX(), icon.getCentreY() - icon.getHeight() * 0.25f);
+            g.fillPath (p);
+        }
+        else if (t.icon == Icon::ChevronDown)
+        {
+            // DIM: a small filled triangle down.
+            auto s = icon.reduced (icon.getWidth() * 0.18f);
+            p.addTriangle (s.getX(), s.getCentreY() - s.getHeight() * 0.2f, s.getRight(), s.getCentreY() - s.getHeight() * 0.2f, s.getCentreX(),
+                           s.getCentreY() + s.getHeight() * 0.25f);
+            g.fillPath (p);
+        }
+        else if (t.icon == Icon::Cancel)
+        {
+            // MUTE: a cross.
+            auto s = icon.reduced (icon.getWidth() * 0.3f);
+            g.drawLine ({ s.getTopLeft(), s.getBottomRight() }, wingPx (3.0f));
+            g.drawLine ({ s.getTopRight(), s.getBottomLeft() }, wingPx (3.0f));
+        }
+        else if (t.icon == Icon::WidthArrows)
+        {
+            // LR SWAP: two rings side by side, the left one filled.
+            auto s = icon.withSizeKeepingCentre (icon.getWidth() * 0.8f, icon.getWidth() * 0.45f);
+            const float d = s.getHeight();
+            g.fillEllipse (s.getX(), s.getY(), d, d);
+            g.drawEllipse (s.getRight() - d, s.getY(), d, d, wingPx (2.0f));
+        }
+        else if (t.icon == Icon::Circle)
+            g.drawEllipse (icon.reduced (icon.getWidth() * 0.25f), wingPx (2.0f)); // MONO: a ring
+        else
+            drawIcon (g, t.icon, icon, ink);
+        g.setColour (ink);
+        g.setFont (capFont (10.0f, WingWeight::SemiBold));
+        g.drawFittedText (t.text, label.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+    }
+}
+
+//==============================================================================
+MonitorsPage::MonitorsPage (UiContext& c) : ctx (c), toolbar (c)
+{
+    toolbar.onPathPicked = [this] (int path) { showPathTab (path); };
+    addAndMakeVisible (toolbar);
 
     for (auto* k : { &srcLevel, &srcMix, &dim, &pflDim, &bandSolo, &busDim, &monDim, &limiter })
         addAndMakeVisible (k);
@@ -878,76 +1005,15 @@ void MonitorsPage::timerCallback()
             c->setAlpha (talkAlpha);
             repaint (talkTabs.getUnion (autoDimBox).getUnion (talkArea));
         }
-    repaint (toolbar);
     repaint (talkArea);
 }
 
 void MonitorsPage::paint (juce::Graphics& g)
 {
     g.fillAll (juce::Colours::black);
-    paintToolbar (g);
     paintTalk (g);
     paintPath (g);
     paintLevel (g);
-}
-
-void MonitorsPage::paintToolbar (juce::Graphics& g)
-{
-    g.setColour (Dark::body);
-    g.fillRect (toolbar);
-    for (auto& t : tools)
-    {
-        const bool lit = t.lit && t.lit();
-        // [WING] a 2 px black frame; unlit: the colour at a fifth, its print in the colour.
-        auto r = t.area.toFloat();
-        g.setColour (juce::Colours::black);
-        g.fillRect (r);
-        r = r.reduced (wingPx (2.0f));
-        g.setColour (lit ? t.colour : t.colour.withMultipliedBrightness (0.22f));
-        g.fillRect (r);
-        const auto ink = lit ? juce::Colours::black : t.colour;
-        auto label = r.removeFromBottom (wingPx (24.0f));
-        auto icon = r.withSizeKeepingCentre (wingPx (32.0f), wingPx (32.0f)).translated (0.0f, wingPx (4.0f));
-        g.setColour (ink);
-        juce::Path p;
-        if (t.icon == Icon::ChevronUp)
-        {
-            // TALK: a filled triangle up.
-            p.addTriangle (icon.getX(), icon.getCentreY() + icon.getHeight() * 0.22f, icon.getRight(), icon.getCentreY() + icon.getHeight() * 0.22f,
-                           icon.getCentreX(), icon.getCentreY() - icon.getHeight() * 0.25f);
-            g.fillPath (p);
-        }
-        else if (t.icon == Icon::ChevronDown)
-        {
-            // DIM: a small filled triangle down.
-            auto s = icon.reduced (icon.getWidth() * 0.18f);
-            p.addTriangle (s.getX(), s.getCentreY() - s.getHeight() * 0.2f, s.getRight(), s.getCentreY() - s.getHeight() * 0.2f, s.getCentreX(),
-                           s.getCentreY() + s.getHeight() * 0.25f);
-            g.fillPath (p);
-        }
-        else if (t.icon == Icon::Cancel)
-        {
-            // MUTE: a cross.
-            auto s = icon.reduced (icon.getWidth() * 0.3f);
-            g.drawLine ({ s.getTopLeft(), s.getBottomRight() }, wingPx (3.0f));
-            g.drawLine ({ s.getTopRight(), s.getBottomLeft() }, wingPx (3.0f));
-        }
-        else if (t.icon == Icon::WidthArrows)
-        {
-            // LR SWAP: two rings side by side, the left one filled.
-            auto s = icon.withSizeKeepingCentre (icon.getWidth() * 0.8f, icon.getWidth() * 0.45f);
-            const float d = s.getHeight();
-            g.fillEllipse (s.getX(), s.getY(), d, d);
-            g.drawEllipse (s.getRight() - d, s.getY(), d, d, wingPx (2.0f));
-        }
-        else if (t.icon == Icon::Circle)
-            g.drawEllipse (icon.reduced (icon.getWidth() * 0.25f), wingPx (2.0f)); // MONO: a ring
-        else
-            drawIcon (g, t.icon, icon, ink);
-        g.setColour (ink);
-        g.setFont (capFont (10.0f, WingWeight::SemiBold));
-        g.drawFittedText (t.text, label.toNearestInt(), juce::Justification::centred, 1, 0.6f);
-    }
 }
 
 void MonitorsPage::paintTalk (juce::Graphics& g)
@@ -1191,12 +1257,7 @@ void MonitorsPage::resized()
         eqView->setBounds (getLocalBounds());
 
     // The toolbar: TALK A / B, PHONES / SPEAKERS / PH+SPK, DIM / MUTE / MONO / LR SWAP.
-    toolbar = wingRect (8.0f, 0.0f, 80.0f, 672.0f);
-    {
-        static constexpr float tops[] = { 4.0f, 74.0f, 160.0f, 230.0f, 300.0f, 386.0f, 456.0f, 526.0f, 596.0f };
-        for (size_t i = 0; i < tools.size() && i < std::size (tops); ++i)
-            tools[i].area = wingRect (12.0f, tops[i], 72.0f, 70.0f);
-    }
+    toolbar.setBounds (MonitorToolbar::pageArea());
 
     // TALK A / TALK B.
     talkTabs = wingRect (128.0f, 0.0f, 464.0f, 64.0f);
@@ -1262,15 +1323,6 @@ void MonitorsPage::setDistanceFromY (int y)
 
 void MonitorsPage::mouseDown (const juce::MouseEvent& e)
 {
-    // The TALK keys go down and up like the surface's (SWITCH MODE).
-    for (auto& t : tools)
-        if (t.talkPath >= 0 && t.area.contains (e.getPosition()))
-        {
-            pressedTalk = t.talkPath;
-            ctx.engine.talkKey (pressedTalk, true);
-            repaint (toolbar);
-            return;
-        }
     draggingDist = distSlider.contains (e.getPosition());
     if (draggingDist)
         setDistanceFromY (e.y);
@@ -1295,26 +1347,12 @@ void MonitorsPage::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
 
 void MonitorsPage::mouseUp (const juce::MouseEvent& e)
 {
-    if (pressedTalk >= 0)
-    {
-        ctx.engine.talkKey (pressedTalk, false);
-        pressedTalk = -1;
-        repaint (toolbar);
-        return;
-    }
     if (draggingDist)
     {
         draggingDist = false;
         return;
     }
     const auto pos = e.getPosition();
-    for (auto& t : tools)
-        if (t.area.contains (pos) && t.press)
-        {
-            t.press();
-            repaint (toolbar);
-            return;
-        }
     auto toggle = [this] (const std::vector<juce::Rectangle<int>>& tiles, ld::GroupMask& set, juce::Point<int> p)
     {
         for (size_t i = 0; i < tiles.size(); ++i)

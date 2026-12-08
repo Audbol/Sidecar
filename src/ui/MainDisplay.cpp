@@ -404,8 +404,10 @@ public:
     std::function<bool()> litState;
     void pollAt (int hz) { startTimerHz (hz); }
 
-    /** Held down, or held with a right-click in the last few seconds. */
-    bool isHeld() const { return isDown() || juce::Time::getMillisecondCounter() < latchedUntil; }
+    /** Held down, or held with a right-click in the last few seconds. (Held
+        by the pointer: a click from code flashes the key down until it is
+        painted, and an unpainted key would stay down.) */
+    bool isHeld() const { return pointerDown || juce::Time::getMillisecondCounter() < latchedUntil; }
     void releaseHold()
     {
         latchedUntil = 0;
@@ -494,27 +496,33 @@ public:
             return;
         }
         downAt = juce::Time::getMillisecondCounter();
+        pointerDown = true;
         juce::Button::mouseDown (e);
     }
 
     void mouseUp (const juce::MouseEvent& e) override
     {
         if (holdDone && ! isDown())
+        {
+            pointerDown = false;
             return;
+        }
         juce::Button::mouseUp (e);
+        pointerDown = false;
     }
 
 private:
     using juce::Button::clicked;
     void clicked() override
     {
-        if (! holdDone && onPress != nullptr)
+        // The click that ends a hold isn't a press; a click from code always is.
+        if ((! holdDone || ! pointerDown) && onPress != nullptr)
             onPress();
     }
 
     void timerCallback() override
     {
-        if (isDown() && ! holdDone && juce::Time::getMillisecondCounter() - downAt >= 500u)
+        if (pointerDown && ! holdDone && juce::Time::getMillisecondCounter() - downAt >= 500u)
         {
             holdDone = true;
             if (onHold != nullptr)
@@ -531,7 +539,7 @@ private:
     }
 
     juce::uint32 downAt = 0, latchedUntil = 0;
-    bool holdDone = false, shownLatched = false;
+    bool holdDone = false, shownLatched = false, pointerDown = false;
 };
 
 //==============================================================================
@@ -1126,8 +1134,9 @@ MainDisplay::MainDisplay (UiContext& c) : ctx (c)
     contextKnob = std::make_unique<ContextKnob>();
     contextKnob->intercept = [this] (int clicks)
     {
-        // Hold ALT and turn the knob: the display's brightness (MAIN LCD).
-        if (! blankKey->isHeld())
+        // Hold ALT and turn the knob: the display's brightness (MAIN LCD);
+        // on a RACK hold CLR SOLO (manual chapter 10: "blank button (CLR SOLO on RACK)").
+        if (! (rackPanel ? clearSoloKey->isHeld() : blankKey->isHeld()))
             return false;
         const int now = ctx.settings.getIntValue (kMainLcd, kMainLcdDefault);
         ctx.settings.setValue (kMainLcd, juce::jlimit (5, 100, now + clicks));
@@ -1298,6 +1307,14 @@ void MainDisplay::utilityPressed()
     // Hold CLR SOLO and press UTILITY: a screenshot of the display.
     if (clearSoloKey->isHeld())
     {
+        // [WING RACK] UTILITY stands in for the blank key (manual chapter 10;
+        // the RACK's quick start guide, 8.): CLR SOLO, SETUP and UTILITY turn
+        // touch off; UTILITY and CLR SOLO turn it on again.
+        if (rackPanel && (touchDisabled || screenButtons[4]->isHeld()))
+        {
+            rackTouchKeys (true);
+            return;
+        }
         clearSoloKey->releaseHold();
         if (ctx.takeScreenshot)
             ctx.takeScreenshot();
@@ -1314,6 +1331,13 @@ void MainDisplay::clearSoloPressed()
 {
     if (locked)
         return;
+    // [WING RACK] no blank key: SETUP + UTILITY + CLR SOLO: touch off;
+    // UTILITY (the quick start guide) or SETUP (the manual) + CLR SOLO: on again.
+    if (rackPanel && (screenButtons[6]->isHeld() || (touchDisabled && screenButtons[4]->isHeld())))
+    {
+        rackTouchKeys (screenButtons[6]->isHeld());
+        return;
+    }
     // SETUP + ALT + CLR SOLO: touch off; ALT + CLR SOLO: touch on again.
     if (blankKey->isHeld())
     {
@@ -1325,6 +1349,16 @@ void MainDisplay::clearSoloPressed()
         return;
     }
     clearSolo();
+}
+
+void MainDisplay::rackTouchKeys (bool utilityHeld)
+{
+    // CLR SOLO with UTILITY or SETUP held (or with both): with all three,
+    // touch off (or on again); with one, touch on again.
+    if (touchDisabled || (screenButtons[4]->isHeld() && utilityHeld))
+        setTouchDisabled (! touchDisabled);
+    for (auto* k : { clearSoloKey.get(), screenButtons[4], screenButtons[6] })
+        k->releaseHold();
 }
 
 void MainDisplay::setLocked (bool shouldLock)

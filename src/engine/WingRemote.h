@@ -15,6 +15,11 @@ class MixerEngine;
 class Show;
 class Strip;
 
+namespace daw
+{
+class Session;
+}
+
 namespace state
 {
 struct ApplyResult;
@@ -222,6 +227,12 @@ public:
         (midi.*, daw.*). Returns the keys removed. */
     juce::StringArray resetHostSettings();
 
+    /** The multitrack recorder (Sidecar's WING-LIVE card): clients see it as the
+        card's SD 1 (/cards/wlive/1: the transport, the position, the sessions,
+        newest first, and the open session's markers) and drive it, 10 times a
+        second with a show attached. nullptr detaches. */
+    void setRecording (daw::Session*);
+
     /** How much of the WING parameter tree maps onto Sidecar. */
     static juce::String coverageReport();
 
@@ -232,6 +243,9 @@ private:
     void publishLibrary();
     void pumpSafes();
     void pumpUsb();
+    void pumpRecorder();
+    /** The recordings folder's sessions (and the open one), their dates and the disk. */
+    void scanSessions();
 
     MixerEngine& engine;
     ld::LdWing* handle;
@@ -258,6 +272,12 @@ private:
     std::function<void (Strip&)> onSelect;
     std::function<void (juce::uint8*, juce::uint8*)> midiValues;
     std::function<void (bool, int, int, int)> setMidiValue;
+    daw::Session* recording = nullptr;
+    std::vector<juce::File> sessionFiles; // newest first, as the recorder screen lists them
+    juce::StringArray sessionDates;
+    juce::uint32 sessionsScanned = 0;     // when (0: not yet)
+    double recordMsLeft = 0.0;
+    int diskGb = 0;
 
     JUCE_DECLARE_NON_COPYABLE (WingRemote)
 };

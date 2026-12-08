@@ -1,0 +1,147 @@
+# Sprint 2026-12-07: the WING family (WING, WING COMPACT, WING RACK)
+
+Branch `claude/sprint-wing-c8baca`. Built and tested on the server's `wing` slot.
+
+## For the changelog
+
+- WING RACK: the FADERS screen has the left toolbar the MONITOR screen has (TALK A / B,
+  PHONES, SPEAKERS, PH+SPK, DIM, MUTE, MONO, LR SWAP), as the manual shows it.
+- WING RACK: its key combinations without a blank key. Hold SETUP and UTILITY and press
+  CLR SOLO to turn the screen's touch off; UTILITY (or SETUP) and CLR SOLO turn it on
+  again. Hold CLR SOLO and turn the knob beside the screen for the screen's brightness.
+  CLR SOLO and UTILITY still take a screenshot. (A right-click on a key holds it for a
+  few seconds, for combinations with a mouse.)
+- WING RACK: choosing a layer from a remote app (or a scene) while the four-channel
+  section shows the custom controls, the mute groups or a transport brings the channels
+  back, showing the new layer.
+- WING remote: remote apps can see and choose the RACK's and the COMPACT's fader layers
+  (`/$ctl/layer/RCK` and `/$ctl/layer/CMPCT`), as they can on the real consoles.
+- WING remote: remote apps' recorder pages now drive the multitrack recorder. It shows as
+  the WING-LIVE card's first SD card: play, stop and record, the position, the sessions
+  (open, rename, delete) and the open session's markers (add, move to the position,
+  delete, go to). Before, those parameters were only kept.
+- WING remote: more of what remote apps write now reads back as written: a name given to
+  a fixed layer key (CH1-12, DCA), the SOURCE SOLO input group when it is LOCAL or AUX
+  (the same ports as A here), the SOURCE SOLO switch before a host channel is chosen, and
+  a recorder output set to LOCAL. Ending a spill from a remote app shows the layer's key
+  again at once, and on a RACK remote apps see CHANNELS chosen from the start.
+
+## docs/PLAN.md, section 6 (WING)
+
+- Mixing Station write coverage: a new test writes every writable parameter of the 3.1
+  tree the way a remote app does and reads it back; see "Remote writes" below for what
+  it found.
+- RACK: `/$ctl/layer/RCK` (done), the FADERS screen's left toolbar (done), the chapter 10
+  key combinations (done), looked at in renders at full HD, 2K, 4K and 1366 x 728.
+
+## Remote writes
+
+The new test (`every_writable_parameter_takes_a_remote_write` in the livedaw-wing crate)
+writes a new value to each of the 27,379 writable parameters of the 3.1 tree and its
+slot models, reads it back and undoes it. The first run: 25,853 took the write, 70 kinds
+didn't. Fixed:
+- `$ctl/layer/<section>/spidx` back to 0 left `sel` reading 22 (spill) until the next
+  poll, so the section's other writes missed the shown key; it now shows the key again.
+- The names of the fixed layer keys (CH1-12, DCA, CHANNELS...) answered the console's
+  name whatever was written; a written name is kept and answered (Sidecar's own keys keep
+  their names).
+- `/cfg/solo/$srcsgrp` written AUX or LCL read back A (one port here); it reads back as
+  set while it names the soloed port. `/cfg/solo/$srcsolo` written without a host
+  channel read 0; the switch reads as set.
+- `/io/out/REC/<n>/grp` written LCL read back A; as set now (as the other outputs did).
+- On a RACK, `/$ctl/layer/RCK/sel` read 8 (no key) until a key was chosen: the default
+  selection is the full console's CH1-12, which is the RACK's CHANNELS.
+- The safes (`/$ctl/safes/...`) were fine: the test wrote text that isn't a safes list;
+  it now turns a flag over.
+
+Sidecar answers these with its own state on purpose (the test lists them):
+- The spills' contents (`$spill/...`): a spill shows what it spills. The virtual
+  section's `spidx` (it doesn't spill on a full-size WING).
+- The scroll position (`ofs`) of a key that isn't shown: Sidecar scrolls the shown layer
+  only, and a layer chosen again starts at its first fader.
+- Actions that read back the state: `/play/$action`, `/rec/$action`; `/$ctl/lib/$action`
+  without a show; `/$globals/clkrate` (the audio device sets the rate).
+- Preamp gains on their source's own steps: `/io/in/A/<n>/g` lands on LOCAL IN's 2.5 dB
+  steps (A and LOCAL IN are the same sources here; the tree gives A 0.5 dB steps), and a
+  strip whose source has no preamp (AUX 2 plays the USB player) keeps 0.
+
+## Completion estimate
+
+About 90 % for the WING family (88 % before). The RACK now has everything the manual
+gives it (the FADERS screen's toolbar, the chapter 10 key combinations, its layer
+section for remote apps); remote apps' recorder pages drive Sidecar's multitrack
+recorder; and a test of every writable parameter shows remote apps' writes take, apart
+from a short list Sidecar answers on purpose. Left: the SD RECORDER's remaining keys
+(`docs/WING_GAPS.md`), the WING-LIVE card's second SD card (stored), a gap on the RACK's
+FADERS screen to check against the manual, and the owner questions below.
+
+## Changes to shared files
+
+All additive:
+
+- `rust/crates/livedaw-ffi/src/wing.rs` and `include/livedaw_engine.h`: three new
+  functions, `ld_wing_set_recorder`, `ld_wing_clear_recorder` and
+  `ld_wing_take_recorder_action` (no struct changed, no ABI bump).
+- `src/ui/MainComponent.cpp`: two lines, `engine.getWing().setRecording (recording.get())`
+  beside `setHostSettings`, and `setRecording (nullptr)` before the recording session is
+  destroyed.
+
+The rest is in the WING's own files: `livedaw-wing` (`surface.rs`, `map.rs`, the new
+`wlive.rs`, `osc.rs` and `native.rs` for the renamed `list_items`), `src/engine/WingRemote.*`,
+`src/ui/MainDisplay.*`, `MonitorsPage.*`, `ViewPages.*`, `RackSection.*`,
+`tests/WingTests.cpp`, `tests/WingUiTests.cpp` (a second test class, `WING RACK`,
+registered by its own static instance like the first) and `docs/WING_GAPS.md`.
+
+## Sidecar's choices made this sprint
+
+- A console key beside the screen (SETUP, UTILITY, CLR SOLO...) counts as held only
+  while the pointer holds it or after a right-click; a click from code always counts as
+  a press. (A key clicked from code stayed down until painted, so an off-screen display
+  took it as held and ignored the next presses.)
+
+- The RACK's touch-on combination: the series manual (chapter 10) says SETUP + CLR SOLO,
+  the RACK's quick start guide says UTILITY + CLR SOLO. Both work.
+- `/$ctl/layer/RCK` and `/$ctl/layer/CMPCT` are the left section on that model: on a RACK,
+  RCK takes edits (sel, ofs, spill, the layers' names and faders) and CMPCT only shows the
+  COMPACT's layers; on a COMPACT the other way round. A layer's faders edited through either
+  are the left section's, so both show them.
+- A layer chosen elsewhere brings the RACK's section back to the channels (it already did
+  for an FX spill).
+- The WING-LIVE card over the network (`/cards/wlive/1`): the remote protocol document
+  names the nodes but not all their meanings. Sidecar's readings: the session list is
+  numbered from 1, newest first (as Sidecar's recorder screen lists them); GOTOMARKER 0 is
+  the session's start and 101 its end; EDITMARKER moves a marker to the play position (the
+  recorder screen's UPDATE); PAUSE stops, keeping the position (Sidecar's recorder has no
+  pause), so the state reads STOP, PLAY or REC; opening another session saves the open
+  one's changes first (a card has nothing unsaved); deleting a session moves its folder to
+  the trash and never deletes the open one. Card 2 stays stored (one recorder).
+
+## Questions only the owner's console can settle
+
+- WING RACK: the panel drawings show a small round control under the knob beside the
+  screen, where the full-size WING has its blank key, but chapter 10 says the RACK has no
+  blank key (CLR SOLO stands in). Sidecar keeps drawing the small key there. What is it?
+- WING RACK: touch back on with UTILITY + CLR SOLO (quick start guide) or SETUP + CLR SOLO
+  (manual)? Both work in Sidecar.
+- WING RACK: does choosing a layer from a remote app while CUST, the mute groups or a
+  transport shows switch the section back to its channels?
+- On a full-size WING, what do `/$ctl/layer/RCK` and `/$ctl/layer/CMPCT` answer?
+- Does each layer key keep its own scroll position (`ofs`) on the real WING, so a layer
+  chosen again shows the faders it was scrolled to? (Sidecar starts it at its first.)
+- Can a remote app rename the fixed layer keys (CH1-12, DCA), and does the surface show
+  the new name? (Sidecar keeps and answers the name; its surface shows its own.)
+- WING-LIVE over the network: what do GOTOMARKER 0 and 101, EDITMARKER and the session
+  list's numbers mean on a real card, and what does `$stat/sessionlist`'s number after
+  the date ("+10", " 10") count?
+
+## Status (2026-12-08)
+
+Server runs: build OK; `WING RACK` (all parts), `WING surface UI` and `WING remote` pass;
+`cargo test -p livedaw-wing` passes, the whole-tree write test included. (`WING remote`'s
+recorder test needed the engine to run blocks after PLAY and STOP, waiting for the disk
+to prime: the transport takes effect in the audio thread.)
+
+Still to do:
+- The RACK's FADERS screen leaves a wide empty gap between the toolbar and the four
+  strips at 2K; compare with the manual's figure 72 (p. 30).
+- The SD RECORDER's remaining keys (`docs/WING_GAPS.md`).

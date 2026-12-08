@@ -31,8 +31,7 @@ Fixed by this audit:
 
 Still missing, biggest first:
 
-1. **WING RACK**: built since this audit (see 4.2, 4.3, 4.8, 4.9, 5.7). Left of it: the FADERS screen's left toolbar on a RACK (5.1 p. 30), the RACK's key combinations (chapter 10) and `/$ctl/layer/RCK` for remote clients.
-2. **SD RECORDER's remaining keys**: marker recall (PLAYMARKER, GOMARKER), SELSESSION, previous / next session, the numbered SD-1 SESSION and SD-1 MARKER keys, and the SD encoder modes. The manual doesn't define them; only the WING's parameter tree and WING Edit list them.
+1. **SD RECORDER's remaining keys**: marker recall (PLAYMARKER, GOMARKER), SELSESSION, previous / next session, the numbered SD-1 SESSION and SD-1 MARKER keys, and the SD encoder modes. The manual doesn't define them; only the WING's parameter tree and WING Edit list them.
 
 Everything else left is hardware (AES50, StageConnect, AES/EBU, the cards and modules, GPIO, the USB link, preamps, lamps), or is Sidecar's choice and listed below.
 
@@ -283,7 +282,7 @@ Complete: DAW ENABLE, CONNECTION, EMULATION, USE UPPER CC FOR DAW, DISABLE WHEEL
 | Item | Status | Notes |
 | --- | --- | --- |
 | Full-size WING and COMPACT layouts, including VIRTUAL | Complete | |
-| RACK and virtual sections on the RACK | Partial | RACK (four channels) and VIRTUAL at the foot of the layer column. HOME opens FADERS, again OVERVIEW (5.1 p. 30); the left toolbar the manual gives that FADERS screen isn't built |
+| RACK and virtual sections on the RACK | Complete | RACK (four channels) and VIRTUAL at the foot of the layer column. HOME opens FADERS, again OVERVIEW (5.1 p. 30); FADERS has the MONITOR screen's left toolbar |
 | FADERS: gate / comp meters, AUTO RIDER square, group assignments | Complete | |
 | SENDS | Complete | |
 | CONFIG: all item types, drag, clear, rename, customisation choice | Complete | |
@@ -333,6 +332,7 @@ Complete: TALK A / B, the three paths, DIM, MUTE, MONO, LR SWAP, SWITCH MODE, AU
 | PLAY, A->B, LOOP, knobs | Complete | |
 | SHOW METERS, AUTO INPUT SELECT, STOP / PLAY / RECORD INPUT | Complete | |
 | Reading and splitting card sessions | Complete | Imported by the editor |
+| Remote control (`/cards/wlive/1`) | Complete | Remote apps see the recorder as card 1: the transport, the position, the sessions and the open one's markers; they open, name and delete sessions and set, move, delete and go to markers. Card 2 stays stored |
 | Battery backup | Impossible here | Projects autosave |
 
 ### 8.2 USB recorder
@@ -347,7 +347,7 @@ Impossible here.
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| Touch off and on | Complete | |
+| Touch off and on | Complete | On a RACK (no blank key) SETUP + UTILITY + CLR SOLO; UTILITY + CLR SOLO (its quick start guide) or SETUP + CLR SOLO (the manual) turn touch on again |
 | Reset touch panel, ghost click test, emergency boot, surface LED test | Impossible here | |
 | Restart after SHUTDOWN | Impossible here | Quit and start the application again |
 | Surface lock, with key password | Complete | |
@@ -355,7 +355,7 @@ Impossible here.
 | Screenshot | Complete | |
 | Bypass STARTUP files | Complete | Hold SHIFT |
 | Optional hardware setup | Impossible here | |
-| Display brightness with the knob | Complete | |
+| Display brightness with the knob | Complete | On a RACK hold CLR SOLO |
 
 ## 11. Internal effects
 

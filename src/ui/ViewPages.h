@@ -10,6 +10,7 @@ namespace livedaw::ui
 
 class MemberAssignView;
 class DcaPanel;
+class MonitorToolbar;
 
 /** A bank of the VIEW screens' bank keys: "1-8" ... "DCA 9-16" and its faders. */
 struct ViewBank
@@ -152,18 +153,25 @@ private:
 class FadersViewPage final : public ViewPage
 {
 public:
-    explicit FadersViewPage (UiContext& c) : ViewPage (c, Screen::Faders) {}
+    explicit FadersViewPage (UiContext&);
+    ~FadersViewPage() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
+    /** The WING RACK's left toolbar (the MONITOR screen's keys; manual 5.1
+        p. 30): nullptr until the page is shown on a RACK, hidden on the others. */
+    MonitorToolbar* getToolbar() const noexcept { return toolbar.get(); }
+
 protected:
+    void layoutContent() override;
     void paintContent (juce::Graphics&) override;
 
 private:
     std::atomic<float>* faderAt (juce::Point<int>, juce::Rectangle<int>* columnOut = nullptr) const;
+    std::unique_ptr<MonitorToolbar> toolbar;
     std::atomic<float>* dragging = nullptr;
     juce::Rectangle<int> dragColumn;
     float dragPos = 0.0f;

@@ -16,6 +16,7 @@
 use crate::schema::{schema, Def, ModelSource, NoModels, Node, NodeType};
 use crate::surface::{self, LayerF, Surface, SurfaceEdit, UserF};
 use crate::value::{self, Value, FADER_MAX, FADER_MIN};
+use crate::wlive::{Recorder, RecorderAction, Transport, WliveF};
 use livedaw_dsp::delay::delay_range;
 use livedaw_dsp::model::{model_index, ModelSpec, ParamKind};
 use livedaw_dsp::util::MINUS_INF_DB;
@@ -218,6 +219,11 @@ pub struct WingState {
     play_file: Mutex<String>,
     /// The global safes; `.1`: a client changed them.
     safes: Mutex<(Safes, bool)>,
+    /// The multitrack recorder as the WING-LIVE card's SD 1 (see
+    /// [`crate::wlive`]): what the host published, and the transport a
+    /// client asked for until the host has taken it.
+    recorder: Mutex<(Recorder, Option<Transport>)>,
+    recorder_actions: Mutex<VecDeque<RecorderAction>>,
     /// The show's layers and custom controls as the host published them.
     pub(crate) surface: Mutex<Surface>,
     pub(crate) surface_edits: Mutex<VecDeque<SurfaceEdit>>,
@@ -349,6 +355,48 @@ impl WingState {
         if q.len() < 64 {
             q.push_back(a);
         }
+    }
+
+    pub fn recorder(&self) -> Recorder {
+        lock(&self.recorder).0.clone()
+    }
+
+    /// Host: publishes its multitrack recorder (a default, detached one: no
+    /// recorder any more). Once it has taken every action, CONTROL reads its
+    /// transport again.
+    pub fn set_recorder(&self, recorder: Recorder) {
+        let taken = {
+            let mut q = lock(&self.recorder_actions);
+            if !recorder.attached {
+                q.clear();
+            }
+            q.is_empty()
+        };
+        let mut r = lock(&self.recorder);
+        r.0 = recorder;
+        if taken {
+            r.1 = None;
+        }
+    }
+
+    /// Host: the next action a client asked the recorder for.
+    pub fn take_recorder_action(&self) -> Option<RecorderAction> {
+        lock(&self.recorder_actions).pop_front()
+    }
+
+    pub(crate) fn push_recorder_action(&self, a: RecorderAction) {
+        let mut q = lock(&self.recorder_actions);
+        if q.len() < 64 {
+            q.push_back(a);
+        }
+    }
+
+    pub(crate) fn pending_control(&self) -> Option<Transport> {
+        lock(&self.recorder).1
+    }
+
+    pub(crate) fn set_pending_control(&self, t: Transport) {
+        lock(&self.recorder).1 = Some(t);
     }
 
     pub fn safes(&self) -> Safes {
@@ -910,6 +958,9 @@ pub enum Binding {
     /// layers and custom controls (see [`surface`]).
     Layer(u8, LayerF),
     User(UserF),
+    /// `/cards/wlive/1/$ctl` and `$stat`: the multitrack recorder as the
+    /// WING-LIVE card's SD 1 (see [`crate::wlive`]).
+    Wlive(WliveF),
 }
 
 /// `/play/...`: the transport (`$action`, `$actstate`, `$pos`), what plays
@@ -1248,6 +1299,7 @@ pub fn bind(parts: &[&str]) -> Binding {
         }
         ["play", f] => play_field(f).map_or(Binding::None, Binding::Play),
         ["rec", f] => rec_field(f).map_or(Binding::None, Binding::Rec),
+        ["cards", "wlive", "1", _, _] | ["cards", "$type"] => crate::wlive::bind(parts).map_or(Binding::None, Binding::Wlive),
         ["$ctl", "safes", f] => match *f {
             "dca" => Binding::Safe(SafeF::Dcas),
             "mute" => Binding::Safe(SafeF::MuteGroups),
@@ -1900,7 +1952,7 @@ fn int(v: &AtomicI32) -> Value {
 }
 
 /// An engine index as an item of the node's enum.
-fn item(def: &Def, index: i32) -> Value {
+pub(crate) fn item(def: &Def, index: i32) -> Value {
     usize::try_from(index)
         .ok()
         .and_then(|i| value::item_value(def, i))
@@ -2121,6 +2173,7 @@ impl<'a> Console<'a> {
                 Binding::Strip(kind, n, _) => self.strip(kind, n).is_some(),
                 Binding::Layer(..) => self.state.surface().attached,
                 Binding::User(_) => self.state.surface().attached,
+                Binding::Wlive(_) => self.state.recorder().attached,
                 _ => true,
             },
             Node::Param { slot, index } => match self.cc_param(slot) {
@@ -2143,16 +2196,21 @@ impl<'a> Console<'a> {
         schema().def(node, self)
     }
 
-    /// The items of `/play/$songs`: the names (without extension, as `$song`)
-    /// of the queued files in play order, which the console lists in the
-    /// node's definition. None for any other node.
-    pub fn song_names(&self, node: Node) -> Option<Vec<String>> {
+    /// The items of a list whose items change, which the console lists in
+    /// the node's definition: `/play/$songs` (the names, without extension as
+    /// `$song`, of the queued files in play order) and the recorder's
+    /// sessions and markers (`/cards/wlive/1/$stat/sessionlist`, `snamelist`,
+    /// `markerlist`). None for any other node.
+    pub fn list_items(&self, node: Node) -> Option<Vec<String>> {
         let Node::Row(r) = node else { return None };
-        if bindings()[r as usize] != Binding::Play(PlayF::Songs) {
-            return None;
+        match bindings()[r as usize] {
+            Binding::Play(PlayF::Songs) => {
+                let q = self.engine.usb().queue();
+                Some(q.entries().iter().filter_map(|e| e.path.file_stem()).map(|s| s.to_string_lossy().into_owned()).collect())
+            }
+            Binding::Wlive(wf) => crate::wlive::list_items(self.state, wf),
+            _ => None,
         }
-        let q = self.engine.usb().queue();
-        Some(q.entries().iter().filter_map(|e| e.path.file_stem()).map(|s| s.to_string_lossy().into_owned()).collect())
     }
 
     fn shadow_key(&self, node: Node) -> Option<ShadowKey> {
@@ -2303,11 +2361,21 @@ impl<'a> Console<'a> {
                 CtlF::SourceSolo => item(def, c.monitor.source_solo.load(Relaxed)),
                 CtlF::SourceSoloOn => Value::bool(self.source_solo_on()),
                 CtlF::SourceSoloGroup | CtlF::SourceSoloIn => {
-                    let (g, n) = port::source_to_wing(c.monitor.source_solo_port.load(Relaxed)).filter(|(g, _)| *g != "OFF")?;
+                    let soloed = c.monitor.source_solo_port.load(Relaxed);
+                    let (g, n) = port::source_to_wing(soloed).filter(|(g, _)| *g != "OFF")?;
                     if ctl == CtlF::SourceSoloIn {
                         Value::Int(n)
                     } else {
-                        Value::Int(port::IN_GROUPS.iter().position(|x| *x == g).map_or(1, |i| i as i32 + 1))
+                        // The group as set while it names the soloed port (AUX 3, LCL 3
+                        // and A 3 are one port here), else the port's own.
+                        let set = self.state.shadow_get(ShadowKey::Row(row)).and_then(|v| v.as_i32());
+                        let named = set.filter(|k| {
+                            let group = port::IN_GROUPS.get((k - 1).max(0) as usize);
+                            group.is_some_and(|g| port::wing_to_source(g, n) == Some(soloed))
+                        });
+                        Value::Int(
+                            named.unwrap_or_else(|| port::IN_GROUPS.iter().position(|x| *x == g).map_or(1, |i| i as i32 + 1)),
+                        )
                     }
                 }
             },
@@ -2412,6 +2480,7 @@ impl<'a> Console<'a> {
             }
             Binding::Play(pf) => return self.get_play(def, pf),
             Binding::Rec(rf) => return self.get_rec(def, rf),
+            Binding::Wlive(wf) => return crate::wlive::get(self.state, def, wf),
             Binding::Safe(sf) => Value::Str(safe_flags(self.safe_mask(sf), safe_count(sf))),
             Binding::Lib(lf) => {
                 let lib = self.state.library();
@@ -2428,7 +2497,16 @@ impl<'a> Console<'a> {
             // Shadow until a host publishes the show.
             Binding::Layer(s, lf) => {
                 let sf = self.state.surface();
-                return if sf.attached { sf.get_layer(s, lf) } else { None };
+                if !sf.attached {
+                    return None;
+                }
+                // A name a client gave a key Sidecar names itself: kept as set.
+                if let LayerF::Name(k) = lf {
+                    if let Some(v) = self.state.shadow_get(ShadowKey::Row(row)).filter(|_| surface::fixed_key_name(s, k)) {
+                        return Some(v);
+                    }
+                }
+                return sf.get_layer(s, lf);
             }
             Binding::User(uf) => {
                 let sf = self.state.surface();
@@ -2835,7 +2913,7 @@ impl<'a> Console<'a> {
             PlayF::Song => {
                 Value::Str(path.and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default())
             }
-            // The list's items are the playlist (see `song_names`); the value
+            // The list's items are the playlist (see `list_items`); the value
             // is the song that plays.
             PlayF::Songs => {
                 Value::Str(path.and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default())
@@ -2999,12 +3077,12 @@ impl<'a> Console<'a> {
         });
     }
 
-    /// SOURCE SOLO is on: `$srcsolo`, or the host's own SOLO (as the engine sees it).
+    /// SOURCE SOLO is on: `$srcsolo` (set before a host is chosen too), or
+    /// the host's own SOLO (as the engine sees it).
     fn source_solo_on(&self) -> bool {
         let m = &self.engine.controls.monitor;
-        m.host().is_some_and(|(kind, i)| {
-            m.source_solo_on.load(Relaxed) || self.strip(kind, i as u16 + 1).is_some_and(|s| s.params.solo.load(Relaxed))
-        })
+        m.source_solo_on.load(Relaxed)
+            || m.host().is_some_and(|(kind, i)| self.strip(kind, i as u16 + 1).is_some_and(|s| s.params.solo.load(Relaxed)))
     }
 
     /// Sets a parameter. The value is coerced to the parameter's type and range
@@ -3208,6 +3286,9 @@ impl<'a> Console<'a> {
                     } else {
                         (port::IN_GROUPS.get((k - 1).max(0) as usize).copied().unwrap_or("A"), cur_n)
                     };
+                    if ctl == CtlF::SourceSoloGroup {
+                        self.state.shadow_set(ShadowKey::Row(row), Value::Int(k));
+                    }
                     match port::wing_to_source(g, n).filter(|p| *p >= 0) {
                         Some(p) => m.source_solo_port.store(p, Relaxed),
                         None => return Ok(false), // PLAY: no Sidecar source
@@ -3342,6 +3423,7 @@ impl<'a> Console<'a> {
             }
             Binding::Play(pf) => self.set_play(def, pf, v)?,
             Binding::Rec(rf) => self.set_rec(def, rf, v)?,
+            Binding::Wlive(wf) => return crate::wlive::set(self.state, def, wf, v),
             Binding::Safe(sf) => self.set_safes(sf, &str_of(v)),
             Binding::Lib(lf) => {
                 let lib_index = &self.state.lib_index;
@@ -3382,13 +3464,19 @@ impl<'a> Console<'a> {
                 if !sf.attached {
                     return Ok(false);
                 }
-                let edit = match bindings()[row as usize] {
+                let binding = bindings()[row as usize];
+                let edit = match binding {
                     Binding::Layer(s, lf) => sf.set_layer(s, lf, v)?,
                     Binding::User(uf) => sf.set_user(uf, v)?,
                     _ => None,
                 };
-                if let Some(edit) = edit {
-                    self.state.push_surface_edit(edit);
+                match edit {
+                    Some(edit) => self.state.push_surface_edit(edit),
+                    // The name of a key Sidecar names itself (CH1-12): kept as set.
+                    None if matches!(binding, Binding::Layer(s, LayerF::Name(k)) if surface::fixed_key_name(s, k)) => {
+                        return Ok(false)
+                    }
+                    None => {}
                 }
             }
             Binding::Info(InfoF::Name) => {
@@ -3465,7 +3553,17 @@ impl<'a> Console<'a> {
             }
             RecTap::Direct(_) => None, // a direct out (PRE / POST FADER): no WING group
         };
-        match (shown, self.shadow_pair(row, "grp", "in")) {
+        let shadow = self.shadow_pair(row, "grp", "in");
+        // The pair as set while it names the recorded source (LCL 5 is A 5 here).
+        let as_set = shadow.as_ref().and_then(|(g, k)| def_items_find(self.sibling(row, "grp"), g).map(|g| (g, *k)));
+        match (shown, shadow) {
+            (Some(gk), Some(_))
+                if as_set.is_some_and(|(g, k)| {
+                    matches!(self.rec_tap_of(g, k), Some(RecTap::Source(s)) if port::wing_to_source(gk.0, gk.1) == Some(s))
+                }) =>
+            {
+                as_set.unwrap_or(gk)
+            }
             (Some(gk), _) => gk,
             (None, Some((g, k))) => {
                 let unrecordable = def_items_find(self.sibling(row, "grp"), &g).filter(|g| self.rec_tap_of(g, k).is_none());
@@ -5723,6 +5821,247 @@ mod tests {
     }
 
     #[test]
+    fn the_rack_and_compact_sections_are_the_left_section_on_their_model() {
+        use livedaw_session::custom::CustomControls;
+        use livedaw_session::layers::{LayerSet, LEFT};
+        let e = engine();
+        let st = WingState::default();
+        let c = Console::new(&e, &st);
+        let (mut layers, mut custom) = (LayerSet::default(), CustomControls::default());
+        layers.set_model(ConsoleModel::Rack);
+        let mut sync = |layers: &mut LayerSet| surface::sync(&st, &e, layers, &mut custom, 0);
+        sync(&mut layers);
+        let get = |p: &str| c.get(node(&c, p));
+        let f = |p: &str, v: Value| c.set(node(&c, p), &v);
+        // The RACK's five keys, named as the console names them (WING Remote
+        // Protocols' RCK; a factory-initialized console's names).
+        for (k, name) in ["CHANNELS", "AUX", "BUSES", "MAIN/MTX", "DCA"].iter().enumerate() {
+            assert_eq!(get(&format!("/$ctl/layer/RCK/{}/name", k + 1)), Some(Value::str(*name)), "key {}", k + 1);
+        }
+        assert_eq!(get("/$ctl/layer/RCK/1/40/type"), Some(Value::str("CH")));
+        assert_eq!(get("/$ctl/layer/RCK/1/40/i"), Some(Value::Int(40)));
+        assert_eq!(get("/$ctl/layer/RCK/2/1/i"), Some(Value::Int(41)), "AUX 1 is strip 41");
+        assert_eq!(get("/$ctl/layer/RCK/5/16/type"), Some(Value::str("DCA")));
+        assert_eq!(get("/$ctl/layer/RCK/sel"), Some(Value::Int(1)));
+        // A client picks BUSES and scrolls it: the RACK's four channels follow.
+        f("/$ctl/layer/RCK/sel", Value::Int(3)).unwrap();
+        assert!(sync(&mut layers).layers);
+        assert_eq!(layers.selected(LEFT), "bus-1");
+        f("/$ctl/layer/RCK/3/ofs", Value::Int(4)).unwrap();
+        sync(&mut layers);
+        assert_eq!(layers.offset(LEFT), 4);
+        assert_eq!(get("/$ctl/layer/RCK/3/ofs"), Some(Value::Int(4)));
+        // The console's choice shows to clients.
+        layers.select(LEFT, "dca-1");
+        sync(&mut layers);
+        assert_eq!(get("/$ctl/layer/RCK/sel"), Some(Value::Int(5)));
+        // A fader of MAIN/MTX: its second slot becomes CH 7.
+        f("/$ctl/layer/RCK/4/2/type", Value::str("CH")).unwrap();
+        f("/$ctl/layer/RCK/4/2/i", Value::Int(7)).unwrap();
+        assert!(sync(&mut layers).layers);
+        assert_eq!(get("/$ctl/layer/RCK/4/2/i"), Some(Value::Int(7)));
+        // A spill: the DCA's members on the four channels.
+        f("/$ctl/layer/RCK/spidx", Value::Int(1)).unwrap();
+        sync(&mut layers);
+        assert!(layers.spill(LEFT).is_some());
+        assert_eq!(get("/$ctl/layer/RCK/sel"), Some(Value::Int(22)));
+        f("/$ctl/layer/RCK/spidx", Value::Int(0)).unwrap();
+        sync(&mut layers);
+        assert!(layers.spill(LEFT).is_none());
+
+        // On the RACK, CMPCT shows the COMPACT's keys and leaves the surface alone.
+        assert_eq!(get("/$ctl/layer/CMPCT/1/name"), Some(Value::str("CH1-12")));
+        assert_eq!(get("/$ctl/layer/CMPCT/6/name"), Some(Value::str("MAIN/MTX")));
+        assert_eq!(get("/$ctl/layer/CMPCT/2/1/i"), Some(Value::Int(13)));
+        f("/$ctl/layer/CMPCT/sel", Value::Int(2)).unwrap();
+        sync(&mut layers);
+        assert_eq!(layers.selected(LEFT), "dca-1");
+        assert_eq!(get("/$ctl/layer/CMPCT/sel"), Some(Value::Int(1)));
+
+        // A COMPACT: CMPCT is its section now, RCK another model's.
+        layers.set_model(ConsoleModel::Compact);
+        layers.select(LEFT, "in-2");
+        sync(&mut layers);
+        assert_eq!(get("/$ctl/layer/CMPCT/sel"), Some(Value::Int(2)));
+        assert_eq!(get("/$ctl/layer/RCK/sel"), Some(Value::Int(1)));
+        f("/$ctl/layer/CMPCT/sel", Value::Int(7)).unwrap();
+        sync(&mut layers);
+        assert_eq!(layers.selected(LEFT), "dca-1");
+        f("/$ctl/layer/RCK/sel", Value::Int(1)).unwrap();
+        sync(&mut layers);
+        assert_eq!(layers.selected(LEFT), "dca-1", "RCK leaves a COMPACT's surface alone");
+        // USER 1 names the first user layer.
+        f("/$ctl/layer/CMPCT/8/name", Value::str("Band")).unwrap();
+        sync(&mut layers);
+        assert_eq!(layers.user_layers()[0].name, "Band");
+        assert_eq!(get("/$ctl/layer/L/6/name"), Some(Value::str("Band")));
+        // MAIN/MTX is one layer of the left section: the RACK's edit shows on the COMPACT's key.
+        assert_eq!(get("/$ctl/layer/RCK/4/2/i"), Some(Value::Int(7)));
+        assert_eq!(get("/$ctl/layer/CMPCT/6/2/i"), Some(Value::Int(7)));
+    }
+
+    /// A value of `def` other than `before`, as a remote client sends one (a
+    /// float in the parameter's unit, an int, an enum's item, text).
+    fn another_value(def: &Def, before: &Value) -> Option<Value> {
+        Some(match def.ty {
+            NodeType::Node => return None,
+            NodeType::Fader => {
+                let db = before.as_f32().unwrap_or(0.0);
+                Value::Float(if (db + 12.5).abs() < 1.0 { -3.0 } else { -12.5 })
+            }
+            NodeType::LinFloat | NodeType::LogFloat => {
+                if def.max == def.min {
+                    return None;
+                }
+                let r = value::to_raw(def, before);
+                value::from_raw(def, if (r - 0.3).abs() < 0.1 { 0.7 } else { 0.3 })?
+            }
+            NodeType::Int => {
+                let b = before.as_i32().unwrap_or(def.min_int);
+                let range = def.min_int..=def.max_int;
+                Value::Int([def.min_int + 1, def.max_int, def.min_int].into_iter().find(|v| *v != b && range.contains(v))?)
+            }
+            NodeType::StrEnum | NodeType::FloatEnum => {
+                if def.items().len() < 2 {
+                    return None;
+                }
+                let i = value::enum_index(def, before).unwrap_or(0);
+                value::item_value(def, usize::from(i != 1))?
+            }
+            NodeType::Str => Value::str(if matches!(before, Value::Str(t) if t == "MS1") { "MS2" } else { "MS1" }),
+        })
+    }
+
+    /// `got` is `want` (on the nearest step of a float).
+    fn reads_as(def: &Def, got: &Value, want: &Value) -> bool {
+        match def.ty {
+            NodeType::Fader => (got.as_f32().unwrap_or(FADER_MIN) - want.as_f32().unwrap_or(FADER_MIN)).abs() < 0.25,
+            NodeType::LinFloat | NodeType::LogFloat => {
+                let step = if def.steps > 1 { 1.0 / (def.steps - 1) as f32 } else { 0.001 };
+                (value::to_raw(def, got) - value::to_raw(def, want)).abs() <= step * 1.5 + 1e-4
+            }
+            NodeType::Int => got.as_i32() == want.as_i32(),
+            NodeType::StrEnum | NodeType::FloatEnum => value::enum_index(def, got) == value::enum_index(def, want),
+            NodeType::Str => matches!((got, want), (Value::Str(a), Value::Str(b)) if a == b),
+            NodeType::Node => true,
+        }
+    }
+
+    /// The path with its numbers as N (`/ch/N/send/N/lvl`).
+    fn numbered_pattern(path: &str) -> String {
+        path.split('/')
+            .map(|p| {
+                if !p.is_empty() && (p.parse::<u32>().is_ok() || p.strip_prefix("MX").is_some_and(|m| m.parse::<u32>().is_ok())) {
+                    "N"
+                } else {
+                    p
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    /// Writes that act rather than hold a value, or that Sidecar answers with
+    /// its own state on purpose: the read-back isn't the value written.
+    fn acts_rather_than_holds(pattern: &str) -> bool {
+        const ACTIONS: &[&str] = &[
+            "/play/$action",         // reads the player's state
+            "/rec/$action",          // reads the recorder's state
+            "/$ctl/lib/$action",     // recalls a scene: refused without a show
+            "/$globals/clkrate",     // the audio device sets the rate
+            "/$ctl/layer/VRT/spidx", // the virtual section doesn't spill
+            "/io/in/A/N/g",          // LOCAL IN's 2.5 dB steps (A is LOCAL IN here)
+            "/aux/N/in/set/$g",      // AUX 2 plays the USB player: no gain
+        ];
+        // A spill shows what it spills.
+        ACTIONS.contains(&pattern) || (pattern.starts_with("/$ctl/layer/") && pattern.contains("/$spill/"))
+    }
+
+    /// What a remote app writes (Mixing Station, WING Edit, Companion): every
+    /// writable parameter of the 3.1 tree, and every parameter of the models
+    /// the slots hold, takes a new value and reads it back on its nearest
+    /// step. Each write is undone before the next. A parameter that refuses
+    /// a valid value, or reads back something else, is listed by its path.
+    #[test]
+    fn every_writable_parameter_takes_a_remote_write() {
+        use livedaw_session::custom::CustomControls;
+        use livedaw_session::layers::LayerSet;
+        let e = engine();
+        let st = WingState::default();
+        let c = Console::new(&e, &st);
+        let (mut layers, mut custom) = (LayerSet::default(), CustomControls::default());
+        surface::sync(&st, &e, &mut layers, &mut custom, 0);
+        let s = schema();
+        let mut nodes = Vec::new();
+        c.leaves(Node::Root, &mut nodes);
+        let (mut tried, mut ok) = (0usize, 0usize);
+        let mut failed: BTreeMap<String, (usize, String)> = BTreeMap::new();
+        for (k, n) in nodes.into_iter().enumerate() {
+            if k % 256 == 255 {
+                surface::sync(&st, &e, &mut layers, &mut custom, 0); // the host applies the client's edits
+            }
+            let Some(def) = c.def(n) else { continue };
+            let Some(before) = c.get(n) else { continue };
+            if def.read_only {
+                continue;
+            }
+            let path = s.path(n, &c);
+            // A layer key's scroll position: Sidecar scrolls the shown layer only.
+            if let Some((section, key)) =
+                path.strip_prefix("/$ctl/layer/").and_then(|p| p.strip_suffix("/ofs")).and_then(|p| p.split_once('/'))
+            {
+                let sel = c.get(node(&c, &format!("/$ctl/layer/{section}/sel")));
+                if !key.starts_with('$') && sel != key.parse::<i32>().ok().map(Value::Int) {
+                    continue;
+                }
+            }
+            // Safes are one flag per item ("+" safe): turn the first over.
+            let want = match (c.binding(n), &before) {
+                (Binding::Safe(_), Value::Str(t)) => {
+                    let first = if t.starts_with('+') { ' ' } else { '+' };
+                    Value::Str(std::iter::once(first).chain(t.chars().skip(1)).collect())
+                }
+                _ => match another_value(def, &before) {
+                    Some(v) => v,
+                    None => continue,
+                },
+            };
+            tried += 1;
+            let expected = value::quantise(def, &value::coerce(def, &want).expect("a valid value"));
+            let problem = match c.set(n, &want) {
+                Err(err) => Some(format!("refused {}: {err}", value::display(def, &expected))),
+                Ok(_) => match c.get(n) {
+                    Some(got) if reads_as(def, &got, &expected) => None,
+                    got => Some(format!(
+                        "wrote {}, reads {}",
+                        value::display(def, &expected),
+                        got.map_or_else(|| "nothing".to_owned(), |g| value::display(def, &g))
+                    )),
+                },
+            };
+            let _ = c.set(n, &before);
+            match problem {
+                None => ok += 1,
+                Some(_) if acts_rather_than_holds(&numbered_pattern(&path)) => ok += 1,
+                Some(p) => {
+                    let entry = failed.entry(numbered_pattern(&path)).or_insert((0, String::new()));
+                    if entry.0 == 0 {
+                        entry.1 = format!("{path}: {p}");
+                    }
+                    entry.0 += 1;
+                }
+            }
+        }
+        let mut report = format!("{ok} of {tried} writable parameters take a write; {} patterns don't:\n", failed.len());
+        for (pattern, (count, example)) in &failed {
+            report.push_str(&format!("  {pattern} ({count}x) e.g. {example}\n"));
+        }
+        println!("{report}");
+        assert!(tried > 25000, "{tried}");
+        assert!(failed.is_empty(), "{report}");
+    }
+
+    #[test]
     fn sends_the_tree_cant_tell_apart_survive_a_write_back() {
         use livedaw_session::custom::CustomControls;
         use livedaw_session::layers::{FaderRef, LayerSet};
@@ -5763,7 +6102,7 @@ mod tests {
         // 90 settings: the COMPACT's mfdr, cscmode, autosel_CMPCT, mfdrkeep, busspill, mainspill,
         // mtxspill and dcacc, the RACK's autosel_RCK and the surface lock (cnslock) among them.
         // (USB and MOD are the computer's devices: Sidecar's sources and outputs, not stored.)
-        assert_eq!((cov.settings, cov.stored), (90, 4265), "{}", cov.report());
+        assert_eq!((cov.settings, cov.stored), (90, 2786), "{}", cov.report());
         for (g, (m, t)) in &cov.by_group {
             assert!(m == t || g == "/$ctl/daw", "{g}: {m} of {t}");
         }
@@ -5772,15 +6111,18 @@ mod tests {
         // (The COMPACT's key sets count here on either model; the routing: every
         // bus to every other bus, USR 1-56 and their user/..., the matrices' dir/in,
         // USB and MOD: the computer's devices.)
-        assert_eq!(cov.mapped - cov.settings - cov.stored, 74970);
+        assert_eq!(cov.mapped - cov.settings - cov.stored, 76449);
         let b = bindings();
         let row = |p: &str| match schema().resolve(p, &NoModels) {
             Some(Node::Row(r)) => r as usize,
             _ => panic!("{p}"),
         };
         assert_eq!(b[row("/$ctl/daw/config")], Binding::None);
-        assert_eq!(b[row("/cards/wlive/1/$stat/state")], Binding::Stored);
-        assert_eq!(b[row("/$ctl/layer/CMPCT/sel")], Binding::Stored);
+        assert_eq!(b[row("/cards/wlive/1/$stat/state")], Binding::Wlive(WliveF::State));
+        assert_eq!(b[row("/cards/wlive/2/$stat/state")], Binding::Stored);
+        assert_eq!(b[row("/$ctl/layer/EXT/sel")], Binding::Stored);
+        assert!(matches!(b[row("/$ctl/layer/CMPCT/sel")], Binding::Layer(..)));
+        assert!(matches!(b[row("/$ctl/layer/RCK/1/40/type")], Binding::Layer(..)));
         assert!(matches!(b[row("/cfg/mtr/mtrpage/in")], Binding::Host(_)));
         assert!(matches!(b[row("/cfg/mtr/mainpos")], Binding::Host(_)));
     }
@@ -5808,7 +6150,7 @@ mod tests {
             ("/$ctl/lib/$scenes", ""),
             ("/fx/1/$emode", "ST"),
             ("/$ctl/$globals/mousespd", "1.77"),
-            ("/$ctl/layer/CMPCT/sel", "1"),
+            ("/$ctl/layer/EXT/sel", "1"),
             ("/bus/1/send/1/lvl", "-oo"), // a bus to itself
             ("/ch/1/$presolo", "0"),
             ("/cards/wlive/2/$stat/sessionlist", "2027-01-06 00:07:16 +10"),
@@ -5837,7 +6179,7 @@ mod tests {
                 }
             }
         }
-        assert!(checked > 3960, "{checked}"); // USB and MOD map to the computer's devices
+        assert!(checked > 2450, "{checked}"); // USB and MOD map to the computer's devices
                                               // Unbound parameters answer the factory value too (where the strip is missing).
         let e8 = Engine::new(0);
         e8.set_num_channels(8);

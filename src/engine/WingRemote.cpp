@@ -1,4 +1,5 @@
 #include "engine/WingRemote.h"
+#include "daw/Session.h"
 #include "engine/AppPaths.h"
 #include "engine/ConsoleState.h"
 
@@ -402,11 +403,13 @@ void WingRemote::attachShow (Show* s, std::function<void (const juce::String&, c
         ld::ld_wing_clear_safes (handle);
         ld::ld_wing_clear_usb (handle);
         ld::ld_wing_clear_surface (handle);
+        ld::ld_wing_clear_recorder (handle);
         return;
     }
     publishLibrary();
     pumpSafes();
     pumpUsb();
+    pumpRecorder();
     startTimerHz (10);
 }
 
@@ -466,6 +469,7 @@ void WingRemote::pump()
         return;
     pumpSafes();
     pumpUsb();
+    pumpRecorder();
     int32_t action = 0, index = 0;
     while (ld::ld_wing_take_library_action (handle, &action, &index))
     {
@@ -686,6 +690,187 @@ void WingRemote::pumpUsb()
     const auto relative = rec == storage || ! usb.isInsideStorage (rec) ? juce::String() : rec.getRelativePathFrom (storage).replaceCharacter ('\\', '/');
     const Utf8 storageUtf8 (storage.getFullPathName()), recUtf8 (relative);
     ld::ld_wing_set_usb (handle, storageUtf8.data, storageUtf8.size, recUtf8.data, recUtf8.size, usb.getRecChannels(), usb.getRecBits());
+}
+
+void WingRemote::setRecording (daw::Session* session)
+{
+    recording = session;
+    sessionsScanned = 0;
+    sessionFiles.clear();
+    sessionDates.clear();
+    if (recording == nullptr)
+        ld::ld_wing_clear_recorder (handle);
+    else if (libraryShow != nullptr)
+        pumpRecorder();
+}
+
+void WingRemote::scanSessions()
+{
+    auto& rec = *recording;
+    auto& project = rec.getProject();
+    sessionFiles = rec.getSessions();
+    // The open project stays in the list even if it lives elsewhere (as on the recorder screen).
+    if (project.hasFolder() && std::find (sessionFiles.begin(), sessionFiles.end(), project.getFile()) == sessionFiles.end())
+        sessionFiles.insert (sessionFiles.begin(), project.getFile());
+    sessionDates.clear();
+    for (const auto& f : sessionFiles)
+        sessionDates.add (f.getParentDirectory().getCreationTime().formatted ("%Y-%m-%d %H:%M:%S"));
+    recordMsLeft = juce::jlimit (0.0, 360000000.0, rec.getRecordSecondsLeft() * 1000.0);
+    diskGb = (int) juce::jlimit<juce::int64> (0, 1024, rec.getProjectsFolder().getVolumeTotalSize() >> 30);
+    sessionsScanned = juce::jmax (1u, juce::Time::getMillisecondCounter());
+}
+
+void WingRemote::pumpRecorder()
+{
+    if (recording == nullptr)
+        return;
+    auto& rec = *recording;
+    auto& project = rec.getProject();
+    // The folder is read every two seconds and after a change, not on every pump.
+    if (sessionsScanned == 0 || juce::Time::getMillisecondCounter() - sessionsScanned > 2000)
+        scanSessions();
+    const double rate = project.getSampleRate() > 0.0 ? project.getSampleRate() : 48000.0;
+    const auto toMs = [rate] (juce::int64 frames) { return (double) frames * 1000.0 / rate; };
+    const auto tell = [&rec] (const juce::String& what, const juce::Result& r)
+    {
+        if (r.failed() && rec.onMessage)
+            rec.onMessage (what + " (WING remote): " + r.getErrorMessage(), true);
+    };
+    const auto sessionAt = [this] (int n)
+    {
+        return juce::isPositiveAndNotGreaterThan (n, (int) sessionFiles.size()) ? sessionFiles[(size_t) n - 1] : juce::File();
+    };
+    const auto isOpen = [&project] (const juce::File& f) { return project.hasFolder() && f == project.getFile(); };
+
+    // The commands clients gave (codes: ld_wing_take_recorder_action). Sidecar's
+    // recorder has no pause: PAUSE stops it, keeping the position, as STOP does.
+    int32_t action = 0, index = 0;
+    double ms = 0.0;
+    ld::LdString* text = nullptr;
+    bool rescan = false;
+    while (ld::ld_wing_take_recorder_action (handle, &action, &index, &ms, &text))
+    {
+        const auto name = takeString (text);
+        const auto markers = project.getMarkers();
+        const auto* marker = juce::isPositiveAndNotGreaterThan (index, (int) markers.size()) ? &markers[(size_t) index - 1] : nullptr;
+        switch (action)
+        {
+            case 1:
+            case 2: rec.stop(); break;
+            case 3:
+                if (! rec.isRolling())
+                    rec.play();
+                break;
+            case 4:
+                if (! rec.isRecording())
+                    tell ("Record", rec.record());
+                break;
+            case 5: rec.locateUnlessRecording ((juce::int64) std::llround (ms * rate / 1000.0)); break;
+            case 6:
+                // 0 the session's start, 101 its end.
+                if (index == 0 || index == 101)
+                    rec.locateUnlessRecording (index == 0 ? 0 : project.getLength());
+                else if (marker != nullptr)
+                    rec.locateUnlessRecording (marker->position);
+                break;
+            case 7: rec.addMarkerAtPosition(); break;
+            case 8:
+                if (marker != nullptr)
+                {
+                    project.beginEdit ("Update marker");
+                    project.setMarker (marker->id, rec.getPosition(), marker->name);
+                }
+                break;
+            case 9:
+                if (marker != nullptr)
+                {
+                    project.beginEdit ("Delete marker");
+                    project.removeMarker (marker->id);
+                }
+                break;
+            case 10:
+            {
+                const auto f = sessionAt (index);
+                if (f == juce::File() || isOpen (f))
+                    break;
+                if (rec.isRecording())
+                {
+                    tell ("Open session", juce::Result::fail ("Stop the recording first"));
+                    break;
+                }
+                rec.stop();
+                // The open session's changes are kept (a card has nothing unsaved).
+                if (project.isDirty())
+                {
+                    auto saved = project.hasFolder() ? juce::Result::ok() : rec.ensureFolder();
+                    if (saved.wasOk())
+                        saved = rec.save();
+                    if (saved.failed())
+                    {
+                        tell ("Open session", saved);
+                        break;
+                    }
+                }
+                tell ("Open session", rec.openProject (f));
+                rescan = true;
+                break;
+            }
+            case 11:
+            {
+                // Not the open one (Sidecar moves the folder to the trash).
+                const auto f = sessionAt (index);
+                if (f != juce::File() && ! isOpen (f))
+                    tell ("Delete session", rec.deleteSession (f));
+                rescan = true;
+                break;
+            }
+            case 12:
+                if (! project.hasFolder())
+                {
+                    auto made = rec.ensureFolder();
+                    if (made.wasOk())
+                        made = rec.save();
+                    if (made.failed())
+                    {
+                        tell ("Name session", made);
+                        break;
+                    }
+                }
+                tell ("Name session", rec.renameSession (project.getFile(), name));
+                rescan = true;
+                break;
+            default: break;
+        }
+    }
+    if (rescan)
+        scanSessions();
+
+    // What the card's SD 1 shows.
+    juce::StringArray names;
+    int open = 0;
+    for (size_t i = 0; i < sessionFiles.size(); ++i)
+    {
+        const bool shown = isOpen (sessionFiles[i]);
+        if (shown)
+            open = (int) i + 1;
+        names.add (shown ? project.getName() : sessionFiles[i].getFileNameWithoutExtension());
+    }
+    juce::StringArray markerNames;
+    int markerAt = 0;
+    const auto position = rec.getPosition();
+    for (const auto& m : project.getMarkers())
+    {
+        markerNames.add (m.name.isNotEmpty() ? m.name.replaceCharacters ("\r\n", "  ") : "MARKER " + juce::String (markerNames.size() + 1));
+        if (m.position <= position)
+            markerAt = markerNames.size();
+    }
+    const int state = rec.isRecording() ? 3 : rec.isRolling() ? 2 : 0;
+    // (Utf8 points into the strings: they stay alive until the call.)
+    const auto datesText = sessionDates.joinIntoString ("\n"), namesText = names.joinIntoString ("\n"), markersText = markerNames.joinIntoString ("\n");
+    const Utf8 dates (datesText), namesUtf8 (namesText), markersUtf8 (markersText);
+    ld::ld_wing_set_recorder (handle, state, toMs (position), toMs (project.getLength()), toMs (project.getLoopStart()), toMs (project.getLoopEnd()), open,
+                              markerAt, (int) std::lround (rate), project.getNumTracks(), recordMsLeft, diskGb, dates.data, dates.size,
+                              namesUtf8.data, namesUtf8.size, markersUtf8.data, markersUtf8.size);
 }
 
 juce::String WingRemote::coverageReport()

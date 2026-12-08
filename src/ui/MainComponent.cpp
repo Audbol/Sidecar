@@ -339,6 +339,8 @@ MainComponent::MainComponent (juce::AudioDeviceManager& dm, MixerEngine& e, Plug
                                                   ctx.midi->setExternalCc (channel, number, value);
                                               ctx.midi->setExternalToggle (channel, number, isNote, value != 0);
                                           });
+    // ... the multitrack recorder as the WING-LIVE card's SD 1 (/cards/wlive/1) ...
+    engine.getWing().setRecording (recording.get());
     // ... and SETUP's options that are WING parameters (metering, surface, solo, MIDI, DAW).
     engine.getWing().setHostSettings (&settings,
                                       [this] (const juce::StringArray& keys)
@@ -418,6 +420,7 @@ MainComponent::~MainComponent()
     engine.getWing().setSurfaceCallbacks ({}, {});
     engine.getWing().setConsoleCallbacks ({}, {}, {});
     engine.getWing().setHostSettings (nullptr);
+    engine.getWing().setRecording (nullptr);
     ctx.midi = nullptr;
     midi.reset();
     engine.onPluginWarning = nullptr;
