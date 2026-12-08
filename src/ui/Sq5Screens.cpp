@@ -200,6 +200,31 @@ namespace prefs
     void set (juce::PropertiesFile& settings, const char* key, bool value) { settings.setValue (key, value); }
 } // namespace prefs
 
+namespace delayunits
+{
+    int units (juce::PropertiesFile& settings) { return juce::jlimit (0, 3, settings.getIntValue (unitsKey, Milliseconds)); }
+    int temperature (juce::PropertiesFile& settings) { return juce::jlimit (-20, 40, settings.getIntValue (temperatureKey, 20)); }
+
+    juce::String text (juce::PropertiesFile& settings, float ms, double sampleRate)
+    {
+        // Sound in air: 331.3 m/s at 0 degrees, rising with the square root of the absolute temperature.
+        const double metres = ms / 1000.0 * 331.3 * std::sqrt (1.0 + temperature (settings) / 273.15);
+        switch (units (settings))
+        {
+            case Meters:  return juce::String (metres, 2) + " m";
+            case Feet:    return juce::String (metres / 0.3048, 1) + " ft";
+            case Samples: return juce::String (juce::roundToInt (ms / 1000.0 * sampleRate)) + " S";
+            default:      return juce::String (ms, 2) + " ms";
+        }
+    }
+
+    juce::String temperatureText (juce::PropertiesFile& settings)
+    {
+        const int c = temperature (settings);
+        return units (settings) == Feet ? juce::String (juce::roundToInt (c * 9.0 / 5.0 + 32.0)) + " F" : juce::String (c) + " C";
+    }
+} // namespace delayunits
+
 namespace soft
 {
     juce::StringArray typeNames()
@@ -2190,8 +2215,30 @@ void Display::buildSurfaceSetup()
         cell (0, 1, "Processing Screens Follow Surface", prefs::followSurface, false, true);
         cell (1, 1, "PEQ Band Follow Screen", prefs::peqFollow, true, true);
         cell (2, 1, "FX Screen Follow Sel", prefs::fxFollowSel, true, true);
-        add (Field::Value, { x0 + 20.0f, top + 180, 130, 44 }, "Delay Units").enabled = false; // Sidecar shows ms
-        add (Field::Value, { x0 + 190.0f, top + 180, 90, 44 }, "Temperature").enabled = false;
+        // Delay Units: what the Preamp pages' delays read; Temperature counts for a distance.
+        addValue ({ x0 + 20.0f, top + 180, 130, 44 }, "Delay Units",
+                  choiceBinding ("Delay Units", 4, [this] { return delayunits::units (ctx.settings); },
+                                 [this] (int v)
+                                 {
+                                     const bool was = delayunits::isDistance (delayunits::units (ctx.settings));
+                                     ctx.settings.setValue (delayunits::unitsKey, v);
+                                     if (was != delayunits::isDistance (v))
+                                     {
+                                         rebuild(); // Temperature lights or dims
+                                         select (findField ("Delay Units"));
+                                     }
+                                     repaint();
+                                 },
+                                 [] (int v) { return juce::StringArray { "Millisecond", "Meters", "Feet", "Samples" }[v]; }));
+        addValue ({ x0 + 190.0f, top + 180, 90, 44 }, "Temperature",
+                  choiceBinding ("Temperature", 61, [this] { return delayunits::temperature (ctx.settings) + 20; },
+                                 [this] (int v)
+                                 {
+                                     ctx.settings.setValue (delayunits::temperatureKey, v - 20);
+                                     repaint();
+                                 },
+                                 [this] (int) { return delayunits::temperatureText (ctx.settings); }))
+            .enabled = delayunits::isDistance (delayunits::units (ctx.settings));
         const float bx = x0 + 370.0f;
         add (Field::Header, { bx, top - 4, body.getRight() - bx, 18 }, "Brightness");
         int r = 0;

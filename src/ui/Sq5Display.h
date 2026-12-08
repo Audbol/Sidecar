@@ -237,6 +237,24 @@ namespace prefs
     void set (juce::PropertiesFile&, const char* key, bool value);
 } // namespace prefs
 
+/** Surface Prefs' Delay Units and Temperature (p.92): how the input and mix delays read, kept in
+    the app settings. The engine's delay stays in milliseconds. */
+namespace delayunits
+{
+    enum Units { Milliseconds, Meters, Feet, Samples };
+    constexpr const char* unitsKey = "sq5.prefs.delayUnits";
+    /** The air's temperature, whole degrees Celsius, -20 to 40. */
+    constexpr const char* temperatureKey = "sq5.prefs.temperature";
+    int units (juce::PropertiesFile&);
+    int temperature (juce::PropertiesFile&);
+    /** Meters and Feet: a distance, so the temperature counts. */
+    inline bool isDistance (int u) { return u == Meters || u == Feet; }
+    /** A delay of `ms` as the units read it. */
+    juce::String text (juce::PropertiesFile&, float ms, double sampleRate);
+    /** The temperature as the units read it: Celsius with Meters, Fahrenheit with Feet. */
+    juce::String temperatureText (juce::PropertiesFile&);
+} // namespace delayunits
+
 /** The scene recall filters (Reference Guide pp.71, 74-77; `livedaw_session::sq_scenes`): a
     filter blocks, per type, a mask of its items. The bits are the session's. */
 namespace sqfilter

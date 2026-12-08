@@ -547,11 +547,14 @@ void Display::surfaceAdjusted (Block b, const juce::String& field)
         return;
     if (screen != Screen::Processing || block != b || libraryOpen || keyPicking || peqRtaPage)
         showBlock (b);
-    if (field.isEmpty())
-        return;
-    const int i = findField (field);
-    if (i >= 0 && i != selected && fields[(size_t) i].enabled && fields[(size_t) i].binding.isValid())
-        select (i);
+    // The value of that name (a header may share it, as Preamp's Trim does).
+    for (int i = 0; field.isNotEmpty() && i < (int) fields.size(); ++i)
+        if (const auto& f = fields[(size_t) i]; f.title == field && f.enabled && f.binding.isValid())
+        {
+            if (i != selected)
+                select (i);
+            return;
+        }
 }
 
 KnobBinding Display::getRotaryBinding() const
@@ -884,6 +887,8 @@ void Display::buildPreamp (Strip& s)
         delay = bindLinear ("Delay", in->delay, 0.0f, s.isInput() ? 341.0f : 682.0f, " ms", 2, 0.0f);
         const auto inner = delay.set;
         delay.set = [in, inner] (float v) { in->delayMode.store (2); inner (v); }; // the engine's milliseconds
+        // Read in Surface Prefs' Delay Units (p.92).
+        delay.text = [this, in] { return delayunits::text (ctx.settings, in->delay.load(), ctx.engine.getSampleRate()); };
     }
     addValue ({ 204, 252, 84, 44 }, "Delay", std::move (delay));
     addToggle (Field::InKey, { 226, 310, 40, 40 }, "Delay In", p.input.delayOn);

@@ -27,6 +27,8 @@
 - SQ-5: Surface Prefs' Processing Screens Follow Surface (off by default): turning the Preamp, HPF, Gate, Comp or
   EQ rotaries, or pressing an In key, shows that processing page with the value picked. PEQ Band Follow Screen
   (on by default): picking a band's value on the PEQ page moves the surface's band keys to it.
+- SQ-5: Surface Prefs' Delay Units (milliseconds, meters, feet or samples) and Temperature (-20 to 40 degrees,
+  for meters and feet): the Preamp page's delay, an input's or a mix's, reads in them.
 
 ## PLAN.md section 6
 
@@ -37,13 +39,14 @@
   the audio device's clock and rate), I/O Port (no option card), Talkback's HPF (the console's is talkback's
   own, apart from the channel's; Sidecar's talkback is a channel's PFL signal, so it would need an engine
   filter in the talk path), output sockets' Polarity (no per-socket invert in the engine), Mix Ext In from
-  SLink, Talkback and Listen outputs on Listen Out, Delay Units and Temperature, the brightness settings.
-- Done since: Processing Screens Follow Surface and PEQ Band Follow Screen.
+  SLink, Talkback and Listen outputs on Listen Out, the brightness settings.
+- Done since: Processing Screens Follow Surface, PEQ Band Follow Screen, Delay Units and Temperature.
 - Network, Users, Sync, USB Format, Calibration and DAW Control stay dim by the owner's choice.
 
 ## Completion estimate
 
-About 90% (was 85%). The scene, naming, RTA and I/O gaps the plan listed are closed; what is left is mostly
+About 91% (was 85%). The scene, naming, RTA and I/O gaps the plan listed are closed, and Surface Prefs now
+all act but brightness; what is left is mostly
 what Sidecar has no hardware or engine part for (SLink/ME/option cards, Digital I/O's clocking, talkback's own
 HPF) and the owner's checks on a real console.
 

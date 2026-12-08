@@ -77,6 +77,7 @@ public:
         confirmScenes();
         groupViews();
         followPrefs();
+        delayUnits();
     }
 
 private:
@@ -701,6 +702,11 @@ private:
         turn ("HPF");
         expect (d.getBlock() == Block::Hpf);
         expectEquals (picked(), juce::String ("Freq"));
+        prefs::set (rig.settings, prefs::preampOnSurface, false);
+        d.onSurfaceChanged(); // as the preference's key does: the rotaries bind again
+        turn ("Preamp");
+        expect (d.getBlock() == Block::Preamp);
+        expectEquals (picked(), juce::String ("Trim"), "Trim's value, not its header");
         skin.setEqBand (2);
         turn ("Freq");
         expect (d.getBlock() == Block::Peq);
@@ -716,6 +722,56 @@ private:
         prefs::set (rig.settings, prefs::peqFollow, false);
         touch (d, "HF Width");
         expectEquals (skin.getEqBand(), 0, "off: the keys stay");
+        rig.surface = nullptr;
+    }
+
+    void delayUnits()
+    {
+        beginTest ("Delay Units and Temperature: the Preamp page's delay reads in them");
+        using namespace ui::sq5;
+        Sq5Rig rig;
+        ui::Sq5Surface skin (rig.ctx);
+        rig.surface = &skin;
+        skin.setSize (1920, 1080);
+        auto& d = skin.getDisplay();
+        auto* ch = rig.engine.getChannels()[0].get();
+        ch->params.input.delay = 10.0f;
+        rig.ctx.selectStrip (ch);
+        const auto text = [&] (const char* title)
+        {
+            for (const auto& f : d.getFields())
+                if (f.title == title && f.binding.isValid())
+                    return f.binding.text();
+            return juce::String ("none");
+        };
+        const auto delay = [&] { d.showBlock (Block::Preamp); return text ("Delay"); };
+        expectEquals (delay(), juce::String ("10.00 ms"), "milliseconds by default");
+        rig.settings.setValue (delayunits::unitsKey, (int) delayunits::Meters);
+        expectEquals (delay(), juce::String ("3.43 m"), "at 20 degrees, 343 m/s");
+        rig.settings.setValue (delayunits::temperatureKey, -20);
+        expectEquals (delay(), juce::String ("3.19 m"), "colder, slower");
+        rig.settings.setValue (delayunits::unitsKey, (int) delayunits::Feet);
+        expectEquals (delay(), juce::String ("10.5 ft"));
+        rig.settings.setValue (delayunits::unitsKey, (int) delayunits::Samples);
+        expectEquals (delay(), juce::String (juce::roundToInt (rig.engine.getSampleRate() / 100.0)) + " S");
+
+        // Surface Prefs: Temperature lights for a distance, in Fahrenheit with Feet.
+        d.showScreen (Screen::Setup);
+        touch (d, "Surface");
+        touch (d, "Surface Prefs");
+        const auto temperature = [&] { return d.getFields()[(size_t) d.findField ("Temperature")]; };
+        expect (! temperature().enabled, "dim for samples");
+        touch (d, "Delay Units");
+        auto units = d.getRotaryBinding();
+        units.set (2.0f / 3.0f);
+        expectEquals (delayunits::units (rig.settings), (int) delayunits::Feet);
+        expect (temperature().enabled, "lit for feet");
+        expectEquals (d.getFields()[(size_t) d.getSelectedField()].title, juce::String ("Delay Units"), "still picked");
+        expectEquals (text ("Temperature"), juce::String ("-4 F"));
+        touch (d, "Temperature");
+        auto t = d.getRotaryBinding();
+        t.set (1.0f);
+        expectEquals (delayunits::temperature (rig.settings), 40);
         rig.surface = nullptr;
     }
 };
