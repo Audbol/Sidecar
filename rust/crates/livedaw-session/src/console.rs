@@ -21,7 +21,7 @@ use livedaw_engine::params::{
     ext, DynSlotParams, EqBlockParams, FilterParams, InsertParams, MatrixSendParams, StripParams, DELAY_FB_DEFAULT,
     DELAY_MIX_DEFAULT, FX_EXT, FX_NONE, MAX_FX,
 };
-use livedaw_engine::pro2::{flag as pro2_flag, safe as pro2_safe, Pro2StripParams};
+use livedaw_engine::pro2::{direct_solo as pro2_direct_solo, flag as pro2_flag, safe as pro2_safe, Pro2StripParams};
 use livedaw_engine::profile::{DLiveLayout, HostSize};
 use livedaw_engine::routing::{bus_feeds_bus, matrix_direct, MATRIX_DIRECT_INPUTS};
 use livedaw_engine::taps::FIRST_USER_TAP;
@@ -1131,6 +1131,10 @@ fn put_strip_pro2(x: &mut Element, p: &Pro2StripParams) {
     put_i(x, "dirMode", &p.direct_mode);
     put_f(x, "dir", &p.direct_db);
     put_b(x, "dirMute", &p.direct_mute);
+    // The direct output's SOLO B (Appendix F); its SOLO isn't kept, as a strip's own.
+    if p.direct_solo.load(Relaxed) & pro2_direct_solo::B != 0 {
+        x.set_bool("dirB", true);
+    }
     let flags = p.flags.load(Relaxed);
     for (name, bit) in PRO2_FLAGS {
         x.set_bool(name, flags & bit != 0);
@@ -1151,6 +1155,11 @@ fn get_strip_pro2(x: &Element, p: &Pro2StripParams) {
     get_i(x, "dirMode", &p.direct_mode);
     get_f(x, "dir", &p.direct_db);
     get_b(x, "dirMute", &p.direct_mute);
+    if x.bool_or("dirB", false) {
+        p.direct_solo.fetch_or(pro2_direct_solo::B, Relaxed);
+    } else {
+        p.direct_solo.fetch_and(!pro2_direct_solo::B, Relaxed);
+    }
     for (name, bit) in PRO2_FLAGS.iter().filter(|(name, _)| x.has_attr(name)) {
         if x.bool_or(name, false) {
             p.flags.fetch_or(*bit, Relaxed);

@@ -616,6 +616,34 @@ pub struct Pro2StripParams {
     /// The channel safes but AUTO, [`safe`] bits. Not part of a scene (a recall, a reset
     /// and a copy leave them); saved with the show.
     pub safes: AtomicI32,
+    /// Input channels: the direct output's SOLO and SOLO B, [`direct_solo`] bits (OM p.105).
+    /// Not part of a scene, like the strips' own solos and B (the session saves B).
+    pub direct_solo: AtomicI32,
+}
+
+/// An input channel's direct output solo (OM p.105, Appendix H), bits of
+/// [`Pro2StripParams::direct_solo`]: SOLO on, and B (to solo bus B, as a strip's B).
+pub mod direct_solo {
+    pub const ON: i32 = 1;
+    pub const B: i32 = 2;
+}
+
+/// The solo buses a direct output's solo goes to: its own B switch, or B in broadcast.
+pub fn direct_solo_buses(p: &Pro2StripParams, broadcast: bool) -> u32 {
+    if broadcast || p.direct_solo.load(Relaxed) & direct_solo::B != 0 {
+        BUS_B
+    } else {
+        BUS_A
+    }
+}
+
+/// Strip `s`'s direct output solo is on: the buses it reaches, else 0.
+pub fn direct_soloed_on(s: &Strip, broadcast: bool) -> u32 {
+    if s.kind() == StripKind::Channel && s.pro2.direct_solo.load(Relaxed) & direct_solo::ON != 0 {
+        direct_solo_buses(&s.pro2, broadcast)
+    } else {
+        0
+    }
 }
 
 /// The values a strip starts with: see [`Pro2StripParams::factory`].
@@ -678,6 +706,7 @@ impl Pro2StripParams {
             sis_image: AtomicF32::new(v.sis_image),
             mca_db: std::array::from_fn(|i| AtomicF32::new(v.mca_db[i])),
             safes: AtomicI32::new(0),
+            direct_solo: AtomicI32::new(0),
         }
     }
 
@@ -829,11 +858,12 @@ impl Engine {
     /// The solo buses a strip's own solo or a soloed VCA of it reaches (message thread; 0: not soloed).
     fn pro2_soloed_on(&self, s: &Strip) -> u32 {
         let broadcast = self.pro2.monitor.broadcast();
-        if s.is_soloed(&self.controls.dcas[..self.num_dcas().min(MAX_DCAS)]) {
+        let own = if s.is_soloed(&self.controls.dcas[..self.num_dcas().min(MAX_DCAS)]) {
             solo_buses(&s.params, broadcast)
         } else {
             0
-        }
+        };
+        own | direct_soloed_on(s, broadcast)
     }
 
     /// Message thread: the solos on solo bus `bus` (both in normal mode, where A and B are one
@@ -855,6 +885,9 @@ impl Engine {
         for s in self.pro2_all_strips() {
             if solo_buses(&s.params, broadcast) & system != 0 {
                 s.params.solo.store(false, Relaxed);
+            }
+            if direct_solo_buses(&s.pro2, broadcast) & system != 0 {
+                s.pro2.direct_solo.fetch_and(!direct_solo::ON, Relaxed);
             }
         }
         if vca_solo_buses(broadcast) & system != 0 {
@@ -884,13 +917,20 @@ impl Engine {
                 return false;
             }
         }
-        let cancel = (0..2).filter(|&b| buses & (1 << b) != 0 && !m.is_add(b)).fold(0, |c, b| c | 1 << b);
+        // One source a channel (p.105: "only one source can be active on any channel").
+        if let Some(s) = strip {
+            s.pro2.direct_solo.fetch_and(!direct_solo::ON, Relaxed);
+        }
+        let cancel = self.pro2_cancel_bits(buses);
         if cancel == 0 {
             return true;
         }
-        for s in strips.iter().filter(|s| !is_added(s)) {
-            if solo_buses(&s.params, broadcast) & cancel != 0 {
+        for s in strips.iter() {
+            if !is_added(s) && solo_buses(&s.params, broadcast) & cancel != 0 {
                 s.params.solo.store(false, Relaxed);
+            }
+            if direct_solo_buses(&s.pro2, broadcast) & cancel != 0 {
+                s.pro2.direct_solo.fetch_and(!direct_solo::ON, Relaxed);
             }
         }
         if vca_solo_buses(broadcast) & cancel != 0 {
@@ -901,6 +941,43 @@ impl Engine {
             }
         }
         true
+    }
+
+    /// The buses of `buses` whose ADD is off: a new solo there cancels the others (p.114).
+    fn pro2_cancel_bits(&self, buses: u32) -> u32 {
+        let m = &self.pro2.monitor;
+        (0..2).filter(|&b| buses & (1 << b) != 0 && !m.is_add(b)).fold(0, |c, b| c | 1 << b)
+    }
+
+    /// Message thread: SOLO of input channel `s`'s direct output (OM p.105, Appendix H), on or
+    /// off. On, the channel's own solo goes off (one source a channel), then, with the bus's
+    /// ADD off, the other solos on its bus. It is an input's solo: the outputs' wait for it.
+    pub fn pro2_press_direct_solo(&self, s: &Strip) {
+        let p = &s.pro2;
+        if p.direct_solo.fetch_xor(direct_solo::ON, Relaxed) & direct_solo::ON != 0 || s.kind() != StripKind::Channel {
+            p.direct_solo.fetch_and(!direct_solo::ON, Relaxed);
+            return;
+        }
+        let m = &self.pro2.monitor;
+        let broadcast = m.broadcast();
+        s.params.solo.store(false, Relaxed);
+        let cancel = self.pro2_cancel_bits(m.system(direct_solo_buses(p, broadcast)));
+        if cancel == 0 {
+            return;
+        }
+        for o in self.pro2_all_strips() {
+            if solo_buses(&o.params, broadcast) & cancel != 0 {
+                o.params.solo.store(false, Relaxed);
+            }
+            if !std::ptr::eq(o.as_ref(), s) && direct_solo_buses(&o.pro2, broadcast) & cancel != 0 {
+                o.pro2.direct_solo.fetch_and(!direct_solo::ON, Relaxed);
+            }
+        }
+        if vca_solo_buses(broadcast) & cancel != 0 {
+            for d in self.controls.dcas.iter().take(self.num_dcas()) {
+                d.solo.store(false, Relaxed);
+            }
+        }
     }
 
     /// The outputs a talk osc/routing group switch (OM p.117, [`talk_group`]) holds: aux send
@@ -1035,10 +1112,11 @@ mod tests {
     #[test]
     fn the_layout_is_the_headers() {
         // `ld::Pro2StripParams` asserts the same.
-        assert_eq!(std::mem::size_of::<Pro2StripParams>(), 56);
+        assert_eq!(std::mem::size_of::<Pro2StripParams>(), 60);
         assert_eq!(std::mem::offset_of!(Pro2StripParams, flags), 7);
         assert_eq!(std::mem::offset_of!(Pro2StripParams, direct_mode), 8);
         assert_eq!(std::mem::offset_of!(Pro2StripParams, safes), 52);
+        assert_eq!(std::mem::offset_of!(Pro2StripParams, direct_solo), 56);
     }
 
     #[test]

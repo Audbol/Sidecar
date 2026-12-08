@@ -100,6 +100,12 @@ namespace pro2
         Key (const juce::String& name, juce::Colour face, Shape);
 
         std::function<bool()> isOn;
+        /** Called as the key goes down (before onClick, which comes at the release). */
+        std::function<void()> onDown;
+        /** A latch-or-hold key (OM p.103, the SOLO keys): `toggle` switches it. A short press
+            latches it (or cancels it when lit), a long one is momentary: on while held, off at
+            the release. A click with no press (the tests, the keyboard) toggles. */
+        void latchOrHold (std::function<void()> toggle);
         /** An LCD button's legend and backlight (transparent: dark). */
         std::function<juce::String()> legend;
         std::function<juce::Colour()> backlight;
@@ -124,7 +130,7 @@ namespace pro2
         Shape shape;
         juce::String glyph, shownLegend;
         juce::Colour shownLight;
-        bool shownOn = false, held = false;
+        bool shownOn = false, held = false, pressed = false, pressTurnedOn = false;
         juce::uint32 downAt = 0;
     };
 

@@ -419,8 +419,11 @@ struct Pro2StripParams
     std::atomic<float> directDb, sisImage;
     std::atomic<float> mcaDb[8];
     std::atomic<int32_t> safes;
+    std::atomic<int32_t> directSolo; // input channels: kPro2DirectSolo* bits (ld_engine_pro2_press_direct_solo)
 };
-static_assert (sizeof (Pro2StripParams) == 56 && offsetof (Pro2StripParams, flags) == 7 && offsetof (Pro2StripParams, directMode) == 8 && offsetof (Pro2StripParams, safes) == 52);
+static_assert (sizeof (Pro2StripParams) == 60 && offsetof (Pro2StripParams, flags) == 7 && offsetof (Pro2StripParams, directMode) == 8 && offsetof (Pro2StripParams, safes) == 52
+               && offsetof (Pro2StripParams, directSolo) == 56);
+constexpr int32_t kPro2DirectSoloOn = 1, kPro2DirectSoloB = 2;
 constexpr int32_t kPro2SafeEq = 1, kPro2SafeDyn = 2, kPro2SafeMic = 4, kPro2SafeMute = 8, kPro2SafeFader = 16;
 constexpr uint8_t kPro2FlagHp30 = 1, kPro2FlagInputZone = 2;
 /** A PRO2's monitors, solo system, headphones and signal generator (ld_engine_pro2_monitor;
@@ -3116,6 +3119,7 @@ extern "C"
     Pro2MonitorParams* ld_engine_pro2_monitor (const Engine*);
     bool ld_engine_pro2_solo_added (const Engine*, const Strip* s, int32_t vca);
     void ld_engine_pro2_clear_solos (const Engine*, int32_t bus);
+    void ld_engine_pro2_press_direct_solo (const Engine*, const Strip* s);
     bool ld_engine_pro2_bus_soloed (const Engine*, int32_t bus);
     bool ld_engine_pro2_talk_group (const Engine*, int32_t group);
     bool ld_engine_pro2_talk_group_on (const Engine*, int32_t group);
