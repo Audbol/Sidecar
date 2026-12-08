@@ -5,6 +5,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <deque>
 #include <optional>
 #include <vector>
 
@@ -190,8 +191,31 @@ public:
     }
     void setInternalBytes (int bank, const std::vector<uint8_t>& b) { ld::ld_y01v_set_internal_bytes (handle, bank, b.data(), b.size()); }
 
+    /** What MIDI asks of the panel (Y01VMidi queues it, the surface takes it, message thread):
+        kind 8 a key remote key the protocol leaves to the panel (`a` key, `b` bit: SEL, the
+        function and fader mode keys, the cursor, ENTER, INC/DEC, the EQ bands); kind 9 a screen
+        called (type 0x03: `a` channel 0-30, `b` screen 0-17 * 8 + page). At most 64 wait. */
+    struct SurfaceCall
+    {
+        int kind = 0, a = 0, b = 0;
+    };
+    void pushSurfaceCall (SurfaceCall c)
+    {
+        if (surfaceCalls.size() < 64)
+            surfaceCalls.push_back (c);
+    }
+    std::optional<SurfaceCall> takeSurfaceCall()
+    {
+        if (surfaceCalls.empty())
+            return std::nullopt;
+        const auto c = surfaceCalls.front();
+        surfaceCalls.pop_front();
+        return c;
+    }
+
 private:
     ld::LdY01V* handle;
+    std::deque<SurfaceCall> surfaceCalls;
 
     JUCE_DECLARE_NON_COPYABLE (Yamaha01V)
 };

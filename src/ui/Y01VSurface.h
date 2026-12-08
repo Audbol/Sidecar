@@ -176,6 +176,8 @@ namespace y01v
         void pressFunction (Function);
         /** A function's page 1, as the AUTO SCREEN preferences bring it up (p.203). */
         void showFirstPage (Function);
+        /** A function's page `p` (from 0), as MIDI calls it (type 0x03). */
+        void showPage (Function, int p);
         void nextPage();
         int getPage() const noexcept { return page; }
         int getNumPages() const;
@@ -608,6 +610,9 @@ public:
     y01v::Fader& getFader (int i) { return *faders[(size_t) juce::jlimit (0, kStrips - 1, i)]; }
     y01v::Fader& getMasterFader() noexcept { return *masterFader; }
     y01v::Key* findKey (const juce::String& name) const;
+    /** What MIDI asks of the panel (Yamaha01V::SurfaceCall): kind 8 key `a` bit `b` of the key
+        remote, pressed; kind 9 screen `b` / 8 at page `b` % 8 with channel `a` (type 0x03). */
+    void midiCall (int kind, int a, int b);
     y01v::Knob& getKnob (const juce::String& name);
     /** The engine strip a physical strip works in this fader mode (nullptr: none). */
     Strip* stripAt (int i) const;
@@ -621,6 +626,9 @@ private:
     void bindInputs();
     void pressPad (int channel);
     void pressSolo (Strip*);
+    /** Type 0x03's screen (0-17) and page, its fader mode, and a function call's channel (0-30). */
+    void callScreen (int channel, int lcd, int page);
+    Strip* functionChannelStrip (int channel) const;
     /** The 15/16 - 2TR IN switch (p.77): CH 15/16 take the 2TR IN jacks. */
     void pressTwoTrack();
     y01v::Key& key (const juce::String& name, juce::Colour face, bool led, juce::Rectangle<int>);

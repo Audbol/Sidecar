@@ -996,6 +996,16 @@ namespace y01v
         }
     }
 
+    void Display::showPage (Function f, int p)
+    {
+        setFunction (f);
+        page = juce::jlimit (0, juce::jmax (1, getNumPages()) - 1, p);
+        focus = 0;
+        fxScroll = 0;
+        library = -1;
+        rebuild();
+    }
+
     void Display::pressFunction (Function f)
     {
         if (f == function)
@@ -6816,6 +6826,9 @@ void Y01VSurface::selectionChanged()
 
 void Y01VSurface::timerCallback()
 {
+    // What MIDI asks of the panel: keys of the key remote, type 0x03's screens.
+    while (const auto call = ctx.engine.getYamaha01V().takeSurfaceCall())
+        midiCall (call->kind, call->a, call->b);
     if (isCovered())
         return;
     if (boundStrip != (ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr))
@@ -6844,6 +6857,74 @@ void Y01VSurface::timerCallback()
         soloLit = anySolo;
         repaint();
     }
+}
+
+void Y01VSurface::midiCall (int kind, int a, int b)
+{
+    if (kind == 9)
+    {
+        callScreen (a, b / 8, b % 8);
+        return;
+    }
+    // The key remote's keys the protocol leaves to the panel (key 5-11, p.284), pressed as the
+    // panel's own: a set bit is a press and release.
+    static const char* const names[11][8] = {
+        {},
+        {},
+        {},
+        {},
+        { "SEL 0", "SEL 1", "SEL 2", "SEL 3", "SEL 4", "SEL 5", "SEL 6", "SEL 7" },
+        { "SEL 8", "SEL 9", "SEL 10", "SEL 11", "SEL 12", "SEL 13", "SEL MASTER", nullptr },
+        { nullptr, nullptr, nullptr, nullptr, "SEL RTN1", "SEL RTN2", "HOME", "MEMORY" },
+        { "AUX 1", "AUX 2", "AUX 3", "AUX 4", "EFFECT 1", "EFFECT 2", "OPTION I/O", "REMOTE" },
+        { "LOW", "LO-MID", "HI-MID", "HIGH", nullptr, nullptr, nullptr, nullptr },
+        { "CURSOR UP", "CURSOR LEFT", "CURSOR RIGHT", "CURSOR DOWN", "ENTER", "+1/INC", "-1/DEC", nullptr },
+        { "DYNAMICS", "EQ/ATT", "PHASE/DELAY", "PAN/ROUTING", "UTILITY", "MIDI", "SETUP", "VIEW" },
+    };
+    if (kind == 8 && a >= 0 && a < 11 && b >= 0 && b < 8 && names[a][b] != nullptr)
+        if (auto* k = findKey (names[a][b]); k != nullptr && k->onClick)
+            k->onClick();
+}
+
+void Y01VSurface::callScreen (int channel, int lcd, int page)
+{
+    using y01v::FaderMode;
+    using y01v::Function;
+    // The manual numbers 18 screens without a table. Sidecar's reading follows the key
+    // remote's order: 0 HOME, 1 MEMORY, 2-5 AUX 1-4, 6-7 EFFECT 1-2, 8 OPTION I/O, 9 REMOTE,
+    // 10-17 DYNAMICS, EQ/ATT, PHASE/DELAY, PAN/ROUTING, UTILITY, MIDI, SETUP, VIEW.
+    if (auto* s = functionChannelStrip (channel); s != nullptr && ctx.selectStrip)
+        ctx.selectStrip (s);
+    static const FaderMode modes[] = { FaderMode::Home, FaderMode::Home, FaderMode::Aux1, FaderMode::Aux2, FaderMode::Aux3,
+                                       FaderMode::Aux4, FaderMode::Effect1, FaderMode::Effect2, FaderMode::OptionIO, FaderMode::Remote };
+    static const Function functions[] = { Function::Dynamics, Function::EqAtt, Function::PhaseDelay, Function::PanRouting,
+                                          Function::Utility, Function::Midi, Function::Setup, Function::View };
+    if (lcd == 1)
+        display.showPage (Function::Memory, page);
+    else if (lcd >= 0 && lcd < 10)
+    {
+        setFaderMode (modes[lcd]);
+        if (lcd >= 2)
+            display.showPage (lcd < 8 ? Function::Send : lcd == 8 ? Function::OptionIO : Function::Remote, page);
+    }
+    else if (lcd >= 10 && lcd < 18)
+        display.showPage (functions[lcd - 10], page);
+}
+
+Strip* Y01VSurface::functionChannelStrip (int c) const
+{
+    // A function call's channel (p.283): 0-11 CH 1-12, 12-13 13/14 and 15/16, 14-15 the
+    // returns, 16-19 AUX 1-4, 22 STEREO, 23-30 CH 17-24.
+    const auto at = [] (const auto& v, int i) -> Strip* { return i >= 0 && i < (int) v.size() ? v[(size_t) i].get() : nullptr; };
+    if (c < 14)
+        return at (ctx.engine.getChannels(), c);
+    if (c < 16)
+        return at (ctx.engine.getAux(), c - 14);
+    if (c < 20)
+        return at (ctx.engine.getBuses(), kAuxBus + c - 16);
+    if (c == 22)
+        return &ctx.engine.getMain (0);
+    return c >= 23 && c <= 30 ? at (ctx.engine.getChannels(), kOptionChannel + c - 23) : nullptr;
 }
 
 std::vector<Skin::Part> Y01VSurface::surfaceParts() const

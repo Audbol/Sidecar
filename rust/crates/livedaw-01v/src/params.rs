@@ -123,7 +123,8 @@ pub fn engine_ref(i: usize) -> Option<(StripKind, usize)> {
     })
 }
 
-fn strip(c: &Engine, i: usize) -> Option<Arc<Strip>> {
+/// Strip `i` of the engine.
+pub fn strip(c: &Engine, i: usize) -> Option<Arc<Strip>> {
     let (kind, n) = engine_ref(i)?;
     c.strip_at(kind, n)
 }

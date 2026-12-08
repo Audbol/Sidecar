@@ -1562,6 +1562,28 @@ public:
         skin.refreshAll();
         expect (channels[14]->sends[6].levelDb.load() <= -89.5f);
 
+        // MIDI's screens (type 0x03) and the key remote's panel keys, through the console's queue:
+        // EQ/ATT's page 2 with CH4, AUX 2's page with AUX 1 selected, the key remote's SEL1 and HOME.
+        {
+            auto& y = engine.getYamaha01V();
+            y.pushSurfaceCall ({ 9, 3, 11 * 8 + 1 });
+            for (auto call = y.takeSurfaceCall(); call; call = y.takeSurfaceCall())
+                skin.midiCall (call->kind, call->a, call->b);
+            expect (display.getFunction() == Function::EqAtt && display.getPage() == 1);
+            expect (rig.selected == channels[3].get());
+            skin.midiCall (9, 16, 3 * 8);
+            expect (skin.getFaderMode() == FaderMode::Aux2 && display.getFunction() == Function::Send);
+            expect (rig.selected == engine.getBuses()[4].get());
+            skin.midiCall (8, 4, 0);
+            skin.midiCall (8, 6, 6);
+            expect (skin.getFaderMode() == FaderMode::Home);
+            expect (rig.selected == channels[0].get());
+            skin.midiCall (8, 10, 4); // UTILITY
+            expect (display.getFunction() == Function::Utility);
+            rig.selected = channels[4].get();
+            skin.selectionChanged();
+        }
+
         display.showFirstPage (Function::EqAtt);
         shot ("y01v-surface.png");
         setShownProfile (ld::kProfileWing);

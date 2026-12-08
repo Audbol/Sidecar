@@ -2677,7 +2677,8 @@ extern "C"
         int32_t kind; // 0 recall scene `value`, 1 store into it, 2 its dump requested, 3 a dump of it
                       // (`size` bytes, `title`), 4 set its title, 5 its title requested, 6 scene 00 about
                       // to load (take the undo, then ld_y01v_recall_initial), 7 effect program `value`
-                      // into EFFECT `data`, 8 key remote: key `value`, bit `data`
+                      // into EFFECT `data`, 8 key remote: key `value`, bit `data`, 9 a screen
+                      // called (type 0x03): channel `value`, `data` the screen * 8 + its page
         int32_t value, data, size;
         char title[17];
     };
