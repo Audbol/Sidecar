@@ -12,6 +12,9 @@ the completion estimate, every change to shared files, and the questions only th
 - ProMix 01: SEND1 and SEND2, their EFFECT EDIT pages, SEND3 and SEND4 (and SEND3-4 as a pair), the EQ library,
   PHASE and METER's second page drawn dot for dot as the User's Guide pictures them, with the photographed pages' keys,
   lists and meters; touching them hits what is drawn.
+- ProMix 01: the UTILITY and MIDI menus and pages carry their names over a hatched bar as on the console; the
+  menus list their items without numbers; MIDI SETUP is laid out as the User's Guide shows it, and MODE
+  (Channel or Register) is now on CONTROL CHANGE ASSIGN, where the guide puts it.
 - ProMix 01: the rule along the bottom of the LCD's pages stops short of the RTN / SEND marks, and the marks' small
   crosses sit under the arrow's middle, as on the owner's console.
 
@@ -52,16 +55,20 @@ console over MIDI yet.
 - A program list's window: the guide shows SEND1's list with program 1 in its top row but COMP's with program 1 in
   its middle row (the top row empty). Sidecar draws each as pictured; the console may do one or the other everywhere.
 
-## Status when the session stopped (usage limit, 2026-12-07)
+## Status (2026-12-08)
 
-- The guide-matched pages (SEND1/2, EFFECT EDIT, SEND3/4, LIBRARY, PHASE, METER page 2, PAIR, GROUP,
-  MEMORY STORE/RECALL, TITLE EDIT) and the guide-picture test in ScreenshotTests.cpp are committed but
-  NOT YET BUILT: the server build started 18:29 was still compiling. Build the slot with
-  `-Filter "Universal Mixer screenshots" -Env "LIVEDAW_SCREENSHOTS=shots" -RustArgs "-p livedaw-promix"`,
-  fix compile errors, then compare `shots/promix-dots/*.txt` with the guide maps.
-- Measured but not written: UTILITY and MIDI title bars. Hatch over x 56..232, rows 0..6, a dot where
-  x + y is even; the title in the 5x7 font at pitch 6 starting at x = 145 - 3 x (letters), with 3 blank
-  columns each side. MIDI MENU items: 5x7 at x 62, rows from y 16 at pitch 8, no numbers; the chosen
-  item inverted over x 56..232, y 15..23.
-- Still to match: the MIDI pages, UTILITY pages, CUE pages, PAN page 2, COMP EDIT, SEND3-4 PAN; then item 3
-  (anything else the guide has that Sidecar lacks) and CONSOLE_RESEARCH.md section 3.
+- 857483e (the guide-matched pages) built and passed "Universal Mixer screenshots" on the slot. Its dot maps
+  agree with the guide's pictures in layout; what still differs is state (which item the cursor is on, values,
+  the EQ curve) and, by choice, the keys (the COMP photo's 12-dot keys with their shadow, not the guide's 11).
+- Then: the UTILITY and MIDI menus and every UTILITY / MIDI page's title bar as the guide draws them (the
+  hatch, the name centred in the 5 x 7, no item numbers in the menus); MIDI SETUP dot for dot (Tx Ch: and
+  Rx Ch: in their boxes, the table with tabbed heads, EXIT); the small font gained K, U and X.
+- MIDI SETUP lost BULK ECHO: the guide's picture and its Setup Memory list (p.99) have no ECHO for bulk, and
+  the engine never used it. MODE (Channel or Register) moved from MIDI SETUP to CONTROL CHANGE ASSIGN, where
+  the guide's picture and text (p.83) put it; that page now lists two parameters after the chosen one so MODE
+  fits under them, until the page is drawn as its picture (previous, chosen, next; RESET along the bottom).
+- Still to match: the other MIDI pages (PROGRAM CHANGE, CONTROL CHANGE, BULK, LOCAL, MEMORY CC OUT), the
+  UTILITY pages, the CUE pages, PAN page 2, COMP EDIT, SEND3-4 PAN (the guide's p.47 picture: the pans as
+  knobs over a fader drawing); then item 3 (what the guide has that Sidecar lacks) and CONSOLE_RESEARCH.md
+  section 3. Measuring tools (outside the repo): run-lengths of each guide picture's rows, and a compare
+  of the test's `shots/promix-dots/*.txt` with the guide's maps.

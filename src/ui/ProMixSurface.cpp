@@ -117,6 +117,7 @@ namespace
         { 'H', { "#...#", "#...#", "#####", "#...#", "#...#" } },
         { 'I', { "###", ".#.", ".#.", ".#.", "###" } },
         { 'J', { "..###", "...#.", "...#.", "#..#.", ".##.." } },
+        { 'K', { "#..##", "#.#..", "##...", "#.#..", "#..##" } },
         { 'L', { "#....", "#....", "#....", "#....", "#####" } },
         { 'M', { "#...#", "##.##", "#.#.#", "#...#", "#...#" } },
         { 'N', { "#...#", "##..#", "#.#.#", "#..##", "#...#" } },
@@ -126,8 +127,10 @@ namespace
         { 'R', { "####.", "#...#", "####.", "#..#.", "#...#" } },
         { 'S', { ".####", "#....", ".###.", "....#", "####." } },
         { 'T', { "#####", "..#..", "..#..", "..#..", "..#.." } },
+        { 'U', { "#...#", "#...#", "#...#", "#...#", ".###." } },
         { 'V', { "#...#", "#...#", "#...#", ".#.#.", "..#.." } },
         { 'W', { "#...#", "#...#", "#.#.#", "#.#.#", ".#.#." } },
+        { 'X', { "#...#", ".#.#.", "..#..", ".#.#.", "#...#" } },
         { 'o', { ".###.", "#...#", "#...#", "#...#", ".###." } },
     };
     struct Glyph57 { char c; uint8_t columns[5]; };
@@ -136,6 +139,7 @@ namespace
         { 'N', { 0x7F, 0x06, 0x08, 0x30, 0x7F } },
         { 'S', { 0x26, 0x49, 0x49, 0x49, 0x32 } },
         { 's', { 0x58, 0x54, 0x54, 0x54, 0x64 } },
+        { 'h', { 0x7F, 0x10, 0x08, 0x08, 0x70 } }, // its arch a row lower (MIDI SETUP's "Tx Ch:", p.81)
         { 'B', { 0x41, 0x7F, 0x49, 0x49, 0x36 } },
         { 'm', { 0x7C, 0x04, 0x78, 0x04, 0x78 } },
         { 'G', { 0x3E, 0x41, 0x41, 0x49, 0x7A } },
@@ -373,6 +377,20 @@ namespace
 
     /** The rule along a page's bottom, short of the RTN / SEND marks (the METER photo). */
     void dotBottomRule (juce::Graphics& g) { dotRect (g, 56, 48, 179, 1); }
+
+    /** A UTILITY or MIDI page's name over its hatched bar (the guide's pictures, pp.80-91):
+        a dot wherever x + y is even across columns 56-232, rows 0-6, and the name in the
+        5 x 7 centred over it, three dots clear each side. */
+    void dotHatchTitle (juce::Graphics& g, const juce::String& name)
+    {
+        const int n = name.length();
+        const int x0 = 146 - 3 * n - (n & 1), x1 = x0 + 6 * n - 2; // the name's first and last columns (pp.80-87)
+        for (int y = 0; y < 7; ++y)
+            for (int x = 56 + (y & 1); x <= 232; x += 2)
+                if (x < x0 - 3 || x > x1 + 3)
+                    dotRect (g, x, y, 1, 1);
+        dotLabel (g, name, x0, 0);
+    }
 
     /** The width of `s` on the LCD, in the component's pixels. */
     float dotWidth (const juce::Font& font, const juce::String& s)
@@ -1550,6 +1568,30 @@ namespace promix
                     break;
                 }
                 const int mp = midiPage();
+                // MIDI SETUP's values (p.81): the protocol's own (the console's, with
+                // or without MIDI running), kept in the app settings.
+                auto value = [this] (int i) { juce::StringArray v; v.addTokens (pm.getSetupText(), " ", ""); return v[i].getIntValue(); };
+                auto setValue = [this] (int i, int x)
+                {
+                    juce::StringArray v;
+                    v.addTokens (pm.getSetupText(), " ", "");
+                    v.set (i, juce::String (x));
+                    pm.setSetupText (v.joinIntoString (" "));
+                    ctx.settings.setValue (ProMixMidi::setupKey, pm.getSetupText());
+                };
+                auto field = [&] (const juce::String& label, int i, int steps, int offset, juce::Rectangle<float> box, std::function<juce::String (int)> text)
+                {
+                    Field f;
+                    f.label = label;
+                    f.get = [value, i, offset] { return value (i) - offset; };
+                    f.steps = [steps] { return steps; };
+                    f.set = [setValue, i, offset] (int x) { setValue (i, x + offset); };
+                    f.text = [value, i, text] { return text (value (i)); };
+                    f.box = box;
+                    fields.push_back (std::move (f));
+                };
+                auto number = [] (int x) { return juce::String (x); };
+                auto onOff = [] (int x) { return juce::String (x != 0 ? "ON" : "OFF"); };
                 if (mp == 5)
                 {
                     // MEMORY CONTROL CHANGE OUT (p.87), as its picture: OUTPUT:EXECUTE
@@ -1716,7 +1758,7 @@ namespace promix
                     };
                     reset.box = { 0.84f, 0.3f, 0.16f, 0.2f };
                     fields.push_back (std::move (reset));
-                    for (int k = 0; k < 3; ++k)
+                    for (int k = 0; k < 2; ++k) // two, MODE under them
                     {
                         const int n = (ccParam + 1 + k) % 531;
                         Field f;
@@ -1729,6 +1771,9 @@ namespace promix
                         f.box = { 0.0f, 0.45f + 0.15f * (float) k, 0.83f, 0.15f };
                         fields.push_back (std::move (f));
                     }
+                    // MODE: Channel or Register (p.83's picture, along the bottom).
+                    field ("MODE", 14, 2, 0, dotBox (91, 51, 49, 11), [] (int x) { return juce::String (x != 0 ? "REGISTER" : "CHANNEL"); });
+                    fields.back().style = Field::Style::Inline;
                     break;
                 }
                 if (mp == 2)
@@ -1790,31 +1835,6 @@ namespace promix
                     }
                     break;
                 }
-                // MIDI SETUP (p.81): the protocol's own values (the console's, with
-                // or without MIDI running), kept in the app settings.
-                auto& p = pm;
-                auto value = [&p] (int i) { juce::StringArray v; v.addTokens (p.getSetupText(), " ", ""); return v[i].getIntValue(); };
-                auto setValue = [this, &p] (int i, int x)
-                {
-                    juce::StringArray v;
-                    v.addTokens (p.getSetupText(), " ", "");
-                    v.set (i, juce::String (x));
-                    p.setSetupText (v.joinIntoString (" "));
-                    ctx.settings.setValue (ProMixMidi::setupKey, p.getSetupText());
-                };
-                auto field = [&] (const juce::String& label, int i, int steps, int offset, juce::Rectangle<float> box, std::function<juce::String (int)> text)
-                {
-                    Field f;
-                    f.label = label;
-                    f.get = [value, i, offset] { return value (i) - offset; };
-                    f.steps = [steps] { return steps; };
-                    f.set = [setValue, i, offset] (int x) { setValue (i, x + offset); };
-                    f.text = [value, i, text] { return text (value (i)); };
-                    f.box = box;
-                    fields.push_back (std::move (f));
-                };
-                auto number = [] (int x) { return juce::String (x); };
-                auto onOff = [] (int x) { return juce::String (x != 0 ? "ON" : "OFF"); };
                 if (mp == 1)
                 {
                     // BULK DUMP/REQUEST (p.85): MODE; the data types, ENTER on one
@@ -1865,19 +1885,18 @@ namespace promix
                     break;
                 }
                 // As p.81's picture: Tx Ch: and Rx Ch: over the table of PROGRAM,
-                // CONTROL and BULK against TX, RX, OMNI and ECHO; MODE: under it.
-                field ("Tx Ch", 0, 16, 1, { 0.14f, 0.16f, 0.3f, 0.14f }, number);
-                field ("Rx Ch", 1, 16, 1, { 0.5f, 0.16f, 0.3f, 0.14f }, number);
-                field ("MODE", 14, 2, 0, { 0.0f, 0.86f, 0.6f, 0.14f }, [] (int x) { return juce::String (x != 0 ? "REGISTER" : "CHANNEL"); });
+                // CONTROL and BULK against TX, RX, OMNI and ECHO (BULK has no ECHO:
+                // p.99's list); MODE is CONTROL CHANGE ASSIGN's (p.83).
+                field ("Tx Ch", 0, 16, 1, dotBox (116, 10, 13, 11), number);
+                field ("Rx Ch", 1, 16, 1, dotBox (188, 10, 13, 11), number);
                 for (auto& f : fields)
                     f.style = Field::Style::Inline;
                 const char* kinds[] = { "PROGRAM", "CONTROL", "BULK" };
                 const char* switches[] = { "Tx", "Rx", "OMNI", "ECHO" };
                 for (int k = 0; k < 3; ++k)
-                    for (int s = 0; s < 4; ++s)
+                    for (int s = 0; s < (k == 2 ? 3 : 4); ++s)
                     {
-                        field (juce::String (kinds[k]) + " " + switches[s], 2 + 4 * k + s, 2, 0,
-                               { 0.22f + 0.15f * (float) s, 0.42f + 0.14f * (float) k, 0.15f, 0.14f }, onOff);
+                        field (juce::String (kinds[k]) + " " + switches[s], 2 + 4 * k + s, 2, 0, dotBox (108 + 30 * s, 32 + 9 * k, 29, 8), onOff);
                         fields.back().style = Field::Style::Bare;
                     }
                 break;
@@ -1949,7 +1968,7 @@ namespace promix
             }
         }
         if ((function == Function::Utility || function == Function::Midi) && page > 0)
-            fields.push_back (exitField ({ 0.84f, 0.8f, 0.14f, 0.2f })); // back to the menu (pp.65, 81)
+            fields.push_back (exitField (dotBox (206, 51, 26, 13))); // back to the menu (pp.65, 81)
         focus = juce::jlimit (0, juce::jmax (0, (int) fields.size() - 1), focus);
         repaint();
     }
@@ -2134,7 +2153,7 @@ namespace promix
         f.flashes = false; // a menu has no current item
         f.pending = juce::jlimit (0, count - 1, menuChoice);
         f.rows = 6;
-        f.box = { 0.0f, 0.18f, 1.0f, 0.82f }; // the longest item still in the LCD's 5 x 7
+        f.box = dotBox (56, 15, 177, 48); // six rows of eight dots (p.80)
         fields.push_back (std::move (f));
     }
 
@@ -3476,6 +3495,87 @@ namespace promix
                         dotRect (g, x + c, y + r, 1, 1);
         };
 
+        if (midiPage() == 0)
+        {
+            // MIDI SETUP (p.81): Tx Ch: and Rx Ch: in their boxes; the table under them,
+            // its heads in tabs, the kinds down its left, ON or OFF under each head.
+            if (! has (13))
+                return false;
+            dotHatchTitle (g, "MIDI SETUP");
+            for (int c = 0; c < 2; ++c)
+            {
+                const auto v = fields[(size_t) c].text();
+                const int bx = 116 + 72 * c, tx = bx + (14 - 6 * v.length()) / 2;
+                dotLabel (g, c == 0 ? "Tx Ch:" : "Rx Ch:", 80 + 72 * c, 12);
+                if (focus == c)
+                    dotInverse (g, bx, 10, 13, 11, v, tx, 12);
+                else
+                {
+                    dotFrame (g, bx, 10, 13, 11);
+                    dotLabel (g, v, tx, 12);
+                }
+            }
+            const char* const heads[] = { "TX", "RX", "OMNI", "ECHO" };
+            for (int s = 0; s < 4; ++s)
+            {
+                const int x0 = 107 + 30 * s;
+                dotRect (g, x0 + 1, 23, 29, 1); // a tab, its corners cut
+                dotRect (g, x0, 24, 2, 1);
+                dotRect (g, x0 + 29, 24, 2, 1);
+                dotRect (g, x0, 24, 1, 7);
+                dotSmall (g, heads[s], x0 + 15 - dotSmallWidth (heads[s]) / 2, 25);
+            }
+            dotRect (g, 227, 24, 1, 25);
+            dotRect (g, 62, 31, 166, 1);
+            const char* const kinds[] = { "PROGRAM", "CONTROL", "BULK" };
+            for (int k = 0; k < 3; ++k)
+            {
+                const int y0 = 31 + 9 * k;
+                dotRect (g, 61, y0 + 1, 2, 1); // the kind's box, its left corners round
+                dotRect (g, 61, y0 + 2, 1, 6);
+                dotRect (g, 61, y0 + 8, 2, 1);
+                dotRect (g, 62, y0 + 9, k == 2 ? 136 : 46, 1);
+                dotSmall (g, kinds[k], 85 - dotSmallWidth (kinds[k]) / 2, y0 + 3);
+                for (int s = 0; s < (k == 2 ? 3 : 4); ++s)
+                {
+                    const int n = 2 + 4 * k + s;
+                    const auto v = fields[(size_t) n].text();
+                    const int x = 123 + 30 * s - 3 * v.length();
+                    if (focus == n)
+                        dotInverse (g, 108 + 30 * s, y0 + 1, 29, 8, v, x, y0 + 2);
+                    else
+                        dotLabel (g, v, x, y0 + 2);
+                }
+            }
+            dotRect (g, 107, 32, 1, 26);
+            dotRect (g, 197, 49, 31, 1); // BULK has no ECHO
+            dotRect (g, 197, 50, 1, 8);
+            dotKey (g, 206, 25, "EXIT", focus == 13);
+            return true;
+        }
+
+        if ((function == Function::Utility || function == Function::Midi) && page == 0)
+        {
+            // The menu (p.80): its items down the page in the 5 x 7, eight dots apart, the
+            // chosen one inverted across the page.
+            if (! has (0))
+                return false;
+            const bool utility = function == Function::Utility;
+            dotHatchTitle (g, utility ? "UTILITY" : "MIDI");
+            const auto& f = fields[0];
+            const int count = juce::jmin (6, f.steps());
+            const int chosen = juce::jlimit (0, count - 1, f.pending);
+            for (int i = 0; i < count; ++i)
+            {
+                const juce::String item (utility ? kUtilityItems[i] : kMidiItems[i]);
+                if (i == chosen)
+                    dotInverse (g, 56, 15 + 8 * i, 177, 9, item, 62, 16 + 8 * i);
+                else
+                    dotLabel (g, item, 62, 16 + 8 * i);
+            }
+            return true;
+        }
+
         if (function == Function::Send1 || function == Function::Send2)
         {
             const int fx = function == Function::Send1 ? 1 : 2;
@@ -4291,24 +4391,10 @@ namespace promix
             case Function::Utility:
             case Function::Midi:
             {
-                // The page's name in a banner, hatched both sides (pp.81-91).
-
-
-                const juce::String name = page == 0 ? juce::String (function == Function::Utility ? "UTILITY MENU" : "MIDI MENU") : juce::String (function == Function::Utility ? kUtilityItems[juce::jlimit (0, (int) std::size (kUtilityItems) - 1, page - 1)] : kMidiItems[juce::jlimit (0, 5, page - 1)]);
-                auto banner = area.withHeight (area.getHeight() * 0.15f);
-                g.setFont (lcdFont (banner.getHeight() * 0.85f, true));
-                if (dotWidth (g.getCurrentFont(), name) + 16.0f > banner.getWidth())
-                    g.setFont (lcdFont (type::kValue + 2.0f, true)); // a long name in the plain font
-                const float w = dotWidth (g.getCurrentFont(), name) + 16.0f;
+                // The page's name over its hatched bar (pp.81-91).
+                const juce::String name = page == 0 ? juce::String (function == Function::Utility ? "UTILITY" : "MIDI") : juce::String (function == Function::Utility ? kUtilityItems[juce::jlimit (0, (int) std::size (kUtilityItems) - 1, page - 1)] : kMidiItems[juce::jlimit (0, 5, page - 1)]);
                 g.setColour (kPixel);
-                dotText (g, name, banner.withSizeKeepingCentre (w, banner.getHeight()), juce::Justification::centred);
-                for (const auto& side : { banner.withWidth ((banner.getWidth() - w) * 0.5f), banner.withTrimmedLeft ((banner.getWidth() + w) * 0.5f) })
-                {
-                    const auto hatch = side.reduced (0.0f, banner.getHeight() * 0.22f);
-                    for (float x = hatch.getX(); x < hatch.getRight(); x += 3.0f)
-                        for (float yy = hatch.getY() + std::fmod (x, 6.0f) * 0.5f; yy < hatch.getBottom(); yy += 3.0f)
-                            g.fillRect (x, yy, 1.5f, 1.5f);
-                }
+                dotHatchTitle (g, name);
                 g.setFont (lcdFont (type::kValue + 2.0f, false));
                 if (function == Function::Utility && page == 1)
                 {
@@ -4399,7 +4485,7 @@ namespace promix
                     for (auto [x, text] : heads)
                         dotText (g, text, juce::Rectangle<float> (area.getX() + area.getWidth() * x, area.getY() + area.getHeight() * 0.18f, area.getWidth() * 0.15f,
                                                                   area.getHeight() * 0.11f), juce::Justification::centred);
-                    g.drawRect (juce::Rectangle<float> (area.getX(), area.getY() + area.getHeight() * 0.29f, area.getWidth() * 0.83f, area.getHeight() * 0.7f), 1.5f);
+                    g.drawRect (juce::Rectangle<float> (area.getX(), area.getY() + area.getHeight() * 0.29f, area.getWidth() * 0.83f, area.getHeight() * 0.45f), 1.5f); // MODE under it
                 }
                 break;
             }
