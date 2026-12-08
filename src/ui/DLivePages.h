@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/DLiveConsole.h"
 #include "ui/DLiveScreens.h"
 #include "ui/DLiveStyle.h"
 
@@ -200,44 +201,10 @@ private:
 };
 
 //==============================================================================
-/** Gangs (the guide's chapter 8): 16 gangs, each of input channels or of mixes, linking the
-    attributes chosen. The engine has no gangs: the surface makes the members follow each other
-    while it is up (a change on one goes to the others), as the SQ-5's do. Kept in Sidecar's
-    settings, not in the show. */
+/** Gangs: the gang data is the console's state (DLiveConsole.h); here what the surface does with
+    them. */
 namespace gang
 {
-    constexpr int kGangs = 16;
-    enum Attribute
-    {
-        Trim,
-        Filter,
-        Gate,
-        Insert,
-        Peq,
-        Compressor,
-        Delay,
-        Fader,
-        Mute,
-        Pan,
-        Routing,
-        DirectOut,
-        kNumAttributes
-    };
-    const char* attributeName (int attribute);
-    struct Gang
-    {
-        /** Inputs (false) or mixes; members are their 0-based numbers among the channels, or
-            the mixes' places (Groups, Aux, FX sends, Mains, Matrices). */
-        bool mixes = false;
-        std::vector<int> members;
-        /** Bit n: Attribute n is linked. */
-        int attributes = 0;
-        bool operator== (const Gang& o) const noexcept { return mixes == o.mixes && members == o.members && attributes == o.attributes; }
-    };
-    using Set = std::array<Gang, kGangs>;
-    constexpr const char* settingsKey = "dlive.gangs";
-    Set load (juce::PropertiesFile&);
-    void save (juce::PropertiesFile&, const Set&);
     /** The mixes a gang of mixes chooses from: buses, mains, matrices, in that order. */
     std::vector<Strip*> mixStrips (MixerEngine&);
     /** The gang a strip is in (-1: none). */
@@ -274,20 +241,24 @@ public:
     const gang::Gang& getPending() const noexcept { return pending; }
     void apply();
     void cancel();
-    const gang::Set& getGangs() const noexcept { return gangs; }
+    /** The gangs as the show has them now (a scene's recall changes them). */
+    const gang::Set& getGangs() const;
 
 private:
     void build() override;
     void paintPage (juce::Graphics&) override;
     void pageMouseDown (const juce::MouseEvent&) override;
     void stripChanged() override {}
+    bool needsRebuild() override;
     juce::Rectangle<float> cell (int i) const noexcept;
     int numMembers() const;
     juce::String memberLabel (int number) const;
     Strip* memberStrip (int number) const;
 
-    gang::Set gangs;
-    gang::Gang pending;
+    mutable gang::Set gangs;
+    mutable uint64_t gangsVersion = ~uint64_t (0);
+    uint64_t builtVersion = 0;
+    gang::Gang pending, chosenWas;
     int gangIndex = 0, page = 0;
     bool mixes = false;
 };

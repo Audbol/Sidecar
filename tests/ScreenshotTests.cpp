@@ -3249,6 +3249,96 @@ public:
             skin.getProcessing().showTab (ui::dl::ProcessingScreen::Tab::Routing);
             expect (skin.getProcessing().findButton ("Post Delay") != nullptr);
             shot (skin, "dlive-c3500-mains.png");
+
+            // 5.1 panning (the guide's Surround panning): the Main route's surround icon opens the window.
+            using Surround = ui::dl::RoutingScreen::Surround;
+            auto* ch = engine.getChannels()[0].get();
+            auto* d = ld::ld_strip_dlive (ch->getHandle());
+            rig.selected = ch;
+            skin.selectionChanged();
+            skin.showPage (ui::DLiveC3500Surface::Page::Routing);
+            auto& routing = skin.getRouting();
+            routing.setStrip (ch);
+            expect (routing.findButton ("5.1") != nullptr && routing.findBox ("Main Pan") == nullptr, "the surround icon in Main's pan's place");
+            if (auto* icon = routing.findButton ("5.1"))
+                icon->onClick();
+            expect (routing.getSurround() == Surround::FivePointOne);
+            for (const char* name : { "Level", "Divergence", "LFE", "Non-LFE" })
+                expect (routing.findBox (name) != nullptr, name);
+            expect (routing.findButton ("LR") != nullptr, "a channel starts LR");
+            if (auto* div = routing.findBox ("Divergence"))
+                expect (! div->isEnabled(), "Divergence is an LCR+ channel's");
+            d->panMode = 2;
+            routing.refresh();
+            expect (routing.findButton ("LCR+") != nullptr);
+            if (auto* div = routing.findBox ("Divergence"))
+            {
+                expect (div->isEnabled());
+                div->getBinding().set (0.25f);
+                expectWithinAbsoluteError (d->divergence.load(), 25.0f, 0.01f);
+            }
+            if (auto* lfe = routing.findBox ("LFE"))
+            {
+                expect (d->lfeDb.load() < -100.0f, "LFE starts off");
+                lfe->getBinding().set (ui::fader::dbToPos (-6.0f));
+                expectWithinAbsoluteError (d->lfeDb.load(), -6.0f, 0.1f);
+                lfe->getBinding().reset();
+                expect (d->lfeDb.load() < -100.0f, "LFE resets to off");
+            }
+            if (auto* bed = routing.findBox ("Non-LFE"))
+            {
+                bed->getBinding().set (ui::fader::dbToPos (-10.0f));
+                expectWithinAbsoluteError (d->nonLfeDb.load(), -10.0f, 0.1f);
+            }
+            routing.placeSurround (0.25f, 0.75f);
+            expectWithinAbsoluteError (ch->params.pan.load(), -50.0f, 0.01f);
+            expectWithinAbsoluteError (d->surroundRear.load(), 75.0f, 0.01f);
+            shot (skin, "dlive-c3500-surround.png");
+            if (auto* close = routing.findButton ("Close"))
+                close->onClick();
+            expect (routing.getSurround() == Surround::None && routing.findButton ("5.1") != nullptr);
+            routing.openSurround (Surround::LcrPlus);
+            expect (routing.getSurround() == Surround::None, "LCR+'s window needs an LCR+ Main");
+            ch->params.pan = 0.0f;
+            d->panMode = 0;
+            d->divergence = 100.0f;
+            d->surroundRear = 0.0f;
+            d->nonLfeDb = 0.0f;
+        }
+
+        // LCR+: touching Main's pan opens the LCR+ window (mode, level and pan, Divergence).
+        {
+            const auto lcrPlus = rig.show.applyDLiveStructure (layout, ld::ld_engine_dlive_stereo_inputs (handle), pafl, 5);
+            expect (lcrPlus.wasOk(), lcrPlus.getErrorMessage());
+            using Surround = ui::dl::RoutingScreen::Surround;
+            ui::DLiveC3500Surface skin (rig.ctx);
+            skin.setSize (1920, 1080);
+            auto* ch = engine.getChannels()[0].get();
+            rig.selected = ch;
+            skin.refreshAll();
+            skin.showPage (ui::DLiveC3500Surface::Page::Routing);
+            auto& routing = skin.getRouting();
+            routing.setStrip (ch);
+            expect (routing.findButton ("5.1") == nullptr);
+            auto* pan = routing.findBox ("Main Pan");
+            expect (pan != nullptr && pan->onTapped != nullptr, "LCR+: Main's pan opens its settings");
+            if (pan != nullptr && pan->onTapped)
+                pan->onTapped();
+            expect (routing.getSurround() == Surround::LcrPlus);
+            expect (routing.findBox ("Pan") != nullptr && routing.findBox ("Level") != nullptr && routing.findBox ("LFE") == nullptr);
+            if (auto* div = routing.findBox ("Divergence"))
+            {
+                expect (div->isEnabled(), "a mono channel's Divergence");
+                div->getBinding().set (0.5f);
+                expectWithinAbsoluteError (ld::ld_strip_dlive (ch->getHandle())->divergence.load(), 50.0f, 0.01f);
+            }
+            else
+                expect (false, "Divergence");
+            if (auto* mode = routing.findButton ("LCR+"))
+                expect (! mode->isEnabled(), "every mono channel is LCR+ in an LCR+ Main");
+            shot (skin, "dlive-c3500-lcrplus.png");
+            ld::ld_strip_dlive (ch->getHandle())->divergence = 100.0f;
+            routing.openSurround (Surround::None);
         }
     }
 
@@ -3548,6 +3638,13 @@ public:
         if (auto* key = processing.findButton ("Disable ABCD"))
             key->onClick();
         expect (! dlive5->abcdOn.load() && processing.findButton ("Enable ABCD") != nullptr);
+        // Setup held on the tab: ABCD on or off on every channel at once.
+        expectEquals (processing.setAbcdAll (true), (int) channels.size());
+        expect (ld::ld_strip_dlive (channels[0]->getHandle())->abcdOn.load() && dlive5->abcdOn.load() && processing.findButton ("Disable ABCD") != nullptr);
+        expectEquals (processing.setAbcdAll (true), 0, "nothing left to turn on");
+        expectEquals (channels[5]->params.inputLeft.load(), ownSocket, "each plays its own socket as A");
+        expectEquals (processing.setAbcdAll (false), (int) channels.size());
+        expect (! dlive5->abcdOn.load());
 
         // A channel's Routing tab: its Direct Out; the source point and the Follow keys are the console's.
         expect (processing.hasTab (Tab::Routing) && ! processing.hasTab (Tab::ExtIn));
@@ -3587,6 +3684,38 @@ public:
             expectEquals (mixIn.extSource.load(), 20);
             mixIn.extTrimDb = 3.0f;
             shot ("dlive-c3500-extin.png");
+            // SigGen (a side at a time on a stereo mix) and Talkback, from the tab's keys.
+            {
+                namespace console = ui::dl::console;
+                auto& talkPath = engine.talk.paths[0];
+                const auto talkBuses = talkPath.buses.load(), talkMains = talkPath.mains.load(), talkMatrices = talkPath.matrices.load();
+                console::Mix m;
+                expect (console::mixOf (engine, *stereoMix, m) && console::twoSided (engine, m));
+                expect (! processing.isSigGenOn (0) && ! processing.isSigGenOn (1));
+                processing.toggleSigGen (1);
+                expect (! processing.isSigGenOn (0) && processing.isSigGenOn (1), "the right side alone");
+                expectEquals (console::read (engine).sigGen.sidesOf (m), 2);
+                processing.toggleSigGen (0);
+                expectEquals (console::read (engine).sigGen.sidesOf (m), 3);
+                expect (! processing.isTalkbackOn());
+                processing.toggleTalkback();
+                expect (processing.isTalkbackOn(), "Talkback Group 1, chosen as none was");
+                const auto state = console::read (engine);
+                expect (state.talkSelected[0] && state.talkGroups[0].has (m));
+                shot ("dlive-c3500-extin-siggen.png");
+                processing.toggleTalkback();
+                expect (! processing.isTalkbackOn() && ! console::read (engine).talkGroups[0].has (m));
+                processing.toggleSigGen (0);
+                processing.toggleSigGen (1);
+                expectEquals (console::read (engine).sigGen.sidesOf (m), 0);
+                // Back as it was: no group chosen, the talk destinations the engine had.
+                auto clean = console::read (engine);
+                clean.talkSelected.fill (false);
+                console::write (engine, clean);
+                talkPath.buses.store (talkBuses);
+                talkPath.mains.store (talkMains);
+                talkPath.matrices.store (talkMatrices);
+            }
             // A main, another mix and PAFL as its source (the engine's strip sources, a mix by its slot).
             processing.chooseExtIn (Ext::Main, 0);
             processing.applyExtIn();
@@ -3899,6 +4028,15 @@ public:
         if (auto* key = mixRack.findButton ("Off"))
             key->onClick();
         expectEquals ((int) ld::ld_selector_active (engineHandle, 0), -1);
+        // A member's own name and colour, apart from the source's: kept in the scene text, gone
+        // when the member leaves.
+        mixRack.setMemberLabel (2, "Lobby; Bar", 3);
+        expect (mixRack.getMemberLabel (2).name == "Lobby; Bar" && mixRack.getMemberLabel (2).colour == 3);
+        expect (channels[3]->getName() != "Lobby; Bar");
+        expect (engine.getConsoleText().contains ("member 1 3 3|"), engine.getConsoleText());
+        shot ("dlive-c3500-selector-member.png");
+        expect (mixRack.toggleSelectorSource (channels[3].get()));
+        expect (mixRack.getMemberLabel (2).isEmpty(), "gone with the member");
         mixRack.setSelectorOutput (nullptr);
         expect (mixRack.getSelectorOutput() == nullptr);
         mixRack.setRange (0, 30, 31);
@@ -3907,6 +4045,156 @@ public:
         expectEquals (channels[30]->params.colour.load(), 5);
         expect (channels[31]->getName() == "Pad 2");
         mixRack.applyName ({});
+
+        // Talkback (9.11): Assign puts mixes in a group, Select turns groups on (one at a time
+        // unless Additive Mode is on); the engine talks to the chosen groups' mixes.
+        {
+            namespace console = ui::dl::console;
+            auto& talkPath = engine.talk.paths[0];
+            const auto talkBuses = talkPath.buses.load(), talkMains = talkPath.mains.load(), talkMatrices = talkPath.matrices.load();
+            const auto reach = console::reachable (engine);
+            expect (reach.size() >= 2);
+            auto* auxA = reach[0];
+            auto* auxB = reach[1];
+            console::Mix a, b;
+            expect (console::mixOf (engine, *auxA, a) && console::mixOf (engine, *auxB, b));
+            mixRack.showSub (Sub::TalkGroups);
+            expect (mixRack.getSub() == Sub::TalkGroups);
+            expect (mixRack.findMixKey (ui::dl::mixKeyLabel (engine, *auxA)) != nullptr, "a key for each mix");
+            mixRack.touchTalkMix (*auxA);
+            expect (! console::read (engine).talkGroups[0].has (a), "Select doesn't assign");
+            mixRack.setTalkAssign (true);
+            mixRack.touchTalkMix (*auxA);
+            mixRack.touchTalkGroup (1);
+            expectEquals (mixRack.getTalkChosen(), 1);
+            mixRack.touchTalkMix (*auxB);
+            {
+                const auto state = console::read (engine);
+                expect (state.talkGroups[0].has (a) && ! state.talkGroups[0].has (b) && state.talkGroups[1].has (b));
+            }
+            mixRack.setTalkAssign (false);
+            mixRack.touchTalkGroup (0);
+            expect (console::talksTo (engine, a) && ! console::talksTo (engine, b));
+            mixRack.touchTalkGroup (1);
+            expect (! console::talksTo (engine, a) && console::talksTo (engine, b), "one group at a time");
+            mixRack.setTalkAdditive (true);
+            mixRack.touchTalkGroup (0);
+            expect (console::talksTo (engine, a) && console::talksTo (engine, b), "Additive Mode");
+            shot ("dlive-c3500-talkback.png");
+            mixRack.setTalkAdditive (false);
+            {
+                const auto state = console::read (engine);
+                expect (state.talkSelected[0] && ! state.talkSelected[1], "Additive off keeps the first");
+            }
+            mixRack.touchTalkGroup (0);
+            expect (! console::talksTo (engine, a) && ! console::talksTo (engine, b));
+            // The surface's Talk key follows the Switch Mode (a click is a short press).
+            {
+                auto& path = engine.talk.paths[0];
+                const int mode = path.mode.load();
+                auto* talkKey = skin.findKey ("Talk");
+                expect (talkKey != nullptr && ! engine.isTalkOn (0));
+                path.mode = ld::kTalkPush;
+                talkKey->onClick();
+                expect (! engine.isTalkOn (0), "Push: over when let go");
+                path.mode = ld::kTalkLatch;
+                talkKey->onClick();
+                expect (engine.isTalkOn (0), "Latch: a press turns it on");
+                talkKey->onClick();
+                expect (! engine.isTalkOn (0), "and the next off");
+                path.mode = ld::kTalkAuto;
+                talkKey->onClick();
+                expect (engine.isTalkOn (0), "Auto: a short press latches");
+                talkKey->onClick();
+                expect (! engine.isTalkOn (0));
+                path.mode = mode;
+            }
+            {
+                // A group's name goes with the scene; the names and mixes read back as written.
+                auto state = console::read (engine);
+                state.talkGroups[2].name = "Band; Wedges/IEM + 1";
+                console::write (engine, state);
+                expectEquals (console::read (engine).talkGroupName (2), juce::String ("Band; Wedges/IEM + 1"));
+                expectEquals (console::read (engine).talkGroupName (3), juce::String ("Talkback Group 4"));
+                expect (console::read (engine).talkGroups[0].has (a));
+                state.talkGroups[2].name = {};
+                console::write (engine, state);
+            }
+
+            // Settings: the talkback channel waits for Apply.
+            mixRack.showSub (Sub::TalkSettings);
+            auto* wasTalk = engine.getTalkStrip();
+            mixRack.setPendingTalkChannel (4);
+            expect (engine.getTalkStrip() == wasTalk, "pending until Apply");
+            mixRack.applyTalkSource();
+            expect (engine.getTalkStrip() == channels[4].get());
+            shot ("dlive-c3500-talkback-settings.png");
+            mixRack.setPendingTalkChannel (-1);
+            mixRack.cancelTalkSource();
+            expect (engine.getTalkStrip() == channels[4].get());
+            engine.setTalkStrip (wasTalk);
+
+            // SigGen (9.13): its mixes, a side at a time; its type and level.
+            mixRack.showSub (Sub::SigGen);
+            mixRack.toggleSigGenMix (*auxA, 0);
+            expectEquals (console::read (engine).sigGen.sidesOf (a), 1);
+            mixRack.setSigGenType (0);
+            {
+                auto state = console::read (engine);
+                expect (state.sigGen.type == console::SigGen::Sine);
+                state.sigGen.levelDb = -20.0f;
+                state.sigGen.freqHz = 440.0f;
+                console::write (engine, state);
+                const auto back = console::read (engine);
+                expectWithinAbsoluteError (back.sigGen.levelDb, -20.0f, 0.01f);
+                expectWithinAbsoluteError (back.sigGen.freqHz, 440.0f, 0.5f);
+            }
+            mixRack.showSub (Sub::SigGen);
+            shot ("dlive-c3500-siggen.png");
+            mixRack.toggleSigGenMix (*auxA, 0);
+            expect (console::read (engine).sigGen.to.empty());
+            {
+                auto state = console::read (engine);
+                state.sigGen = {};
+                console::write (engine, state);
+            }
+
+            // Mute Groups (9.12): a strip touched joins the group shown, or leaves it.
+            mixRack.showSub (Sub::MuteGroups);
+            expect (mixRack.findMixKey ("Ip3") != nullptr);
+            mixRack.toggleMuteMember (*channels[2]);
+            expect (channels[2]->params.muteGroupMask.contains (0));
+            mixRack.showMuteGroup (1);
+            expectEquals (mixRack.getMuteGroup(), 1);
+            mixRack.toggleMuteMember (*channels[2]);
+            expect (channels[2]->params.muteGroupMask.contains (1));
+            {
+                int32_t layout[8] {};
+                ld::ld_engine_dlive_layout (engine.getHandle(), layout);
+                expectEquals ((int) mixRack.muteTypeStrips (3).size(), layout[2] + layout[3], "the Aux tab");
+                expectEquals ((int) mixRack.muteTypeStrips (0).size(), (int) channels.size(), "the Input tab");
+            }
+            mixRack.showMuteGroup (0);
+            shot ("dlive-c3500-mutegroups.png");
+            mixRack.toggleMuteMember (*channels[2]);
+            mixRack.showMuteGroup (1);
+            mixRack.toggleMuteMember (*channels[2]);
+            expect (! channels[2]->params.muteGroupMask.contains (0) && ! channels[2]->params.muteGroupMask.contains (1));
+            mixRack.showMuteGroup (0);
+
+            mixRack.showSub (Sub::Controllers);
+            expect (mixRack.getSub() == Sub::Controllers);
+            shot ("dlive-c3500-controllers.png");
+            mixRack.showSub (Sub::MixerConfig);
+            auto clean = console::read (engine);
+            clean.talkGroups = {};
+            clean.talkSelected.fill (false);
+            clean.talkAdditive = false;
+            console::write (engine, clean);
+            talkPath.buses.store (talkBuses);
+            talkPath.mains.store (talkMains);
+            talkPath.matrices.store (talkMatrices);
+        }
 
         // Meters: 48 inputs at a time; the mixes by kind; the RTAs; the empty User pages.
         using Meters = ui::dl::MetersScreen;
@@ -3949,10 +4237,54 @@ public:
         shot ("dlive-c3500-io-outputs.png");
         expect (io.getNumRows() > 0);
         expectEquals (io.getNumColumns(), 32);
+        // Tie Lines (5.3): a MixRack input socket straight onto an output socket.
         io.showTab (Io::TieLines);
+        expectEquals (io.getNumRows(), 64);
+        expectEquals (io.getNumColumns(), 32);
+        expect (! io.isOn (2, 30));
+        io.tapPoint (2, 30);
+        expect (! io.isOn (2, 30), "Navigate mode");
+        io.setPatchMode (true);
+        io.tapPoint (2, 30);
+        expect (io.isOn (2, 30) && ! io.isOn (3, 30), "input socket 3 on output 31");
         shot ("dlive-c3500-io-tie.png");
+        io.tapPoint (2, 30);
+        expect (! io.isOn (2, 30));
+        io.setPatchMode (false);
+
+        // Virtual SoundCheck (5.4): the channels play their playback patch while it's on.
         io.showTab (Io::SoundCheck);
+        expectEquals (io.getNumColumns(), (int) ld::kNumPlaybackChannels);
+        expect (! io.isSoundCheck() && ! channels[4]->params.altSelected.load());
+        const int altBefore = channels[4]->params.altInputLeft.load();
+        io.setSoundCheck (true);
+        expect (io.isSoundCheck() && channels[4]->params.altSelected.load(), "the channels play back");
+        expect (altBefore >= 0 || io.isOn (4, 4), "a channel without a patch takes its own number's");
+        io.setPatchMode (true);
+        io.tapPoint (4, 7);
+        expectEquals (channels[4]->params.altInputLeft.load(), (int) ld::kPlaybackSourceBase + 7);
+        io.setPatchMode (false);
         shot ("dlive-c3500-io-vsc.png");
+        {
+            // The Preamp tab's key keeps a channel live.
+            rig.selected = channels[4].get();
+            skin.selectionChanged();
+            processing.showTab (Tab::Preamp);
+            auto* key = processing.findButton ("Virtual SoundCheck");
+            expect (key != nullptr, "on the Preamp tab while Virtual SoundCheck is on");
+            if (key != nullptr)
+                key->onClick();
+            expect (! channels[4]->params.altSelected.load() && channels[5]->params.altSelected.load(), "channel 5 live");
+            expect (ui::dl::console::read (engine).isVscLive (4));
+            if (key != nullptr)
+                key->onClick();
+            expect (channels[4]->params.altSelected.load());
+            rig.selected = channels[5].get();
+            skin.selectionChanged();
+        }
+        io.setSoundCheck (false);
+        expect (! channels[4]->params.altSelected.load() && ! channels[5]->params.altSelected.load(), "Inactive: the sockets again");
+        channels[4]->params.altInputLeft = -1;
 
         // Routing (the guide's chapter 6): an input's sends, its DCAs and its Direct Out.
         {
@@ -4460,12 +4792,54 @@ public:
                 channels[0]->params.faderDb = -4.0f;
                 follower.follow (engine, gangPage.getGangs());
                 expectWithinAbsoluteError (channels[1]->params.faderDb.load(), -4.0f, 0.001f);
-                expect (ui::dl::gang::load (rig.settings)[0].members.size() == 2, "kept in the settings");
+                expectEquals ((int) ui::dl::console::read (engine).gangs[0].members.size(), 2, "kept with the show");
+                expect (engine.getConsoleText().contains ("gangs "), "in the scene text");
             }
             gangPage.toggleMember (0);
             gangPage.toggleMember (1);
             gangPage.apply();
             expect (gangPage.getGangs()[0].members.empty(), "the gang emptied");
+
+            // Scenes recall gangs; Ganging safe in Global Scene Safes (Other) keeps them as they are.
+            {
+                namespace console = ui::dl::console;
+                console::Watcher watcher;
+                watcher.adopt (engine);
+                gangPage.chooseGang (2);
+                expect (gangPage.toggleMember (4) && gangPage.toggleMember (5));
+                gangPage.toggleAttribute (ui::dl::gang::Fader);
+                gangPage.apply();
+                watcher.sync (engine);
+                const int gangScene = rig.show.addScene ("Gangs");
+                rig.show.storeScene (gangScene);
+                gangPage.toggleMember (4);
+                gangPage.toggleMember (5);
+                gangPage.apply();
+                watcher.sync (engine);
+                expect (console::read (engine).gangs[2].members.empty());
+                rig.show.recallScene (gangScene);
+                watcher.sync (engine);
+                expectEquals ((int) console::read (engine).gangs[2].members.size(), 2, "the scene's gang");
+                expectEquals ((int) gangPage.getGangs()[2].members.size(), 2, "the page follows");
+
+                auto& safes = skin.getScenes();
+                expect (! safes.isOtherSafe (0));
+                safes.toggleOtherSafe (0);
+                expect (safes.isOtherSafe (0) && console::read (engine).safeGangs && ! safes.isOtherSafe (1));
+                watcher.sync (engine);
+                gangPage.chooseGang (2);
+                gangPage.toggleMember (4);
+                gangPage.toggleMember (5);
+                gangPage.apply();
+                watcher.sync (engine);
+                rig.show.recallScene (gangScene);
+                watcher.sync (engine);
+                expect (console::read (engine).gangs[2].members.empty(), "safe: the gangs stay");
+                safes.toggleOtherSafe (0);
+                watcher.sync (engine);
+                expect (! console::read (engine).safeGangs);
+                rig.show.removeScene (gangScene);
+            }
 
             // Util/Shows: the templates, then the console's shows; one copied to USB.
             const auto libraryFolder = home.getChildFile ("Documents").getChildFile ("Sidecar").getChildFile ("Library");

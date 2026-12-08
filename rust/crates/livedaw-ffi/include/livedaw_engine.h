@@ -1460,6 +1460,11 @@ extern "C"
     LdString* ld_engine_console_text (const Engine*);
     uint64_t ld_engine_console_version (const Engine*);
     uint64_t ld_engine_set_console_text (const Engine*, const char* utf8, size_t len);
+    /** The console's own data a show keeps and its scenes don't (a dLive's SigGen and talkback
+        settings): saved with the show, cleared by a reset, never recalled by a scene. */
+    LdString* ld_engine_console_data (const Engine*);
+    uint64_t ld_engine_console_data_version (const Engine*);
+    uint64_t ld_engine_set_console_data (const Engine*, const char* utf8, size_t len);
     /** The FX slot holds something (any model but NONE) or a strip's insert is assigned to it. */
     bool ld_engine_fx_in_use (const Engine*, int32_t slot);
     /** Adds a bus beyond the console's 16 (null if no slot is free). */

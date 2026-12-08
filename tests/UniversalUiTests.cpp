@@ -1474,8 +1474,8 @@ public:
                 expect (! ld::ld_dyn_model_allowed (valve, 0) && ! ld::ld_dyn_model_allowed (valve, 1));
             }
             expectEquals (panel.getCurrent (K::Aux), 12);
-            expectEquals (engine.getCounts().buses, 36);
-            expectEquals ((int) engine.getBuses().size(), 36);
+            expectEquals (engine.getCounts().buses, 44); // and the 8 UFX sends
+            expectEquals ((int) engine.getBuses().size(), 44);
             expectWithinAbsoluteError (engine.getChannels()[3]->params.faderDb.load(), -7.0f, 0.001f);
             expect (! panel.hasChanges());
 

@@ -1107,6 +1107,26 @@ pub unsafe extern "C" fn ld_engine_set_console_text(e: *const Engine, utf8: *con
     engine(e).map_or(0, |e| guard(0, || e.set_console_text(&text)))
 }
 
+/// The console's own data a show keeps and its scenes don't (`Engine::console_data`: a
+/// dLive's SigGen and talkback settings).
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_console_data(e: *const Engine) -> *mut session::LdString {
+    session::LdString::new(engine(e).map(|e| e.console_data().0).unwrap_or_default())
+}
+
+/// The console data's version (it changes whenever the data does).
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_console_data_version(e: *const Engine) -> u64 {
+    engine(e).map_or(0, |e| e.console_data_version())
+}
+
+/// Sets the console data; returns its version.
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_set_console_data(e: *const Engine, utf8: *const u8, len: usize) -> u64 {
+    let text = session::str_arg(utf8, len);
+    engine(e).map_or(0, |e| guard(0, || e.set_console_data(&text)))
+}
+
 /// The FX slots in use (16, the WING's, to kMaxFx).
 #[no_mangle]
 pub unsafe extern "C" fn ld_engine_num_fx(e: *const Engine) -> i32 {

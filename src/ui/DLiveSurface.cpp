@@ -718,7 +718,7 @@ namespace dl
             case SoftKey::SceneGo:   sceneGo(); break;
             case SoftKey::SceneNext: sceneStep (1); break;
             case SoftKey::ScenePrev: sceneStep (-1); break;
-            case SoftKey::Talk:      ctx.engine.talk.paths[0].on = ! ctx.engine.talk.paths[0].on.load(); break;
+            case SoftKey::Talk:      ctx.engine.talkKey (0, true); ctx.engine.talkKey (0, false); break;
             case SoftKey::ClearPafl: clearPafl (ctx); break;
         }
     }
@@ -1461,6 +1461,7 @@ DLiveSurface::DLiveSurface (UiContext& c)
     setupScreen = std::make_unique<dl::SetupScreen> (c, *this, setupView);
     listenScreen = std::make_unique<dl::ListenScreen> (c, *this, monitoring);
     gangFollower = std::make_unique<dl::gang::Follower>();
+    consoleWatcher = std::make_unique<dl::console::Watcher>();
     setupScreen->numBanks = [] { return 1; };
     screenHost.addChildComponent (*help);
     help->setBounds (140, 70, 720, 400);
@@ -1476,6 +1477,8 @@ DLiveSurface::DLiveSurface (UiContext& c)
     processing->onTouchTurn = touchTurn;
     scenes->onTouchTurn = touchTurn;
     scenes->isSetupHeld = [this] { return litPageKey == "Setup"; };
+    processing->isSetupHeld = [this] { return litPageKey == "Setup"; };
+    routingScreen->isSetupHeld = [this] { return litPageKey == "Setup"; };
     mixRack->onTouchTurn = touchTurn;
     routingScreen->onTouchTurn = touchTurn;
     metersScreen->onTouchTurn = touchTurn;
@@ -1590,7 +1593,7 @@ DLiveSurface::DLiveSurface (UiContext& c)
         assign.setButtonText ("Assign");
         auto& talk = key ("Talk", kPale, kPaleLit, { 800, 428, 68, 30 });
         talk.isOn = [this] { return ctx.engine.isTalkOn (0); };
-        talk.onClick = [this] { ctx.engine.talk.paths[0].on = ! ctx.engine.talk.paths[0].on.load(); };
+        wireTalkKey (talk, ctx.engine);
     }
 
     // Under the screen on the real thing, beside it here: the PEQ.
@@ -1901,7 +1904,7 @@ juce::String DLiveSurface::helpKey() const
             return subs[juce::jlimit (0, 4, scenes->getSub())];
         }
         case Page::Ganging:    return "Ganging";
-        case Page::MixRack:    return "MixRack";
+        case Page::MixRack:    return mixRack->helpKey();
         case Page::Surface:    return "Surface";
         case Page::Util:       return "Util";
         case Page::Routing:    return "Routing";
@@ -1914,6 +1917,7 @@ juce::String DLiveSurface::helpKey() const
 
 void DLiveSurface::refreshAll()
 {
+    consoleWatcher->adopt (ctx.engine); // a show loaded, or the console made anew
     metersScreen->showTab (metersScreen->getTab());
     selectionChanged();
     processing->refreshAll();
@@ -1950,6 +1954,7 @@ void DLiveSurface::timerCallback()
 {
     if (++linkTick % 5 == 0)
         assignments.pullShowLayers(); // a layer made or edited in the Universal Mixer or on another surface
+    consoleWatcher->sync (ctx.engine);
     gangFollower->follow (ctx.engine, gangScreen->getGangs());
     for (auto& s : strips)
         s->refresh();

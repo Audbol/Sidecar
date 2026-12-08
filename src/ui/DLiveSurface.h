@@ -40,6 +40,10 @@ namespace dl
     class LibraryScreen;
     class SetupScreen;
     class ListenScreen;
+    namespace console
+    {
+        class Watcher;
+    }
     namespace gang
     {
         class Follower;
@@ -83,6 +87,29 @@ namespace dl
         Shape shape;
         bool led, shownOn = false;
     };
+
+    /** A Talk key: pressed and released as the engine's talk key (its Switch Mode: Auto holds or
+        latches, Push holds, Latch toggles); a click with no press (the keyboard, a test) is a short press. */
+    inline void wireTalkKey (Key& key, MixerEngine& engine, int path = 0)
+    {
+        struct Press { bool down = false, released = false; };
+        auto press = std::make_shared<Press>();
+        key.onStateChange = [&key, &engine, path, press]
+        {
+            if (key.isDown() == press->down)
+                return;
+            press->down = key.isDown();
+            press->released = ! press->down;
+            engine.talkKey (path, press->down);
+        };
+        key.onClick = [&engine, path, press]
+        {
+            if (std::exchange (press->released, false))
+                return; // its press and release did it
+            engine.talkKey (path, true);
+            engine.talkKey (path, false);
+        };
+    }
 
     /** A rotary: a dark fluted body, a scalloped top and a light at its centre. */
     class Rotary final : public juce::Component
@@ -542,6 +569,8 @@ private:
     std::unique_ptr<dl::SetupScreen> setupScreen;
     std::unique_ptr<dl::ListenScreen> listenScreen;
     std::unique_ptr<dl::gang::Follower> gangFollower;
+    /** The show's dLive settings (gangs, Talkback Groups, SigGen) kept playing. */
+    std::unique_ptr<dl::console::Watcher> consoleWatcher;
     std::array<std::unique_ptr<dl::StripUnit>, kStrips> strips;
     std::vector<std::pair<juce::String, std::unique_ptr<dl::Key>>> keys;
     std::array<std::unique_ptr<dl::Rotary>, 8> peq; // Gain, Freq of each band
