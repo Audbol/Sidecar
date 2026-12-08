@@ -1,5 +1,6 @@
 #include "ui/universal/LibraryView.h"
 
+#include "engine/AppPaths.h"
 #include "engine/Show.h"
 #include "ui/ShowPanel.h"
 #include "ui/universal/Groups.h"
@@ -38,8 +39,12 @@ public:
         {
             g.setColour (t.textDim);
             g.setFont (type::font (type::kLabel));
-            g.drawFittedText ("No files here yet: SAVE SCENE, and the STRIP page's and FX RACK's SAVE PRESET, put them in the Library folder",
-                              getLocalBounds().reduced (8), juce::Justification::centredTop, 2, 0.8f);
+            const auto text = owner.getFolder() == juce::File()
+                                  ? juce::String (owner.place == Place::Usb ? "Choose the USB folder (FOLDER)" : "Save the show first: its folder is where it is saved")
+                              : owner.place == Place::Library
+                                  ? juce::String ("No files here yet: SAVE SCENE, and the STRIP page's and FX RACK's SAVE PRESET, put them in the Library folder")
+                                  : juce::String ("No scene, snippet or preset files in this folder");
+            g.drawFittedText (text, getLocalBounds().reduced (8), juce::Justification::centredTop, 2, 0.8f);
             return;
         }
         for (int i = 0; i < (int) owner.files.size(); ++i)
@@ -78,8 +83,14 @@ private:
 LibraryView::LibraryView (UiContext& c, const Theme& t)
     : allKey ("ALL", t.accent, t), scenesKey ("SCENES", t.accent, t), snippetsKey ("SNIPPETS", t.accent, t), channelKey ("CHANNEL", t.accent, t),
       fxKey ("FX", t.accent, t), loadKey ("LOAD", t.accent, t), addKey ("ADD TO SHOW", t.accent, t), renameKey ("RENAME", t.accent, t),
-      deleteKey ("DELETE", t.mute, t), saveSceneKey ("SAVE SCENE", t.accent, t), slotChoice (t), ctx (c), theme (t), list (std::make_unique<List> (*this))
+      deleteKey ("DELETE", t.mute, t), saveSceneKey ("SAVE SCENE", t.accent, t), placeKey ("LIBRARY", t.accent, t), slotChoice (t), ctx (c), theme (t),
+      list (std::make_unique<List> (*this))
 {
+    // FOLDER: the Library folder, USB or the show's folder.
+    placeKey.menu = true;
+    placeKey.setTooltip ("Where the files are: the Library folder, the USB folder or the open show's folder");
+    placeKey.onClick = [this] { showPlaceMenu(); };
+    addAndMakeVisible (placeKey);
     const std::pair<ToggleKey*, Filter> filters[] = { { &allKey, Filter::All },
                                                       { &scenesKey, Filter::Scenes },
                                                       { &snippetsKey, Filter::Snippets },
@@ -152,6 +163,100 @@ LibraryView::~LibraryView()
     stopTimer();
 }
 
+juce::String LibraryView::placeName (Place p)
+{
+    switch (p)
+    {
+        case Place::Usb:        return "USB";
+        case Place::ShowFolder: return "SHOW'S FOLDER";
+        case Place::Library:    break;
+    }
+    return "LIBRARY";
+}
+
+juce::File LibraryView::getFolder() const
+{
+    switch (place)
+    {
+        case Place::Usb:
+        {
+            const juce::File usb (ctx.settings.getValue (kUsbFolderSetting));
+            return usb.isDirectory() ? usb : juce::File();
+        }
+        case Place::ShowFolder:
+        {
+            const auto show = ctx.getShowFile ? ctx.getShowFile() : juce::File();
+            return show.existsAsFile() ? show.getParentDirectory() : juce::File();
+        }
+        case Place::Library: break;
+    }
+    return ShowPanel::libraryFolder();
+}
+
+void LibraryView::setPlace (Place p)
+{
+    if (p == Place::Usb && ! juce::File (ctx.settings.getValue (kUsbFolderSetting)).isDirectory())
+    {
+        chooseUsbFolder();
+        return;
+    }
+    place = p;
+    placeKey.setButtonText (placeName (p));
+    selected = -1;
+    shown = {};
+    refresh();
+    repaint();
+}
+
+void LibraryView::setUsbFolder (const juce::File& folder)
+{
+    if (! folder.isDirectory())
+        return;
+    ctx.settings.setValue (kUsbFolderSetting, folder.getFullPathName());
+    setPlace (Place::Usb);
+}
+
+void LibraryView::chooseUsbFolder()
+{
+    if (paths::externalActionsBlocked().load())
+        return;
+    chooser = std::make_unique<juce::FileChooser> ("Choose the USB folder", juce::File (ctx.settings.getValue (kUsbFolderSetting)));
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                          [safe = juce::Component::SafePointer<LibraryView> (this)] (const juce::FileChooser& fc)
+                          {
+                              if (safe != nullptr)
+                                  safe->setUsbFolder (fc.getResult());
+                          });
+}
+
+void LibraryView::showPlaceMenu()
+{
+    const juce::File usb (ctx.settings.getValue (kUsbFolderSetting));
+    const auto showFile = ctx.getShowFile ? ctx.getShowFile() : juce::File();
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&lookAndFeelFor (theme));
+    menu.addItem (1, "Library folder", true, place == Place::Library);
+    menu.addItem (2, usb.isDirectory() ? "USB: " + usb.getFileName() : juce::String ("USB (choose its folder)"), true, place == Place::Usb);
+    if (usb.isDirectory())
+        menu.addItem (3, "Choose another USB folder...");
+    menu.addItem (4, showFile.existsAsFile() ? "The show's folder: " + showFile.getParentDirectory().getFileName() : juce::String ("The show's folder (save the show first)"),
+                  showFile.existsAsFile(), place == Place::ShowFolder);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&placeKey).withStandardItemHeight (sizes::kTouch).withMinimumWidth (240),
+                        [safe = juce::Component::SafePointer<LibraryView> (this)] (int item)
+                        {
+                            if (safe == nullptr)
+                                return;
+                            if (item == 1)
+                                safe->setPlace (Place::Library);
+                            else if (item == 2)
+                                safe->setPlace (Place::Usb);
+                            else if (item == 3)
+                                safe->chooseUsbFolder();
+                            else if (item == 4)
+                                safe->setPlace (Place::ShowFolder);
+                        });
+}
+
 void LibraryView::visibilityChanged()
 {
     if (isVisible())
@@ -178,10 +283,10 @@ void LibraryView::refresh()
     slotChoice.refresh();
     const auto keep = getFile (selected);
     std::vector<Entry> found;
-    const auto folder = ShowPanel::libraryFolder();
+    const auto folder = getFolder();
     for (const auto f : { Filter::Scenes, Filter::Snippets, Filter::Channel, Filter::Fx })
     {
-        if (filter != Filter::All && filter != f)
+        if ((filter != Filter::All && filter != f) || folder == juce::File())
             continue;
         for (const auto& file : folder.findChildFiles (juce::File::findFiles, false, juce::String ("*") + extensionOf (f)))
         {
@@ -332,7 +437,9 @@ juce::String LibraryView::saveScene()
     const auto scene = current >= 0 ? show.getScene (current) : std::nullopt;
     if (! scene.has_value())
         return "Recall a scene first: SAVE SCENE writes the current one";
-    const auto folder = ShowPanel::libraryFolder();
+    const auto folder = getFolder();
+    if (folder == juce::File())
+        return place == Place::Usb ? "Choose the USB folder first" : "Save the show first";
     folder.createDirectory();
     const auto name = juce::File::createLegalFileName (scene->name.isNotEmpty() ? scene->name : "Scene " + juce::String (current + 1));
     const auto file = folder.getNonexistentChildFile (name, Show::sceneFileExtension, false);
@@ -352,7 +459,7 @@ void LibraryView::paint (juce::Graphics& g)
     g.setFont (font);
     const auto sep = juce::File::getSeparatorString();
     const auto ellipsis = juce::String::fromUTF8 ("\xe2\x80\xa6");
-    auto parts = juce::StringArray::fromTokens (ShowPanel::libraryFolder().getFullPathName(), sep, {});
+    auto parts = juce::StringArray::fromTokens (getFolder().getFullPathName(), sep, {});
     auto path = parts.joinIntoString (sep);
     while (parts.size() > 1 && juce::GlyphArrangement::getStringWidth (font, path) > (float) folderArea.getWidth())
     {
@@ -373,12 +480,14 @@ void LibraryView::resized()
     auto area = getLocalBounds().reduced (sizes::kGap, sizes::kGapSmall);
     // The filters, the folder at their right.
     auto top = area.removeFromTop (sizes::kTouch);
-    const int fw = juce::jmin (130, (top.getWidth() - 4 * sizes::kGapSmall) / 6);
+    const int fw = juce::jmin (130, (top.getWidth() - 6 * sizes::kGapSmall - sizes::kGap) / 7);
     for (auto* k : { &allKey, &scenesKey, &snippetsKey, &channelKey, &fxKey })
     {
         k->setBounds (top.removeFromLeft (fw));
         top.removeFromLeft (sizes::kGapSmall);
     }
+    top.removeFromLeft (sizes::kGap);
+    placeKey.setBounds (top.removeFromLeft (juce::jmin (top.getWidth(), 180)));
     folderArea = top.withTrimmedLeft (sizes::kGap);
     area.removeFromTop (sizes::kGapSmall);
     // The keys for the file selected, the FX slot at their right.

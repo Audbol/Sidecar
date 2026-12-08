@@ -26,6 +26,8 @@ Branch `claude/sprint-universal-8d158e`, cut from 3617841. Slot `universal` on t
   lasts until Esc or the menu's End the gang.
 - A recall-safe strip's name tab in the MIXER says SAFE.
 - FADERS > METERS chooses where the MIXER's strip meters read: the input, after the trim, before or after the fader.
+- LIBRARY's FOLDER key also lists the USB folder (the WING surface's LIBRARY USB) and the open show's folder; SAVE
+  SCENE writes into the folder shown.
 
 ## PLAN.md items
 

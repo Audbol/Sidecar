@@ -1103,8 +1103,10 @@ slots and console settings are the WING surface's LIBRARY's.
 
 The files in the Library folder (`Documents/Sidecar/Library`, the WING surface's
 LIBRARY INT), in a list that **ALL**, **SCENES**, **SNIPPETS**, **CHANNEL** and **FX**
-narrow. Each row shows the file's kind, name, what it holds and when it was saved. For
-the file selected:
+narrow. The **FOLDER** key beside them (named after the folder shown) lists the files of
+another folder: **USB**, the folder the WING surface's LIBRARY USB uses (chosen once,
+the first time), or **the show's folder**, where the open show is saved. Each row shows
+the file's kind, name, what it holds and when it was saved. For the file selected:
 
 - **LOAD** puts a scene or snippet file onto the console, a channel preset onto the
   selected strip, and an FX preset into the **FX SLOT** chosen beside the keys.
@@ -1112,7 +1114,8 @@ the file selected:
   or preset becomes a scene of its own (a channel preset's loads onto the selected
   strip, an FX preset's into the FX SLOT).
 - **RENAME**, and **DELETE**, which moves it to the bin after asking.
-- **SAVE SCENE** writes the show's current scene, with its snippets, as a scene file.
+- **SAVE SCENE** writes the show's current scene, with its snippets, as a scene file in
+  the folder shown.
 
 What a key did shows under the keys.
 
@@ -1293,8 +1296,8 @@ strips of a heavy model your machine can carry before a show.
 
 ### Still on the WING surface
 
-Custom controls are on the WING surface for now, and so are the LIBRARY's other
-locations (USB, the open show's folder), its WING .snap import and its clips, and a
+Custom controls are on the WING surface for now, and so are the LIBRARY's WING .snap
+import and its clips, and a
 snippet's DCAs, mute groups, FX slots and console settings. The show's NEW, OPEN and SAVE are on
 the top bar's SHOW key, SCENES runs the show's scenes and makes and runs their
 snippets, LIBRARY browses the Library folder, channel and FX presets are saved and loaded on the inspector's STRIP page and on FX

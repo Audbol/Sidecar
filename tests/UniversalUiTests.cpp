@@ -2926,6 +2926,41 @@ public:
                 expect (view.remove().startsWith ("Deleted"));
                 expectEquals (view.getNumFiles(), 2);
                 expect (keepPicture (view.createComponentSnapshot (view.getLocalBounds()), "universal-library.png"));
+
+                // FOLDER: USB (a folder chosen once, kept in the settings) and the open show's folder.
+                expect (view.getPlace() == LibraryView::Place::Library && view.getFolder() == folder);
+                const auto usb = home.getChildFile ("usb-stick");
+                usb.createDirectory();
+                expect (folder.getChildFile ("Verse.lsnap").copyFileTo (usb.getChildFile ("Gig.lsnap")));
+                paths::externalActionsBlocked() = true; // no folder dialog here
+                view.setPlace (LibraryView::Place::Usb); // no folder yet: it asks for one, the place stays
+                paths::externalActionsBlocked() = false;
+                expect (view.getPlace() == LibraryView::Place::Library);
+                view.setUsbFolder (usb);
+                expect (view.getPlace() == LibraryView::Place::Usb && view.getFolder() == usb);
+                expectEquals (rig.settings.getValue (LibraryView::kUsbFolderSetting), usb.getFullPathName());
+                expectEquals (view.getNumFiles(), 1);
+                expectEquals (view.getFile (0).getFileName(), juce::String ("Gig.lsnap"));
+                expectEquals (view.placeKey.getButtonText(), juce::String ("USB"));
+                // SAVE SCENE writes into the folder shown.
+                expect (view.saveScene().startsWith ("Saved scene"), view.getStatus());
+                expectEquals (view.getNumFiles(), 2);
+                expect (usb.findChildFiles (juce::File::findFiles, false, "*.lsnap").size() == 2);
+                // The show's folder: none until the show is saved somewhere.
+                view.setPlace (LibraryView::Place::ShowFolder);
+                expect (view.getFolder() == juce::File() && view.getNumFiles() == 0);
+                const auto showFolder = home.getChildFile ("shows");
+                showFolder.createDirectory();
+                const auto showFile = showFolder.getChildFile (juce::String ("Gig") + Show::fileExtension);
+                expect (rig.show.saveToFile (showFile).wasOk());
+                expect (folder.getChildFile ("Bass DI.lchn").copyFileTo (showFolder.getChildFile ("Bass DI.lchn")));
+                rig.ctx.getShowFile = [showFile] { return showFile; };
+                view.refresh();
+                expect (view.getFolder() == showFolder);
+                expectEquals (view.getNumFiles(), 1, "the preset beside the show (the show file itself isn't listed)");
+                view.setPlace (LibraryView::Place::Library);
+                expectEquals (view.getNumFiles(), 2);
+                rig.ctx.getShowFile = nullptr;
             }
             setHome ({});
             home.deleteRecursively();
