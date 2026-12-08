@@ -13,14 +13,14 @@
 
 ## PLAN.md items
 Done: STEREO OUT delay sides, monitor LISTEN, REMOTE MIX/FB GAIN, aux pans and pairs, MIDI notes for effects, effects library MIDI, the remote meter (type 0x05), the LCD-Fader mode controller (type 0x03), the key remote's panel keys, multiple linking (type 0x04) on a second port.
-Not done: LOCAL CONTROL off (needs a whole second parameter set; left out on purpose, so meter data received is ignored), the OMNI OUT delays' page check, the unphotographed LCD pages against the manual.
+Not done: LOCAL CONTROL off (left out on purpose: the surface would need a second whole mixer to show and drive, which is the planned remote mode for real consoles, PLAN.md's "Universal Mixer as a remote" item, starting with the 01V; until then meter data received is ignored and MIDI page 5 stays at ON), the OMNI OUT delays' page check, the unphotographed LCD pages against the manual.
 
 ## Test status
 7a9acc2 built and tested on the slot (2026-12-08): all Rust tests of livedaw-01v, livedaw-dsp, livedaw-engine and livedaw-ffi passed, and all C++ tests passed except the two Benchmark ones (a DSP score of 0 while the server was busy). Run again alone, those passed. The Windows pop-up menu test failed once in an earlier run and passed in this one.
 The cascade link built and tested on the slot (2026-12-08): all C++ tests and the Rust tests of livedaw-01v and livedaw-ffi passed.
 
 ## Completion estimate
-About 91 %: what's left is LOCAL CONTROL and checks of LCD pages without photos.
+About 92 %: every MIDI item is in. What's left is LOCAL CONTROL off (with the remote mode) and checks of the LCD pages that have no photos, which want the owner's photos of the real screens.
 
 ## Shared files changed (all additive)
 - livedaw-dsp delay.rs: process_sides (two delay times).
