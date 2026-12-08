@@ -312,6 +312,10 @@ pub struct Scene {
     pub pro2_scope: Pro2Scope,
     /// An SQ's Recall Filter (`sq_scenes`, Reference Guide 11.1): what recalling it leaves.
     pub sq_filter: SqFilter,
+    /// What a console's surface keeps in a scene of its own (the application's text, stored with
+    /// the scene and handed back after its recall): an SQ's SoftKeys, Strip Assign, Footswitches,
+    /// Ganging and USB patch, which its Control and Output Sockets filters can block. Empty: none.
+    pub surface: String,
 }
 
 impl Default for Scene {
@@ -340,6 +344,7 @@ impl Default for Scene {
             number: 0,
             pro2_scope: Pro2Scope::default(),
             sq_filter: SqFilter::default(),
+            surface: String::new(),
         }
     }
 }
@@ -1695,6 +1700,8 @@ impl Show {
 
     fn start_fade(&mut self, engine: &Engine, targets: Vec<FadeTarget>, seconds: f64) {
         self.fades.clear();
+        // An SQ's Crossfade Time moves only send levels and pans (`sq_scenes::crossfade_jumps`).
+        let sq_groups = (engine.profile() == Profile::AhSq5).then_some(self.sq.groups);
         for t in targets {
             // A later target for the same parameter (e.g. from a snippet) wins.
             if let Some(existing) = self.fades.iter_mut().find(|f| f.param.same(&t.param)) {
@@ -1706,7 +1713,8 @@ impl Show {
                     FadeParam::Fader(s) => self.fader_recall.iter().find(|f| Arc::ptr_eq(&f.strip, s)).map(|f| f.seconds),
                     _ => None,
                 };
-                let seconds = own.unwrap_or(seconds).clamp(0.0, MAX_FADE_SECONDS);
+                let jumps = sq_groups.is_some_and(|g| crate::sq_scenes::crossfade_jumps(&t.param, g));
+                let seconds = if jumps { 0.0 } else { own.unwrap_or(seconds).clamp(0.0, MAX_FADE_SECONDS) };
                 self.fades.push(Fade { start, param: t.param, target: t.target, written: start, seconds });
             }
         }
@@ -1993,6 +2001,9 @@ pub(crate) fn scene_to_xml(scene: &Scene) -> Element {
     if !scene.sq_filter.is_empty() {
         sx.set("sqFilter", scene.sq_filter.to_attr());
     }
+    if !scene.surface.is_empty() {
+        sx.set("surface", &scene.surface);
+    }
     if let Some(st) = &scene.state {
         sx.add(st.clone());
     }
@@ -2070,6 +2081,7 @@ pub(crate) fn read_scene(
         number: sx.int_or("number", 0).clamp(0, crate::pro2_scenes::MAX_NUMBER),
         pro2_scope: sx.child("Pro2Scope").map(Pro2Scope::from_xml).unwrap_or_default(),
         sq_filter: SqFilter::from_attr(sx.str_or("sqFilter", "")),
+        surface: sx.str_or("surface", "").to_owned(),
     };
     if let Some(x) = sx.child("Item") {
         scene.item = SceneItem::read(x, state_of, refs_of);

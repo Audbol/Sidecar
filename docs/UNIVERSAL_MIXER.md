@@ -1281,7 +1281,9 @@ strips and on any Universal strip from the start:
    can't hold one key and press another. A new console's layers are Sidecar's reading.
    Setup's Audio (PAFL's options on the engine's solo, Talkback's mix assignment and
    Momentary + Latch, SigGen on the console oscillator), Surface (Soft Controls with every
-   SoftKey type of p.89, the two Surface Prefs that act), Mixer Config (Input Stereo: the odd
+   SoftKey type of p.89; the Surface Prefs Preamp On Surface, FX Screen Follow Sel, Confirm
+   Scene Operations, Safe I/O Patching, Processing Screens Follow Surface, PEQ Band Follow
+   Screen, Delay Units and Temperature act), Mixer Config (Input Stereo: the odd
    channel takes both sockets and the even strip goes off the surface; Bus Config; Role, with
    Reset Mix Settings and Master Fader Mode), Utility's MIDI with MMC, Add-ons and the AMM
    (the engine's D-Classic), Mix Stereo (the engine's mono output), Ganging (the display copies a linked change to the gang's other members; Direct Out links the direct out levels), Data (shows and scenes in the Library folder), SQ-Drive and its SoftKeys (the USB and multitrack recorders) and the Footswitch's assignments are real.
@@ -1297,7 +1299,7 @@ strips and on any Universal strip from the start:
      on the dLive's Direct Outs (`dlive_direct_out`; the SQ's chain has the dLive's taps, after
      the gate and after the insert return), with the SQ's Follow DCA Fader, Follow DCA Mute
      and Follow Mute Group added. A new SQ starts as the guide's picture: Post Compressor,
-     Follow Mute on (Sidecar's reading of the factory state). I/O's Outputs patch the 48
+     Follow Mute on (Sidecar's reading of the factory state). I/O's Direct Outs patch the 48
      direct outs (a stereo pair's even channel is its odd channel's right side).
    - **PAFL's source point and delay** (p.94): Post Preamp (after the trim, the engine's first
      tap), Post PEQ, Post Compressor or Post Delay/AMM for the input channels' PFL; the delay,
@@ -1312,7 +1314,10 @@ strips and on any Universal strip from the start:
      `sq5.rta1.*`): Average is the engine's RTA decay in its three steps; Trim, Opacity,
      Bar-Line, Max/Peak (the peaks fall 3, 10 or 30 dB a second), Max-Off-Peak and LF Damping
      (the bands under 250 Hz settle up to 0.6 s at 20 Hz) are the display's, Sidecar's reading.
-     The peaks follow the bars, so Max and Peak draw alike. Stereo is dim (the RTA is mono).
+     The peaks follow the bars, so Max and Peak draw alike. Stereo (December 2026): the engine's
+     RTA ring keeps left and right, and while the Meters RTA shows Stereo it analyses each side
+     apart (`Analyser::set_stereo`, `ld_rta_read_right`); 1/3rd-octave bars (four semitone
+     bands each), the left row above the right. Mono is one RTA of the sum, as before.
    - **The Cue List** (pp.69-73): the show's first cue list, its numbers in hundredths (1.00 is
      100) and kept in order (`cues::CueList::sq_*`). The Scene Manager's All Scenes / Cue List
      mode is the show's; in Cue List mode Go, Auto Increment and the SoftKeys' Scene Next,
@@ -1329,8 +1334,12 @@ strips and on any Universal strip from the start:
      something; its PAFL and Listen settings, the signal generator and the PAFL Ext In's preamp
      are the show's and never recalled. Readings: an input's polarity is Processing/Other, a
      mix's Ext In trim and polarity Ext In Preamp, an Aux's, Main's and Matrix's balance their
-     Fader, a Group's LR assign its Fader. Dim: the Control filters and the USB and ME patches
-     (nothing of theirs is in a scene here). Bus Config (the app's) tells Groups from Auxes.
+     Fader, a Group's LR assign its Fader. Bus Config (the app's) tells Groups from Auxes.
+     December 2026: a scene also holds what the surface keeps of its own (`Scene::surface`, an
+     `SqSurface` element written by `Sq5Surface::captureSceneSurface` when a scene is stored):
+     the SoftKeys, the footswitch, Ganging, Strip Assign and the USB recorder's four taps (the
+     USB patch), put back after a recall unless the Recall or Global Filter blocks them. Dim:
+     Soft Rotaries and SQ-Control (an SQ-5 has neither) and the ME patch (no ME system).
    - **Ext In** (pp.33, 95): a mix's Ext In on its Preamp page (a local socket, its preamp,
      trim and polarity: the engine's mix external input) and PAFL's (a local socket into both
      monitor paths at its trim, heard whatever they monitor; `DLiveControls::pafl_ext_*`, kept
@@ -1349,12 +1358,49 @@ strips and on any Universal strip from the start:
      magenta for a DCA, SQ Drive green to start, red to arm or record, blue otherwise:
      Sidecar's reading).
 
-   Drawn dim until they have something to run: Crossfade Time (the SQ fades sends and pans only;
-   Sidecar's scene fade moves the faders too), the scene name field, the Control and the USB and
-   ME patch filters, the RTA's Stereo view, Digital I/O's choices, I/O Port, Network's address
-   settings, Users' permissions, Sync, USB Format, Calibration, Soft Keys' DAW Control (without
-   the app's DAW remote). Talkback's source is a channel (the SQ-5's Talk socket isn't a port here). Its HPF
-   is dim: the guide's is talkback's own.
+   Also real (December 2026):
+   - **Names** (Operational Overview, "Keyboard"): the on-screen keyboard names scenes (16
+     characters; with no scene picked, the name stores a new one), channels and DCAs (8, with
+     the colour page), from the Scene Manager's name field and a name on Processing, Routing
+     and their overviews. Shift held half a second is caps lock; the numbers page; Cancel,
+     Apply, X; it stays up while other channels are selected and then names those. The
+     computer's keyboard types into it too.
+   - **Crossfade Time** (p.67): 0 to 20 s a scene. On the SQ-5 profile a recall glides the sends
+     and pans (an input's, FX return's and Group's fader is its send to LR) and sets the Aux,
+     FX send, LR and Matrix masters and the DCAs at once (`sq_scenes::crossfade_jumps`). The
+     faders glide on screen too; the console shows the end values at once.
+   - **I/O** (pp.23-26): Inputs (Input Channel, Mix Ext In: LR, the mixes, the matrices),
+     Outputs (Direct Outs; Mix Outs: LR, the mixes and matrices, each side of a stereo one, in
+     the patch itself so that one feeds several sockets; Rack FX: the FX returns' inputs;
+     Listen Out: PAFL's sides, the monitor path's outputs) and Tie Lines (a local or USB input
+     socket straight to an output socket). Socket types Local (the audio device's first 22
+     inputs and 16 outputs) and USB (the USB player's four channels in, the USB recorder's four
+     ports out, as taps). The Patch switch goes off whenever the screen is left; Safe I/O
+     Patching (Surface Prefs) off removes it. Held on an open block, a sequential patch: the
+     touchscreen rotary sets how many, touching the block again patches them one to one (open
+     blocks only). A local input socket's number opens its pop-up: 48V (held), Pad, Gain.
+     Sockets in use are dark along the top. The Library key on Input Channel opens the Input
+     Channel Patch library (p.25): user items (every input channel's sockets, files in the
+     data folder's "SQ Input Patch Library", named with the keyboard) and two factory items,
+     one to one from the local and from the USB sockets. Dim: SLink, ME and I/O Port, output
+     Polarity.
+   - **Confirm Scene Operations** (p.92, on by default): the Scene Manager's Go, Store and
+     Delete turn into Confirm and act on the second touch (the console asks in a pop-up);
+     choosing another scene takes the question back. SoftKeys, MIDI and the footswitch recall
+     at once.
+   - **Data's shows** (p.80): Store New asks for the show's name on the keyboard; the Name
+     field renames the picked show's file.
+   - **DCA/Mute Groups' View** (p.49): every channel that can be in the DCA or mute group,
+     its members lit, a touch assigning or unassigning; Back returns.
+   - **USB Meters** (p.53): the USB player's channels (USB Inputs), named for the channel or
+     socket fed from each, and the USB recorder's ports (USB Outputs), named for what each takes.
+
+   Drawn dim until they have something to run: Digital I/O's choices (Sidecar runs on the audio
+   device's clock and rate), I/O Port (no option card), Network's address settings, Users'
+   permissions, Sync, USB Format, Calibration, Soft Keys' DAW Control (without the app's DAW
+   remote). Talkback's source is a channel (the SQ-5's Talk socket isn't a port here); its Gain,
+   Pad and 48V are that channel's socket's. Its HPF is dim: the guide's is talkback's own, apart
+   from the channel's, and Sidecar's talkback is the channel's PFL signal.
 
 Sidecar's reading until measured on a console: the compressor's ratio steps, the soft
 knee's width, the ducker's controls, the PEQ's filter slopes, every default value, the

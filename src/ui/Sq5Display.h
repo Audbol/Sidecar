@@ -223,11 +223,37 @@ namespace prefs
     constexpr const char* overrideMix = "sq5.pafl.overrideMix";
     constexpr const char* preampOnSurface = "sq5.prefs.preampOnSurface";
     constexpr const char* fxFollowSel = "sq5.prefs.fxFollowSel";
+    /** Confirm Scene Operations (p.92): the Scene Manager's Go, Store and Delete ask again. */
+    constexpr const char* confirmScene = "sq5.prefs.confirmScene";
+    /** Safe I/O Patching (p.92): the I/O screen's Patch switch; off, no switch and patching on. */
+    constexpr const char* safePatch = "sq5.prefs.safePatch";
+    /** Processing Screens Follow Surface (p.92): a processing rotary shows its page, its value picked. */
+    constexpr const char* followSurface = "sq5.prefs.followSurface";
+    /** PEQ Band Follow Screen (p.92): the surface's EQ band follows the band picked on the PEQ page. */
+    constexpr const char* peqFollow = "sq5.prefs.peqFollow";
     /** Master Fader Mode: Listen Level, not Mix Master (p.103). */
     constexpr const char* listen = "sq5.masterListen";
     bool get (juce::PropertiesFile&, const char* key, bool fallback);
     void set (juce::PropertiesFile&, const char* key, bool value);
 } // namespace prefs
+
+/** Surface Prefs' Delay Units and Temperature (p.92): how the input and mix delays read, kept in
+    the app settings. The engine's delay stays in milliseconds. */
+namespace delayunits
+{
+    enum Units { Milliseconds, Meters, Feet, Samples };
+    constexpr const char* unitsKey = "sq5.prefs.delayUnits";
+    /** The air's temperature, whole degrees Celsius, -20 to 40. */
+    constexpr const char* temperatureKey = "sq5.prefs.temperature";
+    int units (juce::PropertiesFile&);
+    int temperature (juce::PropertiesFile&);
+    /** Meters and Feet: a distance, so the temperature counts. */
+    inline bool isDistance (int u) { return u == Meters || u == Feet; }
+    /** A delay of `ms` as the units read it. */
+    juce::String text (juce::PropertiesFile&, float ms, double sampleRate);
+    /** The temperature as the units read it: Celsius with Meters, Fahrenheit with Feet. */
+    juce::String temperatureText (juce::PropertiesFile&);
+} // namespace delayunits
 
 /** The scene recall filters (Reference Guide pp.71, 74-77; `livedaw_session::sq_scenes`): a
     filter blocks, per type, a mask of its items. The bits are the session's. */
@@ -251,6 +277,9 @@ namespace sqfilter
     // The channel types' items.
     constexpr juce::uint32 Patch = 1u << 0, Preamp = 1u << 1, NameColour = 1u << 2, Insert = 1u << 3, Eq = 1u << 4, Dynamics = 1u << 5,
                            Other = 1u << 6, Fader = 1u << 7, Pan = 1u << 8, Mute = 1u << 9, Sends = 1u << 10, Parameters = 1u << 11, Amm = 1u << 12;
+    // Control's items, and Output Sockets' USB and ME patches.
+    constexpr juce::uint32 SoftKeys = 1u << 0, StripAssign = 1u << 1, SoftRotaries = 1u << 2, Footswitches = 1u << 3, Ganging = 1u << 4, SqControl = 1u << 5;
+    constexpr juce::uint32 UsbPatch = 1u << 2, MePatch = 1u << 3;
     /** A type's name and its items (bit, words), in the guide's order. */
     struct Column
     {
@@ -311,6 +340,8 @@ struct Field
     std::function<juce::String()> live;
     /** A list's row (a Button): its words at the left, on the list's green while lit. */
     bool row = false;
+    /** A key of the on-screen keyboard (a Button drawn as its keys are). */
+    bool keyCap = false;
 };
 
 /** The SQ-5's 7" touchscreen, drawn after the Reference Guide's pictures: the title
@@ -348,6 +379,13 @@ public:
     int findField (const juce::String& title) const;
     /** Presses a field as a touch would. */
     void touchField (int index);
+    /** Presses a field as a touch held for a second would (Shift's caps lock, sequential patching). */
+    void holdField (int index)
+    {
+        lastPressMs = 1000;
+        touchField (index);
+        lastPressMs = 0;
+    }
     int getSelectedField() const noexcept { return selected; }
     /** What the touchscreen rotary adjusts (invalid: nothing selected). */
     KnobBinding getRotaryBinding() const;
@@ -360,6 +398,12 @@ public:
     /** Setup's Strip Assign: a layer's slots, and a slot given a channel. */
     std::function<const std::vector<Slot>& (int layer)> getLayerSlots;
     std::function<void (int layer, int index, const Slot&)> assignSlot;
+    /** Processing Screens Follow Surface (p.92): the surface's rotary or In key for `field` of
+        `block` was used. With the preference on, the block's page shows and the value is picked
+        (an empty field: the page only). */
+    void surfaceAdjusted (Block, const juce::String& field);
+    /** PEQ Band Follow Screen (p.92): a band's value was picked on the PEQ page (0 LF .. 3 HF). */
+    std::function<void (int band)> onPeqBand;
     /** A Setup page changed what the surface shows. */
     std::function<void()> onSurfaceChanged;
     /** Utility > Data's "USB" (pp.80-82): the folder its shows and scenes are kept in.
@@ -386,6 +430,25 @@ public:
 
     bool isLocked() const noexcept { return locked; }
     void setLocked (bool);
+    /** A scene recall brought back SoftKeys, Footswitches or Ganging (the app settings): the
+        pages read them again. */
+    void settingsRecalled();
+
+    /** The on-screen keyboard (Operational Overview, "Keyboard"): up over the screen while a
+        name is typed. Its Apply sets it; X and Cancel leave it as it was. */
+    bool isNaming() const noexcept { return naming.open; }
+    /** What the keyboard holds (its name box). */
+    juce::String getNamingText() const { return naming.text; }
+    /** The keyboard for the selected channel's name and colour (Processing p.29, Routing p.45):
+        it stays up while other channels are selected, and then names those. */
+    void openChannelNaming();
+    /** The keyboard for DCA `dca`'s name and colour (a touch on its name: a DCA isn't selected). */
+    void openDcaNaming (int dca);
+
+    /** The Meters RTA's Stereo view is up: the engine analyses left and right apart. */
+    bool isRtaStereo() const noexcept { return rtaStereo; }
+    /** One tick of the screen's timer (the RTA, gang following, the signal generator). */
+    void timerCallbackForTest() { timerCallback(); }
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -393,6 +456,7 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    bool keyPressed (const juce::KeyPress&) override;
 
 private:
     void timerCallback() override;
@@ -458,6 +522,10 @@ private:
         user library's items (Sidecar's channel presets) and Recall, Store New, Overwrite
         and Delete. */
     void buildChannelLibrary (Strip&);
+    /** I/O's Input Channel Patch library (p.25): every input channel's sockets, stored and
+        recalled; two factory items patch one to one from the local and the USB sockets. */
+    void buildPatchLibrary();
+    juce::Array<juce::File> patchLibraryFiles() const;
     /** The folder of a channel's library: Input Channel or Mix Channel. */
     juce::File channelLibraryFolder (const Strip&) const;
     juce::Array<juce::File> channelLibraryFiles (const Strip&) const;
@@ -500,6 +568,19 @@ private:
     void paintDrive (juce::Graphics&);
     void paintIo (juce::Graphics&);
     juce::Rectangle<float> matrixArea() const;
+    /** The I/O matrix as now shown: its rows, its socket columns, a block's state (-1: it can't
+        be patched, 0 open, 1 patched) and a block patched or not. */
+    int ioRowCount() const;
+    juce::String ioRowName (int row) const;
+    int ioColumnCount() const;
+    juce::String ioColumnName (int col) const;
+    int ioBlock (int row, int col) const;
+    void ioSet (int row, int col, bool on);
+    /** A socket of the top row in use (dark): patched to anything, insert points included. */
+    bool ioSocketInUse (int col) const;
+    /** Patching takes touches: the Patch switch on, or Safe I/O Patching off (p.92). */
+    bool ioPatching() const;
+    void paintSocketPopup (juce::Graphics&);
 
     // Their pictures.
     void paintTitleBar (juce::Graphics&);
@@ -519,8 +600,9 @@ private:
     void updateRta();
     /** The bands as bars (or the Channel RTA's line), `per` of the engine's semitone bands to a
         bar (2: the SQ's 1/6th octave), the loudest in red, the peaks over them; `relative`:
-        scaled to the loudest (the PEQ's AGC). `which` RTA's settings: 0 Meters, 1 Channel. */
-    void paintRta (juce::Graphics&, juce::Rectangle<float>, int per, bool relative, int which);
+        scaled to the loudest (the PEQ's AGC). `which` RTA's settings: 0 Meters, 1 Channel.
+        `right`: the right side's bands (the Meters RTA's Stereo view). */
+    void paintRta (juce::Graphics&, juce::Rectangle<float>, int per, bool relative, int which, bool right = false);
     /** An RTA's settings (pp.55-58), kept in the app settings: `which` 0 the Meters RTA's, 1 the
         Channel RTA's. `name`: trim (dB), average and peak (0 Slow, 1 Medium, 2 Fast), mop
         (Max-Off-Peak: 0 Max, 1 Off, 2 Peak), lf (LF Damping), opacity (%), line (Bar-Line),
@@ -529,6 +611,19 @@ private:
     void setRtaSetting (int which, const char* name, int value);
     /** The settings' fields in `area` (the Meters RTA's row, the Channel RTA's page). */
     void buildRtaSettings (juce::Rectangle<float> area, int which);
+    /** The on-screen keyboard: `title` over its name box ("Enter Scene name:"), `text` to start
+        from, at most `maxLength` characters; `colour` the palette index its colour key starts at
+        (0: no colour key). `apply` gets the name and colour. */
+    void openNaming (const juce::String& title, const juce::String& text, int maxLength, int colour,
+                     std::function<void (const juce::String&, int colour)> apply);
+    void closeNaming();
+    /** The keyboard's fields, over the screen's (from `popupFrom` on). */
+    void buildKeyboard();
+    void paintKeyboard (juce::Graphics&);
+    /** A key's character, typed (shift taken into account), or a backspace (""). */
+    void typeOnKeyboard (const juce::String&);
+    /** The selected channel's name and colour, into the keyboard. */
+    void loadChannelNaming();
     Field& add (Field::Kind, juce::Rectangle<float>, const juce::String& title);
     Field& addValue (juce::Rectangle<float>, const juce::String& title, KnobBinding);
     Field& addToggle (Field::Kind, juce::Rectangle<float>, const juce::String& title, std::atomic<bool>&);
@@ -542,7 +637,7 @@ private:
     std::vector<Field> fields;
     int selected = -1, pressed = -1;
     float dragStartValue = 0.0f;
-    int dragStartBank = 0, dragStartOther = 0;
+    int dragStartBank = 0, dragStartOther = 0, dragStartSocket = 0;
     bool dragged = false, locked = false;
     /** The level and gain reduction drawn in the history (newest last). */
     static constexpr int kHistory = 120;
@@ -552,6 +647,19 @@ private:
     RepaintOnChange onChange; // the screen, repainted when its look changed
     // Where each screen was left.
     static constexpr int kIoRows = 12, kIoCols = 14;
+    /** I/O (pp.23-26): each tab's sub-tab (Inputs: Input Channel, Mix Ext In; Outputs: Direct
+        Outs, Mix Outs, Rack FX, Listen Out; Tie Lines: its input sockets, Local or USB), the
+        socket type along the top for inputs and for outputs (0 Local, 1 USB), the Patch switch
+        (off whenever the screen is left), a sequential patch being set up (its first block and
+        how many) and the local input socket whose pop-up is up (-1 none). */
+    std::array<int, 3> ioSub {};
+    std::array<int, 2> ioSocketType {};
+    bool ioPatch = false;
+    struct IoRun
+    {
+        int row = -1, col = -1, count = 1;
+    } ioRun;
+    int ioSocketPopup = -1;
     int meterTab = 0, sceneTab = 0, safesTab = 0, setupTab = 1, surfaceTab = 0, utilityTab = 0, generalTab = 0, ioTab = 0, fxSlot = 0;
     int audioTab = 1, configTab = 0, ammTab = 0, ammPick = 0, softKeySelected = 0, addonSelected = 0, pendingGroups = -1, resetRoleChoice = 0, fxPage = 0;
     bool softPicking = false, stereoPendingValid = false, resetArmed = false;
@@ -586,12 +694,27 @@ private:
     bool keyPicking = false;
     /** The channel library's list, its Name and Colour recall option and an armed Delete. */
     int channelLibraryFirst = 0, channelLibraryPicked = 0;
+    int patchLibraryFirst = 0, patchLibraryPicked = 0;
+    /** The Scene Manager's key waiting for its second touch (Confirm Scene Operations): 0 none,
+        1 Go, 2 Store, 3 Delete. */
+    int sceneArmed = 0;
+    /** DCA/Mute Groups' View window (p.49): the DCA (0-7) or mute group (8-15) whose members
+        it shows, -1 none; its first row. */
+    int groupView = -1, groupViewFirst = 0;
+    bool patchLibraryDeleteArmed = false;
     bool channelLibraryNames = true, channelLibraryDeleteArmed = false;
     /** The RTAs: the PEQ's overlay on, the Meters RTA's source (0 PAFL, else 1 + an
         index of soft::channelAt), what the engine analyses now and its last bands. */
     bool peqRta = false, rtaShowing = false;
     int rtaSource = 0;
     Analysis::Bands rtaBands;
+    /** The Meters RTA's Stereo view (p.55): the engine analysing left and right apart, the right
+        side's bands, as shown and their peaks. */
+    bool rtaStereo = false;
+    /** USB Meters (p.53): the USB player's and recorder's levels (dBFS), read each tick. */
+    std::array<float, 4> usbMeterIn {}, usbMeterOut {};
+    Analysis::Bands rtaBandsRight;
+    std::array<float, ld::kRtaBands> rtaShownRight {}, rtaPeakRight {};
     /** The Channel RTA's settings page in place of the PEQ's controls (p.56); the bands as shown
         (LF Damping's smoothing) and their peaks, both dB; the channel selected last tick. */
     bool peqRtaPage = false;
@@ -629,6 +752,21 @@ private:
     const ListArea* listAt (juce::Point<float>) const;
     /** Whose assignment `softEdit` holds: a SoftKey (0-7), a footswitch (100 Tip, 101 Ring); -1 none yet. */
     int assignEditing = -1;
+    /** The on-screen keyboard. `page`: 0 letters, 1 numbers and signs, 2 the colours. Shift
+        touched once makes the next letter a capital; held (half a second), caps lock. */
+    struct Naming
+    {
+        bool open = false, shift = false, caps = false;
+        /** It names the selected channel (it follows the Sel keys). */
+        bool channel = false;
+        juce::String title, text;
+        int maxLength = 8, page = 0, colour = 0;
+        std::function<void (const juce::String&, int)> apply;
+    } naming;
+    /** The first of the pop-up's fields (-1: none up): what's under it can't be touched. */
+    int popupFrom = -1;
+    /** How long the last touch was held (ms): Shift's caps lock. */
+    int lastPressMs = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Display)
 };

@@ -1706,6 +1706,10 @@ extern "C"
     /** Message thread: the RTA bands (dB) and peak holds (either may be null); returns the bands
         written. Starts the analysis thread while rtaOn. `frame` (may be null) moves on new bands. */
     int32_t ld_rta_read (const Engine*, float* levels, float* peaks, int32_t count, uint32_t* frame);
+    /** Stereo RTA (an SQ's Stereo view): left and right analysed apart, ld_rta_read giving the
+        left and ld_rta_read_right the right. Off (the default): one RTA of their sum. */
+    void ld_rta_set_stereo (const Engine*, bool stereo);
+    int32_t ld_rta_read_right (const Engine*, float* levels, float* peaks, int32_t count, uint32_t* frame);
     /** The newest L/R pairs of the LR vector scope (interleaved); returns how many. */
     int32_t ld_scope_read (const Engine*, float* lr, int32_t maxPairs);
     /** Scope pairs per second. */
@@ -1770,6 +1774,10 @@ extern "C"
     /** SEND MIDI: the MIDI data (EDIT MIDI TEXT STRING) the scene sends when recalled. */
     LdString* ld_scene_midi (Show*, int32_t scene);
     void ld_scene_set_midi (Show*, int32_t scene, const char* utf8, size_t len);
+    /** What the console's surface keeps in the scene of its own (an SQ's SoftKeys, Strip Assign,
+        Footswitches, Ganging and USB patch): the application's text, saved with the scene. */
+    LdString* ld_scene_surface (Show*, int32_t scene);
+    void ld_scene_set_surface (Show*, int32_t scene, const char* utf8, size_t len);
     /** EMBEDDED RECALL (a dLive's): the scene's other scenes and their delays in ms (up to `capacity`
         of each); returns how many it has. Setting holds delays to four minutes and drops the scene itself. */
     int32_t ld_scene_embedded (Show*, int32_t scene, int32_t* scenes, uint32_t* delaysMs, int32_t capacity);

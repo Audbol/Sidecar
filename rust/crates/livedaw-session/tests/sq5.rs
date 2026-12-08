@@ -226,6 +226,9 @@ fn the_cue_list_mode_and_filters_are_saved_with_the_show() {
     show.sq.cue_mode = true;
     show.sq.global.set(kind::GROUP, item::NAME | item::PAN);
     show.scene_mut(1).unwrap().sq_filter.set(kind::CONTROL, item::SOFTKEYS);
+    // The surface's own text (its SoftKeys, Strip Assign... : the application's).
+    let surface = r#"<SqSurface softkeys="1:2:0,0:0:0" usb="-1,5"/>"#;
+    show.scene_mut(1).unwrap().surface = surface.into();
     let text = show.to_xml(&engine, &mut NoPlugins).to_document();
 
     let other = sq5();
@@ -237,6 +240,8 @@ fn the_cue_list_mode_and_filters_are_saved_with_the_show() {
     assert_eq!(loaded.sq.global.get(kind::GROUP), item::NAME | item::PAN);
     assert_eq!(loaded.scene(1).unwrap().sq_filter.get(kind::CONTROL), item::SOFTKEYS);
     assert!(loaded.scene(0).unwrap().sq_filter.is_empty());
+    assert_eq!(loaded.scene(1).unwrap().surface, surface);
+    assert!(loaded.scene(0).unwrap().surface.is_empty());
     let cues = &loaded.cue_lists[0].cues;
     assert_eq!(cues.iter().map(|c| (c.scene, c.number)).collect::<Vec<_>>(), vec![(1, 100), (1, 110), (0, 200)]);
 
@@ -246,4 +251,40 @@ fn the_cue_list_mode_and_filters_are_saved_with_the_show() {
     // A new show starts in All Scenes with nothing blocked.
     loaded.clear(&other, 48);
     assert!(!loaded.sq.cue_mode && loaded.sq.global.is_empty() && loaded.sq.groups == 4);
+}
+
+#[test]
+fn a_scenes_crossfade_glides_its_sends_and_pans_and_not_its_masters() {
+    // Crossfade Time (Reference Guide 11.1): send levels and panning glide; the masters and
+    // DCAs are the scene's at once. An input's fader is its send to LR.
+    let engine = sq5();
+    let aux = || engine.strip_at(StripKind::Bus, 0).unwrap();
+    let main = || engine.strip_at(StripKind::Main, 0).unwrap();
+    let send = |e: &Engine| ch(e, 0).sends.get_or_create(0).unwrap().level_db.load();
+    ch(&engine, 0).sends.get_or_create(0).unwrap().level_db.store(-10.0);
+    let mut show = scene_then(&engine, |e| {
+        ch(e, 0).params.fader_db.store(-30.0);
+        ch(e, 0).params.pan.store(-40.0);
+        ch(e, 0).sends.get_or_create(0).unwrap().level_db.store(-40.0);
+        e.strip_at(StripKind::Bus, 0).unwrap().params.fader_db.store(-25.0);
+        e.strip_at(StripKind::Main, 0).unwrap().params.fader_db.store(-20.0);
+        e.controls.dcas[0].fader_db.store(-18.0);
+    });
+    show.scene_mut(0).unwrap().fade_seconds = 4.0;
+    show.recall_scene(&engine, &mut NoPlugins, 0);
+    let start = show.fade_started();
+    assert!(show.is_fading());
+    assert_eq!(ch(&engine, 0).params.fader_db.load(), -30.0, "an input's fader glides from where it was");
+    assert_eq!(ch(&engine, 0).params.pan.load(), -40.0, "its pan too");
+    assert_eq!(send(&engine), -40.0, "and its sends");
+    assert_ne!(aux().params.fader_db.load(), -25.0, "an Aux master: the scene's at once");
+    assert_ne!(main().params.fader_db.load(), -20.0, "LR's master too");
+    assert_ne!(engine.controls.dcas[0].fader_db.load(), -18.0, "a DCA too");
+    show.tick_at(&engine, start + std::time::Duration::from_secs(2));
+    let half = ch(&engine, 0).params.pan.load();
+    assert!(half > -40.0 && half < 0.0, "half way: {half}");
+    show.tick_at(&engine, start + std::time::Duration::from_secs(5));
+    assert!(!show.is_fading());
+    assert_eq!(ch(&engine, 0).params.pan.load(), 0.0);
+    assert_eq!(send(&engine), -10.0);
 }

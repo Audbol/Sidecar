@@ -54,6 +54,41 @@ pub unsafe extern "C" fn ld_rta_read(e: *const Engine, levels: *mut f32, peaks: 
     })
 }
 
+/// Message thread: stereo RTA on or off. On, the RTA analyses left and right
+/// apart: `ld_rta_read` gives the left side, `ld_rta_read_right` the right.
+/// Off (the default), one RTA of their sum. A surface that turns it on turns it
+/// off again when its stereo view goes.
+#[no_mangle]
+pub unsafe extern "C" fn ld_rta_set_stereo(e: *const Engine, stereo: bool) {
+    if let Some(e) = engine(e) {
+        e.analysis().set_stereo(stereo);
+    }
+}
+
+/// Message thread: as `ld_rta_read`, the right side's bands while the RTA is
+/// stereo (the floor otherwise).
+#[no_mangle]
+pub unsafe extern "C" fn ld_rta_read_right(e: *const Engine, levels: *mut f32, peaks: *mut f32, count: i32, frame: *mut u32) -> i32 {
+    let Some(e) = engine(e) else { return 0 };
+    let n = count.clamp(0, RTA_BANDS as i32) as usize;
+    guard(0, || {
+        let a = e.analysis();
+        let mut l = [0.0f32; RTA_BANDS];
+        let mut p = [0.0f32; RTA_BANDS];
+        let (_, published) = a.read_rta_right(&mut l, &mut p);
+        if !levels.is_null() {
+            std::slice::from_raw_parts_mut(levels, n).copy_from_slice(&l[..n]);
+        }
+        if !peaks.is_null() {
+            std::slice::from_raw_parts_mut(peaks, n).copy_from_slice(&p[..n]);
+        }
+        if let Some(f) = frame.as_mut() {
+            *f = published;
+        }
+        n as i32
+    })
+}
+
 /// Any thread but the audio thread: copies the newest L/R pairs of the LR
 /// vector scope (interleaved, up to `max_pairs`) and returns how many.
 #[no_mangle]

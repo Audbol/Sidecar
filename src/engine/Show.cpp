@@ -499,7 +499,10 @@ state::ApplyResult Show::afterSceneRecall (ld::ApplyResultC& r)
         for (size_t i = 0; i < (size_t) n; ++i)
             embeddedDue.push_back ({ scenes[i], now + (double) delays[i] });
     }
-    return afterRecall (r);
+    auto result = afterRecall (r);
+    if (onSceneRecalled && getCurrentSceneIndex() >= 0)
+        onSceneRecalled (getCurrentSceneIndex());
+    return result;
 }
 
 bool Show::fireDueEmbedded (double nowMs)
@@ -548,6 +551,12 @@ void Show::setSceneGlide (int index, bool glide)
     ld::ld_scene_set_glide (handle, index, glide);
 }
 
+void Show::setSceneSurface (int index, const juce::String& text)
+{
+    const Utf8 u (text);
+    ld::ld_scene_set_surface (handle, index, u.data, u.size);
+}
+
 int Show::addScene (const juce::String& sceneName, int index)
 {
     const Utf8 u (sceneName);
@@ -557,6 +566,8 @@ int Show::addScene (const juce::String& sceneName, int index)
     // routing out.
     if (result >= 0 && (engine.getProfile() == ld::kProfilePluginHost || engine.getProfile() == ld::kProfileSq5))
         ld::ld_scene_set_scope (handle, result, state::AllSections);
+    if (result >= 0 && captureSurface)
+        setSceneSurface (result, captureSurface());
     changed();
     return result;
 }
@@ -564,6 +575,8 @@ int Show::addScene (const juce::String& sceneName, int index)
 void Show::storeScene (int index)
 {
     ld::ld_show_store_scene (handle, engine.getHandle(), index);
+    if (captureSurface && index >= 0 && index < getNumScenes())
+        setSceneSurface (index, captureSurface());
     changed();
 }
 

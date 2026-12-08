@@ -10,7 +10,11 @@
 //!   bands, E0 (20.6 Hz) to D#10 (19.9 kHz): the piano-key ruler the console
 //!   draws over its graphs. Two FFT resolutions cover them ([`RtaCore`]); the
 //!   detector (PEAK / RMS / AVG), the decay (SLOW / MED / FAST) and a peak
-//!   hold follow. The results are atomics the UI reads (`ld_rta_read`).
+//!   hold follow. The results are atomics the UI reads (`ld_rta_read`). The
+//!   ring keeps left and right: the RTA is of their sum, or, while a surface
+//!   asks for stereo ([`Analyser::set_stereo`]), of each side apart (an SQ's
+//!   Stereo RTA; `ld_rta_read` then gives the left, `ld_rta_read_right` the
+//!   right).
 //! * LISTEN replaces the solo bus, console-wide and for one strip at a time,
 //!   with the selected EQ band (band-passed), a dynamics slot's key signal
 //!   (after the key filter) or the compressor's crossover band. Switching
@@ -612,6 +616,10 @@ pub struct AnalysisShared {
     scope_ring: SampleRing,
     levels: [AtomicF32; RTA_BANDS],
     peaks: [AtomicF32; RTA_BANDS],
+    /// Stereo: `levels` and `peaks` are the left side's, these the right's.
+    levels_r: [AtomicF32; RTA_BANDS],
+    peaks_r: [AtomicF32; RTA_BANDS],
+    stereo: AtomicBool,
     /// RTA frames published (the UI can tell new data).
     published: AtomicU32,
     sample_rate: AtomicF32,
@@ -629,10 +637,13 @@ impl AnalysisShared {
     fn new() -> Self {
         Self {
             controls: AnalysisControls::default(),
-            rta_ring: SampleRing::new(1 << 16, 1),
+            rta_ring: SampleRing::new(1 << 16, 2),
             scope_ring: SampleRing::new(1 << 13, 2),
             levels: std::array::from_fn(|_| AtomicF32::new(RTA_FLOOR_DB)),
             peaks: std::array::from_fn(|_| AtomicF32::new(RTA_FLOOR_DB)),
+            levels_r: std::array::from_fn(|_| AtomicF32::new(RTA_FLOOR_DB)),
+            peaks_r: std::array::from_fn(|_| AtomicF32::new(RTA_FLOOR_DB)),
+            stereo: AtomicBool::new(false),
             published: AtomicU32::new(0),
             sample_rate: AtomicF32::new(48000.0),
             scope_decimation: AtomicU32::new(2),
@@ -652,18 +663,35 @@ impl AnalysisShared {
         self.epoch.elapsed().as_millis() as u64 > self.last_read_ms.load(Relaxed) + UNREAD_MS
     }
 
-    fn publish(&self, core: &RtaCore) {
+    /// The bands of `core` (the sum, or the left side) and of `right` (the
+    /// right side, stereo only; the floor otherwise).
+    fn publish(&self, core: &RtaCore, right: Option<&RtaCore>) {
         for (dst, &v) in self.levels.iter().zip(core.levels()) {
             dst.store(v);
         }
         for (dst, &v) in self.peaks.iter().zip(core.peaks()) {
             dst.store(v);
         }
+        match right {
+            Some(r) => {
+                for (dst, &v) in self.levels_r.iter().zip(r.levels()) {
+                    dst.store(v);
+                }
+                for (dst, &v) in self.peaks_r.iter().zip(r.peaks()) {
+                    dst.store(v);
+                }
+            }
+            None => {
+                for v in self.levels_r.iter().chain(&self.peaks_r) {
+                    v.store(RTA_FLOOR_DB);
+                }
+            }
+        }
         self.published.fetch_add(1, Relaxed);
     }
 
     fn publish_floor(&self) {
-        for v in self.levels.iter().chain(&self.peaks) {
+        for v in self.levels.iter().chain(&self.peaks).chain(&self.levels_r).chain(&self.peaks_r) {
             v.store(RTA_FLOOR_DB);
         }
         self.published.fetch_add(1, Relaxed);
@@ -754,15 +782,13 @@ impl Probes {
         (self.monitor_rta == path as i32).then_some(self.rta_tap)
     }
 
-    /// Pushes a block of a strip (1 or 2 channels) into the RTA ring, as mono.
+    /// Pushes a block of a strip (1 or 2 channels) into the RTA ring, as left
+    /// and right (a mono strip on both).
     pub(crate) fn push_rta(&self, chans: [&[f32]; 2], nc: usize, n: usize) {
         // SAFETY: see the Sync impl.
         let Some(shared) = (unsafe { self.shared.as_ref() }) else { return };
-        if nc > 1 {
-            shared.rta_ring.push(n, |i, _| (chans[0][i] + chans[1][i]) * 0.5);
-        } else {
-            shared.rta_ring.push(n, |i, _| chans[0][i]);
-        }
+        let right = usize::from(nc > 1);
+        shared.rta_ring.push(n, |i, ch| chans[if ch == 0 { 0 } else { right }][i]);
     }
 
     /// Pushes every n-th L/R pair of a block into the scope ring.
@@ -852,6 +878,30 @@ impl Analyser {
             *dst = src.load();
         }
         for (dst, src) in peaks.iter_mut().zip(&self.shared.peaks) {
+            *dst = src.load();
+        }
+        (n, self.shared.published.load(Relaxed))
+    }
+
+    /// Stereo: the RTA analyses left and right apart; [`Analyser::read_rta`]
+    /// gives the left, [`Analyser::read_rta_right`] the right. Off: their sum.
+    pub fn set_stereo(&self, stereo: bool) {
+        self.shared.stereo.store(stereo, Relaxed);
+    }
+
+    pub fn is_stereo(&self) -> bool {
+        self.shared.stereo.load(Relaxed)
+    }
+
+    /// The right side's bands and peak holds while stereo (the floor
+    /// otherwise); as [`Analyser::read_rta`].
+    pub fn read_rta_right(&self, levels: &mut [f32], peaks: &mut [f32]) -> (usize, u32) {
+        self.shared.touch();
+        let n = levels.len().min(RTA_BANDS);
+        for (dst, src) in levels.iter_mut().zip(&self.shared.levels_r) {
+            *dst = src.load();
+        }
+        for (dst, src) in peaks.iter_mut().zip(&self.shared.peaks_r) {
             *dst = src.load();
         }
         (n, self.shared.published.load(Relaxed))
@@ -971,15 +1021,21 @@ impl Drop for Analyser {
 
 /// The analysis thread: computes the RTA while one is shown.
 fn run_analysis(shared: &AnalysisShared) {
+    const CHUNK: usize = 4096;
+    // The sum (or the left side) and, while stereo, the right side.
     let mut core: Option<RtaCore> = None;
-    let mut key = (0, 0, 0, 0);
+    let mut core_r: Option<RtaCore> = None;
+    let mut key = (0, 0, 0, 0, false);
     let mut read_pos = 0u64;
-    let mut buf = vec![0.0f32; 4096];
+    let mut pairs = vec![0.0f32; 2 * CHUNK];
+    let mut buf = vec![0.0f32; CHUNK];
+    let mut buf_r = vec![0.0f32; CHUNK];
     let mut last_data = Instant::now();
     let mut silence_sent = Instant::now();
     let c = &shared.controls;
     while !shared.stop.load(SeqCst) {
         if !c.rta_on.load(Relaxed) || shared.unread() {
+            core_r = None;
             if core.take().is_some() {
                 shared.publish_floor();
             }
@@ -987,10 +1043,12 @@ fn run_analysis(shared: &AnalysisShared) {
             continue;
         }
         let sr = shared.sample_rate.load();
-        let now_key = (c.strip_kind.load(Relaxed), c.strip_id.load(Relaxed), c.engine_tap() as i32, sr.to_bits() as i32);
+        let stereo = shared.stereo.load(Relaxed);
+        let now_key = (c.strip_kind.load(Relaxed), c.strip_id.load(Relaxed), c.engine_tap() as i32, sr.to_bits() as i32, stereo);
         if core.is_none() || now_key != key {
-            // Another strip, tap or rate: start over from the newest samples.
+            // Another strip, tap, rate or view: start over from the newest samples.
             core = Some(RtaCore::new(sr));
+            core_r = stereo.then(|| RtaCore::new(sr));
             key = now_key;
             read_pos = shared.rta_ring.written();
             shared.publish_floor();
@@ -1000,6 +1058,10 @@ fn run_analysis(shared: &AnalysisShared) {
         let settings = c.view_settings();
         rta.decay = settings.decay.load(Relaxed).clamp(0, 2) as usize;
         rta.detector = settings.detector.load(Relaxed).clamp(0, 2) as usize;
+        if let Some(r) = core_r.as_mut() {
+            r.decay = rta.decay;
+            r.detector = rta.detector;
+        }
 
         // Far behind (a stall, or audio arriving faster than real time):
         // analyse only the newest audio, so every pass ends in a publication.
@@ -1008,17 +1070,33 @@ fn run_analysis(shared: &AnalysisShared) {
         if newest > read_pos {
             read_pos = newest;
             rta.discontinuity();
+            if let Some(r) = core_r.as_mut() {
+                r.discontinuity();
+            }
         }
         let pass_end = read_pos + max_backlog;
         let mut got = false;
         while read_pos < pass_end {
-            let want = ((pass_end - read_pos) as usize).min(buf.len());
-            let (start, frames) = shared.rta_ring.read(read_pos, &mut buf[..want]);
+            let want = ((pass_end - read_pos) as usize).min(CHUNK);
+            let (start, frames) = shared.rta_ring.read(read_pos, &mut pairs[..2 * want]);
             if frames == 0 {
                 break;
             }
             read_pos = start + frames as u64;
-            rta.push(&buf[..frames]);
+            let lr = pairs[..2 * frames].chunks_exact(2);
+            if let Some(r) = core_r.as_mut() {
+                for ((l, rr), pair) in buf.iter_mut().zip(buf_r.iter_mut()).zip(lr) {
+                    *l = pair[0];
+                    *rr = pair[1];
+                }
+                rta.push(&buf[..frames]);
+                r.push(&buf_r[..frames]);
+            } else {
+                for (m, pair) in buf.iter_mut().zip(lr) {
+                    *m = (pair[0] + pair[1]) * 0.5;
+                }
+                rta.push(&buf[..frames]);
+            }
             got = true;
         }
         let now = Instant::now();
@@ -1030,10 +1108,13 @@ fn run_analysis(shared: &AnalysisShared) {
             let samples = ((now.duration_since(silence_sent).as_secs_f32() * rta.sample_rate()) as usize).min(buf.len());
             buf[..samples].fill(0.0);
             rta.push(&buf[..samples]);
+            if let Some(r) = core_r.as_mut() {
+                r.push(&buf[..samples]);
+            }
             silence_sent = now;
         }
         if !c.rta_freeze.load(Relaxed) {
-            shared.publish(rta);
+            shared.publish(rta, core_r.as_ref());
         }
         std::thread::park_timeout(Duration::from_millis(12));
     }
@@ -1190,6 +1271,58 @@ mod tests {
         let (_, frozen) = a.read_rta(&mut levels, &mut peaks);
         std::thread::sleep(Duration::from_millis(60));
         assert_eq!(a.read_rta(&mut levels, &mut peaks).1, frozen);
+        a.shutdown();
+    }
+
+    #[test]
+    fn stereo_analyses_each_side_apart() {
+        let a = Analyser::new();
+        a.prepare(48000.0);
+        a.controls().rta_on.store(true, Relaxed);
+        a.set_stereo(true);
+        a.ensure_thread();
+        let p = Probes { shared: Arc::as_ptr(&a.shared), ..Probes::NONE };
+        let (fl, fr) = (rta_band_hz(band_of(300.0)), rta_band_hz(band_of(3000.0)));
+        let tone = |f: f32, t: u64, n: usize| -> Vec<f32> {
+            let w = std::f64::consts::TAU * f as f64 / 48000.0;
+            (0..n).map(|i| (0.5 * (w * (t + i as u64) as f64).sin()) as f32).collect()
+        };
+        let mut t = 0u64;
+        // Feeds the tones as audio arrives, each block read by a pass of the
+        // thread before the next (a thread far behind jumps ahead, which starts
+        // the low bands' long windows over), until `done` or a deadline.
+        // Returns the left (or the sum's) bands and the right's.
+        let mut run = |done: &dyn Fn(&[f32; RTA_BANDS], &[f32; RTA_BANDS]) -> bool| {
+            const BLOCK: usize = 2048;
+            let (mut l, mut lp, mut r, mut rp) = ([0.0; RTA_BANDS], [0.0; RTA_BANDS], [0.0; RTA_BANDS], [0.0; RTA_BANDS]);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let (cl, cr) = (tone(fl, t, BLOCK), tone(fr, t, BLOCK));
+                t += BLOCK as u64;
+                p.push_rta([&cl, &cr], 2, BLOCK);
+                let (_, before) = a.read_rta(&mut l, &mut lp);
+                while a.read_rta(&mut l, &mut lp).1.wrapping_sub(before) < 2 && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                a.read_rta_right(&mut r, &mut rp);
+                if done(&l, &r) || Instant::now() > deadline {
+                    return (l, r);
+                }
+            }
+        };
+        let (l, r) = run(&|l, r| l[band_of(fl)] > -7.0 && r[band_of(fr)] > -7.0);
+        assert!((l[band_of(fl)] + 6.0).abs() < 2.0, "left {}", l[band_of(fl)]);
+        assert!((r[band_of(fr)] + 6.0).abs() < 2.0, "right {}", r[band_of(fr)]);
+        // Each side holds only its own tone.
+        assert!(l[band_of(fr)] < -40.0, "left at the right's tone {}", l[band_of(fr)]);
+        assert!(r[band_of(fl)] < -40.0, "right at the left's tone {}", r[band_of(fl)]);
+        // Mono again: one RTA of the sum, the right side at the floor.
+        a.set_stereo(false);
+        let (l, r) = run(&|l, _| l[band_of(fl)] > -14.0 && l[band_of(fr)] > -14.0);
+        // Half of each tone: 6 dB down.
+        assert!((l[band_of(fl)] + 12.0).abs() < 2.0, "sum at the left's tone {}", l[band_of(fl)]);
+        assert!((l[band_of(fr)] + 12.0).abs() < 2.0, "sum at the right's tone {}", l[band_of(fr)]);
+        assert!(r.iter().all(|&v| v <= RTA_FLOOR_DB + 0.5), "right not at the floor");
         a.shutdown();
     }
 }

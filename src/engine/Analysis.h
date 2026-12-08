@@ -81,6 +81,10 @@ public:
     };
     /** The latest bands (dB; a sine of amplitude 1 reads 0 dB in its band). */
     void read (Bands& b) const noexcept { ld::ld_rta_read (engine, b.levels.data(), b.peaks.data(), ld::kRtaBands, &b.frame); }
+    /** Stereo: left and right analysed apart (read gives the left, readRight the right); off,
+        the default, one RTA of their sum. A view that turns it on turns it off when it goes. */
+    void setStereo (bool stereo) noexcept { ld::ld_rta_set_stereo (engine, stereo); }
+    void readRight (Bands& b) const noexcept { ld::ld_rta_read_right (engine, b.levels.data(), b.peaks.data(), ld::kRtaBands, &b.frame); }
 
     //==============================================================================
     // LR VECTOR SCOPE (the analysed strip, after its INPUT block, before pan)

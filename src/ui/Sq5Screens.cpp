@@ -9,6 +9,7 @@
 #include "engine/MixerEngine.h"
 #include "engine/Models.h"
 #include "engine/SqMidi.h"
+#include "engine/UsbRecorder.h"
 #include "ui/MeterBank.h"
 
 #include <algorithm>
@@ -26,27 +27,8 @@ namespace
     const juce::Colour kWell (0xff071019), kLine (0xff8fbcd9), kColumn (0xff3f82b3), kColumnSelected (0xff4aa56f), kPink (0xffe05cc8), kGreenBar (0xff7ee02e),
         kCurrent (0xff8fd14f), kNext (0xffb4c24a), kOffCell (0xff3a5a82), kOnCell (0xffe4ebf2);
     constexpr float kTabWidth = 70.0f;
-    /** I/O's Outputs: LR's sides, Mix 1-12 (their first side), then the 48 input channels'
-        Direct Outs (p.23). */
-    constexpr int kDirectOutRows = 48;
-    constexpr int outputRows = 2 + kMixes + kDirectOutRows;
-    int outputRowSource (MixerEngine& e, int row)
-    {
-        if (row < 2 + kMixes)
-            return row < 2 ? MixerEngine::stripSource (StripKind::Main, 0, row) : MixerEngine::stripSource (StripKind::Bus, row - 2, 0);
-        // A stereo pair's even channel is its odd channel's right side (Input Stereo, p.86).
-        const int ch = row - 2 - kMixes;
-        const auto& channels = e.getChannels();
-        const bool right = ch % 2 == 1 && ch - 1 < (int) channels.size() && channels[(size_t) (ch - 1)]->params.stereo.load();
-        return DirectOut { StripKind::Channel, (right ? ch - 1 : ch) + 1, right ? 1 : 0, false }.code();
-    }
-    juce::String outputRowName (MixerEngine& e, int row)
-    {
-        if (row >= 2 + kMixes)
-            return "Ip" + juce::String (row - 1 - kMixes) + " DO";
-        return row < 2 ? juce::String (row == 0 ? "LR L" : "LR R") : e.getBuses()[(size_t) (row - 2)]->getName();
-    }
-
+    /** The local output sockets: the SQ-5's 14 XLRs and two jacks (p.23). */
+    constexpr int kLocalOutputs = 16;
     void text (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& t, float size, juce::Colour c,
                juce::Justification j = juce::Justification::centred, bool bold = false)
     {
@@ -217,6 +199,31 @@ namespace prefs
     bool get (juce::PropertiesFile& settings, const char* key, bool fallback) { return settings.getBoolValue (key, fallback); }
     void set (juce::PropertiesFile& settings, const char* key, bool value) { settings.setValue (key, value); }
 } // namespace prefs
+
+namespace delayunits
+{
+    int units (juce::PropertiesFile& settings) { return juce::jlimit (0, 3, settings.getIntValue (unitsKey, Milliseconds)); }
+    int temperature (juce::PropertiesFile& settings) { return juce::jlimit (-20, 40, settings.getIntValue (temperatureKey, 20)); }
+
+    juce::String text (juce::PropertiesFile& settings, float ms, double sampleRate)
+    {
+        // Sound in air: 331.3 m/s at 0 degrees, rising with the square root of the absolute temperature.
+        const double metres = ms / 1000.0 * 331.3 * std::sqrt (1.0 + temperature (settings) / 273.15);
+        switch (units (settings))
+        {
+            case Meters:  return juce::String (metres, 2) + " m";
+            case Feet:    return juce::String (metres / 0.3048, 1) + " ft";
+            case Samples: return juce::String (juce::roundToInt (ms / 1000.0 * sampleRate)) + " S";
+            default:      return juce::String (ms, 2) + " ms";
+        }
+    }
+
+    juce::String temperatureText (juce::PropertiesFile& settings)
+    {
+        const int c = temperature (settings);
+        return units (settings) == Feet ? juce::String (juce::roundToInt (c * 9.0 / 5.0 + 32.0)) + " F" : juce::String (c) + " C";
+    }
+} // namespace delayunits
 
 namespace soft
 {
@@ -537,7 +544,14 @@ void Display::buildRoutingBank()
             continue;
         const float x = (float) c * cw + 1.5f, w = cw - 3.0f;
         const auto choose = [this, slot] { if (onSelectSlot) onSelectSlot (slot); };
-        add (Field::Area, { x, top, w, 22.0f }, {}).press = choose;
+        // A touch on the name: the keyboard for its name and colour (p.45).
+        add (Field::Area, { x, top, w, 22.0f }, "Name " + juce::String (c + 1)).press = [this, choose, slot]
+        {
+            if (slot.kind == Slot::Dca)
+                return openDcaNaming (slot.index);
+            choose();
+            openChannelNaming();
+        };
         if (slot.kind == Slot::Dca)
             continue;
         const auto open = [this, choose] (Block b)
@@ -715,6 +729,43 @@ void Display::buildDcaMute (Strip& s)
 {
     // As p.49: a column per DCA and mute group, its name, Assign, then View.
     const float x0 = 88.0f, cw = 590.0f / 8.0f;
+    if (groupView >= 0)
+    {
+        // View: every channel that can be in it, its members lit; a touch assigns or unassigns
+        // (p.49). Drag up and down for the rest; Back returns to the selected channel's.
+        const bool dca = groupView < 8;
+        const int group = groupView % 8;
+        add (Field::Header, { x0, 40.0f, 500.0f, 20.0f }, (dca ? "DCA " : "Mute Group ") + juce::String (group + 1) + " Members");
+        auto& back = add (Field::Button, { x0 + 506.0f, 38.0f, 84.0f, 24.0f }, "View Back");
+        back.caption = "Back";
+        back.press = [this]
+        {
+            groupView = -1;
+            rebuild();
+        };
+        const juce::Rectangle<float> area (x0, 66.0f, 590.0f, 326.0f);
+        constexpr int across = 8;
+        constexpr float pitch = 34.0f;
+        const int rows = (soft::kChannels + across - 1) / across, visible = (int) (area.getHeight() / pitch);
+        groupViewFirst = juce::jlimit (0, juce::jmax (0, rows - visible), groupViewFirst);
+        lists.push_back ({ area, &groupViewFirst, false });
+        for (int r = 0; r < visible; ++r)
+            for (int c = 0; c < across; ++c)
+            {
+                const int index = (groupViewFirst + r) * across + c;
+                auto* member = index < soft::kChannels ? stripOf (ctx.engine, soft::channelAt (index)) : nullptr;
+                if (member == nullptr)
+                    continue;
+                auto* mask = dca ? &member->params.dcaMask : &member->params.muteGroupMask;
+                auto& f = add (Field::Button, { area.getX() + (float) c * cw + 2.0f, area.getY() + (float) r * pitch + 2.0f, cw - 4.0f, pitch - 4.0f },
+                               "Member " + juce::String (index + 1));
+                f.caption = member->getName();
+                f.colour = juce::Colours::white;
+                f.lit = [mask, group] { return mask->contains (group); };
+                f.press = [mask, group] { mask->set (group, ! mask->contains (group)); };
+            }
+        return;
+    }
     const auto row = [&] (ld::GroupMask& mask, float y, const juce::String& prefix, const juce::String& name)
     {
         for (int i = 0; i < 8; ++i)
@@ -729,7 +780,12 @@ void Display::buildDcaMute (Strip& s)
             f.press = [m, i] { m->set (i, ! m->contains (i)); };
             auto& view = add (Field::Button, { x + 3, y + 76, cw - 6, 32 }, prefix + juce::String (i + 1) + " View");
             view.caption = "View";
-            view.enabled = false;
+            view.press = [this, i, dca = prefix == "DCA"]
+            {
+                groupView = (dca ? 0 : 8) + i;
+                groupViewFirst = 0;
+                rebuild();
+            };
         }
     };
     row (s.params.dcaMask, 50.0f, "DCA", "DCA");
@@ -800,12 +856,12 @@ void Display::buildSends (Strip& s)
 void Display::buildMeters()
 {
     addSideTabs ({ "Input Meters", "FX Meters", "Mix Meters", "USB Meters", "RTA", "Channel Meters" }, meterTab);
-    for (int i : { 3, 5 })
-        fields[(size_t) i].enabled = false; // USB and the chromatic thresholds: not yet
+    fields[5].enabled = false; // the chromatic thresholds: not yet
     if (meterTab == 4)
     {
         // As p.55: the Source, PAFL or a fixed channel (any input or mix), then its settings,
-        // over the bars. Sidecar's is the mono 1/6th octave view.
+        // over the bars: Mono, 1/6th octave bars of left and right summed, or Stereo, 1/3rd octave
+        // bars of each side, the left above the right.
         const auto body = bodyArea();
         buildRtaSettings ({ body.getX() + 120.0f, body.getY(), body.getWidth() - 120.0f, 44.0f }, 0);
         addValue ({ body.getX(), body.getY(), 114, 44 }, "RTA Source",
@@ -832,22 +888,104 @@ void Display::paintMeters (juce::Graphics& g)
     auto body = bodyArea();
     if (meterTab == 4)
     {
-        // The bars from 20 Hz to 20 kHz, its octaves marked under them (p.55).
+        // The bars from 20 Hz to 20 kHz, its octaves marked under them (p.55); Stereo: the left
+        // side's above the right's.
         auto area = body.withTrimmedTop (52.0f);
         auto scale = area.removeFromBottom (16.0f);
-        g.setColour (kWell);
-        g.fillRect (area);
+        const bool stereo = rtaSetting (0, "stereo") != 0;
+        std::vector<juce::Rectangle<float>> rows;
+        if (stereo)
+        {
+            auto upper = area.removeFromTop ((area.getHeight() - 4.0f) * 0.5f);
+            area.removeFromTop (4.0f);
+            rows = { upper, area };
+        }
+        else
+            rows = { area };
         // The bars run evenly in semitones from the engine's first band.
         const float first = Analysis::bandHz (0);
-        for (auto [hz, name] : { std::pair (31.5f, "31.5"), std::pair (63.0f, "63"), std::pair (125.0f, "125"), std::pair (250.0f, "250"), std::pair (500.0f, "500"),
-                                 std::pair (1000.0f, "1k"), std::pair (2000.0f, "2k"), std::pair (4000.0f, "4k"), std::pair (8000.0f, "8k"), std::pair (16000.0f, "16k") })
+        for (size_t row = 0; row < rows.size(); ++row)
         {
-            const float x = area.getX() + area.getWidth() * (12.0f * std::log2 (hz / first) + 0.5f) / (float) ld::kRtaBands;
-            g.setColour (kLine.withAlpha (0.25f));
-            g.drawVerticalLine ((int) x, area.getY(), area.getBottom());
-            text (g, { x - 24.0f, scale.getY(), 48.0f, 14.0f }, name, 9.0f, juce::Colours::white.withAlpha (0.8f));
+            const auto r = rows[row];
+            g.setColour (kWell);
+            g.fillRect (r);
+            for (auto [hz, name] : { std::pair (31.5f, "31.5"), std::pair (63.0f, "63"), std::pair (125.0f, "125"), std::pair (250.0f, "250"), std::pair (500.0f, "500"),
+                                     std::pair (1000.0f, "1k"), std::pair (2000.0f, "2k"), std::pair (4000.0f, "4k"), std::pair (8000.0f, "8k"), std::pair (16000.0f, "16k") })
+            {
+                const float x = r.getX() + r.getWidth() * (12.0f * std::log2 (hz / first) + 0.5f) / (float) ld::kRtaBands;
+                g.setColour (kLine.withAlpha (0.25f));
+                g.drawVerticalLine ((int) x, r.getY(), r.getBottom());
+                if (row + 1 == rows.size())
+                    text (g, { x - 24.0f, scale.getY(), 48.0f, 14.0f }, name, 9.0f, juce::Colours::white.withAlpha (0.8f));
+            }
+            // Stereo: 1/3rd octave bars (four of the engine's semitone bands each), L and R named.
+            paintRta (g, r.reduced (2.0f, 2.0f), stereo ? 4 : 2, false, 0, row == 1);
+            if (stereo)
+                text (g, r.withSize (18.0f, 16.0f).translated (3.0f, 2.0f), row == 0 ? "L" : "R", 11.0f, juce::Colours::white, juce::Justification::centredLeft, true);
         }
-        paintRta (g, area.reduced (2.0f, 2.0f), 2, false, 0);
+        return;
+    }
+    if (meterTab == 3)
+    {
+        // USB Meters (p.53): USB Inputs, the USB player's channels, each named for the highest
+        // numbered channel or socket fed from it; USB Outputs, the USB recorder's ports and what
+        // each takes. Sidecar's USB has four of each.
+        auto& usb = ctx.engine.getUsbRecorder();
+        const float scale = 18.0f, cw = (body.getWidth() - 2.0f * scale) / 16.0f, rowH = body.getHeight() * 0.5f;
+        for (int half = 0; half < 2; ++half)
+        {
+            auto band = body.withY (body.getY() + (float) half * rowH).withHeight (rowH);
+            text (g, band.removeFromTop (18.0f).withTrimmedLeft (scale), half == 0 ? "USB Inputs" : "USB Outputs", 11.0f, juce::Colours::white, juce::Justification::centredLeft, true);
+            for (int db = 10; db >= -40; db -= 10)
+            {
+                const float y = band.getBottom() - 40.0f - (band.getHeight() - 44.0f) * (float) (db + 40) / 50.0f;
+                text (g, { band.getX(), y - 5.0f, scale, 10.0f }, db > 0 ? "+" + juce::String (db) : juce::String (db), 8.0f, juce::Colours::white.withAlpha (0.75f), juce::Justification::centred);
+            }
+            for (int ch = 0; ch < UsbRecorder::kNumChannels; ++ch)
+            {
+                juce::Rectangle<float> cell (band.getX() + scale + (float) ch * cw, band.getY(), cw, band.getHeight());
+                auto r = cell.reduced (1.5f, 3.0f);
+                g.setColour (kWell);
+                g.fillRect (r);
+                auto label = r.removeFromBottom (32.0f);
+                auto bars = r.reduced (2.0f, 2.0f);
+                const float db = (half == 0 ? usbMeterIn : usbMeterOut)[(size_t) ch];
+                meterBar (g, bars.withWidth (bars.getWidth() * 0.33f), juce::Decibels::decibelsToGain (db, -100.0f));
+                juce::String name = "USB " + juce::String (ch + 1);
+                if (half == 0)
+                {
+                    for (const auto& s : ctx.engine.getChannels())
+                        if (s->params.inputLeft.load() == UsbRecorder::playerSource (ch) || s->params.inputRight.load() == UsbRecorder::playerSource (ch))
+                            name = s->getName();
+                    for (int port = 0; port < kLocalOutputs; ++port)
+                        if (ctx.engine.getOutputSource (port) == UsbRecorder::playerSource (ch))
+                            name = "Local " + juce::String (port + 1);
+                }
+                else
+                {
+                    const auto tap = usb.getTap (ch);
+                    if (tap.kind == UsbRecorder::Tap::Kind::Off)
+                        name = "-";
+                    else if (tap.kind == UsbRecorder::Tap::Kind::Source)
+                        name = UsbRecorder::isPlayerSource (tap.source) ? "USB " + juce::String (UsbRecorder::playerChannelOf (tap.source) + 1) : "Local " + juce::String (tap.source + 1);
+                    else if (tap.kind == UsbRecorder::Tap::Kind::Strip)
+                    {
+                        const auto& strips = ctx.engine.getStrips (tap.stripKind);
+                        if (juce::isPositiveAndNotGreaterThan (tap.stripNumber, (int) strips.size()))
+                        {
+                            const auto& s = strips[(size_t) (tap.stripNumber - 1)];
+                            name = s->getName() + (s->getNumChannels() > 1 || tap.stripKind == StripKind::Main ? (tap.channel == 0 ? " L" : " R") : "");
+                        }
+                    }
+                    else if (const auto d = DirectOut::fromCode (tap.direct))
+                        name = (d->kind == StripKind::Aux ? "FX" + juce::String (d->number) + (d->side == 0 ? " L" : " R") : "Ip" + juce::String (d->number + d->side) + " DO");
+                }
+                juce::Graphics::ScopedSaveState state (g);
+                g.addTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi, label.getCentreX(), label.getCentreY()));
+                const auto rotated = juce::Rectangle<float> (label.getCentreX() - label.getHeight() * 0.5f, label.getCentreY() - label.getWidth() * 0.5f, label.getHeight(), label.getWidth());
+                text (g, rotated, name, 9.0f, juce::Colours::white, juce::Justification::centredLeft);
+            }
+        }
         return;
     }
     if (meterTab == 0 || meterTab == 2)
@@ -938,6 +1076,8 @@ bool Display::hasLibrary() const noexcept
 {
     if (screen == Screen::Fx)
         return true;
+    if (screen == Screen::Io)
+        return ioTab == 0 && ioSub[0] == 0; // the Input Channel Patch library (p.25)
     if (screen != Screen::Processing)
         return false;
     if (block == Block::Comp || block == Block::Geq)
@@ -1203,7 +1343,10 @@ void Display::buildScenes()
 {
     addSideTabs ({ "Scene Manager", "Cue List Editor", "Global Filter", "Safes" }, sceneTab);
     if (sceneTab != 0)
+    {
         recallFilterOpen = false;
+        sceneArmed = 0;
+    }
     if (sceneTab != 1)
         renumbering = removeAllArmed = false;
     switch (sceneTab)
@@ -1243,6 +1386,11 @@ int Display::pickedScene() const
 
 namespace
 {
+    /** A scene's name and a show's, at most (Sidecar's reading). */
+    constexpr int kSceneNameLength = 16, kShowNameLength = 16;
+    /** Crossfade Time's top (p.68), seconds. */
+    constexpr float kCrossfadeMax = 20.0f;
+
     juce::String cueNumberText (int hundredths) { return juce::String (hundredths / 100) + "." + juce::String (hundredths % 100).paddedLeft ('0', 2); }
 
     /** A cue number on the rotary (Renumber's Start at and Increment by): 0.01 steps. */
@@ -1298,20 +1446,66 @@ void Display::buildSceneManager()
         f.press = [this, &picked, at]
         {
             picked = at;
+            sceneArmed = 0; // choosing takes a question back
             rebuild();
         };
     }
     const int scene = pickedScene();
+    // Confirm Scene Operations (p.92): Go, Store and Delete turn into Confirm and act on the
+    // second touch (the console asks in a pop-up).
+    const bool confirm = prefs::get (ctx.settings, prefs::confirmScene, true);
+    const auto asking = [this, confirm] (Field& key, int what, std::function<void()> act)
+    {
+        if (sceneArmed == what)
+        {
+            key.caption = "Confirm";
+            key.colour = juce::Colours::orange;
+            key.lit = [] { return true; };
+        }
+        key.press = [this, confirm, what, act]
+        {
+            if (confirm && sceneArmed != what)
+            {
+                sceneArmed = what;
+                rebuild();
+                return;
+            }
+            sceneArmed = 0;
+            act();
+            rebuild();
+        };
+    };
     const float x = body.getX() + 300.0f, w = body.getWidth() - 300.0f;
     {
-        // The scene name field, across the top (p.67): a cue's is its scene's (p.69).
+        // The scene name field, across the top (p.67): a cue's is its scene's (p.69). Touched, the
+        // keyboard names the scene; with none picked, it names a new scene stored with it.
         const auto s = show.getScene (scene);
-        add (Field::Button, { x, body.getY(), w, 26 }, s.has_value() ? s->name : juce::String ("No Scene")).enabled = false;
+        auto& name = add (Field::Value, { x, body.getY(), w, 26 }, "Scene Name");
+        name.hideTitle = true;
+        name.live = [s] { return s.has_value() ? s->name : juce::String(); };
+        name.press = [this, &show, scene, cueMode]
+        {
+            const auto now = show.getScene (scene);
+            openNaming ("Enter Scene name:", now.has_value() ? now->name : juce::String(), kSceneNameLength, 0, [this, &show, scene, cueMode] (const juce::String& text_, int)
+                        {
+                            if (show.getScene (scene).has_value())
+                                show.setSceneName (scene, text_);
+                            else if (cueMode)
+                            {
+                                const int added = show.addScene (text_);
+                                if (const int at = show.sqAddCue (-1, added); at >= 0)
+                                    cueSelected = at;
+                            }
+                            else
+                                sceneSelected = show.addScene (text_);
+                            rebuild();
+                        });
+        };
     }
     add (Field::Header, { x, body.getY() + 40, w, 18 }, "Recall");
     auto& go = add (Field::Button, { x + 14, body.getY() + 66, 88, 34 }, "Go");
     go.enabled = scene >= 0;
-    go.press = [this] { recallSelectedScene (autoIncrement); };
+    asking (go, 1, [this] { recallSelectedScene (autoIncrement); });
     auto& inc = add (Field::Button, { x + 170, body.getY() + 66, 110, 34 }, "Auto Increment");
     inc.lit = [this] { return autoIncrement; };
     inc.press = [this] { autoIncrement = ! autoIncrement; };
@@ -1322,7 +1516,18 @@ void Display::buildSceneManager()
         recallFilterOpen = true;
         rebuild();
     };
-    add (Field::Value, { x + 186, body.getY() + 108, 80, 44 }, "Crossfade Time").enabled = false;
+    {
+        // Crossfade Time (p.68): the scene's own, 0 to 20 s; a recall glides its sends and pans.
+        KnobBinding b;
+        b.label = "Crossfade Time";
+        b.steps = kCrossfadeMax * 10.0f + 1.0f;
+        b.get = [&show, scene] { const auto s = show.getScene (scene); return s.has_value() ? (float) juce::jlimit (0.0, 1.0, s->fadeSeconds / kCrossfadeMax) : 0.0f; };
+        b.set = [&show, scene] (float v) { show.setSceneFadeSeconds (scene, std::round (juce::jlimit (0.0f, 1.0f, v) * kCrossfadeMax * 10.0f) / 10.0); };
+        b.text = [&show, scene] { const auto s = show.getScene (scene); return juce::String (s.has_value() ? s->fadeSeconds : 0.0, 1) + " s"; };
+        if (scene < 0)
+            b = {};
+        addValue ({ x + 186, body.getY() + 108, 80, 44 }, "Crossfade Time", b);
+    }
     add (Field::Header, { x, body.getY() + 176, w, 18 }, "Modify");
     const float bw = cueMode ? 62.0f : 80.0f, step = cueMode ? 70.0f : 94.0f;
     float bx = x + (cueMode ? 8.0f : 14.0f);
@@ -1334,11 +1539,7 @@ void Display::buildSceneManager()
     };
     auto& store = key ("Store");
     store.enabled = scene >= 0;
-    store.press = [this, &show]
-    {
-        show.storeScene (pickedScene());
-        rebuild();
-    };
+    asking (store, 2, [this, &show] { show.storeScene (pickedScene()); });
     auto& addNew = key ("Add New");
     if (cueMode)
     {
@@ -1372,12 +1573,8 @@ void Display::buildSceneManager()
         };
     auto& del = key ("Delete");
     del.enabled = scene >= 0;
-    del.press = [this, &show]
-    {
-        // The scene goes, and in the Cue List its cues with it (p.69).
-        show.removeScene (pickedScene());
-        rebuild();
-    };
+    // The scene goes, and in the Cue List its cues with it (p.69).
+    asking (del, 3, [this, &show] { show.removeScene (pickedScene()); });
 }
 
 void Display::buildCueEditor()
@@ -1844,8 +2041,9 @@ void Display::buildAudioSetup()
     }
     if (audioTab == 1)
     {
-        // As p.96. Sidecar's talkback comes from a channel, so Gain and 48V are that
-        // channel's socket (as when a socket is shared, p.96); Trim is the talkback's own.
+        // As p.96. Sidecar's talkback comes from a channel, so Gain, Pad and 48V are that
+        // channel's socket (as when a socket is shared, p.96); Trim is the talkback's own. The
+        // HPF is the talkback's own on the console, apart from any channel's: none here.
         auto& talk = e.talk;
         const float px = body.getX(), pw = 336.0f;
         add (Field::Header, { px, top, pw, 18 }, "Source Select");
@@ -1882,7 +2080,11 @@ void Display::buildAudioSetup()
             add (Field::Button, { px + 18, top + 100, 66, 30 }, "48V").enabled = false;
             add (Field::Value, { px + 240, top + 92, 80, 44 }, "Gain").enabled = false;
         }
-        add (Field::Button, { px + 112, top + 100, 66, 30 }, "Pad").enabled = false;
+        // The socket's pad, as the channel's Preamp page has it (p.96: the same settings).
+        if (src != nullptr)
+            addPad ({ px + 112, top + 100, 66, 30 }, [strip] { return strip->params.inputLeft.load(); });
+        else
+            add (Field::Button, { px + 112, top + 100, 66, 30 }, "Pad").enabled = false;
         const float y = top + 146.0f;
         add (Field::Header, { px, y, 106, 34 }, "HPF");
         add (Field::Value, { px + 14, y + 40, 80, 44 }, "Frequency").enabled = false; // an HPF of the talkback's own: none
@@ -2007,14 +2209,36 @@ void Display::buildSurfaceSetup()
                     onSurfaceChanged();
             };
         };
-        cell (0, 0, "Confirm Scene Operations", "sq5.prefs.confirmScene", true, false);
+        cell (0, 0, "Confirm Scene Operations", prefs::confirmScene, true, true);
         cell (1, 0, "Preamp On Surface", prefs::preampOnSurface, true, true);
-        cell (2, 0, "Safe I/O Patching", "sq5.prefs.safePatch", true, false);
-        cell (0, 1, "Processing Screens Follow Surface", "sq5.prefs.followSurface", false, false);
-        cell (1, 1, "PEQ Band Follow Screen", "sq5.prefs.peqFollow", true, false);
+        cell (2, 0, "Safe I/O Patching", prefs::safePatch, true, true);
+        cell (0, 1, "Processing Screens Follow Surface", prefs::followSurface, false, true);
+        cell (1, 1, "PEQ Band Follow Screen", prefs::peqFollow, true, true);
         cell (2, 1, "FX Screen Follow Sel", prefs::fxFollowSel, true, true);
-        add (Field::Value, { x0 + 20.0f, top + 180, 130, 44 }, "Delay Units").enabled = false; // Sidecar shows ms
-        add (Field::Value, { x0 + 190.0f, top + 180, 90, 44 }, "Temperature").enabled = false;
+        // Delay Units: what the Preamp pages' delays read; Temperature counts for a distance.
+        addValue ({ x0 + 20.0f, top + 180, 130, 44 }, "Delay Units",
+                  choiceBinding ("Delay Units", 4, [this] { return delayunits::units (ctx.settings); },
+                                 [this] (int v)
+                                 {
+                                     const bool was = delayunits::isDistance (delayunits::units (ctx.settings));
+                                     ctx.settings.setValue (delayunits::unitsKey, v);
+                                     if (was != delayunits::isDistance (v))
+                                     {
+                                         rebuild(); // Temperature lights or dims
+                                         select (findField ("Delay Units"));
+                                     }
+                                     repaint();
+                                 },
+                                 [] (int v) { return juce::StringArray { "Millisecond", "Meters", "Feet", "Samples" }[v]; }));
+        addValue ({ x0 + 190.0f, top + 180, 90, 44 }, "Temperature",
+                  choiceBinding ("Temperature", 61, [this] { return delayunits::temperature (ctx.settings) + 20; },
+                                 [this] (int v)
+                                 {
+                                     ctx.settings.setValue (delayunits::temperatureKey, v - 20);
+                                     repaint();
+                                 },
+                                 [this] (int) { return delayunits::temperatureText (ctx.settings); }))
+            .enabled = delayunits::isDistance (delayunits::units (ctx.settings));
         const float bx = x0 + 370.0f;
         add (Field::Header, { bx, top - 4, body.getRight() - bx, 18 }, "Brightness");
         int r = 0;
@@ -3133,12 +3357,17 @@ void Display::buildData()
         store.enabled = ctx.saveShowTo != nullptr;
         store.press = [this]
         {
-            const auto folder = getDataFolder();
-            folder.createDirectory();
-            const auto name = juce::File::createLegalFileName (ctx.show.getName());
-            ctx.saveShowTo (folder.getNonexistentChildFile (name.isNotEmpty() ? name : juce::String ("Show"), Show::fileExtension, false));
+            // The keyboard asks for its name (p.80), the show's own to begin with.
             dataArmed = 0;
-            rebuild();
+            openNaming ("Enter Show name:", ctx.show.getName(), kShowNameLength, 0, [this] (const juce::String& typed, int)
+            {
+                const auto folder = getDataFolder();
+                folder.createDirectory();
+                const auto name = juce::File::createLegalFileName (typed.trim());
+                if (ctx.saveShowTo != nullptr)
+                    ctx.saveShowTo (folder.getNonexistentChildFile (name.isNotEmpty() ? name : juce::String ("Show"), Show::fileExtension, false));
+                rebuild();
+            });
         };
         caption (244.0f, 28.0f, "Existing USB Show");
         auto& overwrite = add (Field::Button, { 82.0f, 276.0f, 86.0f, 32.0f }, "Overwrite");
@@ -3154,10 +3383,22 @@ void Display::buildData()
         add (Field::Header, { 180.0f, 68.0f, 248.0f, 18.0f }, "Name");
         add (Field::Label, { 180.0f, 148.0f, 248.0f, 14.0f }, {}).caption = "Name:";
         fields.back().centred = true;
-        // Read only: the screen has no keyboard to rename with (the console's has).
+        // Touched, the keyboard renames the picked show (p.80).
         auto& name = add (Field::Value, { 190.0f, 166.0f, 228.0f, 26.0f }, "Show Name");
         name.hideTitle = true;
         name.live = [text_ = picked.getFileNameWithoutExtension()] { return text_; };
+        name.enabled = any;
+        name.press = [this, picked]
+        {
+            openNaming ("Enter Show name:", picked.getFileNameWithoutExtension(), kShowNameLength, 0, [this, picked] (const juce::String& typed, int)
+            {
+                const auto legal = juce::File::createLegalFileName (typed.trim());
+                const auto to = picked.getSiblingFile (legal + Show::fileExtension);
+                if (legal.isNotEmpty() && to != picked && ! to.exists())
+                    picked.moveFileTo (to);
+                rebuild();
+            });
+        };
         add (Field::Label, { 186.0f, 286.0f, 236.0f, 100.0f }, {}).caption = "A show stores the current settings, all scenes and all libraries. USB here is Sidecar's Library folder.";
         fields.back().centred = true;
         return;
@@ -3780,94 +4021,599 @@ void Display::paintUtility (juce::Graphics& g)
 //==============================================================================
 // I/O
 
+namespace
+{
+    /** I/O's sockets (pp.23-26): Sidecar's local ones are the audio device's first inputs and
+        outputs (kLocalSockets, kLocalOutputs); its USB ones the USB player's channels (inputs)
+        and the USB recorder's ports (outputs). SLink, ME and I/O Port have nothing behind them
+        here. */
+    constexpr float kIoSubX = 76.0f, kIoSubW = 44.0f, kIoLabelX = 124.0f, kIoLabelW = 66.0f;
+    const juce::Colour kRunCell (0xff3d8fe0);
+
+    /** A row of the I/O matrix: Inputs' destination (a channel's input, a mix's Ext In), or a
+        source (Outputs', Tie Lines'): an engine source or PAFL's side, and the USB recorder's
+        tap of it. */
+    struct IoRow
+    {
+        juce::String name;
+        Strip* dest = nullptr;
+        bool ext = false;
+        int source = -1;
+        Strip* strip = nullptr; // a mix's, LR's or a matrix's own output, which may feed a socket too
+        int side = 0;
+        int pafl = -1;
+        UsbRecorder::Tap tap;
+    };
+
+    UsbRecorder::Tap directTap (int code)
+    {
+        UsbRecorder::Tap t;
+        t.kind = UsbRecorder::Tap::Kind::Direct;
+        t.direct = code;
+        return t;
+    }
+
+    UsbRecorder::Tap sourceTap (int source)
+    {
+        UsbRecorder::Tap t;
+        t.kind = UsbRecorder::Tap::Kind::Source;
+        t.source = source;
+        return t;
+    }
+
+    std::vector<IoRow> ioRowsOf (MixerEngine& e, int tab, int sub)
+    {
+        std::vector<IoRow> rows;
+        const auto at = [] (const MixerEngine::StripList& l, int i) { return i < (int) l.size() ? l[(size_t) i].get() : nullptr; };
+        if (tab == 0)
+        {
+            // Inputs: the 48 input channels, or the mixes' Ext Ins (LR, the mixes, the matrices).
+            if (sub == 0)
+            {
+                for (int i = 0; i < 48; ++i)
+                    if (auto* s = at (e.getChannels(), i))
+                        rows.push_back ({ s->getName(), s });
+                return rows;
+            }
+            if (auto* lr = at (e.getMains(), 0))
+                rows.push_back ({ "LR", lr, true });
+            for (int i = 0; i < kMixes; ++i)
+                if (auto* s = at (e.getBuses(), i))
+                    rows.push_back ({ s->getName(), s, true });
+            for (int i = 0; i < 3; ++i)
+                if (auto* s = at (e.getMatrices(), i))
+                    rows.push_back ({ s->getName(), s, true });
+            return rows;
+        }
+        if (tab == 2)
+        {
+            // Tie Lines: the input sockets.
+            for (int i = 0; i < (sub == 0 ? kLocalSockets : UsbRecorder::kNumChannels); ++i)
+            {
+                IoRow r;
+                r.source = sub == 0 ? i : UsbRecorder::playerSource (i);
+                r.name = (sub == 0 ? "Local " : "USB ") + juce::String (i + 1);
+                r.tap = sourceTap (r.source);
+                rows.push_back (r);
+            }
+            return rows;
+        }
+        if (sub == 0)
+        {
+            // Direct Outs: a stereo pair's even channel is its odd channel's right side (p.86).
+            const auto& channels = e.getChannels();
+            for (int ch = 0; ch < 48 && ch < (int) channels.size(); ++ch)
+            {
+                const bool right = ch % 2 == 1 && channels[(size_t) (ch - 1)]->params.stereo.load();
+                IoRow r;
+                r.name = "Ip" + juce::String (ch + 1) + " DO";
+                r.source = DirectOut { StripKind::Channel, (right ? ch - 1 : ch) + 1, right ? 1 : 0, false }.code();
+                r.tap = directTap (r.source);
+                rows.push_back (r);
+            }
+            return rows;
+        }
+        if (sub == 1)
+        {
+            // Mix Outs: LR, the mixes and the matrices, each side of a stereo one.
+            const auto mix = [&rows] (Strip* s, StripKind kind, int index, const juce::String& name)
+            {
+                if (s == nullptr)
+                    return;
+                const int sides = kind == StripKind::Main || s->getNumChannels() > 1 ? 2 : 1;
+                for (int side = 0; side < sides; ++side)
+                {
+                    IoRow r;
+                    r.name = sides > 1 ? name + (side == 0 ? " L" : " R") : name;
+                    r.source = MixerEngine::stripSource (kind, index, side);
+                    r.strip = s;
+                    r.side = side;
+                    r.tap.kind = UsbRecorder::Tap::Kind::Strip;
+                    r.tap.stripKind = kind;
+                    r.tap.stripNumber = index + 1;
+                    r.tap.channel = side;
+                    rows.push_back (r);
+                }
+            };
+            mix (at (e.getMains(), 0), StripKind::Main, 0, "LR");
+            for (int i = 0; i < kMixes; ++i)
+                mix (at (e.getBuses(), i), StripKind::Bus, i, at (e.getBuses(), i) != nullptr ? at (e.getBuses(), i)->getName() : juce::String());
+            for (int i = 0; i < 3; ++i)
+                mix (at (e.getMatrices(), i), StripKind::Matrix, i, "Mtx" + juce::String (i + 1));
+            return rows;
+        }
+        if (sub == 2)
+        {
+            // Rack FX: the FX engines' outputs, their returns' inputs (Sidecar's reading of the
+            // wet signal: before the return's own processing).
+            for (int fx = 0; fx < 8; ++fx)
+                for (int side = 0; side < 2; ++side)
+                {
+                    IoRow r;
+                    r.name = "FX" + juce::String (fx + 1) + (side == 0 ? " L" : " R");
+                    DirectOut d { StripKind::Aux, fx + 1, side, false };
+                    d.tap = ld::kTapIn;
+                    r.source = d.code();
+                    r.tap = directTap (r.source);
+                    rows.push_back (r);
+                }
+            return rows;
+        }
+        // Listen Out: PAFL's sides (the monitor path's outputs). The talkback and the Listen
+        // outputs have nothing of their own here.
+        for (int side = 0; side < 2; ++side)
+        {
+            IoRow r;
+            r.name = side == 0 ? "PAFL L" : "PAFL R";
+            r.pafl = side;
+            rows.push_back (r);
+        }
+        return rows;
+    }
+} // namespace
+
+int Display::ioRowCount() const { return (int) ioRowsOf (ctx.engine, ioTab, ioSub[(size_t) ioTab]).size(); }
+
+juce::String Display::ioRowName (int row) const
+{
+    const auto rows = ioRowsOf (ctx.engine, ioTab, ioSub[(size_t) ioTab]);
+    return juce::isPositiveAndBelow (row, (int) rows.size()) ? rows[(size_t) row].name : juce::String();
+}
+
+int Display::ioColumnCount() const
+{
+    const bool usb = ioSocketType[ioTab == 0 ? 0 : 1] == 1;
+    return usb ? UsbRecorder::kNumChannels : ioTab == 0 ? kLocalSockets : kLocalOutputs;
+}
+
+juce::String Display::ioColumnName (int col) const
+{
+    return (ioSocketType[ioTab == 0 ? 0 : 1] == 1 ? "USB " : "Local ") + juce::String (col + 1);
+}
+
+int Display::ioBlock (int row, int col) const
+{
+    const auto rows = ioRowsOf (ctx.engine, ioTab, ioSub[(size_t) ioTab]);
+    if (! juce::isPositiveAndBelow (row, (int) rows.size()) || ! juce::isPositiveAndBelow (col, ioColumnCount()))
+        return -1;
+    const auto& r = rows[(size_t) row];
+    auto& e = ctx.engine;
+    if (ioTab == 0)
+    {
+        const int input = ioSocketType[0] == 1 ? UsbRecorder::playerSource (col) : col;
+        return (r.ext ? r.dest->mixInput().extSource.load() : r.dest->params.inputLeft.load()) == input ? 1 : 0;
+    }
+    if (ioSocketType[1] == 1)
+    {
+        // The USB recorder's ports: what a tap can take (not the monitor path).
+        if (r.pafl >= 0)
+            return -1;
+        return e.getUsbRecorder().getTap (col) == r.tap ? 1 : 0;
+    }
+    if (r.pafl >= 0)
+        return (r.pafl == 0 ? e.monitorOutputLeft : e.monitorOutputRight).load() == col ? 1 : 0;
+    if (r.source < 0)
+        return -1;
+    if (e.getOutputSource (col) == r.source)
+        return 1;
+    if (r.strip != nullptr)
+        return (r.side == 0 ? r.strip->params.outputLeft : r.strip->params.outputRight).load() == col ? 1 : 0;
+    return 0;
+}
+
+void Display::ioSet (int row, int col, bool on)
+{
+    const auto rows = ioRowsOf (ctx.engine, ioTab, ioSub[(size_t) ioTab]);
+    if (ioBlock (row, col) < 0 || (ioBlock (row, col) == 1) == on)
+        return;
+    const auto& r = rows[(size_t) row];
+    auto& e = ctx.engine;
+    if (ioTab == 0)
+    {
+        const int input = ioSocketType[0] == 1 ? UsbRecorder::playerSource (col) : col;
+        (r.ext ? r.dest->mixInput().extSource : r.dest->params.inputLeft) = on ? input : -1;
+    }
+    else if (ioSocketType[1] == 1)
+        e.getUsbRecorder().setTap (col, on ? r.tap : UsbRecorder::Tap {});
+    else if (! on)
+    {
+        if (r.pafl >= 0)
+            (r.pafl == 0 ? e.monitorOutputLeft : e.monitorOutputRight) = -1;
+        else
+            e.clearOutput (col);
+    }
+    else if (r.pafl >= 0)
+    {
+        e.clearOutput (col);
+        (r.pafl == 0 ? e.monitorOutputLeft : e.monitorOutputRight) = col;
+    }
+    else if (MixerEngine::isStripSource (r.source))
+    {
+        // In the patch itself, so that a mix can feed several sockets (p.23).
+        e.clearOutput (col);
+        e.setOutputSource (col, r.source);
+    }
+    else
+        e.routeOutputSource (col, r.source);
+    repaint();
+}
+
+bool Display::ioSocketInUse (int col) const
+{
+    auto& e = ctx.engine;
+    if (ioTab == 0)
+    {
+        const int input = ioSocketType[0] == 1 ? UsbRecorder::playerSource (col) : col;
+        for (const auto& s : e.getChannels())
+            if (s->params.inputLeft.load() == input || s->params.inputRight.load() == input)
+                return true;
+        for (auto kind : { StripKind::Bus, StripKind::Main, StripKind::Matrix })
+            for (const auto& s : e.getStrips (kind))
+                if (s->mixInput().extSource.load() == input)
+                    return true;
+        return false;
+    }
+    if (ioSocketType[1] == 1)
+        return e.getUsbRecorder().getTap (col).kind != UsbRecorder::Tap::Kind::Off;
+    if (e.getOutputSource (col) >= 0 || e.monitorOutputLeft.load() == col || e.monitorOutputRight.load() == col)
+        return true;
+    for (auto kind : { StripKind::Channel, StripKind::Aux, StripKind::Bus, StripKind::Main, StripKind::Matrix })
+        for (const auto& s : e.getStrips (kind))
+            if (s->params.outputLeft.load() == col || s->params.outputRight.load() == col)
+                return true;
+    return false;
+}
+
+bool Display::ioPatching() const { return ioPatch || ! prefs::get (ctx.settings, prefs::safePatch, true); }
+
 void Display::buildIo()
 {
     addSideTabs ({ "Inputs", "Outputs", "Tie Lines" }, ioTab);
-    fields[2].enabled = false;
+    auto& sub = ioSub[(size_t) ioTab];
+    {
+        // The second column of tabs (p.23); Tie Lines' are its input socket types (p.26).
+        const juce::StringArray names = ioTab == 0 ? juce::StringArray { "Input Channel", "Mix Ext In" }
+                                      : ioTab == 1 ? juce::StringArray { "Direct Outs", "Mix Outs", "Rack FX", "Listen Out" }
+                                                   : juce::StringArray { "Local", "SLink", "USB", "I/O Port" };
+        const float top = (float) kTitleBar + 4.0f, h = ((float) kHeight - top - 4.0f) / (float) names.size();
+        for (int i = 0; i < names.size(); ++i)
+        {
+            const int value = ioTab == 2 ? (i == 0 ? 0 : i == 2 ? 1 : -1) : i;
+            auto& f = value >= 0 ? addTab ({ kIoSubX, top + (float) i * h, kIoSubW, h - 3.0f }, "IO " + names[i], sub, value)
+                                 : add (Field::Tab, { kIoSubX, top + (float) i * h, kIoSubW, h - 3.0f }, "IO " + names[i]);
+            f.caption = names[i];
+            f.enabled = value >= 0; // no SLink, no option card
+        }
+    }
+    {
+        // The socket types along the top: Local and USB; SLink, ME and I/O Port dim (p.24).
+        const juce::StringArray types = ioTab == 0 ? juce::StringArray { "Local", "SLink", "USB", "I/O Port" } : juce::StringArray { "Local", "SLink", "ME", "USB", "I/O Port" };
+        auto& type = ioSocketType[ioTab == 0 ? 0 : 1];
+        const auto body = bodyArea();
+        const float x0 = kIoSubX + kIoSubW + 4.0f, tw = (body.getRight() - x0) / (float) types.size();
+        for (int t = 0; t < types.size(); ++t)
+        {
+            const int value = t == 0 ? 0 : types[t] == "USB" ? 1 : -1;
+            const juce::Rectangle<float> cell (x0 + (float) t * tw + 1.0f, body.getY(), tw - 2.0f, 22.0f);
+            auto& f = value >= 0 ? addTab (cell, "Sockets " + types[t], type, value) : add (Field::Tab, cell, "Sockets " + types[t]);
+            f.caption = types[t];
+            f.enabled = value >= 0;
+        }
+    }
 
-    // A grid of crosspoints: 14 sockets across, 11 rows, drag the rows up and down (p.23).
     const auto r = matrixArea();
-    const int rows = ioTab == 0 ? 48 : outputRows, cols = ioTab == 0 ? 22 : 16;
+    const int rows = ioRowCount(), cols = ioColumnCount();
     ioFirst = juce::jlimit (0, juce::jmax (0, rows - kIoRows), ioFirst);
     ioSocketFirst = juce::jlimit (0, juce::jmax (0, cols - kIoCols), ioSocketFirst);
     const float cw = r.getWidth() / (float) kIoCols, ch = r.getHeight() / (float) kIoRows;
+    if (ioRun.row >= 0 && (ioRun.row >= rows || ioRun.col >= cols))
+        ioRun = {};
+
+    // The Patch switch at the matrix's corner (none with Safe I/O Patching off, p.92); while a
+    // sequential patch is set up, how many blocks it takes (the touchscreen rotary's).
+    const juce::Rectangle<float> corner (kIoLabelX, r.getY() - 22.0f, kIoLabelW, 20.0f);
+    if (ioRun.row >= 0)
+    {
+        KnobBinding b;
+        b.label = "Sequential Patch";
+        const int most = juce::jmax (1, juce::jmin (rows - ioRun.row, cols - ioRun.col));
+        b.steps = (float) most;
+        b.get = [this, most] { return most > 1 ? (float) (ioRun.count - 1) / (float) (most - 1) : 0.0f; };
+        b.set = [this, most] (float v)
+        {
+            ioRun.count = 1 + juce::roundToInt (juce::jlimit (0.0f, 1.0f, v) * (float) (most - 1));
+            repaint();
+        };
+        b.text = [this] { return juce::String (ioRun.count) + " ch"; };
+        addValue (corner, "Sequential Patch", std::move (b)).hideTitle = true;
+        selected = (int) fields.size() - 1;
+    }
+    else if (prefs::get (ctx.settings, prefs::safePatch, true))
+    {
+        auto& patch = add (Field::Button, corner, "Patch");
+        patch.colour = juce::Colours::white;
+        patch.lit = [this] { return ioPatch; };
+        patch.press = [this]
+        {
+            ioPatch = ! ioPatch;
+            rebuild();
+        };
+    }
+
+    // A local input socket's number opens its pop-up: 48V, Pad and Gain (p.26).
+    for (int col = 0; col < kIoCols && ioSocketFirst + col < cols; ++col)
+        if (ioTab == 0 && ioSocketType[0] == 0)
+        {
+            const int x = ioSocketFirst + col;
+            add (Field::Area, { r.getX() + (float) col * cw, r.getY() - 22.0f, cw, 20.0f }, "Socket " + juce::String (x + 1)).press = [this, x]
+            {
+                ioSocketPopup = x;
+                rebuild();
+            };
+        }
+
     for (int row = 0; row < kIoRows && ioFirst + row < rows; ++row)
         for (int col = 0; col < kIoCols && ioSocketFirst + col < cols; ++col)
         {
             const int y = ioFirst + row, x = ioSocketFirst + col;
-            auto& f = add (Field::Area, { r.getX() + (float) col * cw, r.getY() + (float) row * ch, cw, ch }, {});
+            auto& f = add (Field::Area, { r.getX() + (float) col * cw, r.getY() + (float) row * ch, cw, ch }, "Block " + juce::String (y + 1) + " " + juce::String (x + 1));
             f.press = [this, x, y]
             {
-                if (ioTab == 0)
+                if (! ioPatching())
+                    return;
+                if (ioRun.row >= 0)
                 {
-                    auto* s = ctx.engine.getChannels()[(size_t) y].get();
-                    s->params.inputLeft = s->params.inputLeft.load() == x ? -1 : x;
+                    // The run's first block again: patched, one to one (p.24); elsewhere: let go.
+                    if (ioRun.row == y && ioRun.col == x)
+                        for (int i = 0; i < ioRun.count; ++i)
+                            if (ioBlock (y + i, x + i) == 0)
+                                ioSet (y + i, x + i, true);
+                    ioRun = {};
+                    rebuild();
+                    return;
                 }
-                else
+                const int state = ioBlock (y, x);
+                if (state < 0)
+                    return;
+                if (lastPressMs >= 500 && state == 0)
                 {
-                    const int source = outputRowSource (ctx.engine, y);
-                    if (ctx.engine.getOutputSource (x) == source)
-                        ctx.engine.clearOutput (x);
-                    else
-                        ctx.engine.routeOutputSource (x, source);
+                    // Held on an open block: a sequential patch from it, as long as the rotary says.
+                    ioRun = { y, x, 1 };
+                    rebuild();
+                    return;
                 }
+                ioSet (y, x, state == 0);
             };
         }
+
+    if (ioSocketPopup >= 0 && ! naming.open)
+    {
+        // Nothing under the pop-up can be touched or scrolled.
+        popupFrom = (int) fields.size();
+        lists.clear();
+        selected = -1;
+        add (Field::Area, getLocalBounds().toFloat().withTrimmedTop ((float) kTitleBar), "Socket Pop-up");
+        add (Field::Area, { 486.0f, 140.0f, 28.0f, 28.0f }, "Socket Close").press = [this]
+        {
+            ioSocketPopup = -1;
+            rebuild();
+        };
+        const int port = ioSocketPopup;
+        auto* src = port < 128 ? ctx.engine.getSource (port) : nullptr;
+        auto& phantom = add (Field::Button, { 222.0f, 202.0f, 62.0f, 32.0f }, "Socket 48V");
+        phantom.caption = "48V";
+        phantom.colour = juce::Colours::red;
+        phantom.lit = [src] { return src != nullptr && src->phantom.load(); };
+        phantom.press = [this, src]
+        {
+            // Held, as the screen asks (p.26).
+            if (src != nullptr && lastPressMs >= 500)
+                src->phantom = ! src->phantom.load();
+        };
+        phantom.enabled = src != nullptr;
+        addPad ({ 310.0f, 202.0f, 62.0f, 32.0f }, [port] { return port; });
+        addValue ({ 396.0f, 186.0f, 70.0f, 48.0f }, "Socket Gain", socketGainBinding (ctx.engine, [port] { return port; })).caption = "Gain";
+    }
 }
 
 juce::Rectangle<float> Display::matrixArea() const
 {
     const auto body = bodyArea();
-    return { body.getX() + 76.0f, body.getY() + 46.0f, body.getWidth() - 76.0f, body.getHeight() - 46.0f };
+    const float x = kIoLabelX + kIoLabelW + 2.0f;
+    return { x, body.getY() + 50.0f, body.getRight() - x, body.getHeight() - 50.0f };
 }
 
 void Display::paintIo (juce::Graphics& g)
 {
     const auto r = matrixArea();
     const float cw = r.getWidth() / (float) kIoCols, ch = r.getHeight() / (float) kIoRows;
-    const auto body = bodyArea();
-    // The socket types along the top: Local chosen, the others not modelled (p.24), and
-    // the Patch key at the matrix's corner.
-    {
-        const juce::StringArray types = ioTab == 0 ? juce::StringArray { "Local", "SLink", "USB", "I/O Port" } : juce::StringArray { "Local", "SLink", "ME", "USB", "I/O Port" };
-        const float tw = (r.getWidth() + 76.0f) / (float) types.size();
-        for (int t = 0; t < types.size(); ++t)
-        {
-            juce::Rectangle<float> cell (body.getX() + (float) t * tw + 1.0f, body.getY(), tw - 2.0f, 20.0f);
-            g.setColour (t == 0 ? juce::Colours::white : juce::Colour (0xff24598a).withAlpha (0.8f));
-            g.fillRoundedRectangle (cell, 3.0f);
-            text (g, cell, types[t], 12.0f, t == 0 ? juce::Colours::black : juce::Colours::white.withAlpha (0.45f), juce::Justification::centred, true);
-        }
-        juce::Rectangle<float> patch (body.getX(), r.getY() - 22.0f, 74.0f, 20.0f);
-        g.setColour (kWell);
-        g.fillRoundedRectangle (patch, 3.0f);
-        text (g, patch, "Patch", 11.0f, juce::Colours::white.withAlpha (0.8f), juce::Justification::centred, true);
-    }
-    const int rows = ioTab == 0 ? 48 : outputRows;
-    const int cols = ioTab == 0 ? 22 : 16;
+    const int rows = ioRowCount(), cols = ioColumnCount();
+    // The socket numbers: dark when in use, light when free (p.24).
     for (int col = 0; col < kIoCols && ioSocketFirst + col < cols; ++col)
     {
-        juce::Rectangle<float> head (r.getX() + (float) col * cw, r.getY() - 22.0f, cw, 20.0f);
-        text (g, head, juce::String (ioSocketFirst + col + 1), 11.0f, juce::Colours::white, juce::Justification::centred, true);
+        const juce::Rectangle<float> head (r.getX() + (float) col * cw + 0.7f, r.getY() - 22.0f, cw - 1.4f, 20.0f);
+        const bool used = ioSocketInUse (ioSocketFirst + col);
+        g.setColour (used ? juce::Colour (0xff2b3746) : juce::Colour (0xff5b6b80));
+        g.fillRect (head);
+        text (g, head, juce::String (ioSocketFirst + col + 1), 11.0f, juce::Colours::white.withAlpha (used ? 0.6f : 1.0f), juce::Justification::centred, true);
     }
+    const auto names = ioRowsOf (ctx.engine, ioTab, ioSub[(size_t) ioTab]);
     for (int row = 0; row < kIoRows && ioFirst + row < rows; ++row)
     {
         const int y = ioFirst + row;
-        juce::Rectangle<float> label (body.getX(), r.getY() + (float) row * ch, 74.0f, ch);
+        const juce::Rectangle<float> label (kIoLabelX, r.getY() + (float) row * ch, kIoLabelW, ch);
         g.setColour (juce::Colour (0xff7d96bf));
         g.fillRect (label.reduced (0.0f, 0.6f));
-        const auto name = ioTab == 0 ? ctx.engine.getChannels()[(size_t) y]->getName() : outputRowName (ctx.engine, y);
-        text (g, label, name, 11.0f, juce::Colours::white, juce::Justification::centred, true);
-        const int source = ioTab == 1 ? outputRowSource (ctx.engine, y) : -1;
+        text (g, label, names[(size_t) y].name, 11.0f, juce::Colours::white, juce::Justification::centred, true);
         for (int col = 0; col < kIoCols && ioSocketFirst + col < cols; ++col)
         {
             const int x = ioSocketFirst + col;
-            const bool on = ioTab == 0 ? ctx.engine.getChannels()[(size_t) y]->params.inputLeft.load() == x : ctx.engine.getOutputSource (x) == source;
-            juce::Rectangle<float> cell (r.getX() + (float) col * cw, r.getY() + (float) row * ch, cw, ch);
-            g.setColour (on ? kOnCell : kOffCell);
+            const int state = ioBlock (y, x);
+            const bool run = ioRun.row >= 0 && y - ioRun.row == x - ioRun.col && y - ioRun.row >= 0 && y - ioRun.row < ioRun.count;
+            const juce::Rectangle<float> cell (r.getX() + (float) col * cw, r.getY() + (float) row * ch, cw, ch);
+            // Open blocks grey-blue, patched ones light; ones that can't be patched dark (p.24);
+            // a sequential patch's blue.
+            g.setColour (run ? kRunCell : state < 0 ? juce::Colour (0xff1c2633) : state > 0 ? kOnCell : kOffCell);
             g.fillRect (cell.reduced (0.7f));
         }
     }
+    if (! ioPatching() && ioRun.row < 0)
+    {
+        // Patching off: the matrix only shows (p.24).
+        g.setColour (juce::Colours::black.withAlpha (0.25f));
+        g.fillRect (r);
+    }
+}
+
+namespace
+{
+    constexpr const char* kPatchTag = "SqInputPatch";
+    constexpr const char* kPatchExtension = ".sqpatch";
+    constexpr int kFactoryPatches = 2;
+    constexpr int kPatchNameLength = 16;
+} // namespace
+
+juce::Array<juce::File> Display::patchLibraryFiles() const
+{
+    auto files = getDataFolder().getChildFile ("SQ Input Patch Library").findChildFiles (juce::File::findFiles, false, juce::String ("*") + kPatchExtension);
+    files.sort();
+    return files;
+}
+
+void Display::buildPatchLibrary()
+{
+    // As the channel libraries (p.78): the items at the left, the keys at the right. Factory:
+    // the input channels one to one from the local sockets, and from USB (p.25); the User
+    // items are files in the data folder, each every input channel's sockets.
+    const auto body = bodyArea().withX (8.0f).withWidth ((float) kWidth - 16.0f);
+    add (Field::Header, { body.getX(), body.getY(), body.getWidth(), 20 }, "Input Channel Patch Library");
+    const auto files = patchLibraryFiles();
+    const int count = kFactoryPatches + files.size();
+    const auto listArea = juce::Rectangle<float> (body.getX(), body.getY() + 26.0f, 400.0f, body.getHeight() - 26.0f);
+    addList (listArea, "Patch Item ", count, patchLibraryFirst, patchLibraryPicked, [files] (int i)
+             { return i == 0 ? juce::String ("Factory: Local 1:1") : i == 1 ? juce::String ("Factory: USB 1:1") : files[i - kFactoryPatches].getFileNameWithoutExtension(); });
+    const int picked = juce::jlimit (0, count - 1, patchLibraryPicked);
+    const auto pickedFile = picked >= kFactoryPatches ? files[picked - kFactoryPatches] : juce::File();
+    auto* engine = &ctx.engine;
+    const float x = listArea.getRight() + 16.0f;
+
+    // An item: each input channel's left and right socket.
+    const auto capture = [engine]
+    {
+        auto& e = *engine;
+        juce::XmlElement xml (kPatchTag);
+        for (int ch = 0; ch < 48 && ch < (int) e.getChannels().size(); ++ch)
+        {
+            auto* c = xml.createNewChildElement ("Ch");
+            c->setAttribute ("n", ch + 1);
+            c->setAttribute ("l", (int) e.getChannels()[(size_t) ch]->params.inputLeft.load());
+            c->setAttribute ("r", (int) e.getChannels()[(size_t) ch]->params.inputRight.load());
+        }
+        return xml.toString();
+    };
+    auto& recall = add (Field::Button, { x, body.getY() + 34, 110, 34 }, "Recall");
+    recall.press = [this, engine, picked, pickedFile]
+    {
+        const auto& channels = engine->getChannels();
+        if (picked < kFactoryPatches)
+        {
+            // One to one: channel n from socket n while there are sockets; a stereo channel takes
+            // the next one too.
+            const int sockets = picked == 0 ? kLocalSockets : UsbRecorder::kNumChannels;
+            const auto socket = [picked] (int n) { return picked == 0 ? n : UsbRecorder::playerSource (n); };
+            for (int ch = 0; ch < 48 && ch < (int) channels.size(); ++ch)
+            {
+                auto& p = channels[(size_t) ch]->params;
+                p.inputLeft = ch < sockets ? socket (ch) : -1;
+                p.inputRight = p.stereo.load() && ch + 1 < sockets ? socket (ch + 1) : -1;
+            }
+        }
+        else if (const auto xml = juce::parseXML (pickedFile); xml != nullptr && xml->hasTagName (kPatchTag))
+            for (auto* c : xml->getChildWithTagNameIterator ("Ch"))
+                if (const int ch = c->getIntAttribute ("n") - 1; juce::isPositiveAndBelow (ch, juce::jmin (48, (int) channels.size())))
+                {
+                    channels[(size_t) ch]->params.inputLeft = c->getIntAttribute ("l", -1);
+                    channels[(size_t) ch]->params.inputRight = c->getIntAttribute ("r", -1);
+                }
+        libraryOpen = false;
+        rebuild();
+    };
+    auto& storeNew = add (Field::Button, { x + 124, body.getY() + 34, 110, 34 }, "Store New");
+    storeNew.press = [this, capture]
+    {
+        openNaming ("Enter Library name:", {}, kPatchNameLength, 0, [this, capture] (const juce::String& typed, int)
+        {
+            const auto folder = getDataFolder().getChildFile ("SQ Input Patch Library");
+            if (! folder.createDirectory().wasOk())
+                return;
+            const auto name = juce::File::createLegalFileName (typed.trim());
+            folder.getNonexistentChildFile (name.isNotEmpty() ? name : juce::String ("Input Patch"), kPatchExtension, false).replaceWithText (capture());
+            rebuild();
+        });
+    };
+    auto& overwrite = add (Field::Button, { x + 124, body.getY() + 80, 110, 34 }, "Overwrite");
+    overwrite.enabled = pickedFile != juce::File();
+    overwrite.press = [this, capture, pickedFile]
+    {
+        pickedFile.replaceWithText (capture());
+        rebuild();
+    };
+    auto& del = add (Field::Button, { x + 124, body.getY() + 126, 110, 34 }, "Delete");
+    del.enabled = pickedFile != juce::File();
+    del.caption = patchLibraryDeleteArmed ? "Confirm" : "Delete";
+    del.colour = juce::Colours::red;
+    del.lit = [this] { return patchLibraryDeleteArmed; };
+    del.press = [this, pickedFile]
+    {
+        // Touched again to confirm.
+        if (patchLibraryDeleteArmed)
+            pickedFile.deleteFile();
+        patchLibraryDeleteArmed = ! patchLibraryDeleteArmed;
+        rebuild();
+    };
+    add (Field::Label, { x, body.getY() + 190, 234, 60 }, {}).caption = "An item holds every input channel's patch, not just the sockets shown.";
+}
+
+void Display::paintSocketPopup (juce::Graphics& g)
+{
+    // A local input socket's pop-up (p.26): the screen darkened, the panel, its title, X.
+    g.setColour (juce::Colours::black.withAlpha (0.35f));
+    g.fillRect (getLocalBounds().toFloat().withTrimmedTop ((float) kTitleBar));
+    const juce::Rectangle<float> panel (176.0f, 140.0f, 304.0f, 108.0f), inner (190.0f, 168.0f, 276.0f, 72.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1f4772), 0.0f, panel.getY(), juce::Colour (0xff4a93c6), 0.0f, panel.getBottom(), false));
+    g.fillRoundedRectangle (panel, 5.0f);
+    g.setColour (kLine.withAlpha (0.7f));
+    g.drawRoundedRectangle (panel, 5.0f, 1.0f);
+    g.setColour (juce::Colour (0xff163250));
+    g.fillRoundedRectangle (inner, 4.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.6f));
+    g.drawRoundedRectangle (inner, 4.0f, 1.0f);
+    text (g, { panel.getX(), panel.getY() + 4.0f, panel.getWidth(), 20.0f }, "Local Input " + juce::String (ioSocketPopup + 1), 12.0f, juce::Colours::white, juce::Justification::centred, true);
+    text (g, { 214.0f, 184.0f, 78.0f, 16.0f }, "(Hold)", 10.5f, juce::Colours::white, juce::Justification::centred, true);
+    const juce::Rectangle<float> x (493.0f, 147.0f, 14.0f, 14.0f);
+    g.setColour (juce::Colours::white);
+    g.drawLine ({ x.getTopLeft(), x.getBottomRight() }, 2.2f);
+    g.drawLine ({ x.getTopRight(), x.getBottomLeft() }, 2.2f);
 }
 
 } // namespace livedaw::ui::sq5

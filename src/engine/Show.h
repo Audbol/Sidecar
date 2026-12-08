@@ -137,6 +137,16 @@ public:
         Undo drops the ones still waiting from the recall before; an embedded recall doesn't set
         off its own scene's (so that two scenes can't recall each other for ever). */
     void setSceneEmbedded (int index, const std::vector<Embedded>&);
+    /** What the console's surface keeps in a scene of its own (an SQ's SoftKeys, Strip Assign,
+        Footswitches, Ganging and USB patch): text the surface writes (captureSurface) and reads back
+        after a recall (onSceneRecalled). Saved with the scene. */
+    juce::String getSceneSurface (int index) const { return takeString (ld::ld_scene_surface (handle, index)); }
+    void setSceneSurface (int index, const juce::String&);
+    /** Set by a surface while it is up: its text for a scene stored now (addScene, storeScene). */
+    std::function<juce::String()> captureSurface;
+    /** Set by a surface while it is up: called after a scene recall (from any place: a screen, MIDI,
+        a SoftKey, GO NEXT) with the scene recalled. */
+    std::function<void (int scene)> onSceneRecalled;
     /** Embedded recalls waiting for their time. */
     int getNumPendingEmbedded() const noexcept { return (int) embeddedDue.size(); }
     /** Recalls those due at `nowMs` (juce::Time::getMillisecondCounterHiRes); true while some wait. */
