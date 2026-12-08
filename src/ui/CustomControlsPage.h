@@ -113,6 +113,7 @@ enum EncoderCategory
     EncDawVpot,
     EncMidiCc,
     EncLighting, // OTHER (the WING's lighting controls): the option is LAMP, GLOW, PATCH BRIGHTNESS
+    EncSdRecorder, // the WING's SD-1 RECORDER encoder: the option is POS, MARKER, SESSION (custom.rs ENCODER_SD_RECORDER_CATEGORY)
     kNumEncoderCategories
 };
 

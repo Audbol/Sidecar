@@ -82,10 +82,10 @@ use livedaw_engine::params::{WING_DCAS, WING_FX};
 use livedaw_engine::{Engine, StripKind};
 use livedaw_session::custom::{
     daw_command_group, other, CcFunction, CustomControls, CC_BANK_CATEGORY, COMPACT_MAIN_MATRIX_LAYER, DAW_VPOT_KEY_CATEGORY,
-    ENCODER_LIGHTING_CATEGORY, FADER_SPILL_CATEGORY, FADER_START_CATEGORY, FIRST_COMPACT_DCA_LAYER, FIRST_COMPACT_USER_LAYER,
-    FIRST_DAW_LAYER, FX_PARAMETER_CATEGORY, INSERT_POST_CATEGORY, INSERT_PRE_CATEGORY, NUM_COMPACT_SETS, NUM_CONTROLS,
-    NUM_LAYERS, OTHER_CATEGORY, OVERVIEW_PAGE_CATEGORY, SD_MARKER_FIRST, SD_NUMBERED, SD_RECORDER_CATEGORY, SD_SESSION_FIRST,
-    USER_LAYER,
+    ENCODER_LIGHTING_CATEGORY, ENCODER_SD_RECORDER_CATEGORY, FADER_SPILL_CATEGORY, FADER_START_CATEGORY, FIRST_COMPACT_DCA_LAYER,
+    FIRST_COMPACT_USER_LAYER, FIRST_DAW_LAYER, FX_PARAMETER_CATEGORY, INSERT_POST_CATEGORY, INSERT_PRE_CATEGORY,
+    NUM_COMPACT_SETS, NUM_CONTROLS, NUM_LAYERS, OTHER_CATEGORY, OVERVIEW_PAGE_CATEGORY, SD_ENCODER_FUNCTIONS, SD_MARKER_FIRST,
+    SD_NUMBERED, SD_RECORDER_CATEGORY, SD_SESSION_FIRST, USER_LAYER,
 };
 use livedaw_session::layers::{
     slots, ConsoleRefs, FaderRef, Layer, LayerSet, SpillKind, LEFT, NUM_SECTIONS, NUM_VIRTUAL_LAYERS, VIRTUAL_KEYS,
@@ -226,7 +226,7 @@ const ENC_MODES: [ModeRow<i32>; 13] = [
     ("MON", "MONITORING", Some(7)),
     ("OTHER", "OTHER", Some(ENCODER_LIGHTING_CATEGORY)),
     ("MIDICC", "MIDI CC", Some(9)),
-    ("SD A", "SD-1 RECORDER", None),
+    ("SD A", "SD-1 RECORDER", Some(ENCODER_SD_RECORDER_CATEGORY)),
     ("SD B", "SD-2 RECORDER", None),
 ];
 
@@ -1142,6 +1142,7 @@ fn encoder_param(num: &Numbering, mode: &str, f: &CcFunction, index: u8) -> Opti
         ("OTHER", 1) => Value::str(LIGHTING_ITEMS.get(f.option as usize).copied().unwrap_or("BRILAMP")),
         ("MIDICC", 1) => Value::Int(f.target + 1),
         ("MIDICC", 2) => Value::Int(f.option),
+        ("SD A", 1) => Value::str(SD_ENCODER_FUNCTIONS.get(f.option as usize).copied().unwrap_or("POS")),
         _ => return None,
     })
 }
@@ -1177,6 +1178,7 @@ fn set_encoder_param(num: &Numbering, mode: &str, f: CcFunction, index: u8, v: &
         ("OTHER", 1) => with_option(LIGHTING_ITEMS.iter().position(|i| *i == text(v)).ok_or(SetError::BadValue)? as i32),
         ("MIDICC", 1) => with_target(int.clamp(1, 16) - 1),
         ("MIDICC", 2) => with_option(int.clamp(0, 127)),
+        ("SD A", 1) => with_option(SD_ENCODER_FUNCTIONS.iter().position(|i| *i == text(v)).ok_or(SetError::BadValue)? as i32),
         _ => Ok(None),
     }
 }
@@ -1302,6 +1304,7 @@ fn fname(num: &Numbering, names: &FnameNames, slot: CcSlot, mode: &str, f: &CcFu
             "MON" => MONITOR_NAMES.get(f.option as usize).copied().unwrap_or("SPEAKERS").to_owned(),
             "OTHER" => ["LAMP", "GLOW", "PATCH"].get(f.option as usize).copied().unwrap_or("LAMP").to_owned(),
             "MIDICC" => format!("CC {}:{}", f.target + 1, f.option),
+            "SD A" => format!("|SD {}", SD_ENCODER_FUNCTIONS.get(f.option as usize).copied().unwrap_or("POS")),
             _ => String::new(),
         };
     }

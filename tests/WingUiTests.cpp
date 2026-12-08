@@ -7,6 +7,7 @@
 #include "engine/EventLog.h"
 #include "engine/MixerEngine.h"
 #include "engine/PluginHost.h"
+#include "engine/WingRecorder.h"
 #include "engine/Show.h"
 #include "engine/Updater.h"
 #include "ui/ChainSummary.h"
@@ -388,7 +389,7 @@ public:
             expect (InterfacePatch::settingsKey ("ASIO", "Fake").startsWith ("interfacePatch."));
         }
 
-        beginTest ("Custom controls: SD RECORDER keys are offered and named, GPIO stays unavailable");
+        beginTest ("Custom controls: SD RECORDER keys and the SD-1 RECORDER encoder are offered and named, GPIO stays unavailable");
         {
             MixerEngine engine (0);
             WingRig rig (engine);
@@ -403,6 +404,33 @@ public:
             // No recorder session on this rig: a press does nothing and nothing lights.
             ui::cc::press (rig.ctx, play);
             expect (! ui::cc::isLit (rig.ctx, play));
+
+            // The SD-1 RECORDER encoder: POS, MARKER (the start, then each marker), SESSION.
+            const ui::cc::Function pos { ui::cc::EncSdRecorder, 0, 0 }, mark { ui::cc::EncSdRecorder, 0, 1 }, sess { ui::cc::EncSdRecorder, 0, 2 };
+            expectEquals (ui::cc::categoryName (ui::cc::Slot::Encoder, ui::cc::EncSdRecorder), juce::String ("SD RECORDER"));
+            expectEquals (ui::cc::describe (rig.ctx, ui::cc::Slot::Encoder, mark), juce::String ("SD MARK"));
+            expect (! ui::cc::bindEncoder (rig.ctx, pos).isValid(), "no recorder session: no binding");
+            daw::Session recording (engine.getRecorder(), &rig.settings);
+            rig.ctx.recording = &recording;
+            recording.getProject().addMarker (48000);
+            recording.getProject().addMarker (96000);
+            const auto marker = ui::cc::bindEncoder (rig.ctx, mark);
+            expect (marker.isValid() && marker.steps == 3.0f, "the start and two markers");
+            marker.set (1.0f);
+            expect (recording.getPosition() == 96000 && marker.text() == "M2", "MARKER: the last marker");
+            marker.set (0.5f);
+            expect (recording.getPosition() == 48000 && marker.text() == "M1" && std::abs (marker.get() - 0.5f) < 1.0e-4f, "MARKER: the first");
+            const auto position = ui::cc::bindEncoder (rig.ctx, pos);
+            position.set (0.0f);
+            expect (recording.getPosition() == 0 && marker.text() == "START", "POS: the start");
+            expect (position.get() < 1.0e-6f && position.text().isNotEmpty());
+            // SESSION picks one for SELECT SESSION; with nothing picked, the key opens nothing.
+            wingrec::sessionPick() = {};
+            const auto session = ui::cc::bindEncoder (rig.ctx, sess);
+            expect (session.isValid() && session.label == "SESSION");
+            ui::cc::press (rig.ctx, { ui::cc::BtnSdRecorder, 0, 11 });
+            expect (recording.getProject().getMarkers().size() == 2, "the open session stays");
+            rig.ctx.recording = nullptr;
         }
 
         beginTest ("Custom controls: the FUNCTION list's scroll bar scrolls by its arrows, its well and its thumb (issue #20)");

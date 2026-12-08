@@ -27,13 +27,12 @@ Fixed by this audit:
 | 6.1 p. 69 | BALANCE | Cut one side only | Cuts one side and raises the other by the same amount |
 | 5.5 p. 50 | REMOTE LOCK | Stored, did nothing | OSC and TCP writes are refused while locked |
 | 4.8, CC EDIT | SD RECORDER keys | Greyed out | All fourteen on the multitrack recorder (PLAY / GO TO MARKER, PREV / NEXT / SELECT SESSION among them), and SESSION 1-20 and MARKER 1-20 |
+| 4.8, CC EDIT | SD-1 RECORDER encoder | Missing | POS moves the play position, MARKER steps through the markers, SESSION picks a session for SELECT SESSION to open |
 | 4.8 p. 27 | GPIO key on CC EDIT | Lit, did nothing | Dimmed: there are no contacts here |
 
-Still missing, biggest first:
+Still missing:
 
-1. **The SD encoder modes** (POS, MARKER, SESSION on a custom control's encoder). The manual doesn't define them; only the WING's parameter tree lists them. Sidecar's readings of the SD keys it doesn't define are in the sprint notes: PLAY / GO TO MARKER act on the last marker passed, PREV / NEXT SESSION open the neighbouring session, SELECT SESSION shows the recorder screen.
-
-Everything else left is hardware (AES50, StageConnect, AES/EBU, the cards and modules, GPIO, the USB link, preamps, lamps), or is Sidecar's choice and listed below.
+Nothing the manual describes for the console itself. The SD keys and the SD encoder are Sidecar's readings, as the manual names them only (see the sprint notes). Everything else left is hardware (AES50, StageConnect, AES/EBU, the cards and modules, GPIO, the USB link, preamps, lamps), or is Sidecar's choice and listed below.
 
 A correction to the manual: its text lists an INPUTS layer key in the center fader section (p. 15), but its own panel drawing (Fig. 9, p. 14) has no such key. Sidecar follows the panel.
 
@@ -156,7 +155,7 @@ Nothing to emulate.
 | Names, colours, `*` value and `\|` inverted name | Complete | |
 | Hold a key and turn the encoder above it | Complete | |
 | Lower layers: 2-TRACK, MULTI, MUTE GROUPS, SHOW CONTROL, USER | Complete | |
-| Function lists | Partial | All of them act except GPIO; SD RECORDER has all fourteen keys and the SD-1 SESSION and MARKER keys; its encoder modes aren't built |
+| Function lists | Partial | All of them act except GPIO; SD RECORDER has all fourteen keys, the SD-1 SESSION and MARKER keys and the SD-1 encoder; SD-2 needs a second recorder |
 | RACK's CUST TRANS layer | Complete | The 16 layers on the four encoders and eight keys; the shift keys choose the layer (Sidecar's reading) |
 | DAW control | Complete | MCU and HUI, not tried with real hardware |
 | GPIO page, TGL / IN / OUT | Impossible here | The key is dimmed |

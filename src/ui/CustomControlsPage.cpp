@@ -1,5 +1,6 @@
 #include "ui/CustomControlsPage.h"
 #include "daw/Session.h"
+#include "daw/TimeGrid.h"
 #include "engine/Models.h"
 #include "engine/WingRecorder.h"
 #include "ui/MidiRemoteUi.h"
@@ -145,6 +146,11 @@ namespace
     constexpr int kSdSessionFirst = kNumSdFunctions, kSdMarkerFirst = kSdSessionFirst + kSdNumbered;
     constexpr int kNumSdOptions = kSdMarkerFirst + kSdNumbered;
     static_assert (std::size (sdNames) == kNumSdFunctions);
+    // The SD-1 RECORDER encoder (custom.rs SD_ENCODER_FUNCTIONS).
+    const char* const sdEncoderNames[] = { "POSITION", "MARKER", "SESSION" };
+    const char* const sdEncoderShort[] = { "SD POS", "SD MARK", "SD SESS" };
+    constexpr int kNumSdEncoderFunctions = 3;
+    static_assert (std::size (sdEncoderNames) == kNumSdEncoderFunctions && std::size (sdEncoderShort) == kNumSdEncoderFunctions);
 
     /** An SD RECORDER option's name: its key, SESSION n or MARKER n. */
     juce::String sdName (int option)
@@ -292,7 +298,7 @@ int numCategories (Slot s)
 juce::String categoryName (Slot s, int category)
 {
     static const char* const encoders[] = { "NOT ASSIGNED", "FADER", "PAN", "DCA FADER", "SEL BUS SEND", "FIXED BUS SEND",
-                                            "FX PARAMETER", "MONITORING", "DAW V-POTS", "MIDI CC", "OTHER" };
+                                            "FX PARAMETER", "MONITORING", "DAW V-POTS", "MIDI CC", "OTHER", "SD RECORDER" };
     static_assert (std::size (encoders) == kNumEncoderCategories);
     static const char* const buttons[] = { "NOT ASSIGNED", "MUTE", "SOLO", "DCA MUTE", "MGRP", "SENDS ON FDR", "CH PAGE", "GLOBAL PAGE",
                                            "FADER PAGE", "SHOW CONTROL", "SCENE RECALL", "OTHER", "FADER SPILL", "DAW BUTTONS",
@@ -307,9 +313,10 @@ juce::String categoryName (Slot s, int category)
 
 std::vector<int> categoryOrder (Slot s)
 {
-    // WING Edit 3.3's FUNCTION lists (the SD recorders' sessions and markers aren't here).
+    // WING Edit 3.3's FUNCTION lists, then the console's SD-1 RECORDER encoder.
     if (s == Slot::Encoder)
-        return { EncNone, EncFader, EncPan, EncDcaFader, EncSelBusSend, EncFixedBusSend, EncFxParameter, EncDawVpot, EncMonitoring, EncLighting, EncMidiCc };
+        return { EncNone,     EncFader,      EncPan,     EncDcaFader, EncSelBusSend, EncFixedBusSend,
+                 EncFxParameter, EncDawVpot, EncMonitoring, EncLighting, EncMidiCc, EncSdRecorder };
     return { BtnNone,        BtnMute,        BtnSolo,        BtnInsertPre,    BtnInsertPost,  BtnMuteGroup,   BtnDcaMute,    BtnSendsOnFader,
              BtnFaderSpill,  BtnFxParameter, BtnDawButtons,  BtnDawVpot,      BtnChannelPage, BtnGlobalPage,  BtnFaderPage,  BtnOverviewPage,
              BtnOther,       BtnCcBank,      BtnGpio,        BtnFaderStart,   BtnShowControl, BtnSceneRecall, BtnMidi,       BtnUsbPlayer,
@@ -394,6 +401,85 @@ state::StripRef decodeStrip (int target) noexcept
     return r;
 }
 
+namespace
+{
+    /** The SD-1 RECORDER encoder: POS moves the play position (over the
+        recorder screen's timeline), MARKER steps through the session's start
+        and its markers, going to each, and SESSION picks a session in the
+        recorder's list for the SELECT SESSION key to open. Nothing moves
+        while recording. */
+    KnobBinding bindSdEncoder (daw::Session& rec, int option)
+    {
+        KnobBinding b;
+        switch (juce::jlimit (0, kNumSdEncoderFunctions - 1, option))
+        {
+            case 0:
+            {
+                auto length = [&rec]
+                {
+                    auto& p = rec.getProject();
+                    const auto len = juce::jmax (p.getLength(), p.getLoopEnd(), (juce::int64) rec.getPosition());
+                    return (double) juce::jmax ((juce::int64) (p.getSampleRate() * 60.0), (juce::int64) ((double) len * 1.05));
+                };
+                b.label = "POSITION";
+                b.get = [&rec, length] { return (float) juce::jlimit (0.0, 1.0, (double) rec.getPosition() / length()); };
+                b.set = [&rec, length] (float v) { rec.locateUnlessRecording ((juce::int64) ((double) v * length())); };
+                b.text = [&rec] { return daw::TimeGrid { rec.getProject().getSampleRate() }.formatTime (rec.getPosition()); };
+                b.reset = [&rec] { rec.locateUnlessRecording (0); };
+                break;
+            }
+            case 1:
+                b.label = "MARKER";
+                b.steps = (float) rec.getProject().getMarkers().size() + 1.0f;
+                b.get = [&rec]
+                {
+                    const auto n = rec.getProject().getMarkers().size();
+                    return n == 0 ? 0.0f : (float) wingrec::markerAt (rec) / (float) n;
+                };
+                b.set = [&rec] (float v)
+                {
+                    const auto markers = rec.getProject().getMarkers();
+                    const int at = juce::jlimit (0, (int) markers.size(), juce::roundToInt (v * (float) markers.size()));
+                    rec.locateUnlessRecording (at > 0 ? markers[(size_t) at - 1].position : 0);
+                };
+                b.text = [&rec]
+                {
+                    const int at = wingrec::markerAt (rec);
+                    return at > 0 ? "M" + juce::String (at) : juce::String ("START");
+                };
+                break;
+            default:
+            {
+                auto& pick = wingrec::sessionPick();
+                b.label = "SESSION";
+                b.steps = (float) juce::jmax<size_t> (1, pick.refresh (rec).size());
+                b.get = [&rec, &pick]
+                {
+                    const auto n = pick.list.size();
+                    return n < 2 ? 0.0f : (float) juce::jmax (0, pick.shown (rec)) / (float) (n - 1);
+                };
+                b.set = [&rec, &pick] (float v)
+                {
+                    const auto& list = pick.refresh (rec);
+                    if (! list.empty())
+                        pick.picked = list[(size_t) juce::jlimit (0, (int) list.size() - 1, juce::roundToInt (v * (float) (list.size() - 1)))];
+                };
+                b.text = [&rec, &pick]
+                {
+                    const int at = pick.shown (rec);
+                    if (at < 0)
+                        return juce::String ("-");
+                    const auto& file = pick.list[(size_t) at];
+                    auto& project = rec.getProject();
+                    return (project.hasFolder() && file == project.getFile() ? project.getName() : file.getFileNameWithoutExtension()).toUpperCase();
+                };
+                break;
+            }
+        }
+        return b;
+    }
+} // namespace
+
 //==============================================================================
 KnobBinding bindEncoder (UiContext& ctx, const Function& f)
 {
@@ -452,6 +538,10 @@ KnobBinding bindEncoder (UiContext& ctx, const Function& f)
             b.steps = 100.0f;
             return b;
         }
+        case EncSdRecorder:
+            if (ctx.recording != nullptr)
+                return bindSdEncoder (*ctx.recording, f.option);
+            break;
         default:
             break;
     }
@@ -718,10 +808,23 @@ void press (UiContext& ctx, const Function& f)
                     break;
                 }
                 case 11:
-                    // SELECT SESSION: the recorder screen, whose list opens one.
-                    if (ctx.showScreen)
+                {
+                    // SELECT SESSION: opens the session the SD-1 RECORDER
+                    // encoder picked; with none picked, the recorder screen,
+                    // whose list opens one.
+                    auto& pick = wingrec::sessionPick();
+                    auto& project = rec.getProject();
+                    if (pick.picked != juce::File() && ! (project.hasFolder() && pick.picked == project.getFile()))
+                    {
+                        if (auto r = wingrec::openSession (rec, pick.picked); r.failed())
+                            ctx.log.warning ("Open session: " + r.getErrorMessage());
+                        else
+                            pick = {};
+                    }
+                    else if (ctx.showScreen)
                         ctx.showScreen (Screen::Recorder);
                     break;
+                }
                 default:
                 {
                     if (f.option >= kSdMarkerFirst)
@@ -1007,6 +1110,7 @@ juce::String describe (UiContext& ctx, Slot s, const Function& f)
             case EncDawVpot:      return "DAW " + (f.target >= DawRemote::kNumVpotFunctions - 1 ? juce::String ("JOG") : dawVpotKeyCode (kFirstDawVpotTurn + f.target));
             case EncMidiCc:       return midi ("CC", f.target, f.option);
             case EncLighting:     return lightingShort[juce::jlimit (0, kNumLightingFunctions - 1, f.option)];
+            case EncSdRecorder:   return sdEncoderShort[juce::jlimit (0, kNumSdEncoderFunctions - 1, f.option)];
             default:              return categoryName (s, f.category);
         }
     }
@@ -1307,6 +1411,7 @@ void CustomControlsPage::rebuildLists()
                 }
                 break;
             case EncLighting: addNames (options, optionCodes, "OTHER", lightingNames, kNumLightingFunctions); break;
+            case EncSdRecorder: addNames (options, optionCodes, "SD-1 RECORDER", sdEncoderNames, kNumSdEncoderFunctions); break;
             case EncDawVpot:
                 targets.title = "V-POT";
                 for (int i = 0; i < DawRemote::kNumVpotFunctions; ++i)
