@@ -813,6 +813,29 @@ fn key_sources_are_the_engines_side_chains() {
 }
 
 #[test]
+fn the_monitors_level_mute_dim_and_mono_are_the_engines() {
+    let (e, server) = start();
+    let c = Client::new(&server);
+    let m = &e.controls;
+    c.set_text("/config/solo/level -10");
+    assert!((m.monitor_level_db.load() + 10.0).abs() < 0.3, "{}", m.monitor_level_db.load());
+    c.set_text("/config/solo/mute ON");
+    c.set_text("/config/solo/dim ON");
+    c.set_text("/config/solo/mono ON");
+    assert!(m.monitor_mute.load(Relaxed) && m.monitor_dim.load(Relaxed) && m.monitor_mono.load(Relaxed));
+    c.set_text("/config/solo/dimatt -12");
+    assert_eq!(m.monitor_dim_db.load(), 12.0);
+    // Set around the server (the screen's MONITOR page): read back.
+    m.monitor_dim_db.store(30.0);
+    m.monitor_mute.store(false, Relaxed);
+    assert_eq!(c.get_i("/config/solo/mute"), 0);
+    assert!((c.get_f("/config/solo/dimatt") - 0.25).abs() < 0.01, "-30 dB on -40..0");
+    // The rest is kept.
+    c.set_text("/config/solo/exclusive ON");
+    assert_eq!(c.get_i("/config/solo/exclusive"), 1);
+}
+
+#[test]
 fn the_assign_sections_sets_are_kept() {
     let (_engine, server) = start();
     let c = Client::new(&server);

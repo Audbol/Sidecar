@@ -181,6 +181,9 @@ pub enum Bind {
     /// A gate's (false) or dynamics' (true) key source (`keysrc`), the
     /// engine's side chain (`key_from_x32`).
     KeySource(bool),
+    /// The monitor (`/config/solo`): 0 level, 1 mute, 2 dim, 3 dim
+    /// attenuation (as the X32's negative dB), 4 mono; the engine's.
+    Monitor(u8),
 }
 
 /// An X32 key source (`keysrc`: 0 the strip itself, 1-32 In01-32, 33-38 Aux
@@ -981,8 +984,8 @@ fn config(b: &mut Builder) {
             b.leaf(&format!("/config/{node}"), &name, t, ONOFF, Bind::State, int((on >> k) & 1));
         }
     }
-    // The mono bus's mode and link to LR; the solo / monitor settings (kept by
-    // the server: the engine's monitor is the WING's).
+    // The mono bus's mode and link to LR; the solo / monitor settings: level,
+    // mute, dim and mono the engine's monitor, the rest kept by the server.
     b.leaf("/config/mono", "mode", t, Ty::Enum(&["LR+M", "LCR"]), Bind::State, int(0));
     b.leaf("/config/mono", "link", t, ONOFF, Bind::State, int(0));
     let modes = Ty::Enum(&["PFL", "AFL"]);
@@ -1005,7 +1008,15 @@ fn config(b: &mut Builder) {
         ("mute", ONOFF, int(0)),
         ("dimpfl", ONOFF, int(0)),
     ] {
-        b.leaf("/config/solo", name, t, ty, Bind::State, v);
+        let bind = match name {
+            "level" => Bind::Monitor(0),
+            "mute" => Bind::Monitor(1),
+            "dim" => Bind::Monitor(2),
+            "dimatt" => Bind::Monitor(3),
+            "mono" => Bind::Monitor(4),
+            _ => Bind::State,
+        };
+        b.leaf("/config/solo", name, t, ty, bind, v);
     }
     // What a link shares: preamp and delay, EQ, dynamics (gate and compressor),
     // fader and mute.
@@ -1572,6 +1583,16 @@ impl<'a> Console<'a> {
             }
             Bind::TapeGain(port) => return Some(Val::Real(self.engine.usb().rec_trim(port).clamp(-6.0, 24.0))),
             Bind::AutomixEnable(k) => return on(self.engine.controls.automix_enable.get(k)?.load(Relaxed)),
+            Bind::Monitor(k) => {
+                let c = &self.engine.controls;
+                return match k {
+                    0 => Some(Val::Real(c.monitor_level_db.load())),
+                    1 => on(c.monitor_mute.load(Relaxed)),
+                    2 => on(c.monitor_dim.load(Relaxed)),
+                    3 => Some(Val::Real(-c.monitor_dim_db.load())),
+                    _ => on(c.monitor_mono.load(Relaxed)),
+                };
+            }
             Bind::TalkDim(k) | Bind::TalkLatch(k) | Bind::TalkDest(k) => {
                 let p = self.engine.controls.talk.paths.get(k)?;
                 return Some(Val::Int(match e.bind {
@@ -1739,6 +1760,17 @@ impl<'a> Console<'a> {
             }
             Bind::TapeGain(port) => {
                 self.engine.usb().set_rec_trim(port, v.real().clamp(-6.0, 24.0));
+                return true;
+            }
+            Bind::Monitor(k) => {
+                let c = &self.engine.controls;
+                match k {
+                    0 => c.monitor_level_db.store(v.real()),
+                    1 => c.monitor_mute.store(v.on(), Relaxed),
+                    2 => c.monitor_dim.store(v.on(), Relaxed),
+                    3 => c.monitor_dim_db.store((-v.real()).clamp(0.0, 40.0)),
+                    _ => c.monitor_mono.store(v.on(), Relaxed),
+                }
                 return true;
             }
             Bind::AutomixEnable(k) => {
