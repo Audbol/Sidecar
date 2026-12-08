@@ -63,7 +63,8 @@ Branch `claude/sprint-universal-8d158e`, cut from 3617841. Slot `universal` on t
 
 ## Completion estimate
 
-About 78% (from 73%): COPY FROM's open items, the oscillators, the lock, a gang, block presets, a meter point and the
+About 79% (from 78%; 73% before the sprint): ROUTING's source mode since test.4.
+Before that: about 78% (from 73%): COPY FROM's open items, the oscillators, the lock, a gang, block presets, a meter point and the
 section windows' pop-ups are in; left are the hosted pages' own type, the user layers' check against real consoles, and
 COPY FROM on the consoles' own SETUP pages.
 
@@ -72,6 +73,10 @@ COPY FROM on the consoles' own SETUP pages.
 - Built and passed on the server: everything up to f3718ea (the lead merged it into the main branch, full tests
   passed there; the lead loosened the gang fader test's tolerance to 1.0e-3 on main: leave that line alone here).
 - d3050a0 merged into main (the lead); main merged into this branch (2026-12-08) for the engine's `patchInput`.
+- Built and tested on the slot (2026-12-08 15:28, category LiveDAW): ROUTING's channel taking its source's mode
+  (b812f91). All passed. Then main (f581bdbc) merged in (3d56eb2).
+- Pictures run on the merged branch (2026-12-08 15:45): built, every case passed. SCENES at 1280 x 720: UNDO RECALL
+  on one line in the run group, dim until a recall. Pictures deleted.
 - Pictures run (2026-12-08 10:29): built; 185 of 187 cases passed. The two failures were one fault: a strip's
   section divider 4 px above a short column when the meters collapse (fixed, `StripColumn::resized`). Looked at
   (light 1280 x 720 and dark 1920 x 1080): the USB page (whole at 1280, its keys' words fit), the gang's marks, the
