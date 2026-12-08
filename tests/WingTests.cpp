@@ -7,6 +7,7 @@
 
 #include <bit>
 #include <cstring>
+#include <vector>
 
 using namespace livedaw;
 
@@ -327,13 +328,28 @@ public:
             expectEquals (read (sd + "$stat.sessions"), juce::String ("1"));
             expect (! dir.getChildFile ("Matinee").exists(), "Matinee went to the trash");
 
-            // The transport.
+            // The transport (the engine takes it in its next blocks, once the disk has primed).
+            const auto blocks = [&engine]
+            {
+                std::vector<float> in (256), outL (256), outR (256);
+                const float* ins[] = { in.data(), in.data() };
+                float* outs[] = { outL.data(), outR.data() };
+                for (int b = 0; b < 8; ++b)
+                {
+                    engine.getRecorder().waitForDisk();
+                    engine.processBlock (ins, 2, outs, 2, 256);
+                }
+            };
             expect (run (sd + "$ctl.control=PLAY"));
             expectEquals (read (sd + "$ctl.control"), juce::String ("PLAY"), "the command, until the host takes it");
+            wing.pump();
+            blocks();
             wing.pump();
             expect (recording.isRolling(), "PLAY");
             expectEquals (read (sd + "$stat.state"), juce::String ("PLAY"));
             expect (run (sd + "$ctl.control=STOP"));
+            wing.pump();
+            blocks();
             wing.pump();
             expect (! recording.isRolling(), "STOP");
             expectEquals (read (sd + "$stat.state"), juce::String ("STOP"));
@@ -342,6 +358,7 @@ public:
             wing.setRecording (nullptr);
             expect (run (sd + "$ctl.control=PLAY"));
             wing.pump();
+            blocks();
             expect (! recording.isRolling());
             wing.attachShow (nullptr);
             dir.deleteRecursively();

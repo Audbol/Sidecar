@@ -5970,7 +5970,7 @@ mod tests {
             "/$ctl/lib/$action",     // recalls a scene: refused without a show
             "/$globals/clkrate",     // the audio device sets the rate
             "/$ctl/layer/VRT/spidx", // the virtual section doesn't spill
-            "/io/in/A/N/g",          // the stage box's own gain steps
+            "/io/in/A/N/g",          // LOCAL IN's 2.5 dB steps (A is LOCAL IN here)
             "/aux/N/in/set/$g",      // AUX 2 plays the USB player: no gain
         ];
         // A spill shows what it spills.
