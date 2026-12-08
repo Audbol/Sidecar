@@ -8,14 +8,15 @@
 //! main LR main 1 and M/C main 2.
 //!
 //! Gate, dynamics and EQ parameters are the X32 models' (`livedaw_dsp::x32`).
-//! What the engine has no equivalent for yet (icons, sources, key sources and
-//! filters, send tap types, the dynamics and insert positions, channel links,
-//! automix) the server keeps itself and answers back; so does an address
-//! whose strip the engine doesn't have.
+//! What the engine has no equivalent for yet (icons, sources, key filters,
+//! send tap types, the dynamics and insert positions, channel links, automix
+//! past channel 8) the server keeps itself and answers back; so does an
+//! address whose strip the engine doesn't have.
 
 use crate::value::{Fmt, Law, Ty, Val};
 use livedaw_dsp::delay::{delay_to_ms, ms_to_delay};
 use livedaw_dsp::fader::FADER_MIN;
+use livedaw_engine::keytap::KeySource;
 use livedaw_engine::params::DynSlotParams;
 use livedaw_engine::profile::{x32_output_signal, x32_ports, X32_FACTORY_OUTPUTS};
 use livedaw_engine::routing::DirectSource;
@@ -177,6 +178,35 @@ pub enum Bind {
     AutomixGroup,
     AutomixWeight,
     AutomixEnable(usize),
+    /// A gate's (false) or dynamics' (true) key source (`keysrc`), the
+    /// engine's side chain (`key_from_x32`).
+    KeySource(bool),
+}
+
+/// An X32 key source (`keysrc`: 0 the strip itself, 1-32 In01-32, 33-38 Aux
+/// 1-6, 39-40 USB L / R, 41-48 Fx 1L-4R, 49-64 Bus 01-16) as the engine's:
+/// input n as channel n's input (the factory routing; the X32 keys from the
+/// input whichever channel plays it), aux in 1-8 and the FX returns as the aux
+/// slots 1-16, the buses at their input.
+pub fn key_from_x32(k: i32) -> Option<KeySource> {
+    Some(match k {
+        0 => KeySource::SelfKey,
+        1..=32 => KeySource::Channel(k as usize - 1),
+        33..=48 => KeySource::Strip(StripKind::Aux, k as usize - 33),
+        49..=64 => KeySource::Strip(StripKind::Bus, k as usize - 49),
+        _ => return None,
+    })
+}
+
+/// The engine's key source as an X32 `keysrc` (0, the strip itself, for one
+/// the X32 can't name: a main, a matrix, a channel past 32).
+pub fn key_to_x32(k: KeySource) -> i32 {
+    match k {
+        KeySource::Channel(n) if n < 32 => n as i32 + 1,
+        KeySource::Strip(StripKind::Aux, i) if i < 16 => 33 + i as i32,
+        KeySource::Strip(StripKind::Bus, i) if i < 16 => 49 + i as i32,
+        _ => 0,
+    }
 }
 
 /// One address.
@@ -1066,7 +1096,7 @@ fn strip(b: &mut Builder, p: &str, t: Target, kind: Kind) {
         b.leaf(&g, "attack", t, ATTACK, Bind::Gate("att"), real(10.0));
         b.leaf(&g, "hold", t, HOLD, Bind::Gate("hld"), real(50.2));
         b.leaf(&g, "release", t, RELEASE, Bind::Gate("rel"), real(258.0));
-        b.leaf(&g, "keysrc", t, SOURCE, Bind::State, int(0));
+        b.leaf(&g, "keysrc", t, SOURCE, Bind::KeySource(false), int(0));
         key_filter(b, &format!("{g}/filter"), t);
     }
     if !input || kind == Kind::Ch {
@@ -1085,7 +1115,7 @@ fn strip(b: &mut Builder, p: &str, t: Target, kind: Kind) {
         b.leaf(&d, "pos", t, POS, Bind::DynPos, int(1));
         // A matrix's or main's key source answers a get, but its `/node` line
         // leaves it out (as an X32 does; a channel's and a bus's list it).
-        b.add(&d, "keysrc", t, SOURCE, Bind::State, int(0), matches!(kind, Kind::Ch | Kind::Bus));
+        b.add(&d, "keysrc", t, SOURCE, Bind::KeySource(true), int(0), matches!(kind, Kind::Ch | Kind::Bus));
         b.leaf(&d, "mix", t, MIX, Bind::DynMix, real(100.0));
         b.leaf(&d, "auto", t, ONOFF, Bind::Dyn("auto"), int(0));
         key_filter(b, &format!("{d}/filter"), t);
@@ -1649,6 +1679,10 @@ impl<'a> Console<'a> {
             Bind::DynMode => Val::Int(model_of(p.dynamics(), &DYN_MODELS)?),
             Bind::Dyn(id) => Self::typed(e, self.x32_only(p.dynamics().model_spec(), p.dynamics().param(id))?.load()),
             Bind::DynMix => Val::Real(p.dynamics().mix.load()),
+            Bind::KeySource(dynamics) => {
+                let d = if dynamics { p.dynamics() } else { p.gate() };
+                Val::Int(key_to_x32(KeySource::from_code(d.sc_source.load(Relaxed))))
+            }
             Bind::EqOn => return on(p.eq().on.load(Relaxed)),
             Bind::Eq(id) => Self::typed(e, self.x32_only(p.eq().model_spec(), p.eq().param(id))?.load()),
             Bind::InsertOn => return on(p.pre_insert().on.load(Relaxed)),
@@ -1909,6 +1943,13 @@ impl<'a> Console<'a> {
             Bind::DynMode => return set_model(p.dynamics(), DYN_MODELS[v.int().clamp(0, 1) as usize]),
             Bind::Dyn(id) => return param(self.x32_only(p.dynamics().model_spec(), p.dynamics().param(id))),
             Bind::DynMix => p.dynamics().mix.store(v.real()),
+            Bind::KeySource(dynamics) => {
+                // At the source's first tap: an input channel's IN, an aux's or bus's input.
+                let d = if dynamics { p.dynamics() } else { p.gate() };
+                let Some(src) = key_from_x32(v.int()) else { return false };
+                d.sc_source.store(src.code(), Relaxed);
+                d.sc_tap.store(0, Relaxed);
+            }
             Bind::EqOn => p.eq().on.store(v.on(), Relaxed),
             Bind::Eq(id) => return param(self.x32_only(p.eq().model_spec(), p.eq().param(id))),
             Bind::InsertOn => p.pre_insert().on.store(v.on(), Relaxed),

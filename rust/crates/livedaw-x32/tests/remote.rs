@@ -353,8 +353,7 @@ fn the_usb_recorders_trim_is_the_engines() {
     // Set around the server (the screen, a saved setting): read back from the engine.
     e.usb().set_rec_trim(0, 12.0);
     assert!((c.get_f("/config/tape/gainL") - 0.6).abs() < 1e-6);
-    assert_eq!(c.node("config/tape"), "/config/tape +12.0 -3.5 ON
-");
+    assert_eq!(c.node("config/tape"), "/config/tape +12.0 -3.5 ON\n");
 }
 
 #[test]
@@ -379,8 +378,7 @@ fn automix_on_channels_1_to_8_is_the_engines() {
     let ins = ch8.params.post_insert();
     ins.mode.store(1, Relaxed);
     ins.on.store(true, Relaxed);
-    assert_eq!(c.node("ch/08/automix"), "/ch/08/automix X  +0.0
-");
+    assert_eq!(c.node("ch/08/automix"), "/ch/08/automix X  +0.0\n");
     // Channel 9 on: kept, not the engine's.
     c.set("/ch/09/automix/group", vec![s("X")]);
     assert_eq!(c.get_i("/ch/09/automix/group"), 1);
@@ -410,7 +408,6 @@ fn values_without_an_engine_equivalent_answer_back() {
         ("/ch/01/config/source", Arg::Int(33), Arg::Int(33)),
         ("/config/chlink/1-2", s("ON"), Arg::Int(1)),
         ("/ch/01/gate/filter/f", Arg::Float(0.5), Arg::Float(0.5)),
-        ("/bus/01/dyn/keysrc", Arg::Int(3), Arg::Int(3)),
     ] {
         c.set(addr, vec![value]);
         assert_eq!(c.get(addr).args, vec![back], "{addr}");
@@ -763,9 +760,10 @@ fn an_output_signals_invert_and_delay_reach_every_output_that_plays_it() {
     c.set_text("/outputs/main/03/delay/time 12.5");
     assert_eq!(io.output_delay(LOCAL_OUT + 2), 0.0, "off: no delay");
     c.set_text("/outputs/main/03/delay/on ON");
-    assert_eq!((io.output_delay(LOCAL_OUT + 2), io.output_delay(AES50_A + 2)), (12.5, 12.5));
-    assert!(c.node("outputs/main/03/delay").ends_with("ON  12.5
-"), "{}", c.node("outputs/main/03/delay"));
+    // On the console's 0.1 ms steps (as a float, not exactly 12.5).
+    assert!((io.output_delay(LOCAL_OUT + 2) - 12.5).abs() < 0.01, "{}", io.output_delay(LOCAL_OUT + 2));
+    assert_eq!(io.output_delay(AES50_A + 2), io.output_delay(LOCAL_OUT + 2));
+    assert!(c.node("outputs/main/03/delay").ends_with("ON  12.5\n"), "{}", c.node("outputs/main/03/delay"));
     // Local outputs 1-4 moved to inputs 1-4: they play the inputs, not output 3.
     c.set_text("/config/routing/OUT/1-4 AN1-4");
     assert!(!io.output_inverted(LOCAL_OUT + 2));
@@ -776,11 +774,42 @@ fn an_output_signals_invert_and_delay_reach_every_output_that_plays_it() {
     c.set_text("/outputs/p16/05/invert ON");
     assert!(io.output_inverted(AUX_OUT + 5) && io.output_inverted(P16 + 4));
     c.set_text("/outputs/main/03/delay/time 500");
-    assert_eq!(io.output_delay(AES50_A + 2), 500.0);
+    assert!((io.output_delay(AES50_A + 2) - 500.0).abs() < 0.01);
     c.set_text("/outputs/main/03/invert OFF");
     c.set_text("/outputs/main/03/delay/on OFF");
     assert!(!io.output_inverted(AES50_A + 2));
     assert_eq!(io.output_delay(AES50_A + 2), 0.0);
+}
+
+#[test]
+fn key_sources_are_the_engines_side_chains() {
+    use livedaw_engine::keytap::KeySource;
+    use livedaw_engine::params::DynSlotParams;
+    let (e, server) = start();
+    let c = Client::new(&server);
+    let key = |d: &DynSlotParams| KeySource::from_code(d.sc_source.load(Relaxed));
+    let ch1 = e.channel_at(0).unwrap();
+    let bus3 = e.strips(StripKind::Bus)[2].clone();
+    assert_eq!(c.get_i("/ch/01/gate/keysrc"), 0, "the strip itself");
+    // In05: channel 5's input; Bus 02; Fx 1L (aux slot 9); USB L (aux 7).
+    c.set("/ch/01/gate/keysrc", vec![Arg::Int(5)]);
+    assert_eq!(key(ch1.params.gate()), KeySource::Channel(4));
+    c.set("/ch/01/dyn/keysrc", vec![Arg::Int(50)]);
+    assert_eq!(key(ch1.params.dynamics()), KeySource::Strip(StripKind::Bus, 1));
+    c.set("/bus/03/dyn/keysrc", vec![Arg::Int(41)]);
+    assert_eq!(key(bus3.params.dynamics()), KeySource::Strip(StripKind::Aux, 8));
+    assert_eq!(bus3.params.dynamics().sc_tap.load(Relaxed), 0, "at the source's input");
+    // Set around the server: read back; what an X32 can't name answers 0.
+    ch1.params.gate().sc_source.store(KeySource::Strip(StripKind::Aux, 6).code(), Relaxed);
+    assert_eq!(c.get_i("/ch/01/gate/keysrc"), 39, "USB L");
+    ch1.params.gate().sc_source.store(KeySource::Strip(StripKind::Matrix, 0).code(), Relaxed);
+    assert_eq!(c.get_i("/ch/01/gate/keysrc"), 0);
+    c.set("/ch/01/gate/keysrc", vec![Arg::Int(0)]);
+    assert_eq!(key(ch1.params.gate()), KeySource::SelfKey);
+    for k in 0..=64 {
+        assert_eq!(livedaw_x32::map::key_from_x32(k).map(livedaw_x32::map::key_to_x32), Some(k), "{k} round trips");
+    }
+    assert_eq!(livedaw_x32::map::key_from_x32(65), None);
 }
 
 #[test]

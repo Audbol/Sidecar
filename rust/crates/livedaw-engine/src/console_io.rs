@@ -154,7 +154,10 @@ impl ConsoleIo {
 
     /// Output `port` is turned over.
     pub fn output_inverted(&self, port: i32) -> bool {
-        usize::try_from(port).ok().and_then(|p| self.inverted.get(p / 64)).is_some_and(|w| w.load(Relaxed) >> (port as usize % 64) & 1 == 1)
+        usize::try_from(port)
+            .ok()
+            .and_then(|p| self.inverted.get(p / 64))
+            .is_some_and(|w| w.load(Relaxed) >> (port as usize % 64) & 1 == 1)
     }
 
     /// The cascade: input ports `port` and `port + 1` (-1: none) into main `main`, on or off.

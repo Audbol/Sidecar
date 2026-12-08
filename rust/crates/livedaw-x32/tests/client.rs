@@ -185,7 +185,11 @@ fn the_consoles_meters_reach_the_engine_and_stop_with_it() {
         bus = bus.max(my_bus3.meters.output_peak[0].exchange(0.0));
         lr_l = lr_l.max(my_lr.meters.output_peak[0].exchange(0.0));
         lr_r = lr_r.max(my_lr.meters.output_peak[1].exchange(0.0));
-        input > 0.49 && output > 0.49 && bus > 0.24 && lr_l > 0.09 && lr_r > 0.19
+        input > 0.49
+            && output > 0.49
+            && bus > 0.24
+            && lr_l > 0.09
+            && lr_r > 0.19
             && (mine(0).meters.dyn_reduction_db.load() - 6.0).abs() < 0.1
             && (mine(1).meters.gate_reduction_db.load() - 30.0).abs() < 0.1
     });
