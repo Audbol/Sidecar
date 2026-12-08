@@ -67,6 +67,9 @@ namespace
                 return juce::String (names[at]) + " " + juce::String (index + 1);
             index -= layout[at];
         }
+        // After the mixes, the RackUltra card's 8 UFX sends (outside the 64).
+        if (kind == StripKind::Bus && index < ld::kNumUfx)
+            return "UFX " + juce::String (index + 1);
         return juce::String (kind == StripKind::Matrix ? "Mtx " : "Mix ") + juce::String (index + 1);
     }
 

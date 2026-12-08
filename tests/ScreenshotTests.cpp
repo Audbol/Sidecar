@@ -4088,6 +4088,27 @@ public:
             }
             mixRack.touchTalkGroup (0);
             expect (! console::talksTo (engine, a) && ! console::talksTo (engine, b));
+            // The surface's Talk key follows the Switch Mode (a click is a short press).
+            {
+                auto& path = engine.talk.paths[0];
+                const int mode = path.mode.load();
+                auto* talkKey = skin.findKey ("Talk");
+                expect (talkKey != nullptr && ! engine.isTalkOn (0));
+                path.mode = ld::kTalkPush;
+                talkKey->onClick();
+                expect (! engine.isTalkOn (0), "Push: over when let go");
+                path.mode = ld::kTalkLatch;
+                talkKey->onClick();
+                expect (engine.isTalkOn (0), "Latch: a press turns it on");
+                talkKey->onClick();
+                expect (! engine.isTalkOn (0), "and the next off");
+                path.mode = ld::kTalkAuto;
+                talkKey->onClick();
+                expect (engine.isTalkOn (0), "Auto: a short press latches");
+                talkKey->onClick();
+                expect (! engine.isTalkOn (0));
+                path.mode = mode;
+            }
             {
                 // A group's name goes with the scene; the names and mixes read back as written.
                 auto state = console::read (engine);
@@ -4789,13 +4810,14 @@ public:
                 gangPage.toggleAttribute (ui::dl::gang::Fader);
                 gangPage.apply();
                 watcher.sync (engine);
-                rig.show.storeScene (5);
+                const int gangScene = rig.show.addScene ("Gangs");
+                rig.show.storeScene (gangScene);
                 gangPage.toggleMember (4);
                 gangPage.toggleMember (5);
                 gangPage.apply();
                 watcher.sync (engine);
                 expect (console::read (engine).gangs[2].members.empty());
-                rig.show.recallScene (5);
+                rig.show.recallScene (gangScene);
                 watcher.sync (engine);
                 expectEquals ((int) console::read (engine).gangs[2].members.size(), 2, "the scene's gang");
                 expectEquals ((int) gangPage.getGangs()[2].members.size(), 2, "the page follows");
@@ -4810,12 +4832,13 @@ public:
                 gangPage.toggleMember (5);
                 gangPage.apply();
                 watcher.sync (engine);
-                rig.show.recallScene (5);
+                rig.show.recallScene (gangScene);
                 watcher.sync (engine);
                 expect (console::read (engine).gangs[2].members.empty(), "safe: the gangs stay");
                 safes.toggleOtherSafe (0);
                 watcher.sync (engine);
                 expect (! console::read (engine).safeGangs);
+                rig.show.removeScene (gangScene);
             }
 
             // Util/Shows: the templates, then the console's shows; one copied to USB.

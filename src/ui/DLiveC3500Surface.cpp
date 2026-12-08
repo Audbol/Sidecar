@@ -382,7 +382,7 @@ DLiveC3500Surface::DLiveC3500Surface (UiContext& c)
         silk (1716.0f, 330.0f, 68.0f, 11.0f, "Talk Active", 9.5f);
         auto& talk = key ("Talk", kPale, kPaleLit, { 1722, 348, 56, 32 });
         talk.isOn = [this] { return ctx.engine.isTalkOn (0); };
-        talk.onClick = [this] { ctx.engine.talk.paths[0].on = ! ctx.engine.talk.paths[0].on.load(); };
+        dl::wireTalkKey (talk, ctx.engine);
     }
 
     // The right screen's View, Help and data rotary; the scene keys.

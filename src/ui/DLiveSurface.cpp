@@ -718,7 +718,7 @@ namespace dl
             case SoftKey::SceneGo:   sceneGo(); break;
             case SoftKey::SceneNext: sceneStep (1); break;
             case SoftKey::ScenePrev: sceneStep (-1); break;
-            case SoftKey::Talk:      ctx.engine.talk.paths[0].on = ! ctx.engine.talk.paths[0].on.load(); break;
+            case SoftKey::Talk:      ctx.engine.talkKey (0, true); ctx.engine.talkKey (0, false); break;
             case SoftKey::ClearPafl: clearPafl (ctx); break;
         }
     }
@@ -1593,7 +1593,7 @@ DLiveSurface::DLiveSurface (UiContext& c)
         assign.setButtonText ("Assign");
         auto& talk = key ("Talk", kPale, kPaleLit, { 800, 428, 68, 30 });
         talk.isOn = [this] { return ctx.engine.isTalkOn (0); };
-        talk.onClick = [this] { ctx.engine.talk.paths[0].on = ! ctx.engine.talk.paths[0].on.load(); };
+        wireTalkKey (talk, ctx.engine);
     }
 
     // Under the screen on the real thing, beside it here: the PEQ.

@@ -1426,8 +1426,10 @@ impl MainMode {
 /// ones come and go in pairs, the Main takes what its mode does, and each stereo PAFL
 /// bus two. They run, in the engine's bus
 /// slots, Groups then Aux then FX sends, each mono then stereo; the matrices mono
-/// then stereo. (The RackUltra card's 8 stereo sends are outside the 64, and not
-/// here yet.) `stereo_inputs` is its IP Stereo Config: bit n set, inputs 2n+1 and 2n+2
+/// then stereo. The RackUltra card's 8 stereo UFX sends are outside the 64: bus
+/// slots after the FX sends (`ufx_at`), each feeding its UFX engine (FX 17-24),
+/// whose returns are FX returns 17-24 (aux slots 16-23). Sidecar's dLive always has
+/// the card. `stereo_inputs` is its IP Stereo Config: bit n set, inputs 2n+1 and 2n+2
 /// are one stereo channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DLiveLayout {
@@ -1467,6 +1469,10 @@ impl DLiveLayout {
     /// The most PAFL busses: one for each of up to 4 Surfaces (Sidecar's reading of the
     /// guide's Multi-Surface and PAFL sections; it gives no maximum).
     pub const MAX_PAFL: u8 = 4;
+    /// The RackUltra card's stereo UFX sends (one for each UFX engine), and the aux slot
+    /// of the first of its FX returns (FX return 17).
+    pub const UFX_SENDS: usize = crate::ufx::NUM_UFX;
+    pub const UFX_RETURNS_AT: usize = crate::ufx::UFX_FIRST;
 
     /// From `values()`'s order; None if one is out of range.
     pub fn from_values(v: [i32; 8], stereo_inputs: u64) -> Option<Self> {
@@ -1542,11 +1548,15 @@ impl DLiveLayout {
     pub fn st_fx_at(self) -> usize {
         self.fx_at() + usize::from(self.fx)
     }
+    /// The first UFX send: after the 64's mixes, in no Mixer Config number.
+    pub fn ufx_at(self) -> usize {
+        self.st_fx_at() + usize::from(self.st_fx)
+    }
 
     pub fn counts(self) -> Counts {
         Counts {
             channels: 128 - self.stereo_inputs.count_ones() as usize,
-            buses: self.st_fx_at() + usize::from(self.st_fx),
+            buses: self.ufx_at() + Self::UFX_SENDS,
             matrices: usize::from(self.mtx) + usize::from(self.st_mtx),
             mains: self.main.mains(),
             ..Counts::DLIVE
@@ -1591,8 +1601,10 @@ impl DLiveLayout {
             ("StAux", slot - self.st_aux_at() + 1)
         } else if slot < self.st_fx_at() {
             ("FX", slot - self.fx_at() + 1)
-        } else {
+        } else if slot < self.ufx_at() {
             ("StFX", slot - self.st_fx_at() + 1)
+        } else {
+            ("UFX", slot - self.ufx_at() + 1)
         }
     }
 
@@ -1656,6 +1668,14 @@ impl DLiveLayout {
             bus(self.st_aux_at(), self.st_aux, chain::DLIVE_MIX, "STAUX"),
             bus(self.fx_at(), self.fx, chain::DLIVE_FX_SEND, "FX"),
             bus(self.st_fx_at(), self.st_fx, chain::DLIVE_FX_SEND, "STFX"),
+            bus(self.ufx_at(), Self::UFX_SENDS as u8, chain::DLIVE_FX_SEND, "UFX"),
+            SlotRange {
+                kind: StripKind::Aux,
+                first: Self::UFX_RETURNS_AT,
+                count: Self::UFX_SENDS,
+                chain: chain::DLIVE_RETURN,
+                label: "UFXR",
+            },
             SlotRange {
                 kind: StripKind::Matrix,
                 first: usize::from(self.mtx),
@@ -1704,6 +1724,9 @@ pub mod dlive {
     pub const AUX: usize = 8;
     pub const ST_AUX: usize = 16;
     pub const FX: usize = 24;
+    /// The RackUltra card's UFX sends, and its returns' aux slots (FX returns 17-24).
+    pub const UFX: usize = 32;
+    pub const UFX_RETURNS: usize = 16;
     /// Matrices: Mtx 1-4 (mono) from 0, then the stereo ones.
     pub const ST_MTX: usize = 4;
 }
@@ -1769,6 +1792,7 @@ fn dlive_name(spec: &ProfileSpec, kind: StripKind, slot: usize) -> Option<String
             let &(first, stereo) = layout.channel_inputs().get(s)?;
             Some(if stereo { format!("{}/{}", first + 1, first + 2) } else { format!("Ip{}", first + 1) })
         }
+        (StripKind::Aux, s) if s >= DLiveLayout::UFX_RETURNS_AT => Some(format!("Ufx{}Rtn", s - DLiveLayout::UFX_RETURNS_AT + 1)),
         (StripKind::Aux, s) => Some(format!("Fx{}Rtn", s + 1)),
         (StripKind::Bus, s) => {
             let (name, number) = layout.bus_name(s);
@@ -1817,7 +1841,8 @@ impl Palette {
 
 /// The Allen & Heath dLive (Firmware Reference Guide V2.12, the datasheets), as
 /// its FoH Template Show configures it: 128 inputs on 124 channels, 8 Groups, 16
-/// Aux, 8 FX sends, LR, 8 Matrices, 24 DCAs, 8 mute groups, 16 FX; its models
+/// Aux, 8 FX sends, LR, 8 Matrices, 24 DCAs, 8 mute groups, 24 FX (16 RackExtra, and
+/// the RackUltra card's 8 with their 8 stereo UFX sends and returns); its models
 /// (`livedaw_dsp::dlive`) in the order of its block diagram (`chain::DLIVE_*`),
 /// its 28-band GEQ after each mix's PEQ, its fader law, its sockets and names;
 /// the FX sends feed FX 1-8. Mixer Config, its own effects and its surface follow;
@@ -1846,6 +1871,8 @@ static DLIVE: ProfileSpec = ProfileSpec {
         SlotRange { kind: StripKind::Bus, first: dlive::AUX, count: 8, chain: chain::DLIVE_MIX, label: "AUX" },
         SlotRange { kind: StripKind::Bus, first: dlive::ST_AUX, count: 8, chain: chain::DLIVE_MIX, label: "STAUX" },
         SlotRange { kind: StripKind::Bus, first: dlive::FX, count: 8, chain: chain::DLIVE_FX_SEND, label: "FX" },
+        SlotRange { kind: StripKind::Bus, first: dlive::UFX, count: 8, chain: chain::DLIVE_FX_SEND, label: "UFX" },
+        SlotRange { kind: StripKind::Aux, first: dlive::UFX_RETURNS, count: 8, chain: chain::DLIVE_RETURN, label: "UFXR" },
         SlotRange { kind: StripKind::Matrix, first: dlive::ST_MTX, count: 4, chain: chain::DLIVE_MIX, label: "STMTX" },
     ],
     // The Groups start on LR at 0 dB, the Aux don't (Sidecar's reading).
@@ -2527,15 +2554,39 @@ mod dlive_tests {
         assert_eq!(profile.id(), "dlive");
         assert!(profile.fits(&layout.counts()));
         assert!(!profile.fits(&Counts::DLIVE));
-        assert_eq!(spec.counts.buses, 10);
+        assert_eq!(spec.counts.buses, 18, "10 mixes and the 8 UFX sends");
         assert_eq!(spec.counts.matrices, 3);
         assert_eq!(spec.fx_send_buses, &[7, 8, 9]);
         assert_eq!(spec.buses_to_main, 0..3);
         let name = |slot| dlive_name(spec, StripKind::Bus, slot).unwrap();
         assert_eq!([name(0), name(2), name(3), name(5), name(7), name(9)], ["Grp1", "StGrp1", "Aux1", "StAux1", "FX1", "StFX1"]);
+        assert_eq!([name(10), name(17)], ["UFX1", "UFX8"]);
+        assert_eq!(spec.label_at(StripKind::Bus, 10), ("UFX", 1));
         assert_eq!(dlive_name(spec, StripKind::Matrix, 2).unwrap(), "StMtx1");
         assert_eq!(spec.label_at(StripKind::Bus, 5), ("STAUX", 1));
         assert_eq!(spec.label_at(StripKind::Bus, 0), ("GRP", 1));
+    }
+
+    #[test]
+    fn the_rackultra_card_has_its_own_sends_and_returns() {
+        let e = console();
+        assert_eq!((e.strips(StripKind::Bus).len(), e.strips(StripKind::Aux).len()), (40, 24));
+        let source = |slot: usize| e.fx_params(slot).unwrap().source_left.load(Relaxed);
+        for i in [0, 7] {
+            assert_eq!(source(crate::ufx::UFX_FIRST + i), strip_source_input(StripKind::Bus, dlive::UFX + i, 0));
+        }
+        let spec = Profile::AhDLive(DLiveLayout::FOH).spec();
+        assert_eq!(dlive_name(spec, StripKind::Bus, dlive::UFX).unwrap(), "UFX1");
+        assert_eq!(dlive_name(spec, StripKind::Aux, 15).unwrap(), "Fx16Rtn");
+        assert_eq!(dlive_name(spec, StripKind::Aux, dlive::UFX_RETURNS).unwrap(), "Ufx1Rtn");
+        assert_eq!(spec.label_at(StripKind::Aux, 23), ("UFXR", 8));
+        let send = StripParams::new_in_slot_of(StripKind::Bus, dlive::UFX, spec);
+        assert!(send.stereo.load(Relaxed));
+        // Another Mixer Config moves the sends, and the engines follow them.
+        let layout = DLiveLayout { aux: 10, ..DLiveLayout::FOH };
+        assert_eq!(layout.ufx_at(), 34);
+        e.configure(&ConsoleConfig { profile: Profile::AhDLive(layout), counts: layout.counts() });
+        assert_eq!(source(crate::ufx::UFX_FIRST), strip_source_input(StripKind::Bus, 34, 0));
     }
 
     #[test]
@@ -2545,8 +2596,8 @@ mod dlive_tests {
         assert!(Profile::AhDLive(DLiveLayout::FOH).fits(&Counts::DLIVE));
         assert!(!Profile::AhDLive(DLiveLayout::FOH).fits(&Counts { buses: 16, ..Counts::DLIVE }));
         assert_eq!(p.counts.channels, 124, "120 mono, 4 stereo: 128 inputs");
-        assert_eq!(p.counts.buses, 32, "8 Groups, 16 Aux, 8 FX sends");
-        assert_eq!((p.counts.aux, p.counts.matrices), (16, 8));
+        assert_eq!(p.counts.buses, 40, "8 Groups, 16 Aux, 8 FX sends, 8 UFX sends");
+        assert_eq!((p.counts.aux, p.counts.matrices), (24, 8));
         assert_eq!((p.counts.dcas, p.counts.mute_groups, p.counts.fx), (24, 8, 24), "16 RackExtra and 8 RackUltra FX");
         assert_eq!(Counts::DLIVE.sanitised(), Counts::DLIVE);
     }
@@ -2624,7 +2675,9 @@ mod dlive_tests {
         assert_eq!(channels[0].params.eq().model_spec().unwrap().token, "DLVPEQ");
 
         let returns = e.strips(StripKind::Aux);
-        assert_eq!(returns.len(), 16);
+        assert_eq!(returns.len(), 24, "16 RackExtra and 8 RackUltra returns");
+        assert_eq!(returns[16].params.input_left.load(Relaxed), crate::sources::FX_RETURN_SOURCE_BASE + 32, "FX 17's");
+        assert_eq!(returns[16].name(), "Ufx1Rtn");
         assert_eq!(returns[15].params.input_left.load(Relaxed), crate::sources::FX_RETURN_SOURCE_BASE + 30);
         assert!(crate::sources::fx_return_channel(crate::sources::FX_RETURN_SOURCE_BASE + 31).is_some(), "FX 16's right side");
 
@@ -2635,6 +2688,7 @@ mod dlive_tests {
         assert_eq!(&stereo[8..16], [false; 8], "Aux 1-8");
         assert_eq!(&stereo[16..24], [true; 8], "StAux 1-8");
         assert_eq!(&stereo[24..32], [false; 8], "FX 1-8");
+        assert_eq!(&stereo[32..40], [true; 8], "UFX 1-8");
         assert_eq!(buses[4].name(), "StGrp1");
         assert_eq!(buses[31].name(), "FX8");
         let matrices = e.strips(StripKind::Matrix);

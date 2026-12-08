@@ -88,6 +88,29 @@ namespace dl
         bool led, shownOn = false;
     };
 
+    /** A Talk key: pressed and released as the engine's talk key (its Switch Mode: Auto holds or
+        latches, Push holds, Latch toggles); a click with no press (the keyboard, a test) is a short press. */
+    inline void wireTalkKey (Key& key, MixerEngine& engine, int path = 0)
+    {
+        struct Press { bool down = false, released = false; };
+        auto press = std::make_shared<Press>();
+        key.onStateChange = [&key, &engine, path, press]
+        {
+            if (key.isDown() == press->down)
+                return;
+            press->down = key.isDown();
+            press->released = ! press->down;
+            engine.talkKey (path, press->down);
+        };
+        key.onClick = [&engine, path, press]
+        {
+            if (std::exchange (press->released, false))
+                return; // its press and release did it
+            engine.talkKey (path, true);
+            engine.talkKey (path, false);
+        };
+    }
+
     /** A rotary: a dark fluted body, a scalloped top and a light at its centre. */
     class Rotary final : public juce::Component
     {

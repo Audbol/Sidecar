@@ -960,6 +960,9 @@ impl Engine {
             p.source_left.store(input, Relaxed);
             p.source_right.store(input, Relaxed);
         }
+        if let Some(layout) = spec.dlive_layout {
+            self.feed_ufx_sends(layout);
+        }
         // A PRO2's matrices 1-4 are its FX sends, in place of buses.
         for (p, &matrix) in self.controls.fx.iter().zip(spec.fx_send_matrices()) {
             let input = crate::routing::strip_source_input(StripKind::Matrix, matrix, 0);
@@ -1217,6 +1220,19 @@ impl Engine {
                         source.store(-1, Relaxed);
                     }
                 }
+            }
+        }
+        self.feed_ufx_sends(layout);
+    }
+
+    /// A dLive's UFX engines (FX 17-24), each fed from its own UFX send (the
+    /// RackUltra card's stereo sends, after the mixes: `DLiveLayout::ufx_at`).
+    fn feed_ufx_sends(&self, layout: crate::profile::DLiveLayout) {
+        for i in 0..crate::profile::DLiveLayout::UFX_SENDS {
+            let input = crate::routing::strip_source_input(StripKind::Bus, layout.ufx_at() + i, 0);
+            if let Some(p) = self.controls.fx.get(crate::ufx::UFX_FIRST + i) {
+                p.source_left.store(input, Relaxed);
+                p.source_right.store(input, Relaxed);
             }
         }
     }

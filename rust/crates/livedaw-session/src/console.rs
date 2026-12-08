@@ -2140,6 +2140,15 @@ pub fn apply_dlive_layout(engine: &Engine, layout: DLiveLayout, bridge: &mut dyn
     }
     console.remove_children("Buses");
     console.remove_children("Matrices");
+    // The Mains another Main mode doesn't have go with it (the LR stays).
+    if let Some(list) = console.child_mut("Mains") {
+        let kept: Vec<Element> =
+            list.children_named("Strip").filter(|m| usize::try_from(m.int_or("id", 0)).is_ok_and(|id| id < layout.main.mains())).cloned().collect();
+        list.remove_children("Strip");
+        for strip in kept {
+            list.add(strip);
+        }
+    }
     for tag in ["Channels", "Aux"] {
         if let Some(list) = console.child_mut(tag) {
             for strip in list.children_named_mut("Strip") {
@@ -2174,17 +2183,21 @@ fn read_config(console: &Element, warnings: &mut Vec<String>) -> ConsoleConfig {
     };
     let w = profile.spec().counts;
     let n = |name: &str, default: usize| usize::try_from(x.int_or(name, default as i32)).unwrap_or(default);
+    // A dLive's FX returns and UFX sends are its RackUltra card's too: a show saved
+    // before they were strips has 16 aux and no UFX sends, and gets them.
+    let dlive = matches!(profile, Profile::AhDLive(_));
+    let at_least = |name: &str, default: usize| if dlive { n(name, default).max(default) } else { n(name, default) };
     let counts = Counts {
         channels: n("channels", w.channels),
-        aux: n("aux", w.aux),
-        buses: n("buses", w.buses),
+        aux: at_least("aux", w.aux),
+        buses: at_least("buses", w.buses),
         mains: n("mains", w.mains),
         matrices: n("matrices", w.matrices),
         dcas: n("dcas", w.dcas),
         mute_groups: n("mgrps", w.mute_groups),
         // A dLive's FX are its engines, whatever the show says: one saved before its
         // RackUltra engines (FX 17-24) says 16, and is the same console still.
-        fx: if matches!(profile, Profile::AhDLive(_)) { w.fx } else { n("fx", w.fx) },
+        fx: if dlive { w.fx } else { n("fx", w.fx) },
     };
     // A plug-in host's size is its channel count.
     let profile = match profile {
