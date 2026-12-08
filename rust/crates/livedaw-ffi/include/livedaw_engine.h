@@ -516,6 +516,10 @@ struct LdPro2Source
     int32_t index;
 };
 static_assert (sizeof (LdPro2Source) == 16);
+/** A PRO2 user library (presets): ld_pro2_library_*. Its presets' kinds: a channel's detail areas (kPro2Area*),
+    an output's GEQ, an effects unit, a scope screen's selection. */
+struct LdPro2Library;
+constexpr int32_t kPro2PresetChannel = 0, kPro2PresetGeq = 1, kPro2PresetEffect = 2, kPro2PresetScope = 3;
 
 /** ABI 56: a dLive channel's Automatic Mic Mixer (ld_strip_amm). The settings are ignored on
     any other strip. gainDb and open are read-back, written by the audio thread each block. */
@@ -3193,6 +3197,29 @@ extern "C"
                                        const int32_t* scenes, int32_t sceneCount);
     /** The sections (kPro2Edit*) a strip of this kind (StripKind) has. */
     int32_t ld_pro2_editor_parts (int32_t kind);
+    /** A PRO2 user library (OM pp.88, 199-202): new, from a file (null with error), freed; SAVE / Save As to a file;
+        Import of another's presets (how many). */
+    LdPro2Library* ld_pro2_library_new (const uint8_t* name, size_t nameLen, const uint8_t* author, size_t authorLen);
+    void ld_pro2_library_free (LdPro2Library*);
+    LdPro2Library* ld_pro2_library_load (const uint8_t* path, size_t len, LdString** error);
+    bool ld_pro2_library_save (LdPro2Library*, const uint8_t* path, size_t len, LdString** error);
+    int32_t ld_pro2_library_import (LdPro2Library*, const LdPro2Library* other);
+    /** The library's name (0) or author (1); changed since saved; how many presets; delete one. */
+    LdString* ld_pro2_library_text (LdPro2Library*, int32_t which);
+    bool ld_pro2_library_dirty (LdPro2Library*);
+    int32_t ld_pro2_library_count (LdPro2Library*);
+    bool ld_pro2_library_delete (LdPro2Library*, int32_t i);
+    /** A preset's kind (kPro2Preset*; -1 none), a channel preset's channel type and areas; its type (0), name (1),
+        notes (2), author (3) or time (4). */
+    int32_t ld_pro2_preset_kind (LdPro2Library*, int32_t i, int32_t* stripKind, int32_t* areas);
+    LdString* ld_pro2_preset_text (LdPro2Library*, int32_t i, int32_t which);
+    /** STORE PRESET of a kind from the channel (its areas; an output's GEQ), effects unit `unit`, or scope screen `unit`
+        (0 Recall, 1 Store). text: name, notes, author, time. The preset's place; -1 nothing, -2 the name is taken
+        (again with overwrite). */
+    int32_t ld_pro2_preset_store (LdPro2Library*, Show*, const Engine*, int32_t kind, StripRefC strip, int32_t areas, int32_t unit,
+                                  const uint8_t* const* text, const size_t* lens, bool overwrite);
+    /** LOAD PRESET: preset i onto the channel, into effects unit `unit` or into scope screen `unit`, by its kind. */
+    bool ld_pro2_preset_load (LdPro2Library*, Show*, const Engine*, int32_t i, StripRefC strip, int32_t unit);
     /** A PRO2's copy: kPro2Area* bits of a channel (null: none of them). Free with ld_pro2_clip_free. */
     LdPro2Clip* ld_pro2_copy (const Engine*, StripRefC from, int32_t areas);
     void ld_pro2_clip_free (LdPro2Clip*);

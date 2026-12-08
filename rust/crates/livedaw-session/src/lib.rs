@@ -21,6 +21,7 @@ pub mod pro2_copy;
 pub mod pro2_editor;
 pub mod pro2_events;
 pub mod pro2_monitor;
+pub mod pro2_presets;
 pub mod pro2_safes;
 pub mod pro2_scenes;
 pub mod pro2_scope;

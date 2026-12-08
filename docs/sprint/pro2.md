@@ -33,6 +33,11 @@ Facts come from the PRO2 Owner's Manual (pages given); nothing of the maker's so
 - PRO2: the Input, Output, Group and Effects Sheets (the menu's Naming Sheet, Group Sheet and
   Effects Sheet): each channel's, group's, effects unit's and GEQ's name, typed or picked from a
   list, and colour from the palette; a VCA's or POPulation group's FILL gives its members its colour.
+- PRO2: the user library. The Preset Manager (home menu) makes, loads, saves, saves as and imports
+  preset libraries and deletes presets. store preset and load preset (beside the screen's title)
+  keep and bring back a channel's detail area (or the whole channel, from its overview), an output's
+  GEQ, an effects unit or a scope screen's selection; the scope screens' STORE PRESET and LOAD
+  PRESET work too. A name already taken asks before it overwrites.
 
 ## PLAN.md items finished or found
 
@@ -40,14 +45,15 @@ Facts come from the PRO2 Owner's Manual (pages given); nothing of the maker's so
   crossfades, crossfade groups, lock and the Show Editor are done.
 - Finished: "scene 0" (p.165).
 - Finished: "the naming, group and effects sheets" (p.213).
+- Finished: "Preset Manager (pp.199-202), with the scope screens' STORE PRESET and LOAD PRESET".
 - Found: a recall during a crossfade ends the crossfades of the controls the new scene sets;
   those it leaves (safes, recall scope) carry on. The manual doesn't say; this is Sidecar's reading.
 
 ## Completion estimate
 
-About 85 % (was about 80 %): events, crossfades, lock, the safe scene and the Show Editor were the
-largest missing part of the automation section; the sheets fill in the naming screens. Still
-missing: the Preset Manager (and the scope screens' presets), the other solos, surround.
+About 87 % (was about 80 %): events, crossfades, lock, the safe scene and the Show Editor were the
+largest missing part of the automation section; the sheets fill in the naming screens and the user
+library the presets. Still missing: the other solos, surround, and smaller screens and keys.
 
 ## Changes to shared files
 
@@ -97,8 +103,25 @@ missing: the Preset Manager (and the scope screens' presets), the other solos, s
   built. The screen access keys still open what they opened (the manual has inputs/outputs open the
   Input and Output Sheets and vcas the Group Sheet): an owner question, see above.
 
+## The user library: notes
+
+- Shared files: `livedaw-session/src/lib.rs` (`pub mod pro2_presets;`); `livedaw-session/src/pro2_copy.rs`
+  (the apply step shared as `apply_to`, `Clip::new` and `Clip::strip`, crate-only); `livedaw-ffi/src/pro2.rs`
+  (`ld_pro2_library_*`, `ld_pro2_preset_*`); the header (those, `LdPro2Library` and `kPro2Preset*`;
+  additive, ABI not bumped); `src/engine/Show.h/.cpp` (`pro2PresetStore`, `pro2PresetLoad`).
+- Sidecar's readings: libraries are `.pro2lib` files in Documents/Sidecar/Library/PRO2, and the last
+  one used opens again (the app's settings keep it). A channel preset holds the detail area shown (the
+  overview: the whole channel; the insert area has none, so all) and loads onto a channel of the same
+  type; a GEQ preset onto any output; an effect preset is the unit's type and settings, not its input
+  patch; one scope preset type serves both scope screens. A preset's author is the library's author.
+  The status bar's store preset and load preset sit left of the current scene; the GEQ rack's and
+  the effect window's own preset buttons aren't drawn (the status bar's work there).
+
 ## Test runs
 
 - 2026-12-08, slot pro2, the whole branch: build OK; LiveDAWTests "PRO2" (events, crossfades, lock,
   safe scene, the Show Editor, the sheets) passed; `cargo test -p livedaw-session -p livedaw-ffi`
   passed (with the new `pro2_events` and `pro2_editor` tests).
+- 2026-12-08, slot pro2, with the user library: build OK; LiveDAWTests "PRO2" passed; the Rust tests
+  passed (with `pro2_presets`) on a rerun. The first run had three `livedaw-ffi` tests time out under
+  the server's load (the recorder, the WING and X32 servers); they passed on the rerun.
