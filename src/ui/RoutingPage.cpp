@@ -796,6 +796,8 @@ void RoutingPage::select (Strip* s)
         if (strips[i].get() == s)
             selectedIndex = (int) i;
 
+    followInputSwitch();
+
     // Keep the selection on screen.
     const auto list = channelTargets();
     for (size_t i = 0; i < list.size(); ++i)
@@ -805,6 +807,22 @@ void RoutingPage::select (Strip* s)
             layoutTiles();
         }
     repaint();
+}
+
+void RoutingPage::followInputSwitch()
+{
+    // CHANNEL INPUT shows the input the channel listens to, so a patch reaches it: a scene
+    // that leaves a channel on its ALT input no longer takes the patch on its unheard MAIN.
+    followedStrip = selectedStrip();
+    followedAlt = followedStrip != nullptr && followedStrip->isAltSelected();
+    editAlt = followedAlt;
+    repaint();
+}
+
+void RoutingPage::patchChannel (Strip& s, int port)
+{
+    select (&s);
+    assignInput (port, false);
 }
 
 void RoutingPage::setMode (Mode m)
@@ -844,6 +862,9 @@ void RoutingPage::timerCallback()
     // INITIALIZE CONSOLE (or a reset console) locks the patch again, as the console's.
     if (lock.update())
         repaint();
+    if (mode == Mode::Channels)
+        if (const auto* s = selectedStrip(); s != followedStrip || (s != nullptr && s->isAltSelected() != followedAlt))
+            followInputSwitch();
 
     // The source meters (the page is their only reader): the group's tiles and
     // the selection. Only the meters that move are repainted: a whole page of
@@ -2617,27 +2638,12 @@ void RoutingPage::assignInput (int port, bool right)
     }
     else if (right)
         p.inputRight = port;
-    else if (MixerEngine::isStripSource (port))
-    {
-        // A bus, main or matrix is a stereo source (the WING's $BUS... mode ST):
-        // the channel takes its L and R, in stereo.
-        const int first = port - (port - ld::kStripSourceBase) % 2;
-        p.inputLeft = first;
-        p.inputRight = first + 1;
-        p.stereo = true;
-    }
-    else if (auto* src = sourceParams (port); src != nullptr && src->mode.load() != ld::kSourceMono)
-    {
-        // A stereo or mid/side source: the channel takes the pair, in stereo.
-        const int first = MixerEngine::sourcePort (MixerEngine::sourceIndex (port) & ~1);
-        p.inputLeft = first;
-        p.inputRight = first + 1;
-        p.stereo = true;
-    }
     else
     {
-        p.inputLeft = port;
-        p.inputRight = -1; // stereo channels take the next input
+        // The channel takes its source's mode, as on the WING: a bus, main or matrix
+        // ($BUS... mode ST) or a stereo / mid-side source gives it the pair, in
+        // stereo; a mono source the one port, mono.
+        ctx.engine.patchInput (*s, port);
     }
 
     if (autoAdvance && ! right)
@@ -2931,7 +2937,17 @@ void RoutingPage::mouseUp (const juce::MouseEvent& e)
         layoutTiles();
     }
     else if (mainKey.contains (pos) || altKey.contains (pos))
-        editAlt = altKey.contains (pos); // CHANNEL INPUT: which input of the channel the source grid patches
+    {
+        // CHANNEL INPUT: the channel's MAIN / ALT switch, the control HOME > INPUT has too
+        // (manual 5.4), and the input the source grid patches. A GLOBAL channel the global
+        // switch holds (no GLOBAL INPUT SELECT OVERRIDE), or the patch locked: the key only
+        // picks the input the grid patches.
+        editAlt = altKey.contains (pos);
+        if (auto* s = selectedStrip(); s != nullptr && ! lock.isLocked())
+            s->switchInput (editAlt);
+        followedStrip = selectedStrip();
+        followedAlt = followedStrip != nullptr && followedStrip->isAltSelected();
+    }
     else if (leftSelector.contains (pos))
         showGroupMenu (false);
     else if (rightSelector.contains (pos))

@@ -533,9 +533,12 @@ like the finish. The COMPACT is black, so it always shows the black finish. It f
     TRIM. The main meter and the LEDs are green below -18 dB and orange from -18 dB (no
     yellow). Gain reduction meters show the processor's own gain.
   - **ROUTING** (status-bar keys CHANNELS / SOURCES / OUTPUTS), laid out as the
-    console's: pick a channel, then its source. **MAIN / ALT** (CHANNEL INPUT) choose
-    which of the channel's two inputs you patch (the ALT input, WING INPUT SELECT, can
-    be a recorder playback channel). **+1 AUTO** moves on to the next channel; the
+    console's: pick a channel, then its source. **MAIN / ALT** (CHANNEL INPUT) are the
+    channel's own input switch, as on HOME > INPUT: they light the input the channel
+    listens to, which is the one you patch, and switch it when pressed (the ALT input,
+    WING INPUT SELECT, can be a recorder playback channel; a GLOBAL channel the global
+    switch holds keeps it, and the key only picks which input you patch). A channel
+    takes its source's mode: mono on a mono source, stereo on a pair. **+1 AUTO** moves on to the next channel; the
     lock (red when locked, green when open) protects the patch; as on the console it
     is locked on a new console and after INITIALIZE CONSOLE. Unlocked, **NONE**
     (clears the patch) and **M** / **ST** / **M/S** (the pairing of the channel's

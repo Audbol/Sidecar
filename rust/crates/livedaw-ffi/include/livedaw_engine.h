@@ -3240,6 +3240,8 @@ extern "C"
     AmmParams* ld_engine_amm (const Engine*);
     /** The MUTE key, MUTEGROUP/SIP OVERRIDE aware. */
     void ld_engine_press_mute (const Engine*, const Strip*);
+    /** A channel's MAIN input as ROUTING patches it: the channel takes its source's mode (MONO, or the pair in stereo). */
+    void ld_engine_patch_input (const Engine*, const Strip*, int32_t port);
     /** ABI 22: the global MAIN / ALT switch; switches the channels in GLOBAL INPUT SELECT ENABLE. */
     void ld_engine_set_global_alt (const Engine*, bool alt);
     /** Monitor paths (bit 0 = SPEAKERS, bit 1 = PHONES) DCA `dca` controls (named MON A: PHONES, MON B: SPEAKERS, MON LVL). */

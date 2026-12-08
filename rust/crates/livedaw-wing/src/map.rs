@@ -2663,6 +2663,22 @@ impl<'a> Console<'a> {
         }
     }
 
+    /// Whether the source a MAIN input patch names is a stereo (or mid/side)
+    /// pair's first source: Sidecar's sources by their pairing, the groups that
+    /// only share a port number here (AUX, SC, AES) by the mode kept for them.
+    /// None: OFF or a strip's signal (the channel keeps its mode).
+    fn source_paired(&self, group: &str, n: i32, src: i32) -> Option<bool> {
+        if src < 0 || livedaw_engine::routing::strip_source(src).is_some() {
+            return None;
+        }
+        if let Some(index) = u16::try_from(n).ok().and_then(|n| source_of(group, n)) {
+            let p = self.engine.sources().get(index)?;
+            return Some(p.mode.load(Relaxed) != source_mode::MONO && sources::pair_first(index) == index);
+        }
+        let Node::Row(row) = schema().resolve(&format!("/io/in/{group}/{n}/mode"), &NoModels)? else { return None };
+        Some(matches!(self.state.shadow_get(ShadowKey::Row(row)), Some(Value::Str(m)) if m != "M"))
+    }
+
     fn sibling(&self, row: u16, name: &str) -> Option<u16> {
         let s = schema();
         match s.child(s.parent(Node::Row(row)), name, &NoModels)? {
@@ -3760,6 +3776,13 @@ impl<'a> Console<'a> {
                 match port::wing_to_source(&g, k) {
                     Some(src) => {
                         left.store(src, Relaxed);
+                        // The MAIN input gives the channel its mode, as on the WING ($mode
+                        // follows the source): a remote sending a scene may set the sources'
+                        // modes before the patches, and a channel left stereo by its old
+                        // source would take the next port with a mono one.
+                        if let Some(paired) = (!alt).then(|| self.source_paired(&g, k, src)).flatten() {
+                            p.stereo.store(paired, Relaxed);
+                        }
                         let stereo = p.stereo.load(Relaxed);
                         right.store(if stereo && src >= 0 { src + 1 } else { -1 }, Relaxed);
                     }

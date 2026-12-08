@@ -338,6 +338,9 @@ public:
     void setSoloBus (int choice) noexcept;
     /** The MUTE key of a strip (MUTEGROUP/SIP OVERRIDE aware). */
     void pressMute (const Strip& strip) const noexcept { ld::ld_engine_press_mute (engine, strip.getHandle()); }
+    /** Patches a channel's MAIN input as ROUTING does: a strip's signal or a paired source
+        takes the pair, in stereo; a mono source the one port, and the channel is mono. */
+    void patchInput (const Strip& strip, int port) const noexcept { ld::ld_engine_patch_input (engine, strip.getHandle(), port); }
 
     /** Talkback: the talkback channel (input or aux; nullptr = OFF). */
     Strip* getTalkStrip() const noexcept;

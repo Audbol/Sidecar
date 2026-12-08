@@ -161,6 +161,11 @@ public:
     void showFxSends (int slot);
     /** CHANNELS (0), SOURCES (1) or OUTPUTS (2). */
     void showTab (int tab);
+    /** CHANNELS: selects channel `s` and patches `port` as a click on a source
+        tile does, to the input CHANNEL INPUT shows (the one the channel uses). */
+    void patchChannel (Strip& s, int port);
+    /** CHANNEL INPUT: true while the source grid patches the channel's ALT input. */
+    bool showsAltInput() const noexcept { return editAlt; }
 
 private:
     using Group = routing::Group;
@@ -246,6 +251,11 @@ private:
     bool autoAdvance = false;
     routing::PatchLock lock { ctx.engine };
     bool editAlt = false; // CHANNEL INPUT MAIN / ALT: which input the source grid patches
+    // The channel (and its MAIN / ALT switch) CHANNEL INPUT last followed: a
+    // scene, HOME > INPUT or the global switch moving the switch moves the keys.
+    const Strip* followedStrip = nullptr;
+    bool followedAlt = false;
+    void followInputSwitch();
     bool directPost = false; // OUTPUTS, CH / BUS DIRECT: PRE FADER (the default) or POST FADER
 
     juce::Rectangle<int> leftPanel, rightPanel, leftHeader, rightHeader, leftGrid, rightGrid;
