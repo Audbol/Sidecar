@@ -1095,6 +1095,15 @@ bool Show::recallPro2Safe()
     return done;
 }
 
+int Show::pro2EditorPaste (const std::vector<ld::LdPro2Source>& sources, int parts, const std::vector<int>& scenes)
+{
+    const int n = ld::ld_show_pro2_editor_paste (handle, engine.getHandle(), sources.data(), (int32_t) sources.size(), parts, scenes.data(),
+                                                 (int32_t) scenes.size());
+    if (n > 0)
+        changed();
+    return n;
+}
+
 void Show::sendTakenMidi()
 {
     if (const auto midi = takeString (ld::ld_show_take_midi (handle)); midi.isNotEmpty() && onSceneMidi)

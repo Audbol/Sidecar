@@ -1973,7 +1973,73 @@ juce::String Pro2Surface::groupName (int g) const
         const auto name = ctx.engine.getDcaName (g);
         return name.isNotEmpty() ? name : "VCA " + juce::String (g + 1);
     }
+    if (g >= kGroups)
+    {
+        const auto name = ctx.engine.getMuteGroupName (g - kGroups);
+        return name.isNotEmpty() ? name : "MUTE " + juce::String (g - kGroups + 1);
+    }
     return ctx.settings.getValue (settingsKey (g, "popName"), "POP " + juce::String (g - kVcas + 1));
+}
+
+void Pro2Surface::setGroupName (int g, const juce::String& name)
+{
+    if (g < 0)
+        return;
+    if (g < kVcas)
+        ctx.engine.setDcaName (g, name);
+    else if (g >= kGroups)
+        ctx.engine.setMuteGroupName (g - kGroups, name);
+    else if (name.isEmpty())
+        ctx.settings.removeValue (settingsKey (g, "popName"));
+    else
+        ctx.settings.setValue (settingsKey (g, "popName"), name);
+    changed();
+}
+
+int Pro2Surface::groupColourIndex (int g) const
+{
+    if (g < 0)
+        return 0;
+    if (g < kVcas)
+        return ctx.engine.getDca (g).colour.load();
+    return ctx.settings.getIntValue (settingsKey (g, "colour"), 0);
+}
+
+void Pro2Surface::setGroupColourIndex (int g, int index)
+{
+    if (g < 0)
+        return;
+    if (g < kVcas)
+        ctx.engine.getDca (g).colour.store (index);
+    else
+        ctx.settings.setValue (settingsKey (g, "colour"), index);
+    changed();
+}
+
+void Pro2Surface::fillGroupColour (int g)
+{
+    const int c = groupColourIndex (g);
+    if (c <= 0)
+        return;
+    for (auto* s : groupMembers (g))
+        s->setColourIndex (c);
+    changed();
+}
+
+juce::String Pro2Surface::unitName (const juce::String& unit) const { return ctx.settings.getValue ("pro2." + unit + ".name"); }
+
+void Pro2Surface::setUnitName (const juce::String& unit, const juce::String& name)
+{
+    ctx.settings.setValue ("pro2." + unit + ".name", name);
+    changed();
+}
+
+int Pro2Surface::unitColourIndex (const juce::String& unit) const { return ctx.settings.getIntValue ("pro2." + unit + ".colour", 0); }
+
+void Pro2Surface::setUnitColourIndex (const juce::String& unit, int index)
+{
+    ctx.settings.setValue ("pro2." + unit + ".colour", index);
+    changed();
 }
 
 bool Pro2Surface::isMember (int g, const Strip& s) const

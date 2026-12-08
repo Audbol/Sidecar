@@ -404,6 +404,11 @@ public:
     /** The safe scene, scene 0; whether it was the last recalled. */
     bool recallPro2Safe();
     bool isPro2SafeScene() const noexcept { return ld::ld_show_pro2_safe_scene (handle); }
+    /** The Show Editor's PASTE TO SCENES: sections (ld::kPro2Edit*) of the sources, as they are now, into the scenes
+        (indices); scenes that are files are left. How many scenes took something. */
+    int pro2EditorPaste (const std::vector<ld::LdPro2Source>& sources, int parts, const std::vector<int>& scenes);
+    /** The Show Editor's sections (ld::kPro2Edit*) a strip of this kind (StripKind as an int) has. */
+    static int getPro2EditorParts (int kind) noexcept { return ld::ld_pro2_editor_parts (kind); }
 
     //==============================================================================
     // Snippets

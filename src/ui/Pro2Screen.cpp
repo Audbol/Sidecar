@@ -95,7 +95,7 @@ namespace
     }
 
     const char* const kPageNames[] = { "", "Console Overview", "Automation", "Effects", "Graphic EQs", "Patching", "VCA Groups", "Hardware Safe", "Mute Groups",
-                                       "Recall Scope", "Store Scope", "Monitors", "Crossfade Groups" };
+                                       "Recall Scope", "Store Scope", "Monitors", "Crossfade Groups", "Show Editor", "Naming Sheet" };
     static_assert (std::size (kPageNames) == (size_t) Page::kCount);
 
     const juce::Colour kPink (0xffe86aa8);
@@ -246,6 +246,9 @@ Screen::Screen (UiContext& c, Pro2Surface& s) : ctx (c), surface (s)
             ctx.show.setPro2EventText (getEventScene(), cueEvent, false, nameEditor.getText());
         else if (editing == 4)
             ctx.show.pro2XfadeGroupOp (1, xfadeGroup, nameEditor.getText());
+        else if (editing == 5 && page == Page::Sheet)
+            if (const auto items = sheetItems(); juce::isPositiveAndBelow (sheetRow, (int) items.size()))
+                items[(size_t) sheetRow].setName (nameEditor.getText());
     };
     notesEditor.onTextChange = [this]
     {
@@ -261,12 +264,23 @@ void Screen::showPage (Page p)
 {
     if (p == Page::kCount)
         return;
+    if (editing == 5)
+        editing = 0;
     page = p;
     rebuild();
 }
 
+void Screen::showSheet (int which)
+{
+    sheet = juce::jlimit (0, 3, which);
+    sheetRow = sheetPick = sheetPalette = -1;
+    showPage (Page::Sheet);
+}
+
 juce::String Screen::getTitle() const
 {
+    if (page == Page::Sheet)
+        return juce::StringArray { "Input Sheet", "Output Sheet", "Group Sheet", "Effects Sheet" }[sheet];
     if (page != Page::Default)
         return kPageNames[(size_t) page];
     const int group = surface.getGroup();
@@ -1002,6 +1016,8 @@ void Screen::render()
         case Page::StoreScope: pageScope (true); break;
         case Page::Monitors:   pageMonitors(); break;
         case Page::XfadeGroups: pageXfadeGroups(); break;
+        case Page::ShowEditor: pageShowEditor(); break;
+        case Page::Sheet:      pageSheet(); break;
         case Page::kCount:     break;
     }
     if (surface.isStorePending())
@@ -1903,6 +1919,8 @@ void Screen::pageAutomation()
     });
     button ({ 6.0f, 636.0f, 41.0f, 24.0f }, "ZOOM LIST -", "zoom -", false, kLilac, [this] { setCueZoom (cueZoom - 1); });
     button ({ 51.0f, 636.0f, 41.0f, 24.0f }, "ZOOM LIST +", "zoom +", false, kLilac, [this] { setCueZoom (cueZoom + 1); });
+    // SHOW EDITOR (p.86): copy settings through the scenes.
+    fn (666.0f, "SHOW EDITOR", true, true, [this] { showPage (Page::ShowEditor); });
 
     // The cue list (pp.166-167): No., Skip, Lock, Type, Time, Name, Notes and the Edit column (the reorder picks).
     const juce::Rectangle<float> columns (96.0f, 134.0f, 922.0f, 20.0f);
@@ -2620,6 +2638,383 @@ void Screen::pageXfadeGroups()
     }
 }
 
+void Screen::pageShowEditor()
+{
+    // Show Editor (p.86, Appendix K): the sources on the left by type (pick any number), the Sections in the middle
+    // and the Scenelist on the right, each with ALL and NONE; PASTE TO SCENES puts the picked sections of the picked
+    // sources, as they are now, into the picked scenes. A section none of the picked sources has is greyed.
+    auto& show = ctx.show;
+    auto& e = ctx.engine;
+    text ({ 8.0f, 50.0f, 300.0f, 24.0f }, "Show Editor", kText, 14.0f, juce::Justification::centredLeft, true);
+
+    struct Item
+    {
+        juce::String id;
+        ld::LdPro2Source source {};
+        int parts = 0;
+    };
+    const auto same = [] (const ld::LdPro2Source& a, const ld::LdPro2Source& b)
+    {
+        return a.kind == b.kind && a.stripKind == b.stripKind && a.stripId == b.stripId && a.index == b.index;
+    };
+    const auto isPicked = [this, same] (const ld::LdPro2Source& s)
+    {
+        return std::any_of (editorSources.begin(), editorSources.end(), [&] (const ld::LdPro2Source& x) { return same (x, s); });
+    };
+    const auto strip = [] (int kind, const Strip& x)
+    {
+        const auto r = state::StripRef::of (x).toC();
+        ld::LdPro2Source s {};
+        s.kind = kind;
+        s.stripKind = r.kind;
+        s.stripId = r.id;
+        return s;
+    };
+
+    // The source tabs: inputs, aux returns, aux sends, matrices, masters, the GEQs, the effects units and the VCAs.
+    std::vector<std::pair<juce::String, std::vector<Item>>> tabs;
+    for (const auto& [kind, title] : { std::pair { StripKind::Channel, "Inputs" }, std::pair { StripKind::Aux, "Aux Returns" }, std::pair { StripKind::Bus, "Aux Sends" },
+                                       std::pair { StripKind::Matrix, "Matrices" }, std::pair { StripKind::Main, "Masters" } })
+    {
+        std::vector<Item> list;
+        for (const auto& x : e.getStrips (kind))
+            list.push_back ({ x->getKind() == StripKind::Main ? "MST" + juce::String (x->getNumber()) : kindId (*x), strip (0, *x), Show::getPro2EditorParts ((int) kind) });
+        tabs.push_back ({ title, std::move (list) });
+    }
+    std::vector<Item> geqs;
+    for (const auto kind : { StripKind::Bus, StripKind::Matrix, StripKind::Main })
+        for (const auto& x : e.getStrips (kind))
+            if (Pro2Surface::hasGeq (*x))
+                geqs.push_back ({ "GEQ " + (x->getKind() == StripKind::Main ? "MST" + juce::String (x->getNumber()) : kindId (*x)), strip (1, *x),
+                                  ld::kPro2EditEq | ld::kPro2EditRecallScope });
+    tabs.push_back ({ "GEQs", std::move (geqs) });
+    std::vector<Item> units;
+    for (int u = 0; u < kFxUnits; ++u)
+        units.push_back ({ "FX" + juce::String (u + 1), ld::LdPro2Source { 2, 0, 0, u }, ld::kPro2EditAll });
+    tabs.push_back ({ "Effects", std::move (units) });
+    std::vector<Item> vcas;
+    for (int v = 0; v < e.getNumDcas(); ++v)
+        vcas.push_back ({ "VCA" + juce::String (v + 1), ld::LdPro2Source { 3, 0, 0, v }, ld::kPro2EditAll });
+    tabs.push_back ({ "VCAs", std::move (vcas) });
+
+    editorTab = juce::jlimit (0, (int) tabs.size() - 1, editorTab);
+    for (int t = 0; t < (int) tabs.size(); ++t)
+    {
+        const juce::Rectangle<float> r (8.0f + 80.0f * (float) t, 80.0f, 76.0f, 24.0f);
+        const auto& list = tabs[(size_t) t].second;
+        const bool any = std::any_of (list.begin(), list.end(), [&] (const Item& i) { return isPicked (i.source); });
+        button (r, "tab " + tabs[(size_t) t].first, tabs[(size_t) t].first, t == editorTab, any ? kGreen : kLilac, [this, t]
+        {
+            editorTab = t;
+            rebuild();
+        });
+    }
+    const auto& list = tabs[(size_t) editorTab].second;
+    button ({ 8.0f, 112.0f, 60.0f, 20.0f }, "sources ALL", "ALL", false, kGreen, [this, list, isPicked]
+    {
+        for (const auto& i : list)
+            if (! isPicked (i.source))
+                editorSources.push_back (i.source);
+        rebuild();
+    });
+    button ({ 74.0f, 112.0f, 60.0f, 20.0f }, "sources NONE", "NONE", false, kRed, [this, list, same]
+    {
+        for (const auto& i : list)
+            editorSources.erase (std::remove_if (editorSources.begin(), editorSources.end(), [&] (const ld::LdPro2Source& x) { return same (x, i.source); }),
+                                 editorSources.end());
+        rebuild();
+    });
+    text ({ 146.0f, 112.0f, 490.0f, 20.0f }, list.empty() ? juce::String ("None here: an output's GEQ shows once a GEQ takes its EQ's place")
+                                                         : juce::String ((int) editorSources.size()) + " sources picked",
+          kDim, 11.0f, juce::Justification::centredLeft);
+    constexpr float cell = 42.0f, cellH = 18.0f, x0 = 8.0f;
+    const int perRow = 14;
+    for (int i = 0; i < (int) list.size(); ++i)
+    {
+        const auto& item = list[(size_t) i];
+        const bool wide = editorTab == 5; // the GEQs' names are longer
+        const int per = wide ? perRow / 2 : perRow;
+        const float w = wide ? cell * 2.0f + 2.0f : cell;
+        const juce::Rectangle<float> r (x0 + (float) (i % per) * (w + 2.0f), 140.0f + (float) (i / per) * (cellH + 2.0f), w, cellH);
+        const bool on = isPicked (item.source);
+        fill (r, on ? juce::Colour (0xff35c24d) : juce::Colour (0xff2b4da6), 2.0f);
+        text (r, item.id, kText, 10.0f, juce::Justification::centred, on);
+        const auto source = item.source;
+        spot ("source " + item.id, r, [this, source, on, same]
+        {
+            if (on)
+                editorSources.erase (std::remove_if (editorSources.begin(), editorSources.end(), [&] (const ld::LdPro2Source& x) { return same (x, source); }),
+                                     editorSources.end());
+            else
+                editorSources.push_back (source);
+            rebuild();
+        });
+    }
+
+    // The sections the picked sources have.
+    int available = 0;
+    for (const auto& t : tabs)
+        for (const auto& i : t.second)
+            if (isPicked (i.source))
+                available |= i.parts;
+    const std::pair<int, const char*> sections[] = { { ld::kPro2EditConfig, "Config" },         { ld::kPro2EditDyn, "Comp. / Output Dyn." },
+                                                     { ld::kPro2EditGate, "Gates" },            { ld::kPro2EditEq, "EQs" },
+                                                     { ld::kPro2EditAuxSends, "Aux Sends" },    { ld::kPro2EditMtxSends, "Matrix Sends" },
+                                                     { ld::kPro2EditFader, "Fader Sections" }, { ld::kPro2EditRecallScope, "Recall Scope" },
+                                                     { ld::kPro2EditRouting, "Routing" } };
+    constexpr float sx = 660.0f, cx = 830.0f;
+    text ({ sx, 80.0f, 160.0f, 24.0f }, "Sections", kText, 12.0f, juce::Justification::centredLeft, true);
+    button ({ sx, 112.0f, 76.0f, 20.0f }, "sections ALL", "ALL", false, kGreen, [this]
+    {
+        editorParts = ld::kPro2EditAll;
+        rebuild();
+    });
+    button ({ sx + 80.0f, 112.0f, 76.0f, 20.0f }, "sections NONE", "NONE", false, kRed, [this]
+    {
+        editorParts = 0;
+        rebuild();
+    });
+    for (size_t k = 0; k < std::size (sections); ++k)
+    {
+        const int bit = sections[k].first;
+        const bool live = (available & bit) != 0, on = (editorParts & bit) != 0;
+        const juce::Rectangle<float> r (sx, 140.0f + 26.0f * (float) k, 156.0f, 22.0f);
+        fill (r, ! live ? kStrip : on ? juce::Colour (0xff35c24d) : juce::Colour (0xff2b4da6), 2.0f);
+        text (r.reduced (8.0f, 0.0f), sections[k].second, live ? kText : kDim, 11.0f, juce::Justification::centredLeft, on && live);
+        spot (juce::String ("section ") + sections[k].second, r, [this, bit]
+        {
+            editorParts ^= bit;
+            rebuild();
+        });
+    }
+
+    // The Scenelist: the stored scenes (not files added to the show).
+    std::vector<std::pair<int, juce::String>> scenes;
+    for (const auto& row : show.getPro2Rows())
+        if (row.scene >= 0)
+            if (const auto s = show.getScene (row.scene); s && s->item == Show::ItemKind::Snapshot)
+                scenes.push_back ({ row.scene, Show::pro2NumberText (row.number) + "  " + s->name });
+    editorScenes.erase (std::remove_if (editorScenes.begin(), editorScenes.end(),
+                                        [&] (int i) { return std::none_of (scenes.begin(), scenes.end(), [i] (const auto& s) { return s.first == i; }); }),
+                        editorScenes.end());
+    text ({ cx, 80.0f, 180.0f, 24.0f }, "Scenelist", kText, 12.0f, juce::Justification::centredLeft, true);
+    button ({ cx, 112.0f, 88.0f, 20.0f }, "scenes ALL", "ALL", false, kGreen, [this, scenes]
+    {
+        editorScenes.clear();
+        for (const auto& s : scenes)
+            editorScenes.push_back (s.first);
+        rebuild();
+    });
+    button ({ cx + 94.0f, 112.0f, 88.0f, 20.0f }, "scenes NONE", "NONE", false, kRed, [this]
+    {
+        editorScenes.clear();
+        rebuild();
+    });
+    for (size_t k = 0; k < scenes.size() && k < 22; ++k)
+    {
+        const int index = scenes[k].first;
+        const bool on = std::find (editorScenes.begin(), editorScenes.end(), index) != editorScenes.end();
+        const juce::Rectangle<float> r (cx, 140.0f + 24.0f * (float) k, 182.0f, 20.0f);
+        fill (r, on ? juce::Colour (0xff35c24d) : juce::Colour (0xff2b4da6), 2.0f);
+        text (r.reduced (6.0f, 0.0f), scenes[k].second, kText, 10.5f, juce::Justification::centredLeft, on);
+        spot ("scene " + Show::pro2NumberText (show.getPro2Number (index)), r, [this, index, on]
+        {
+            if (on)
+                editorScenes.erase (std::remove (editorScenes.begin(), editorScenes.end(), index), editorScenes.end());
+            else
+                editorScenes.push_back (index);
+            rebuild();
+        });
+    }
+    if (scenes.empty())
+        text ({ cx, 140.0f, 182.0f, 40.0f }, "No stored scenes", kDim, 11.0f, juce::Justification::centredLeft);
+
+    const int parts = editorParts & available;
+    const bool ready = ! editorSources.empty() && parts != 0 && ! editorScenes.empty();
+    button ({ sx, 392.0f, 156.0f, 36.0f }, "PASTE TO SCENES", "PASTE TO SCENES", ready, ready ? kOrange : kDim, ready ? std::function<void()> ([this, parts]
+    {
+        const int n = ctx.show.pro2EditorPaste (editorSources, parts, editorScenes);
+        editorMessage = n == 1 ? juce::String ("Pasted into 1 scene") : "Pasted into " + juce::String (n) + " scenes";
+        rebuild();
+    })
+                                                                                                                                          : std::function<void()> {});
+    if (editorMessage.isNotEmpty())
+        text ({ sx, 434.0f, 160.0f, 36.0f }, editorMessage, kYellow, 11.0f, juce::Justification::centredLeft, true);
+}
+
+std::vector<Screen::SheetItem> Screen::sheetItems()
+{
+    // The sheet's lines: the input channels; the aux returns, aux sends, matrices and masters; the VCA, POPulation and
+    // auto-mute groups; the effects units and the GEQs (the outputs whose GEQ takes the PEQ's place).
+    std::vector<SheetItem> items;
+    auto& e = ctx.engine;
+    const auto strips = [&] (StripKind kind)
+    {
+        for (const auto& x : e.getStrips (kind))
+        {
+            auto* s = x.get();
+            items.push_back ({ x->getKind() == StripKind::Main ? "MST" + juce::String (x->getNumber()) : kindId (*x), [s] { return s->getName(); },
+                               [s] (const juce::String& n) { s->setName (n); }, [s] { return s->getColourIndex(); }, [s] (int c) { s->setColourIndex (c); }, -1 });
+        }
+    };
+    auto* sf = &surface;
+    const auto unit = [&] (const juce::String& id, const juce::String& key)
+    {
+        items.push_back ({ id, [sf, key] { return sf->unitName (key); }, [sf, key] (const juce::String& n) { sf->setUnitName (key, n); },
+                           [sf, key] { return sf->unitColourIndex (key); }, [sf, key] (int c) { sf->setUnitColourIndex (key, c); }, -1 });
+    };
+    switch (sheet)
+    {
+        case 0: strips (StripKind::Channel); break;
+        case 1:
+            for (const auto kind : { StripKind::Aux, StripKind::Bus, StripKind::Matrix, StripKind::Main })
+                strips (kind);
+            break;
+        case 2:
+            for (int g = 0; g < kGroups + kAutoMutes; ++g)
+            {
+                const juce::String id = g < kVcas ? "VCA" + juce::String (g + 1) : g < kGroups ? "POP" + juce::String (g - kVcas + 1) : "MUTE" + juce::String (g - kGroups + 1);
+                items.push_back ({ id, [sf, g] { return sf->groupName (g); }, [sf, g] (const juce::String& n) { sf->setGroupName (g, n); },
+                                   [sf, g] { return sf->groupColourIndex (g); }, [sf, g] (int c) { sf->setGroupColourIndex (g, c); }, g < kGroups ? g : -1 });
+            }
+            break;
+        default:
+            for (int u = 0; u < kFxUnits; ++u)
+                unit ("FX" + juce::String (u + 1), "fx." + juce::String (u + 1));
+            for (const auto kind : { StripKind::Bus, StripKind::Matrix, StripKind::Main })
+                for (const auto& x : e.getStrips (kind))
+                    if (Pro2Surface::hasGeq (*x))
+                        unit ("GEQ " + (x->getKind() == StripKind::Main ? "MST" + juce::String (x->getNumber()) : kindId (*x)), Pro2Surface::geqUnit (*x));
+            break;
+    }
+    return items;
+}
+
+void Screen::pageSheet()
+{
+    // The Input, Output, Group and Effects Sheets (pp.75, 86, 150, 213): each line's name (typed in, or picked from the
+    // name list by its list button) and colour (its palette); a VCA's or POPulation group's FILL gives its members its colour.
+    // Sidecar's reading: the name lists are Sidecar's own (the console's Set Name Lists preference isn't built).
+    const auto items = sheetItems();
+    static const char* const kTabs[] = { "Inputs", "Outputs", "Groups", "Effects" };
+    text ({ 8.0f, 50.0f, 300.0f, 24.0f }, getTitle(), kText, 14.0f, juce::Justification::centredLeft, true);
+    for (int t = 0; t < 4; ++t)
+        button ({ 620.0f + 100.0f * (float) t, 50.0f, 96.0f, 24.0f }, juce::String ("sheet ") + kTabs[t], kTabs[t], t == sheet, kLilac, [this, t] { showSheet (t); });
+    if (items.empty())
+        return;
+    const int perColumn = (int) (items.size() + 1) / 2;
+    const float rowH = juce::jmin (22.0f, 640.0f / (float) perColumn);
+    for (int i = 0; i < (int) items.size(); ++i)
+    {
+        const auto& item = items[(size_t) i];
+        const float x = i < perColumn ? 8.0f : 516.0f, y = 84.0f + rowH * (float) (i % perColumn);
+        const float h = rowH - 2.0f;
+        text ({ x, y, 64.0f, h }, item.id, kText, 11.0f, juce::Justification::centredLeft, true);
+        button ({ x + 66.0f, y, 34.0f, h }, "list " + item.id, "list", sheetPick == i, kLilac, [this, i]
+        {
+            sheetPick = sheetPick == i ? -1 : i;
+            sheetPalette = -1;
+            rebuild();
+        });
+        const juce::Rectangle<float> name (x + 104.0f, y, 230.0f, h);
+        if (editing == 5 && sheetRow == i)
+        {
+            nameArea = name;
+            fill (name, juce::Colours::white);
+        }
+        else
+        {
+            fill (name, kStrip, 2.0f);
+            text (name.reduced (6.0f, 0.0f), item.name(), kText, 11.0f, juce::Justification::centredLeft);
+        }
+        spot ("name " + item.id, name, [this, i, n = item.name()]
+        {
+            editing = 5;
+            sheetRow = i;
+            nameEditor.setText (n, false);
+            rebuild();
+        });
+        const int c = item.colour();
+        const juce::Rectangle<float> swatch (x + 338.0f, y, 60.0f, h);
+        fill (swatch, c > 0 ? consoleColour (c) : kDim, 2.0f);
+        text (swatch, c > 0 ? consoleColourName (c) : juce::String ("none"), c > 0 ? textOn (consoleColour (c)) : kInk, 9.0f, juce::Justification::centred);
+        spot ("colour " + item.id, swatch, [this, i]
+        {
+            sheetPalette = sheetPalette == i ? -1 : i;
+            sheetPick = -1;
+            rebuild();
+        });
+        if (item.fillGroup >= 0)
+            button ({ x + 402.0f, y, 40.0f, h }, "fill " + item.id, "FILL", false, kGreen, [this, g = item.fillGroup]
+            {
+                surface.fillGroupColour (g);
+                rebuild();
+            });
+    }
+
+    // The name list or the palette of a line, as a window.
+    if (juce::isPositiveAndBelow (sheetPick, (int) items.size()))
+    {
+        static const char* const kInputs[] = { "Kick In", "Kick Out", "Snare Top", "Snare Bot", "Hi-Hat", "Tom 1", "Tom 2", "Floor Tom", "OH L", "OH R", "Bass DI", "Bass Mic",
+                                               "E Gtr", "A Gtr", "Keys L", "Keys R", "Synth", "Lead Vox", "BV 1", "BV 2", "BV 3", "Brass", "Playback L", "Playback R" };
+        static const char* const kOutputs[] = { "FOH L", "FOH R", "Sub", "Front Fill", "Delay", "Wedge 1", "Wedge 2", "Wedge 3", "Side Fill L", "Side Fill R", "IEM 1", "IEM 2",
+                                                "IEM 3", "Drum Fill", "Record L", "Record R", "Broadcast", "Lobby", "Reverb", "FX Return" };
+        static const char* const kGroupNames[] = { "Drums", "Bass", "Guitars", "Keys", "Vocals", "BVs", "Brass", "Band", "FX", "Playback", "Speech", "Audience" };
+        static const char* const kUnits[] = { "Reverb", "Vocal Plate", "Drum Room", "Hall", "Delay", "Tap Delay", "Chorus", "Doubler", "FOH GEQ", "Wedge GEQ" };
+        std::vector<juce::String> names;
+        if (sheet == 0)
+            names.assign (std::begin (kInputs), std::end (kInputs));
+        else if (sheet == 1)
+            names.assign (std::begin (kOutputs), std::end (kOutputs));
+        else if (sheet == 2)
+            names.assign (std::begin (kGroupNames), std::end (kGroupNames));
+        else
+            names.assign (std::begin (kUnits), std::end (kUnits));
+        const juce::Rectangle<float> w (262.0f, 200.0f, 500.0f, 60.0f + 28.0f * (float) ((names.size() + 3) / 4));
+        fill (w, juce::Colour (0xff2c3070), 4.0f);
+        text ({ w.getX() + 12.0f, w.getY() + 8.0f, 300.0f, 20.0f }, items[(size_t) sheetPick].id + ": pick a name", kText, 12.0f, juce::Justification::centredLeft, true);
+        for (size_t k = 0; k < names.size(); ++k)
+        {
+            const juce::Rectangle<float> r (w.getX() + 12.0f + 120.0f * (float) (k % 4), w.getY() + 36.0f + 28.0f * (float) (k / 4), 114.0f, 24.0f);
+            button (r, "pick " + names[k], names[k], false, kLilac, [this, n = names[k], set = items[(size_t) sheetPick].setName]
+            {
+                set (n);
+                sheetPick = -1;
+                rebuild();
+            });
+        }
+        button ({ w.getRight() - 72.0f, w.getY() + 6.0f, 60.0f, 22.0f }, "pick CLOSE", "CLOSE", false, kRed, [this]
+        {
+            sheetPick = -1;
+            rebuild();
+        });
+    }
+    else if (juce::isPositiveAndBelow (sheetPalette, (int) items.size()))
+    {
+        const int count = palette::count();
+        const juce::Rectangle<float> w (262.0f, 200.0f, 500.0f, 64.0f + 34.0f * (float) ((count + 5) / 6));
+        fill (w, juce::Colour (0xff2c3070), 4.0f);
+        text ({ w.getX() + 12.0f, w.getY() + 8.0f, 300.0f, 20.0f }, items[(size_t) sheetPalette].id + ": pick a colour", kText, 12.0f, juce::Justification::centredLeft, true);
+        for (int k = 1; k <= count; ++k)
+        {
+            const juce::Rectangle<float> r (w.getX() + 12.0f + 80.0f * (float) ((k - 1) % 6), w.getY() + 36.0f + 34.0f * (float) ((k - 1) / 6), 74.0f, 28.0f);
+            fill (r, consoleColour (k), 2.0f);
+            text (r, consoleColourName (k), textOn (consoleColour (k)), 9.5f, juce::Justification::centred);
+            spot ("palette " + juce::String (k), r, [this, k, set = items[(size_t) sheetPalette].setColour]
+            {
+                set (k);
+                sheetPalette = -1;
+                rebuild();
+            });
+        }
+        button ({ w.getRight() - 72.0f, w.getY() + 6.0f, 60.0f, 22.0f }, "palette CLOSE", "CLOSE", false, kRed, [this]
+        {
+            sheetPalette = -1;
+            rebuild();
+        });
+    }
+}
+
 void Screen::setAutomationMessage (const juce::String& m)
 {
     automationMessage = m;
@@ -3056,7 +3451,7 @@ void Screen::pageEffects()
                 for (float y : { unit.getY() + 12.0f, unit.getBottom() - 18.0f })
                     g->fillEllipse (x, y, 6.0f, 6.0f);
         }
-        text ({ unit.getX() + 8.0f, unit.getY() + 4.0f, 200.0f, 18.0f }, "FX " + juce::String (u + 1) + "   " + (loaded ? spec.name : juce::String ("empty")), loaded ? textOn (c) : kDim, 13.0f, juce::Justification::centredLeft, true);
+        text ({ unit.getX() + 8.0f, unit.getY() + 4.0f, 200.0f, 18.0f }, "FX " + juce::String (u + 1) + "   " + (surface.unitName ("fx." + juce::String (u + 1)).isNotEmpty() ? surface.unitName ("fx." + juce::String (u + 1)) + "  " : juce::String()) + (loaded ? spec.name : juce::String ("empty")), loaded ? textOn (c) : kDim, 13.0f, juce::Justification::centredLeft, true);
         if (loaded)
         {
             auto& params = fx.params (u);
@@ -3294,7 +3689,8 @@ void Screen::pageGroups()
         const bool isSelected = surface.getGroup() == group;
         fill (r, isSelected ? kStripSel : kStrip, 4.0f);
         const auto n = juce::String (group + 1);
-        const auto c = vca ? consoleColour (ctx.engine.getDca (group).colour.load()) : juce::Colour (0xffd8dcff);
+        const int colour = surface.groupColourIndex (group);
+        const auto c = vca || colour > 0 ? consoleColour (colour) : juce::Colour (0xffd8dcff);
         const auto name = r.withHeight (30.0f).reduced (4.0f, 4.0f);
         fill (name, c);
         text (name, surface.groupName (group), textOn (c), 13.0f, juce::Justification::centred, true);
@@ -3800,15 +4196,24 @@ void Screen::guiMenu()
         };
     };
     std::vector<std::vector<Option>> subs (6);
-    subs[0].push_back ({ "Naming Sheet", {} });
+    const auto goSheet = [this] (int which) -> std::function<void()>
+    {
+        return [this, which]
+        {
+            menuOpen = false;
+            submenu = -1;
+            showSheet (which);
+        };
+    };
+    subs[0].push_back ({ "Naming Sheet", goSheet (0) });
     for (int b = 0; b < kInputBanks; ++b)
         subs[0].push_back ({ juce::String (b * 8 + 1) + "-" + juce::String (b * 8 + 8), bank (b) });
-    subs[1].push_back ({ "Naming Sheet", {} });
+    subs[1].push_back ({ "Naming Sheet", goSheet (1) });
     for (int b = kInputBanks; b < kBanks; ++b)
         subs[1].push_back ({ surface.bankName (b).replace (" - ", "-"), bank (b) });
-    subs[2] = { { "Group Sheet", {} }, { "VCA Groups", go (Page::Groups) }, { "Mute Groups", go (Page::MuteGroups) } };
-    subs[3] = { { "Effects Sheet", {} }, { "Graphic EQs", go (Page::Geq) }, { "Effects", go (Page::Effects) } };
-    subs[4] = { { "Automation", go (Page::Automation) }, { "Show Editor", {} }, { "Crossfade Groups", go (Page::XfadeGroups) }, { "Hardware Safe", go (Page::Safes) }, { "Store Scope", go (Page::StoreScope) }, { "Recall Scope", go (Page::RecallScope) } };
+    subs[2] = { { "Group Sheet", goSheet (2) }, { "VCA Groups", go (Page::Groups) }, { "Mute Groups", go (Page::MuteGroups) } };
+    subs[3] = { { "Effects Sheet", goSheet (3) }, { "Graphic EQs", go (Page::Geq) }, { "Effects", go (Page::Effects) } };
+    subs[4] = { { "Automation", go (Page::Automation) }, { "Show Editor", go (Page::ShowEditor) }, { "Crossfade Groups", go (Page::XfadeGroups) }, { "Hardware Safe", go (Page::Safes) }, { "Store Scope", go (Page::StoreScope) }, { "Recall Scope", go (Page::RecallScope) } };
     subs[5] = { { "General", {} }, { "Admin", {} }, { "Upgrade", {} }, { "Shutdown System", {} } };
     const std::vector<Option> options { { "Default", go (Page::Default) }, { "Files", {} }, { "Input Channels", {}, 0 }, { "Mix & Outputs", {}, 1 },
                                         { "Control Groups", {}, 2 }, { "Rack Units", {}, 3 }, { "Automation", {}, 4 }, { "Preset Manager", {} },

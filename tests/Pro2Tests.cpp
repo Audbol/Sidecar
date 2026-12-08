@@ -214,7 +214,57 @@ public:
         expect (screen.press ("event 1.00 1") && screen.press ("DELETE") && show.getPro2EventCount (0) == 0);
         save (screen, "pro2-automation-events.png");
 
-        // Saved with the show: the events, the lock, the groups.
+        // The Show Editor (p.86), from the Automation screen: channel 2's Config (its trim), as it is now, into 1.00 only.
+        expectEquals (ch2.params.input.trimDb.load(), 0.0f);
+        screen.showPage (Page::Automation);
+        expect (screen.press ("SHOW EDITOR") && screen.getPage() == Page::ShowEditor);
+        expect (! screen.press ("PASTE TO SCENES"), "nothing picked yet");
+        ch2.params.input.trimDb = 6.0f;
+        expect (screen.press ("source IN2") && screen.press ("section Config") && screen.press ("scene 1.00"));
+        save (screen, "pro2-show-editor.png");
+        expect (screen.press ("PASTE TO SCENES"));
+        expectEquals (screen.getEditorMessage(), juce::String ("Pasted into 1 scene"));
+        ch2.params.input.trimDb = 0.0f;
+        show.recallScene (1);
+        expectEquals (ch2.params.input.trimDb.load(), 0.0f, "2.00 wasn't picked");
+        show.recallScene (0);
+        expectEquals (ch2.params.input.trimDb.load(), 6.0f, "1.00 took the trim");
+        // A VCA source: Config isn't a channel's here, but the membership goes with any section.
+        expect (screen.press ("sources NONE") && screen.press ("tab VCAs") && screen.press ("source VCA3") && screen.press ("scenes ALL"));
+        ch2.params.dcaMask.set (2, true);
+        expect (screen.press ("PASTE TO SCENES"));
+        expectEquals (screen.getEditorMessage(), juce::String ("Pasted into 2 scenes"));
+        ch2.params.dcaMask.set (2, false);
+        show.recallScene (1);
+        expect (ch2.params.dcaMask.contains (2), "2.00 took VCA 3's members");
+        ch2.params.dcaMask.set (2, false);
+
+        // The sheets (p.213): the Input Sheet from the menu, a name from the list and a colour from the palette.
+        screen.press ("home");
+        screen.press ("menu Input Channels");
+        expect (screen.press ("menu Input Channels > Naming Sheet") && screen.getPage() == Page::Sheet && screen.getSheet() == 0);
+        expectEquals (screen.getTitle(), juce::String ("Input Sheet"));
+        expect (screen.press ("list IN1") && screen.press ("pick Kick In"));
+        expectEquals (ch1.getName(), juce::String ("Kick In"));
+        expect (screen.press ("colour IN2") && screen.press ("palette 3"));
+        expectEquals (ch2.getColourIndex(), 3);
+        save (screen, "pro2-input-sheet.png");
+        // The Group Sheet: a POPulation group's name; a VCA's colour and FILL onto its members.
+        expect (screen.press ("sheet Groups") && screen.getSheet() == 2);
+        expect (screen.press ("list POP1") && screen.press ("pick Drums"));
+        expectEquals (skin.groupName (ui::pro2::kVcas), juce::String ("Drums"));
+        ch2.params.dcaMask.set (0, true);
+        expect (screen.press ("colour VCA1") && screen.press ("palette 5") && screen.press ("fill VCA1"));
+        expectEquals (ch2.getColourIndex(), 5);
+        expect (ch1.getColourIndex() != 5 || ch1.params.dcaMask.contains (0));
+        ch2.params.dcaMask.set (0, false);
+        // The Effects Sheet: an effects unit's name, on the Effects screen too.
+        expect (screen.press ("sheet Effects") && screen.press ("list FX1") && screen.press ("pick Reverb"));
+        expectEquals (skin.unitName ("fx.1"), juce::String ("Reverb"));
+        skin.setUnitName ("fx.1", {});
+        skin.setGroupName (ui::pro2::kVcas, {});
+        expect (screen.press ("home"));
+
         show.setPro2Locked (0, true);
         const auto xml = show.toXml();
         MixerEngine e2 (0);
