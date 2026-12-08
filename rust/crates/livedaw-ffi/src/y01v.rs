@@ -142,7 +142,9 @@ pub struct LdY01VEvent {
     /// buffer, the title in `title`); 4 set scene `value`'s title; 5 scene
     /// `value`'s title requested (127 the edit buffer's); 6 scene 00 is about to
     /// load (take the undo first; `ld_y01v_recall_initial` loads it); 7 effects
-    /// program `value` into EFFECT `data` (0-1); 8 key remote: key `value`, bit `data`.
+    /// program `value` into EFFECT `data` (0-1); 8 key remote: key `value`, bit `data`;
+    /// 9 a screen called (type 0x03): channel `value` (0-30), `data` the LCD screen
+    /// (0-17) times 8 plus its page (0-4).
     pub kind: i32,
     pub value: i32,
     pub data: i32,
@@ -187,6 +189,7 @@ pub unsafe extern "C" fn ld_y01v_event(p: *mut LdY01V, out: *mut LdY01VEvent, by
         Event::RecallInitial => ev(6, 0, 0),
         Event::RecallEffect(n, slot) => ev(7, n as i32, slot as i32),
         Event::Key(k, b) => ev(8, k as i32, b as i32),
+        Event::Screen(channel, lcd, page) => ev(9, channel as i32, lcd as i32 * 8 + page as i32),
     };
     true
 }
@@ -471,6 +474,20 @@ pub unsafe extern "C" fn ld_y01v_library_recall(p: *mut LdY01V, kind: i32, numbe
             done
         })
         .unwrap_or(false)
+    })
+}
+
+/// The surface recalled effects program `number` (1-99: 1-42 the presets, the 01V's types)
+/// into EFFECT `slot` (0-1): its function call goes out over MIDI (with parameter change
+/// Tx, p.283).
+///
+/// # Safety
+/// `p` is from `ld_y01v_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y01v_effect_recalled(p: *mut LdY01V, number: i32, slot: i32) {
+    let (Some(p), Ok(n), Ok(s)) = (p.as_mut(), u8::try_from(number), usize::try_from(slot)) else { return };
+    guard((), || {
+        p.with(|e, m| m.effect_recalled(e, n, s));
     })
 }
 

@@ -120,9 +120,12 @@ void Y01VMidi::flush()
             show.markRecallUndo();
             ld::ld_y01v_recall_initial (handle);
         }
-        // 7 (an effects program) and 8 (SEL and the function keys) would need
-        // the surface: the effect library has no MIDI list yet, and the keys
-        // select on its panel.
+        else if (ev.kind == 8 || ev.kind == 9)
+        {
+            // The panel's keys and screens (key remote, type 0x03): the surface takes them.
+            console.pushSurfaceCall ({ ev.kind, ev.value, ev.data });
+        }
+        // (7, an effects program, the protocol recalls itself.)
     }
 
     std::vector<uint8_t> out (4096);

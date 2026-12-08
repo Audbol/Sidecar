@@ -5,13 +5,14 @@
 //! What each category takes is Sidecar's reading (the manual names them only):
 //! ALL everything a scene holds of a channel (fader, ON, pan, ATT, the
 //! switches, delay, routing, EQ, dynamics, the sends); EQ the EQ with its ON,
-//! HPF and LPF and the ATT of its page; DELAY the delay and its ON; DYNAMICS
+//! HPF and LPF and the ATT of its page; DELAY the delay with its ON, MIX and
+//! FB.GAIN (the engine's, not in the edit buffer's bytes); DYNAMICS
 //! the processor with its type and ON; FADER the fader. A pan goes only
 //! between channels of a kind (mono or stereo: a stereo channel's two pans
 //! have no mono counterpart).
 
 use crate::params::{self, common, dyn_address, eq_address, is_stereo_input, send_address, DYN_LEN, STEREO_CH};
-use livedaw_engine::Engine;
+use livedaw_engine::{Engine, StripKind};
 
 /// The channels it works on: CH 1-12, 13/14, 15/16.
 pub const CHANNELS: usize = STEREO_CH + 2;
@@ -102,6 +103,22 @@ fn write(c: &Engine, f: &[(usize, u8)], values: &[u8]) {
     }
 }
 
+/// Channel `s`'s delay MIX and FB.GAIN (none for another category).
+fn delay_extras(c: &Engine, s: usize, what: Category) -> Option<[f32; 2]> {
+    if !matches!(what, Category::All | Category::Delay) {
+        return None;
+    }
+    let p = c.strip_at(StripKind::Channel, s)?;
+    Some([p.params.input.delay_mix.load(), p.params.input.delay_fb.load()])
+}
+
+fn set_delay_extras(c: &Engine, s: usize, v: Option<[f32; 2]>) {
+    if let (Some([mix, fb]), Some(p)) = (v, c.strip_at(StripKind::Channel, s)) {
+        p.params.input.delay_mix.store(mix);
+        p.params.input.delay_fb.store(fb);
+    }
+}
+
 /// Copies channel `from`'s `what` onto channel `to`. False for a channel out of range.
 pub fn copy(c: &Engine, from: usize, to: usize, what: Category) -> bool {
     if from >= CHANNELS || to >= CHANNELS {
@@ -110,6 +127,7 @@ pub fn copy(c: &Engine, from: usize, to: usize, what: Category) -> bool {
     if from != to {
         let values = read(c, &fields(from, what, to));
         write(c, &fields(to, what, from), &values);
+        set_delay_extras(c, to, delay_extras(c, from, what));
     }
     true
 }
@@ -124,6 +142,9 @@ pub fn swap(c: &Engine, a: usize, b: usize, what: Category) -> bool {
         let (va, vb) = (read(c, &fa), read(c, &fb));
         write(c, &fb, &va);
         write(c, &fa, &vb);
+        let (xa, xb) = (delay_extras(c, a, what), delay_extras(c, b, what));
+        set_delay_extras(c, b, xa);
+        set_delay_extras(c, a, xb);
     }
     true
 }
@@ -150,12 +171,18 @@ mod tests {
         params::set(&e, common(0, 7), 33);
         params::set(&e, dyn_address(0).unwrap(), 4); // a gate
         params::set(&e, common(3, 5), 0b0000_0001); // CH4: phase
+        let input = |s: usize| e.strip_at(StripKind::Channel, s).unwrap();
+        input(0).params.input.delay_mix.store(-50.0);
+        input(0).params.input.delay_fb.store(30.0);
         assert!(copy(&e, 0, 3, Category::Eq));
+        assert_eq!(input(3).params.input.delay_fb.load(), 0.0, "not the delay's FB.GAIN");
         assert_eq!(params::get(&e, eq_address(3).unwrap() + 1), 50);
         assert_eq!(params::get(&e, common(3, 5)), 0b0000_0101, "EQ on, the phase kept, no delay");
         assert_ne!(params::get(&e, common(3, 0)), 90, "not the fader");
         assert!(copy(&e, 0, 3, Category::Delay));
         assert_eq!((params::get(&e, common(3, 7)), params::get(&e, common(3, 5)) & DELAY_ON), (33, DELAY_ON));
+        let x = &input(3).params.input;
+        assert_eq!((x.delay_mix.load(), x.delay_fb.load()), (-50.0, 30.0), "MIX and FB.GAIN with it");
         assert!(copy(&e, 0, 3, Category::Fader));
         assert_eq!(params::get(&e, common(3, 0)), 90);
         assert_ne!(params::get(&e, dyn_address(3).unwrap()), 4);

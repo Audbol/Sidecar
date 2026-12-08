@@ -8,9 +8,10 @@
 //!   library fits the 4-band EQs only (CH 1-16, the returns, AUX 1-4, STEREO:
 //!   p.67); the dynamics library every dynamics processor (CH 1-16, AUX 1-4,
 //!   STEREO).
-//! * Effects: the user's programs only (the surface lists the 01V's effect
-//!   types as its presets and fills these); kept here so that the console's
-//!   memory is in one place.
+//! * Effects: 99 programs, 1-42 the presets (the 01V's effect types at their
+//!   initial values, in its list's order: [`effect_preset`]), 43-99 the user's,
+//!   kept here so that the console's memory is in one place. The surface lists
+//!   them; MIDI recalls, stores and dumps them by these numbers.
 //!
 //! The libraries are the console's memory, not a scene's (p.184): Sidecar
 //! keeps them in the app's settings, as [`Library::text`].
@@ -31,6 +32,26 @@ pub const LAST: u8 = 80;
 pub const FX_LAST: u8 = 99;
 /// A program's title: 12 characters (the bulk dumps' title, p.287).
 pub const TITLE: usize = 12;
+/// The effects library's presets, 1-42 (p.134; the user's are 43-99).
+pub const FX_PRESETS: u8 = 42;
+
+/// Effects preset `number`'s type (1-42): the 01V's types in its list's order
+/// (`livedaw_dsp::y01v::fx::FX_MODELS` after NONE and EXT).
+pub fn effect_preset(number: u8) -> Option<&'static ModelSpec> {
+    use livedaw_dsp::y01v::fx::FX_MODELS;
+    (1..=FX_PRESETS).contains(&number).then(|| &FX_MODELS[number as usize + 1])
+}
+
+/// The effects preset number of type `token` (1-42), if it is one of the 01V's.
+pub fn effect_number(token: &str) -> Option<u8> {
+    (1..=FX_PRESETS).find(|&n| effect_preset(n).is_some_and(|m| m.token == token))
+}
+
+/// A type only Effect 2 runs (p.134: HQ.PITCH and FREEZE; the dual pitch too, as the
+/// surface has it, p.119), so a program of it recalls only there.
+pub fn effect2_only(token: &str) -> bool {
+    matches!(token, "O1HQP" | "O1DUALP" | "O1FRZ")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

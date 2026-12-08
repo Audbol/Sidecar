@@ -2715,7 +2715,8 @@ extern "C"
         int32_t kind; // 0 recall scene `value`, 1 store into it, 2 its dump requested, 3 a dump of it
                       // (`size` bytes, `title`), 4 set its title, 5 its title requested, 6 scene 00 about
                       // to load (take the undo, then ld_y01v_recall_initial), 7 effect program `value`
-                      // into EFFECT `data`, 8 key remote: key `value`, bit `data`
+                      // into EFFECT `data`, 8 key remote: key `value`, bit `data`, 9 a screen
+                      // called (type 0x03): channel `value`, `data` the screen * 8 + its page
         int32_t value, data, size;
         char title[17];
     };
@@ -2755,6 +2756,8 @@ extern "C"
     bool ld_y01v_library_fits (LdY01V*, int32_t kind, int32_t strip);
     /** EQ or dynamics program `number` onto a strip (its function call goes out over MIDI). */
     bool ld_y01v_library_recall (LdY01V*, int32_t kind, int32_t number, int32_t strip);
+    /** The surface recalled effects program `number` (1-99) into EFFECT `slot` (0-1): its function call goes out. */
+    void ld_y01v_effect_recalled (LdY01V*, int32_t number, int32_t slot);
     /** A strip's EQ or dynamics into user program `number` (empty title: a default one). */
     bool ld_y01v_library_store (LdY01V*, int32_t kind, int32_t number, int32_t strip, const char* title, size_t len);
     /** A program as it is (an effect's): its model's token and values. */
@@ -2917,7 +2920,8 @@ extern "C"
     void ld_engine_console_osc_assign (const Engine*, int32_t kind, int32_t number, float left, float right);
     /** A console's own I/O as the engine plays it (set by its console text): `what` 0 output
         `index`'s delay in ms, 1 the cascade's first input port if it's on (else -1), 2 extra
-        monitor source `index` (-1 none). */
+        monitor source `index` (-1 none), 3 the monitor's LISTEN (1 PFL, 0 AFL), 4 main `index`'s
+        right side's own delay (-1: as its left). */
     float ld_engine_console_io (const Engine*, int32_t what, int32_t index);
     /** Any thread: TalkTag bits. */
     uint32_t ld_strip_talk_tags (const Strip*);

@@ -176,6 +176,8 @@ namespace y01v
         void pressFunction (Function);
         /** A function's page 1, as the AUTO SCREEN preferences bring it up (p.203). */
         void showFirstPage (Function);
+        /** A function's page `p` (from 0), as MIDI calls it (type 0x03). */
+        void showPage (Function, int p);
         void nextPage();
         int getPage() const noexcept { return page; }
         int getNumPages() const;
@@ -366,6 +368,15 @@ namespace y01v
         void drawEffectEdit();
         void buildPrePost();
         void drawPrePost();
+        /** AUX page 3, AUX 1-2 or 3-4 PAN (p.102): the channels' pans to a paired AUX. */
+        void buildAuxPan();
+        void drawAuxPan();
+        /** The AUX pair `pair` (0: 1/2, 1: 3/4) links each channel's and return's sends to its
+            two AUXes (p.101): level, PRE/POST, INPUT PAN LINK and a mono source's pan; the
+            left's go onto the right, or with `fromRight` the right's onto the left. */
+        void linkAuxSends (int pair, bool fromRight);
+        /** INPUT PAN LINK on the AUX pair `pair`'s PAN page. */
+        KnobBinding auxPanLink (int pair);
         void buildOscillator();
         void drawOscillator();
         void buildPreferences();
@@ -410,6 +421,11 @@ namespace y01v
         uint32_t monitorMaskOfEngine() const;
         /** The console's memory changed here: into the settings. */
         void saveMemory();
+        /** The panel's words in the console text alone (not the settings): the delays, the monitor. */
+        void savePanelText();
+        /** DELAY page 4's ON and time of output `output`: 0-1 STEREO OUT L and R, 2-5 OMNI OUT 1-4. */
+        KnobBinding outputDelayOn (int output);
+        KnobBinding outputDelayTime (int output);
         /** REMOTE page 1's banks to the MIDI memory (its bulk dump `I`), and back. */
         void pushInternalBanks();
         void pullInternalBanks();
@@ -505,6 +521,11 @@ namespace y01v
             /** OMNI OUT 1-4's delays (DELAY page 4, p.117): on, and in ms. */
             std::array<bool, 4> omniOn {};
             std::array<float, 4> omniMs {};
+            /** The STEREO OUT's left and right delays, each its own (DELAY page 4, p.91): on, and in ms. */
+            std::array<bool, 2> stOn {};
+            std::array<float, 2> stMs {};
+            /** MONITOR SETUP's LISTEN (p.78): the sources before their faders (PFL), else after (AFL). */
+            bool listenPfl = false;
             /** MONITOR SETUP's SOURCE switches (p.78): bit 0 STEREO OUT, 1 ST CASCADE IN, 2-5 AUX 1-4, 6-9 BUS 1-4. */
             uint32_t monitor = 1;
             /** STEREO CASCADE's ON/OFF and CH 13/14's FLIP (PAN/ROUT page 4, p.213). */
@@ -589,6 +610,9 @@ public:
     y01v::Fader& getFader (int i) { return *faders[(size_t) juce::jlimit (0, kStrips - 1, i)]; }
     y01v::Fader& getMasterFader() noexcept { return *masterFader; }
     y01v::Key* findKey (const juce::String& name) const;
+    /** What MIDI asks of the panel (Yamaha01V::SurfaceCall): kind 8 key `a` bit `b` of the key
+        remote, pressed; kind 9 screen `b` / 8 at page `b` % 8 with channel `a` (type 0x03). */
+    void midiCall (int kind, int a, int b);
     y01v::Knob& getKnob (const juce::String& name);
     /** The engine strip a physical strip works in this fader mode (nullptr: none). */
     Strip* stripAt (int i) const;
@@ -602,6 +626,9 @@ private:
     void bindInputs();
     void pressPad (int channel);
     void pressSolo (Strip*);
+    /** Type 0x03's screen (0-17) and page, its fader mode, and a function call's channel (0-30). */
+    void callScreen (int channel, int lcd, int page);
+    Strip* functionChannelStrip (int channel) const;
     /** The 15/16 - 2TR IN switch (p.77): CH 15/16 take the 2TR IN jacks. */
     void pressTwoTrack();
     y01v::Key& key (const juce::String& name, juce::Colour face, bool led, juce::Rectangle<int>);

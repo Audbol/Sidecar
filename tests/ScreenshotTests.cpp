@@ -912,9 +912,54 @@ public:
         expectEquals (display.getPage(), 0);
         skin.findKey ("AUX 1")->onClick();
         expectEquals (display.getPage(), 0);
-        expectEquals (display.getNumPages(), 2);
+        expectEquals (display.getNumPages(), 3);
         skin.findKey ("AUX 1")->onClick();
         expectEquals (display.getNumFields(), 16); // AUX PRE/POST: both returns can
+
+        // AUX page 3, AUX1-2 PAN (p.102): empty until AUX 1/2 are paired; then a pan each for
+        // CH 1-12, two for 13/14, 15/16 and the returns, and INPUT PAN LINK.
+        skin.findKey ("AUX 1")->onClick();
+        expectEquals (display.getPage(), 2);
+        expectEquals (display.getNumFields(), 0);
+        display.setPair (6, true);
+        display.rebuild();
+        display.tickLinks(); // primes the links
+        expectEquals (display.getNumFields(), 12 + 4 * 2 + 1);
+        shot ("y01v-aux-pan.png");
+        // The pair's sends move together; a mono channel's pan is one, a stereo one's two apart.
+        const float levelBefore = channels[2]->sends[4].levelDb.load();
+        channels[2]->sends[4].levelDb = -12.0f;
+        display.focusField (2); // CH 3
+        display.turn (-40);
+        display.focusField (13); // CH 13/14's outer
+        display.turn (40);
+        display.tickLinks();
+        expectWithinAbsoluteError (channels[2]->sends[5].levelDb.load(), -12.0f, 0.001f);
+        expectWithinAbsoluteError (channels[2]->sends[4].pan.load(), -100.0f, 0.001f);
+        expectWithinAbsoluteError (channels[2]->sends[5].pan.load(), -100.0f, 0.001f);
+        expectWithinAbsoluteError (channels[12]->sends[5].pan.load(), 100.0f, 0.001f);
+        expectWithinAbsoluteError (channels[12]->sends[4].pan.load(), 0.0f, 0.001f);
+        // The pair in the console text, where the engine plays it (livedaw_01v::console: the 41st number).
+        expectEquals (juce::StringArray::fromTokens (engine.getConsoleText(), " ", "")[41], juce::String ("1"));
+        // INPUT PAN LINK: CH 3's pan to the pair is its channel pan.
+        display.focusField (display.findField ("INPUT PAN LINK"));
+        display.enter();
+        expect (channels[2]->sends[4].panLink.load() && channels[2]->sends[5].panLink.load());
+        expect (! channels[12]->sends[4].panLink.load(), "the stereo channels keep their two pans");
+        channels[2]->params.pan = 50.0f;
+        display.focusField (2);
+        expectEquals (display.getFocusText(), juce::String ("R8"));
+        display.focusField (display.findField ("INPUT PAN LINK"));
+        display.enter();
+        expectEquals (display.getFocusText(), juce::String ("OFF"));
+        display.setPair (6, false);
+        channels[2]->params.pan = 0.0f;
+        for (int bus : { 4, 5 })
+        {
+            channels[2]->sends[(size_t) bus].levelDb = levelBefore;
+            channels[2]->sends[(size_t) bus].pan = 0.0f;
+            channels[12]->sends[(size_t) bus].pan = 0.0f;
+        }
 
         // OPTION I/O: 1-8 are CH 17-24, the rest do nothing.
         skin.findKey ("OPTION I/O")->onClick();
@@ -1200,7 +1245,7 @@ public:
         expectEquals (display.getNumFields(), 0);
         shot ("y01v-setup-wordclock.png");
         skin.findKey ("SETUP")->onClick();
-        expectEquals (display.getNumFields(), 10 + 2 + 4); // the sources, MONI TRIM and MONO, SOLO SETUP's four
+        expectEquals (display.getNumFields(), 10 + 3 + 4); // the sources, MONI TRIM, MONO and LISTEN, SOLO SETUP's four
         display.cursor (1, 0);              // from STEREO OUT to AUX 1: both play (p.78)
         display.enter();
         expectEquals (engine.speakers.source.load(), MixerEngine::monitorSourceIndex (StripKind::Main, 0));
@@ -1516,6 +1561,28 @@ public:
         channels[14]->sends[6].levelDb = 0.0f;
         skin.refreshAll();
         expect (channels[14]->sends[6].levelDb.load() <= -89.5f);
+
+        // MIDI's screens (type 0x03) and the key remote's panel keys, through the console's queue:
+        // EQ/ATT's page 2 with CH4, AUX 2's page with AUX 1 selected, the key remote's SEL1 and HOME.
+        {
+            auto& y = engine.getYamaha01V();
+            y.pushSurfaceCall ({ 9, 3, 11 * 8 + 1 });
+            for (auto call = y.takeSurfaceCall(); call; call = y.takeSurfaceCall())
+                skin.midiCall (call->kind, call->a, call->b);
+            expect (display.getFunction() == Function::EqAtt && display.getPage() == 1);
+            expect (rig.selected == channels[3].get());
+            skin.midiCall (9, 16, 3 * 8);
+            expect (skin.getFaderMode() == FaderMode::Aux2 && display.getFunction() == Function::Send);
+            expect (rig.selected == engine.getBuses()[4].get());
+            skin.midiCall (8, 4, 0);
+            skin.midiCall (8, 6, 6);
+            expect (skin.getFaderMode() == FaderMode::Home);
+            expect (rig.selected == channels[0].get());
+            skin.midiCall (8, 10, 4); // UTILITY
+            expect (display.getFunction() == Function::Utility);
+            rig.selected = channels[4].get();
+            skin.selectionChanged();
+        }
 
         display.showFirstPage (Function::EqAtt);
         shot ("y01v-surface.png");

@@ -3053,22 +3053,26 @@ impl Engine {
             let r = &mut a.monitor_ramps[path];
             let bus = &mut a.monitor[path];
             let hw = a.sources.hw_ptrs();
-            if index != r.source_index {
-                add_monitor_source(topo, hw, bus, r.source_index, r.source, 0.0, n);
+            // A console's monitor LISTEN (the 01V's MONITOR SETUP): its sources before their
+            // faders; a switch crossfades as a change of source does.
+            let pfl = self.console_io.monitor_pfl.load(Relaxed);
+            let was_pfl = std::mem::replace(self.console_io.monitor_pfl_last(path), pfl);
+            if index != r.source_index || pfl != was_pfl {
+                add_monitor_source(topo, hw, bus, r.source_index, r.source, 0.0, n, was_pfl);
                 r.source = 0.0;
                 r.source_index = index;
             }
-            add_monitor_source(topo, hw, bus, index, r.source, target, n);
+            add_monitor_source(topo, hw, bus, index, r.source, target, n, pfl);
             r.source = target;
             // A console's extra sources (the 01V's MONITOR SETUP), each as the SOURCE.
             for (extra, ramp) in self.console_io.monitor_sources.iter().zip(self.console_io.monitor_ramps(path).iter_mut()) {
                 let index = extra.load(Relaxed);
-                if index != ramp.0 {
-                    add_monitor_source(topo, hw, bus, ramp.0, ramp.1, 0.0, n);
+                if index != ramp.0 || pfl != was_pfl {
+                    add_monitor_source(topo, hw, bus, ramp.0, ramp.1, 0.0, n, was_pfl);
                     *ramp = (index, 0.0);
                 }
                 let t = if index >= 0 { target } else { 0.0 };
-                add_monitor_source(topo, hw, bus, index, ramp.1, t, n);
+                add_monitor_source(topo, hw, bus, index, ramp.1, t, n, pfl);
                 ramp.1 = t;
             }
         }
@@ -3305,7 +3309,7 @@ impl Engine {
             let bus = &mut a.monitor[mon];
             // ST: the stereo master's two sides.
             let st = gain(source::ST);
-            add_monitor_source(topo, hw, bus, 0, p.masters[mon][0], st, n);
+            add_monitor_source(topo, hw, bus, 0, p.masters[mon][0], st, n, false);
             p.masters[mon][0] = st;
             // MON: the mono master on both sides.
             let mono = gain(source::MONO);
@@ -3580,7 +3584,9 @@ unsafe fn solo_tap(s: &Strip, afl: bool, ch: usize, n: usize) -> &[f32] {
 }
 
 /// Adds monitor SOURCE `index` (a main, matrix, bus or aux output, or a pair of the
-/// inputs `hw`, as the channels take them) to a monitor path with a ramped gain.
+/// inputs `hw`, as the channels take them) to a monitor path with a ramped gain; `pfl`,
+/// a strip's signal before its fader and mute rather than its output.
+#[allow(clippy::too_many_arguments)]
 unsafe fn add_monitor_source(
     topo: &Topology,
     hw: &[*const f32],
@@ -3589,6 +3595,7 @@ unsafe fn add_monitor_source(
     last: f32,
     target: f32,
     n: usize,
+    pfl: bool,
 ) {
     if last == 0.0 && target == 0.0 {
         return;
@@ -3614,8 +3621,9 @@ unsafe fn add_monitor_source(
         return;
     }
     let [l, r] = bus;
-    add_with_gain_ramp(&mut l[..n], d.out(0, n), last, target);
-    add_with_gain_ramp(&mut r[..n], d.out(1, n), last, target);
+    let signal = |ch| if pfl { d.pfl(ch, n) } else { d.out(ch, n) };
+    add_with_gain_ramp(&mut l[..n], signal(0), last, target);
+    add_with_gain_ramp(&mut r[..n], signal(1), last, target);
 }
 
 /// Adds input port `port` (a hardware input; -1: none) to both sides of a monitor path with a
@@ -4171,12 +4179,78 @@ unsafe fn add_bus_send(bus: &Strip, s: &Strip, slot: usize, target: u32, late: O
             add_pair(bus, n, l, r, last, [level, level])
         }
         mode => {
-            let g = pre_gains(s, pan);
             let tap = if mode == send_mode::PRE { pdc_tap::TAP } else { pdc_tap::POST };
             let (l, r) = (tap_at(s, tap, target, 0, n), tap_at(s, tap, target, 1, n));
+            if let Some(g) = y01v_aux_gains(bus, s, slot, pan) {
+                add_folded(bus, n, l, r, last, [level * g[0], level * g[1]]);
+                return;
+            }
+            let g = pre_gains(s, pan);
             add_pair(bus, n, l, r, last, [level * g[0], level * g[1]]);
         }
     }
+}
+
+/// What a 01V's AUX send takes of its source's left and right (`add_folded` puts the
+/// sum on both of the bus's sides), or None for any other send. The 01V's AUXes are
+/// mono (Owner's Manual p.104): a mono source goes in whole and a stereo one (13/14,
+/// 15/16, the effects returns) as its two sides summed, the pan left alone. Paired
+/// (`Strip::pair_side`, p.101), the left bus and the right carry a stereo image: a mono
+/// source placed by the pan of its send to the left bus (the channel's pan with INPUT PAN
+/// LINK, the send's `pan_link`) by the console's mono law; a stereo source's left side
+/// by its send to the left bus's pan, its right side by its send to the right bus's (the
+/// inner and outer pans, p.102), each at unity on its own side at the extremes and on
+/// both at centre (Sidecar's reading: L16 / R16 keep the width at unity, CENTER both
+/// sums to mono as an unpaired AUX does). With INPUT PAN LINK a stereo source keeps its
+/// full width, balanced by its channel's pan.
+///
+/// # Safety
+/// A task after `s`'s stage.
+unsafe fn y01v_aux_gains(bus: &Strip, s: &Strip, slot: usize, pan: Option<f32>) -> Option<[f32; 2]> {
+    use crate::profile::y01v;
+    if bus.profile() != Profile::Yamaha01V || bus.kind() != StripKind::Bus || !(y01v::AUX..y01v::EFF).contains(&slot) {
+        return None;
+    }
+    let mono = s.dsp().mono_source();
+    let side = bus.pair_side.load(Relaxed);
+    if side != 1 && side != 2 {
+        return Some(if mono { [1.0, 0.0] } else { [1.0, 1.0] });
+    }
+    let pick = |g: (f32, f32)| if side == 1 { g.0 } else { g.1 };
+    // The pair's left bus is the odd one (AUX 1, 3: slots 4, 6).
+    let left = slot - (side as usize - 1);
+    let own_pan = |slot: usize| match s.sends.find(slot) {
+        Some(send) if !send.pan_link.load(Relaxed) => Some(send.pan.load() / 100.0),
+        Some(_) => None,
+        None => Some(0.0),
+    };
+    if mono {
+        let p = own_pan(left).unwrap_or_else(|| s.params.pan.load() / 100.0);
+        return Some([pick(s.spec().pan.gains(true, p)), 0.0]);
+    }
+    let unity = |p: f32| ((1.0 - p).clamp(0.0, 1.0), (1.0 + p).clamp(0.0, 1.0));
+    let (pl, pr) = match (own_pan(left), own_pan(left + 1)) {
+        (Some(pl), Some(pr)) => (pl, pr),
+        _ => {
+            // INPUT PAN LINK: full width, the channel's balance on top.
+            let (bl, br) = stereo_balance(pan.unwrap_or_else(|| s.params.pan.load() / 100.0));
+            return Some([pick(unity(-1.0)) * bl, pick(unity(1.0)) * br]);
+        }
+    };
+    Some([pick(unity(pl)), pick(unity(pr))])
+}
+
+/// Adds `l` and `r` at `target`'s gains to both of `dst`'s sides (a mono bus's send).
+unsafe fn add_folded(dst: &Strip, n: usize, l: &[f32], r: &[f32], last: &mut [f32; 2], target: [f32; 2]) {
+    let d = dst.dsp_mut();
+    for side in 0..2 {
+        let work = d.work_mut(side, n);
+        add_with_gain_ramp(work, l, last[0], target[0]);
+        if target[1] != 0.0 || last[1] != 0.0 {
+            add_with_gain_ramp(work, r, last[1], target[1]);
+        }
+    }
+    *last = target;
 }
 
 /// Main strip `index` in `mode` takes the channels before their pan, by [`main_gains`].
