@@ -365,6 +365,15 @@ public:
     bool isGanged (const Strip&) const;
     /** The gang's strips, in the order they joined (empty: no gang). */
     std::vector<Strip*> getGang() const;
+
+    /** The menu of a strip's or DCA's name (a right-click, or a long press lifted without a drag): a strip's
+        Rename..., Colour and Recall safe; the user layers it can join; in a layer, a spacer before it and taking it
+        out; the gang. `slot`: its place in the layer shown (-1: none). */
+    juce::PopupMenu getStripMenu (const state::FaderRef&, int slot);
+    /** What item `item` of that menu does. */
+    void stripMenuItem (const state::FaderRef&, int slot, int item);
+    static constexpr int kStripMenuRemove = 1000, kStripMenuSpacer = 1001, kStripMenuGang = 1002, kStripMenuEndGang = 1003,
+                         kStripMenuRename = 1004, kStripMenuSafe = 1005, kStripMenuColour = 1100; // + the palette index
     /** The view's keys (see above); true if used. */
     bool handleKey (const juce::KeyPress&);
     ToggleKey& getJumpKey() noexcept { return jumpKey; }
@@ -437,7 +446,7 @@ private:
     };
     Drop dropFor (juce::Point<int>) const;
     void showAddMenu (const state::FaderRef&);
-    /** The menu of a strip's or DCA's name (right-click, or a long press lifted without a drag). */
+    /** getStripMenu, shown at `screenArea`. */
     void showStripMenu (const state::FaderRef&, int slot, juce::Rectangle<int> screenArea);
     void updateEdgeScroll();
     DragPickup pickup;

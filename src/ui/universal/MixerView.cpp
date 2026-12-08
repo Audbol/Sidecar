@@ -4,6 +4,7 @@
 #include "dsp/DspUtils.h"
 #include "ui/ChainSummary.h"
 #include "ui/Knobs.h"
+#include "ui/StripCustomize.h"
 
 namespace livedaw::ui::universal
 {
@@ -643,8 +644,10 @@ void StripColumn::resized()
     fader.setKnobMode (knobsForced || area.getHeight() < 140);
     for (int s = 0; s < StripLayout::kNumSections; ++s)
     {
-        const auto& r = sections[(size_t) s];
-        dividers[(size_t) s]->setBounds (0, r.getBottom() - sizes::kTouch / 2, getWidth(), sizes::kTouch);
+        // Centred on the section's lower edge, inside the column (a collapsed section near the top leaves it less room).
+        const int edge = sections[(size_t) s].getBottom();
+        const int half = juce::jlimit (0, sizes::kTouch / 2, juce::jmin (edge, getHeight() - edge));
+        dividers[(size_t) s]->setBounds (0, edge - half, getWidth(), 2 * half);
     }
     sendKey.setBounds (body.getBounds().withHeight (juce::jmin (sizes::kTouch, juce::jmax (0, body.getHeight()))));
 }
@@ -1284,13 +1287,27 @@ void MixerView::showAddMenu (const state::FaderRef& ref)
                         });
 }
 
-void MixerView::showStripMenu (const state::FaderRef& ref, int slot, juce::Rectangle<int> screenArea)
+juce::PopupMenu MixerView::getStripMenu (const state::FaderRef& ref, int slot)
 {
-    // What a right-click or a long press on a strip's name opens: the layers it can be added to, and in a layer, taking it out and a gap before it.
-    const auto layers = ctx.show.layers.getUserLayers();
-    constexpr int kRemove = 1000, kSpacer = 1001, kGang = 1002, kClearGang = 1003;
     juce::PopupMenu menu;
     menu.setLookAndFeel (&lookAndFeelFor (theme));
+    // A strip's own: its name, colour and recall safe, as a console's strip menu has them.
+    auto* strip = ! ref.empty && ! ref.dca && ! ref.send ? state::findStrip (ctx.engine, ref.strip) : nullptr;
+    if (strip != nullptr)
+    {
+        menu.addSectionHeader (strip->getLabel() + (strip->getName().isNotEmpty() ? "  " + strip->getName() : juce::String()));
+        menu.addItem (kStripMenuRename, "Rename...");
+        juce::PopupMenu colours;
+        colours.setLookAndFeel (&lookAndFeelFor (theme));
+        for (int c = 1; c <= palette::count(); ++c)
+            colours.addColouredItem (kStripMenuColour + c, consoleColourName (c), consoleColour (c), true, strip->getColourIndex() == c);
+        menu.addSubMenu ("Colour", colours);
+        menu.addItem (kStripMenuSafe, "Recall safe", true, strip->params.recallSafe.load());
+    }
+    // The layers it can be added to, and in a layer, taking it out and a gap before it.
+    const auto layers = ctx.show.layers.getUserLayers();
+    if (! layers.empty() && strip != nullptr)
+        menu.addSeparator();
     for (int i = 0; i < (int) layers.size(); ++i)
     {
         const auto& have = layers[(size_t) i].faders;
@@ -1299,43 +1316,79 @@ void MixerView::showStripMenu (const state::FaderRef& ref, int slot, juce::Recta
     if (slot >= 0 && layerId.isNotEmpty())
     {
         menu.addSeparator();
-        menu.addItem (kSpacer, "Spacer before");
-        menu.addItem (kRemove, "Remove from this layer");
+        menu.addItem (kStripMenuSpacer, "Spacer before");
+        menu.addItem (kStripMenuRemove, "Remove from this layer");
     }
     // The gang (a strip's, not a DCA's).
-    auto* strip = ! ref.empty && ! ref.dca && ! ref.send ? state::findStrip (ctx.engine, ref.strip) : nullptr;
     if (strip != nullptr)
     {
         menu.addSeparator();
         auto* selected = ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr;
         if (isGanged (*strip))
-            menu.addItem (kGang, "Take out of the gang");
+            menu.addItem (kStripMenuGang, "Take out of the gang");
         else if (! gang.empty())
-            menu.addItem (kGang, "Add to the gang");
+            menu.addItem (kStripMenuGang, "Add to the gang");
         else
-            menu.addItem (kGang, selected != nullptr && selected != strip ? "Gang with " + selected->getLabel() : juce::String ("Start a gang"));
+            menu.addItem (kStripMenuGang, selected != nullptr && selected != strip ? "Gang with " + selected->getLabel() : juce::String ("Start a gang"));
         if (! gang.empty())
-            menu.addItem (kClearGang, "End the gang");
+            menu.addItem (kStripMenuEndGang, "End the gang");
     }
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (screenArea).withStandardItemHeight (sizes::kTouch).withMinimumWidth (220),
-                        [safe = juce::Component::SafePointer<MixerView> (this), ref, slot, layers] (int item)
+    return menu;
+}
+
+void MixerView::stripMenuItem (const state::FaderRef& ref, int slot, int item)
+{
+    auto* strip = ! ref.empty && ! ref.dca && ! ref.send ? state::findStrip (ctx.engine, ref.strip) : nullptr;
+    const auto layers = ctx.show.layers.getUserLayers();
+    if (item <= 0)
+        return;
+    if (item == kStripMenuEndGang)
+        clearGang();
+    else if (item == kStripMenuGang)
+    {
+        if (strip != nullptr)
+            toggleGang (*strip);
+    }
+    else if (item == kStripMenuRemove)
+        dragRemoveEntry (slot);
+    else if (item == kStripMenuSpacer)
+        dragAddSpacer (slot);
+    else if (item == kStripMenuRename)
+    {
+        if (strip != nullptr)
+            askForText (*this, "RENAME", (customize::goesToSource (*strip) ? "The source of " : juce::String()) + strip->getLabel() + ":", strip->getName(),
+                        [safe = juce::Component::SafePointer<MixerView> (this), r = ref.strip] (const juce::String& text)
                         {
-                            if (safe == nullptr || item <= 0)
+                            if (safe == nullptr)
                                 return;
-                            if (item == kGang || item == kClearGang)
-                            {
-                                if (item == kClearGang)
-                                    safe->clearGang();
-                                else if (auto* s = state::findStrip (safe->ctx.engine, ref.strip))
-                                    safe->toggleGang (*s);
-                            }
-                            else if (item == kRemove)
-                                safe->dragRemoveEntry (slot);
-                            else if (item == kSpacer)
-                                safe->dragAddSpacer (slot);
-                            else if (item <= (int) layers.size())
-                                safe->dragAddToLayer (ref, layers[(size_t) (item - 1)].id);
+                            if (auto* s = state::findStrip (safe->ctx.engine, r))
+                                customize::rename (safe->ctx.engine, *s, text);
+                            safe->refresh();
                         });
+    }
+    else if (item == kStripMenuSafe)
+    {
+        if (strip != nullptr)
+            strip->params.recallSafe = ! strip->params.recallSafe.load();
+    }
+    else if (item > kStripMenuColour && item <= kStripMenuColour + palette::count())
+    {
+        if (strip != nullptr)
+            customize::setColour (*strip, item - kStripMenuColour);
+    }
+    else if (item <= (int) layers.size())
+        dragAddToLayer (ref, layers[(size_t) (item - 1)].id);
+    refresh();
+}
+
+void MixerView::showStripMenu (const state::FaderRef& ref, int slot, juce::Rectangle<int> screenArea)
+{
+    getStripMenu (ref, slot).showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (screenArea).withStandardItemHeight (sizes::kTouch).withMinimumWidth (220),
+                                            [safe = juce::Component::SafePointer<MixerView> (this), ref, slot] (int item)
+                                            {
+                                                if (safe != nullptr)
+                                                    safe->stripMenuItem (ref, slot, item);
+                                            });
 }
 
 bool MixerView::dragAddSpacer (int slot)

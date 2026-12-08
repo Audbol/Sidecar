@@ -918,6 +918,10 @@ show only that DCA's strips until a filter key goes back, renaming and its colou
 **MUTE**, **SOLO** and its fader; a DCA has no meter, as on a console. The
 strips a DCA controls are chosen on their STRIP page in the inspector.
 
+A strip's menu (right-click or long-press its name tab) has **Rename...**, **Colour** and
+**Recall safe** (the name tab then says SAFE), the user layers it can be added to, and the
+gang's items below.
+
 A **gang** moves several strips together. Hold **Ctrl** or **Shift** and tap a strip's name
 tab: it joins the selected strip in a gang (another tap with Ctrl or Shift takes it out).
 The strip's menu (right-click or long-press its name tab) has the same, **Gang with...**,
@@ -1082,7 +1086,8 @@ matrices (X1...) it talks to, a key each: every one of the console's, up to 256 
 
 The show's scenes, the current one marked, with LINK, SKIP and tags shown. **GO**
 recalls the selected scene; **PREV** and **NEXT** recall the show's previous and next
-ones (skipping as the WING does). **ADD** captures the console as a new scene after the
+ones (skipping as the WING does). **UNDO RECALL** takes the last recall back, the console
+as it was before it (only what that recall changed); pressed again, it recalls it again. **ADD** captures the console as a new scene after the
 selected one, **STORE** captures it into the selected one, **RENAME** names it, **UP**
 and **DOWN** move it, and **REMOVE** deletes it. STORE and REMOVE ask first.
 

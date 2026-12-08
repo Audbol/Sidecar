@@ -1796,8 +1796,9 @@ pictures): SETUP's tabs share the width, REMOTE scrolls when the window is too s
 fit. A theme change (the skin made again) keeps the view, each view's page (ROUTING, SCENES, LIBRARY's filter, RECORDER, SETUP, the
 inspector's, CC EDIT shown), the MIXER's user layer and the strips' scroll (`UiContext::UniversalMemory`).
 
-Still to do: the hosted pages' own type follows the WING screen's size, not the window's, so the USB page's PAUSE and NEW FILE keys
-still cut their words beside the inspector at 1280 x 720 (as on the WING's 800 px screen).
+The USB page is laid out at least as wide as the WING's 1280 px screen (`placeHostedPage`), so its keys keep their words beside the
+inspector; the December 2026 renders show it whole at 1280 x 720. A strip's section divider stays inside its column when the meters
+collapse on a short window (the renders found it 4 px over the top).
 
 December 2026: a section window has a `PopupLayer` of its own (in its `Holder`), so the WING pop-ups from a view in a window of its
 own open over that window in the skin's theme. `UniversalPicturesTests` (category `UniversalPictures`, not in the default run)
