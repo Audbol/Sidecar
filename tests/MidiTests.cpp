@@ -748,6 +748,18 @@ private:
             p->sendFeedback();
             expect (sent.size() == 1 && sent[0].isSysEx() && sent[0].getSysExData()[6] == 12, "EQ program 13's function call, and not its values");
             sent.clear();
+            // The link port (TO HOST, type 0x04): a title edited here goes to the linked 01V on it alone.
+            std::vector<juce::MidiMessage> linked;
+            p->onLinkSend = [&] (const juce::MidiMessage& m) { linked.push_back (m); };
+            expectEquals (p->getNumPorts(), 2);
+            expectEquals (p->getPortName (1), juce::String ("TO HOST"));
+            y.linkScene (2, 3, "Intro");
+            p->sendFeedback();
+            expect (linked.size() == 1 && linked[0].getSysExDataSize() == 12 && linked[0].getSysExData()[4] == 0x04
+                        && linked[0].getSysExData()[5] == 0x02 && linked[0].getSysExData()[6] == 3,
+                    "status 2, scene 3, its title");
+            expect (sent.empty(), "not on the MIDI port");
+            p->onLinkSend = nullptr;
             y.setSetup (Yamaha01V::ParamTx, 0);
 
             // REMOTE's MMC (p.236) and USER DEFINE strings (p.238) go out whole.

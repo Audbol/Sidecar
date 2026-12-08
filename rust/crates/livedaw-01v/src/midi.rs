@@ -16,6 +16,10 @@
 //!     recall and store (`recall_effect`, `store_effect`: presets 1-42 the
 //!     01V's types, user programs 43-99), titles;
 //!   * key remote (type 0x43): the ON and SOLO keys here, the others to the app.
+//!   * multiple linking (type 4, p.284) on the link port (MIDI page 1's LINK
+//!     PORT, HOST: Sidecar's second port), whatever MIDI SETUP says: scene
+//!     recall, store and title, the screen and fader mode, the solo mode
+//!     (`link_receive`, `link_send`);
 //!   * the remote meter (type 5, p.285): a request starts its data on Rx CH for
 //!     five seconds, by meter numbers of Sidecar's own (`meter_set`). Meter
 //!     data received is ignored: Sidecar has no LOCAL OFF.
@@ -474,6 +478,10 @@ pub enum Event {
     /// Type 0x03 (p.284): call LCD screen `lcd` (0-17) at page `page` (0-4), with its fader
     /// mode, and select `channel` (0-30, a function call's channel numbers): the surface's.
     Screen(u8, u8, u8),
+    /// A linked 01V's screen (`link::DISPLAY`): fader mode 0-8, screen 0-17, page 0-4.
+    LinkScreen(u8, u8, u8),
+    /// A linked 01V's solo mode (`link::SOLO_MODE` bits).
+    LinkSolo(u8),
 }
 
 /// The formats a dump can have: its 7-bit bytes first, then its nibble-pair
@@ -758,6 +766,25 @@ pub fn meter_message(c: &Engine, channel: u8, number: u8) -> Vec<u8> {
     param_message(channel, 0x05, &data)
 }
 
+/// Multiple linking's statuses (type 0x04, p.284): what two linked 01Vs share.
+pub mod link {
+    /// Scene `n` (0-99) recalled.
+    pub const RECALL: u8 = 0x00;
+    /// Scene `n` (1-99) stored, its title after it.
+    pub const STORE: u8 = 0x01;
+    /// Scene `n`'s title edited, the title after it.
+    pub const TITLE: u8 = 0x02;
+    /// The solo mode: one byte of bits, 6 ENABLE, 2 RECORDING SOLO, 1 LAST SOLO, 0 AFL
+    /// (Sidecar's reading of the manual's bit list; bit 5, "on/off", isn't sent).
+    pub const SOLO_MODE: u8 = 0x48;
+    /// The screen: the fader mode (0 HOME, 1-4 AUX 1-4, 5-6 EFFECT 1-2, 7 OPTION I/O, 8
+    /// REMOTE), the screen (type 0x03's numbers) and its page (Sidecar's reading).
+    pub const DISPLAY: u8 = 0x60;
+    /// The metering point and PEAK HOLD: Sidecar's 01V has neither, so they're ignored.
+    pub const METER_POINT: u8 = 0x61;
+    pub const PEAK_HOLD: u8 = 0x62;
+}
+
 /// A key remote message: `key` number, bit `bit`, pressed.
 pub fn key_message(channel: u8, key: u8, bit: u8) -> Vec<u8> {
     param_message(channel, 0x43, &[0, key & 0x7f, 8 | (bit & 7)])
@@ -783,6 +810,7 @@ pub struct Midi {
     primed: bool,
     meter: Option<MeterRun>,
     out: VecDeque<Vec<u8>>,
+    link_out: VecDeque<Vec<u8>>,
     events: VecDeque<Event>,
 }
 
@@ -800,6 +828,7 @@ impl Default for Midi {
             last_solo: [false; params::BUSES],
             primed: false,
             meter: None,
+            link_out: VecDeque::new(),
             out: VecDeque::new(),
             events: VecDeque::new(),
         }
@@ -814,6 +843,73 @@ impl Midi {
 
     pub fn push_out(&mut self, msg: Vec<u8>) {
         self.out.push_back(msg);
+    }
+
+    /// The next message for the link port.
+    pub fn take_link_out(&mut self) -> Option<Vec<u8>> {
+        self.link_out.pop_front()
+    }
+
+    /// Puts a message taken from the link port's queue back first.
+    pub fn unpop_link_out(&mut self, msg: Vec<u8>) {
+        self.link_out.push_front(msg);
+    }
+
+    /// A multiple linking message (type 0x04, p.284) out of the link port, on Tx CH:
+    /// `status` (`link`) and its data. Not dependent on MIDI SETUP.
+    pub fn link_send(&mut self, status: u8, data: &[u8]) {
+        let mut d = vec![status & 0x7f];
+        d.extend(data.iter().map(|&b| b & 0x7f));
+        // Nothing drains it while the 01V's MIDI isn't the app's: the oldest go.
+        if self.link_out.len() >= 256 {
+            self.link_out.pop_front();
+        }
+        self.link_out.push_back(param_message(self.setup.tx_channel, 0x04, &d));
+    }
+
+    /// A scene stored (`link::STORE`) or retitled (`link::TITLE`) here, for the linked 01V.
+    pub fn link_scene(&mut self, status: u8, scene: u8, title: &str) {
+        let mut d = vec![scene];
+        d.extend(title.bytes().map(seven_bit).take(8));
+        self.link_send(status, &d);
+    }
+
+    /// One message from the link port: a linked 01V's (type 0x04), taken whatever its
+    /// channel and MIDI SETUP, and passed on out of the link port when parameter change
+    /// ECHO is on (p.284). What isn't the panel's goes to the app as the protocol's other
+    /// events do; a recall or store taken from the link isn't sent back to it.
+    pub fn link_receive(&mut self, msg: &[u8]) {
+        if msg.len() < 8
+            || msg[..2] != [0xf0, YAMAHA]
+            || msg[2] & 0xf0 != 0x10
+            || msg[3..6] != [GROUP, MODEL, 0x04]
+            || msg[msg.len() - 1] != 0xf7
+        {
+            return;
+        }
+        if self.setup.param_echo {
+            self.link_out.push_back(msg.to_vec());
+        }
+        let (status, d) = (msg[6], &msg[7..msg.len() - 1]);
+        let scene = d.first().copied().unwrap_or(u8::MAX);
+        let title = || d[1..].iter().map(|&b| b as char).collect::<String>().trim_end().to_string();
+        match status {
+            link::RECALL if scene <= MAX_SCENE => self.recall(scene),
+            link::STORE if (1..=MAX_SCENE).contains(&scene) => {
+                self.events.push_back(Event::StoreScene(scene));
+                if d.len() > 1 {
+                    self.events.push_back(Event::SetTitle(scene, title()));
+                }
+            }
+            link::TITLE if (1..=MAX_SCENE).contains(&scene) && d.len() > 1 => {
+                self.events.push_back(Event::SetTitle(scene, title()))
+            }
+            link::DISPLAY if d.len() >= 3 && d[0] <= 8 && d[1] <= 17 && d[2] <= 4 => {
+                self.events.push_back(Event::LinkScreen(d[0], d[1], d[2]))
+            }
+            link::SOLO_MODE if !d.is_empty() => self.events.push_back(Event::LinkSolo(d[0])),
+            _ => {}
+        }
     }
 
     /// The next thing for the app to do.
@@ -1437,6 +1533,7 @@ impl Midi {
         } else if self.setup.param_tx {
             self.out.push_back(param_message(self.setup.tx_channel, 0x02, &[0x00, scene, NO_CHANNEL]));
         }
+        self.link_send(link::RECALL, &[scene]);
         self.remember(c);
     }
 
@@ -1930,6 +2027,72 @@ mod tests {
     fn fx_token(e: &Engine, slot: usize) -> &'static str {
         let models = e.fx_models();
         models[e.controls.fx[slot].model_index_in(models)].token
+    }
+
+    #[test]
+    fn linked_01vs() {
+        let e = y01v();
+        let mut m = Midi::default();
+        m.setup.tx_channel = 3;
+        m.setup.pc_tx = false;
+        let link = |status: u8, data: &[u8]| {
+            let mut v = vec![0xf0, 0x43, 0x13, 0x3e, 0x04, 0x04, status];
+            v.extend_from_slice(data);
+            v.push(0xf7);
+            v
+        };
+        // Out: a recall here (MIDI SETUP's switches off), a store, a title, a screen.
+        m.scene_recalled(&e, 5);
+        m.link_scene(link::STORE, 7, "Verse");
+        m.link_scene(link::TITLE, 7, "Chorus 2 long");
+        m.link_send(link::DISPLAY, &[1, 2, 0]);
+        let out: Vec<_> = std::iter::from_fn(|| m.take_link_out()).collect();
+        assert_eq!(
+            out,
+            vec![
+                link(0x00, &[5]),
+                link(0x01, &[7, b'V', b'e', b'r', b's', b'e']),
+                link(0x02, &[7, b'C', b'h', b'o', b'r', b'u', b's', b' ', b'2']),
+                link(0x60, &[1, 2, 0]),
+            ]
+        );
+        assert!(drain(&mut m).is_empty(), "nothing on the MIDI port");
+        // In, on any channel and whatever MIDI SETUP says.
+        m.setup.param_rx = false;
+        let mut other = link(0x00, &[12]);
+        other[2] = 0x1f;
+        m.receive(&e, &other);
+        assert_eq!(m.take_event(), None, "the MIDI port doesn't take linking");
+        for msg in [
+            other,
+            link(0x00, &[0]),
+            link(0x01, &[9, b'B', b'r', b'i', b'd', b'g', b'e']),
+            link(0x02, &[9, b'O', b'u', b't', b'r', b'o', b' ', b' ']),
+            link(0x60, &[2, 11, 1]),
+            link(0x48, &[0x45]),
+            link(0x61, &[1]),
+            link(0x60, &[9, 0, 0]),
+            link(0x01, &[0]),
+        ] {
+            m.link_receive(&msg);
+        }
+        let events: Vec<_> = std::iter::from_fn(|| m.take_event()).collect();
+        assert_eq!(
+            events,
+            vec![
+                Event::RecallScene(12),
+                Event::RecallInitial,
+                Event::StoreScene(9),
+                Event::SetTitle(9, "Bridge".into()),
+                Event::SetTitle(9, "Outro".into()),
+                Event::LinkScreen(2, 11, 1),
+                Event::LinkSolo(0x45),
+            ]
+        );
+        assert_eq!(m.take_link_out(), None, "no echo with ECHO off");
+        m.setup.param_echo = true;
+        m.link_receive(&link(0x62, &[1]));
+        assert_eq!(m.take_link_out(), Some(link(0x62, &[1])));
     }
 
     #[test]
