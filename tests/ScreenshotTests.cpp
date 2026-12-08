@@ -5845,7 +5845,7 @@ public:
             skin.pressFunction (F::Setup);
         expectEquals (display.getPage(), 2);
         expect (ui::y02r::pref (rig.settings, ui::y02r::AutoEq) && ! ui::y02r::pref (rig.settings, ui::y02r::StoreConfirm), "the factory settings");
-        display.getFields()[4].set (1); // STORE CONFIRM
+        display.getFields()[fieldAt ("STORE CONFIRM")].set (1);
         expect (ui::y02r::pref (rig.settings, ui::y02r::StoreConfirm));
         const int scenesBefore = rig.show.getNumScenes();
         skin.setMemory (scenesBefore + 1);

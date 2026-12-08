@@ -388,6 +388,33 @@ pub struct Range {
     pub source: Option<usize>,
 }
 
+/// The automix's preferences (SETUP 4/4, V2 MAN pp.201-202): the app's
+/// settings, not the show's (a show loaded keeps them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prefs {
+    /// REC Recall Safe Faders: a channel whose fader is Recall Safe records
+    /// too. Off, the channel stays out of a take (Sidecar keeps all of its
+    /// parameters out, not only the fader).
+    pub rec_safe_faders: bool,
+    /// Surround X, Y Edit: the surround pans record, and ERASE, COPY and MOVE
+    /// work on them.
+    pub surround_xy: bool,
+    /// Automix Store Undo: 2/7's STORE can be undone (UNDO puts the memory back).
+    pub store_undo: bool,
+    /// Copy Initial Faders: COPY and MOVE put a fader event at Copy To (RET's
+    /// time before it), the fader where the data had it at the In Time.
+    pub copy_initial_faders: bool,
+    /// Show Compact Size: the memory figures as the compact dump's sizes.
+    pub compact_size: bool,
+}
+
+impl Default for Prefs {
+    /// The factory settings (V2 MAN p.203; Automix Store Undo as the page's picture).
+    fn default() -> Self {
+        Prefs { rec_safe_faders: false, surround_xy: true, store_undo: true, copy_initial_faders: false, compact_size: false }
+    }
+}
+
 /// The 02R's automix: its settings, transport, clocks, current mix and memories.
 #[derive(Clone, Debug)]
 pub struct Automix {
@@ -431,6 +458,9 @@ pub struct Automix {
     chase_libs: Vec<Cue>,
     /// The show's copy is out of date (a pass ended, a setting or the mix changed).
     pub dirty: bool,
+    pub prefs: Prefs,
+    /// The memory the last STORE wrote and what it held (Automix Store Undo).
+    last_store: Option<(usize, Option<Memory>)>,
     values: Vec<f32>,
     has: Vec<bool>,
 }
@@ -475,6 +505,8 @@ impl Default for Automix {
             chase_scene: None,
             chase_libs: Vec::new(),
             dirty: false,
+            prefs: Prefs::default(),
+            last_store: None,
             values: Vec::new(),
             has: Vec::new(),
         }
@@ -708,7 +740,10 @@ impl Automix {
             Key::Absolute => self.takes.relative = false,
             Key::Relative => self.takes.relative = true,
             Key::Undo => {
-                if !self.takes.is_running() {
+                if let Some((n, was)) = self.last_store.take() {
+                    // The last STORE undone (Automix Store Undo, V2 MAN p.202).
+                    self.memories[n] = was;
+                } else if !self.takes.is_running() {
                     self.takes.undo();
                     std::mem::swap(&mut self.title, &mut self.undo_title);
                 }
@@ -720,6 +755,7 @@ impl Automix {
                     mix.cues.push(Cue { t: 0.0, kind: cue::SCENE, number: u16::from(self.last_scene), strip: None });
                     self.takes.replace(mix);
                     self.undo_title = std::mem::replace(&mut self.title, "New Mix".into());
+                    self.last_store = None;
                 }
             }
             Key::Motor => self.motor = !self.motor,
@@ -764,6 +800,7 @@ impl Automix {
     fn begin_take(&mut self) {
         self.takes.begin_take();
         self.undo_title = self.title.clone();
+        self.last_store = None;
     }
 
     /// A pass from the incoming timecode `tc`: what the mix had by then recalled,
@@ -785,7 +822,8 @@ impl Automix {
     fn stop_pass(&mut self, c: &mut Console) {
         if self.takes.is_rec() {
             let ret = self.takes.edit_out == EditOut::Return;
-            for (ch, l, v) in self.takes.finish(self.end, ret) {
+            let end = self.end;
+            for (ch, l, v) in self.with_prefs(|t| t.finish(end, ret)) {
                 if let Some(s) = strip_of(ch) {
                     write(c, s, l, v);
                 }
@@ -908,8 +946,17 @@ impl Automix {
         if std::mem::take(&mut self.resync) {
             self.takes.resync(&self.values);
         }
+        // REC Recall Safe Faders (p.201): off, a Recall Safe fader's channel stays out of a take.
+        for ch in 0..STRIPS {
+            let st = &*c.state;
+            let safe = !self.prefs.rec_safe_faders && st.recall_safe_on && st.recall_safe.get(ch).copied().unwrap_or(false);
+            self.takes.set_safe(ch, safe);
+        }
         let before = self.values.clone();
-        if self.takes.tick(pos, &mut self.values) {
+        let mut values = std::mem::take(&mut self.values);
+        let wrote = self.with_prefs(|t| t.tick(pos, &mut values));
+        self.values = values;
+        if wrote {
             for (i, (&v, &was)) in self.values.iter().zip(&before).enumerate() {
                 if self.has[i] && v.round() != was.round() {
                     if let Some(s) = strip_of(i / lane::COUNT) {
@@ -919,6 +966,18 @@ impl Automix {
             }
         }
         None
+    }
+
+    /// `f` on the takes as the preferences have them: Surround X, Y Edit off,
+    /// the surround pans play as with their Overwrite box off.
+    fn with_prefs<R>(&mut self, f: impl FnOnce(&mut shared::Automix) -> R) -> R {
+        let boxed = self.takes.overwrite(group::SURROUND);
+        if !self.prefs.surround_xy {
+            self.takes.set_overwrite(group::SURROUND, false);
+        }
+        let r = f(&mut self.takes);
+        self.takes.set_overwrite(group::SURROUND, boxed);
+        r
     }
 
     /// The values the Fader Edit page shows (p.151): channel `ch`'s fader now
@@ -941,6 +1000,23 @@ impl Automix {
         CAPACITY.saturating_sub(self.used())
     }
 
+    /// A mix's size as AUTOMIX 1/7 shows it: with Show Compact Size (V2 MAN
+    /// p.202), its compact dump's (`midi::mixdump`).
+    pub fn shown_size(&self, mix: &Mix) -> usize {
+        if self.prefs.compact_size && !mix.is_empty() {
+            crate::midi::mixdump::mix_to_bytes(mix, true).len()
+        } else {
+            mix_bytes(mix)
+        }
+    }
+
+    /// The memory used as AUTOMIX 1/7 shows it.
+    pub fn shown_used(&self) -> usize {
+        self.shown_size(self.takes.mix())
+            + self.shown_size(self.takes.undo_mix())
+            + self.memories.iter().flatten().map(|m| self.shown_size(&m.mix)).sum::<usize>()
+    }
+
     /// STORE the current mix into memory `n` with the current title; false
     /// when the memory is full (p.88's "Memory Full").
     pub fn store(&mut self, n: usize) -> bool {
@@ -952,7 +1028,36 @@ impl Automix {
             return false;
         }
         let title = if self.title.trim().is_empty() { format!("Automix {}", n + 1) } else { self.title.clone() };
-        self.memories[n] = Some(Memory { title, mix: self.takes.mix().clone() });
+        let was = self.memories[n].replace(Memory { title, mix: self.takes.mix().clone() });
+        self.last_store = self.prefs.store_undo.then_some((n, was));
+        self.dirty = true;
+        true
+    }
+
+    /// STORE as another console's link message asks (V2 MAN p.271): the current
+    /// mix into memory `n`, under the title it gives ("": as `store`).
+    pub fn store_titled(&mut self, n: usize, title: &str) -> bool {
+        if !self.store(n) {
+            return false;
+        }
+        if let Some(m) = self.memories[n].as_mut().filter(|_| !title.trim().is_empty()) {
+            m.title = title.trim_end().chars().take(16).collect();
+        }
+        true
+    }
+
+    /// A mix received in a bulk dump into memory `n`, titled `title`; false when
+    /// it doesn't fit ("Memory Full") or `n` is no memory.
+    pub fn put_memory(&mut self, n: usize, title: &str, mix: Mix) -> bool {
+        if n >= MEMORIES {
+            return false;
+        }
+        let was = self.memories[n].as_ref().map_or(0, |m| mix_bytes(&m.mix));
+        if self.used() - was + mix_bytes(&mix) > CAPACITY {
+            return false;
+        }
+        let title = if title.trim().is_empty() { format!("Automix {}", n + 1) } else { title.trim_end().chars().take(16).collect() };
+        self.memories[n] = Some(Memory { title, mix });
         self.dirty = true;
         true
     }
@@ -965,6 +1070,7 @@ impl Automix {
         }
         self.takes.replace(m.mix);
         self.undo_title = std::mem::replace(&mut self.title, m.title);
+        self.last_store = None;
         self.dirty = true;
         true
     }
@@ -1001,15 +1107,16 @@ impl Automix {
 
     /// ERASE (p.154).
     pub fn erase(&mut self, r: &Range) {
-        let (m, q) = Self::picks(r.channels, r.params);
+        let (m, q) = Self::picks(r.channels, self.edit_params(r.params));
         self.undo_title = self.title.clone();
+        self.last_store = None;
         self.takes.edit(|mix| mix.erase(r.from, r.to, &Which { moves: &m, cues: &q }));
         self.dirty = true;
     }
 
     /// COPY, or MOVE (MERGE from a memory) (p.154): false if the Source memory is empty.
     pub fn copy(&mut self, r: &Range, moving: bool) -> bool {
-        let (m, q) = Self::picks(r.channels, r.params);
+        let (m, q) = Self::picks(r.channels, self.edit_params(r.params));
         let one = (r.channels.count_ones() == 1).then(|| r.channels.trailing_zeros() as usize);
         let strip_to = one.zip(r.dest_channel).filter(|(a, b)| a != b);
         let source = match r.source {
@@ -1019,7 +1126,21 @@ impl Automix {
             },
             None => None,
         };
+        // Copy Initial Faders (V2 MAN p.202): each fader where the data had it at the In Time.
+        let mut initial = Vec::new();
+        if self.prefs.copy_initial_faders && r.params & param::FADER != 0 {
+            let from = source.as_ref().unwrap_or(self.takes.mix());
+            let at = (r.dest - f64::from(self.takes.return_time())).max(0.0);
+            for ch in (0..STRIPS).filter(|&ch| Self::has_channel(r.channels, ch)) {
+                let last = from.moves.iter().filter(|mv| mv.strip == ch && mv.lane == lane::FADER && mv.t <= r.from + 1e-9).last();
+                if let Some(mv) = last {
+                    let strip = strip_to.map_or(ch, |(_, to)| to);
+                    initial.push(Move { t: at, strip, lane: lane::FADER, value: mv.value });
+                }
+            }
+        }
         self.undo_title = self.title.clone();
+        self.last_store = None;
         self.takes.edit(|mix| {
             let which = Which { moves: &m, cues: &q };
             match &source {
@@ -1027,9 +1148,22 @@ impl Automix {
                 Some(src) => mix.copy(Some(src), r.from, r.to, &which, r.dest, strip_to, false, !moving),
                 None => mix.copy(None, r.from, r.to, &which, r.dest, strip_to, moving, true),
             }
+            if !initial.is_empty() {
+                mix.moves.extend(initial);
+                mix.sort();
+            }
         });
         self.dirty = true;
         true
+    }
+
+    /// The Parameters an edit works on: the surround pans only with Surround X, Y Edit.
+    fn edit_params(&self, params: u32) -> u32 {
+        if self.prefs.surround_xy {
+            params
+        } else {
+            params & !param::SURR
+        }
     }
 
     /// Trim Edit (p.154): the chosen channels' faders and sends moved by `db`,
@@ -1054,6 +1188,7 @@ impl Automix {
             db_step(law, step_db(law, step) + db * k).clamp(1, 127) as f32
         };
         self.undo_title = self.title.clone();
+        self.last_store = None;
         self.takes.edit(|mix| mix.trim(r.from, r.to, &Which { moves: &m, cues: &q }, fade_in, fade_out, &adjust));
         self.dirty = true;
     }
@@ -1061,6 +1196,7 @@ impl Automix {
     /// AUTOMIX 4/7's UNDO and the others' (p.146).
     pub fn undo(&mut self) {
         if !self.takes.is_running() {
+            self.last_store = None;
             self.takes.undo();
             std::mem::swap(&mut self.title, &mut self.undo_title);
             self.dirty = true;
@@ -1288,7 +1424,9 @@ impl Automix {
     /// The show's copy read again (a show loaded): the settings, mixes and
     /// memories it had; a pass running stops.
     pub fn load(&mut self, text: &str) {
+        let prefs = self.prefs;
         *self = Self::from_text(text);
+        self.prefs = prefs;
     }
 }
 

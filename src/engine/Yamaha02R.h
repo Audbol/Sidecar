@@ -71,6 +71,20 @@ public:
     /** CONTROL CHANGE ASSIGN: entry `n`'s code (controller n: kind | extra << 3, strip << 8; 0 none), and setting it; the whole table as text, and back. */
     int ccCode (int n) const { return ld::ld_y02r_cc_target (handle, n); }
     void setCcCode (int n, int code) { ld::ld_y02r_set_cc_target (handle, n, code); }
+    /** INITIALIZE's map: 0 Programmable Mixer 01, 1 the 02R's, 2 the 03D's (V2 p.164). */
+    void setCcPreset (int which) { ld::ld_y02r_cc_preset (handle, which); }
+    /** MIDI 5/5's REMOTE r (0-3) and what it drives (livedaw_02r::midi::remote, V2 MAN pp.165-180):
+        config as the page lists them, its MIDI channel (0-15), MMC's device number, GM's controller. */
+    void setRemote (int r, bool on, int config, int channel, int device, int gmCc)
+    {
+        ld::ld_y02r_remote_set (handle, r, on, config, channel, device, gmCc);
+    }
+    /** A panel control while remote r has the panel (kind 0 fader, 1 encoder, 2 fader ON,
+        3 encoder ON); false if the remote doesn't take it. */
+    bool remoteOperate (int r, int kind, int i, int value = 0) { return ld::ld_y02r_remote_operate (handle, r, kind, i, value); }
+    int remoteValue (int r, int kind, int i) const { return ld::ld_y02r_remote_value (handle, r, kind, i); }
+    /** RCL (pgm 0-127) or, pgm -1, CONNECT. */
+    void remoteSend (int r, int pgm) { ld::ld_y02r_remote_send (handle, r, pgm); }
     juce::String getCcText() const
     {
         juce::StringArray v;
@@ -170,8 +184,17 @@ public:
     void loadSceneBytes (const std::vector<uint8_t>& data) { ld::ld_y02r_load_scene_bytes (handle, data.data(), data.size()); }
 
     /** MIDI 3/5's BULK DUMP / BULK REQUEST of type `kind` (a dump's letter: 'M',
-        'Q', 'Y', 'E', 'S', 'P', 'C'), `number` (-1 all); how many were queued (Y02RMidi sends them). */
+        'Q', 'Y', 'E', 'H', 'A', 'S', 'P', 'C'), `number` (-1 all); how many were queued (Y02RMidi sends them). */
     int bulk (char kind, int number, bool request) { return ld::ld_y02r_bulk (handle, kind, number, request); }
+    /** The preferences the MIDI follows (Y02RMidi passes them: 1 Tx 02R Link
+        Message, 2 Rx, 4 Compact Automix Bulk, 8 Compact Scene Bulk). */
+    void setMidiFlags (uint32_t flags) { ld::ld_y02r_set_midi_flags (handle, flags); }
+    /** A scene memory (0-96, undoMemory) recalled on the panel, or stored (1-96)
+        titled: the 02R link message to linked consoles (V2 MAN p.270). */
+    void linkScene (int scene, bool stored, const juce::String& title = {})
+    {
+        ld::ld_y02r_link_scene (handle, scene, stored, title.toRawUTF8(), title.getNumBytesAsUTF8());
+    }
 
     /** AUTOMIX (livedaw_02r::automix, V2 MAN pp.137-156): the channels' faders,
         sends, ONs, pans, EQ and surround pans and the scene and library recalls
@@ -243,6 +266,9 @@ public:
     int automixFps() const { return ld::ld_y02r_automix_fps (handle); }
     /** 2/7: 0 STORE, 1 RECALL, 2 CLEAR memory n (0-15), 3 A.CLR. */
     bool automixMemory (int op, int n) { return ld::ld_y02r_automix_memory (handle, op, n); }
+    /** Its preferences (the surface passes SETUP 4/4's): bit 0 REC Recall Safe Faders,
+        1 Surround X, Y Edit, 2 Automix Store Undo, 3 Copy Initial Faders, 4 Show Compact Size. */
+    void setAutomixPrefs (uint32_t bits) { ld::ld_y02r_automix_set_prefs (handle, bits); }
     /** 4/7: 0 ERASE, 1 COPY, 2 MOVE (MERGE), 3 TRIM, 4 UNDO. */
     bool automixEdit (int op, const ld::LdY02RAutomixRange* r, float db = 0.0f, double fadeIn = 0.0, double fadeOut = 0.0)
     {

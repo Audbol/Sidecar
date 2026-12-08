@@ -12,8 +12,9 @@
 //!     address, a byte (as two nibbles) or a bit; Sidecar's addresses
 //!     (`params`), the guides having none; parameter requests (`F0 43 3n 3D`)
 //!     answered with type 0 changes;
-//!   * type 24 recall and store: scenes (to the app) and the EQ, dynamics and
-//!     effects libraries (here);
+//!   * type 24 recall and store: scenes (to the app) and the EQ, dynamics,
+//!     effects and channel libraries (here); the panel's library recalls and
+//!     stores go out (`library_tx`), the UNDOs' too;
 //!   * type 25 key remote: to the app (the key numbers aren't in the guides);
 //!   * type 26 fader and encoder remote: faders 1-21 (MIC 1-16, LINE, STEREO),
 //!     the encoders of TAPE 1-16 and EFF1-2 by steps; the others to the app.
@@ -26,16 +27,43 @@
 //!     Sidecar, not into an 02R.
 //! * Setup (MAN p.143, V2 p.159): one Rx / Tx channel; program change Rx, Tx,
 //!   OMNI and ECHO; parameter change Rx and Tx; control change Rx.
+//! * Version 2 (V2 MAN pp.202, 270-287): the 02R link messages (`link`, type
+//!   27: scenes, the automix memories and transport between linked consoles);
+//!   the channel library's dumps (`H`), the automix memories' (`A`, compact
+//!   `a`, in blocks) and the compact scene (`m`; `mixdump`); type 24 for the
+//!   channel library and the UNDOs. What the automix has to do goes to the
+//!   app's automix (`AutomixCmd`, `run_automix`).
 //!
 //! Received values aren't sent back; the console's changes go out as type 0
 //! parameter changes (`poll`) once the first poll has taken its values.
 
+pub mod link;
+pub mod mixdump;
+pub mod remote;
+
+use crate::automix::{Automix, Key, MEMORIES};
 use crate::console::{Console, Origin, Y2Strip};
-use crate::library::{Kind, Library, Program, PROGRAMS};
+use crate::library::{ChannelProgram, Kind, Library, Program, CHANNEL_PROGRAMS, PROGRAMS};
 use crate::params::{self, SIZE};
+use link::{link_message, parse_link, Link, UNDO_SCENE};
+use livedaw_automix::Mix;
 use livedaw_dsp::model::ModelSpec;
 use livedaw_promix::midi::{frame_dump, parse_frame};
 use std::collections::VecDeque;
+
+/// The preferences MIDI follows (SETUP 3/4 and 4/4, V2 MAN pp.198-202), as `Midi::flags` bits.
+pub mod flag {
+    /// Tx 02R Link Message: the console's scene and automix commands go out.
+    pub const LINK_TX: u32 = 1;
+    /// Rx 02R Link Message: another console's are done here.
+    pub const LINK_RX: u32 = 1 << 1;
+    /// Compact Automix Bulk: the automix memories dump as `a`.
+    pub const COMPACT_AUTOMIX: u32 = 1 << 2;
+    /// Compact Scene Bulk: the scenes dump as `m`.
+    pub const COMPACT_SCENE: u32 = 1 << 3;
+    /// Transmit Key Remote: the panel's faders and encoders go out as fader remote messages.
+    pub const TX_KEY_REMOTE: u32 = 1 << 4;
+}
 
 /// Yamaha's id and the 02R's model id.
 const YAMAHA: u8 = 0x43;
@@ -122,6 +150,30 @@ pub struct CcMap {
 impl Default for CcMap {
     /// The 02R preset map (V2 p.256).
     fn default() -> Self {
+        CcMap::preset(CcPreset::Y02R)
+    }
+}
+
+/// The maps MIDI 4/5's INITIALIZE puts back (V2 p.164): the Programmable
+/// Mixer 01's, the 02R's own (p.256) or the 03D's (pp.259-261), for driving
+/// the 02R from one of those consoles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CcPreset {
+    ProMix01,
+    Y02R,
+    Y03D,
+}
+
+impl CcMap {
+    pub fn preset(p: CcPreset) -> Self {
+        match p {
+            CcPreset::ProMix01 => Self::promix01(),
+            CcPreset::Y02R => Self::y02r(),
+            CcPreset::Y03D => Self::y03d(),
+        }
+    }
+
+    fn y02r() -> Self {
         use CcTarget::*;
         let mut map = [None; 128];
         for i in 0..16 {
@@ -148,6 +200,66 @@ impl Default for CcMap {
         for k in 0..8 {
             map[24 + k] = Some(Fader(Y2Strip::Aux(k)));
             map[33 + k] = Some(Fader(Y2Strip::Bus(k)));
+        }
+        CcMap { map }
+    }
+
+    /// The 03D's map: its sixteen channels' faders, pans and ONs, its stereo
+    /// pairs' faders (twice) and pans, AUX 1-4, BUS 1-4, AUX 7's sends.
+    fn y03d() -> Self {
+        use CcTarget::*;
+        let mut map = [None; 128];
+        for i in 0..16 {
+            map[1 + i] = Some(Fader(Y2Strip::Mic(i)));
+            map[38 + i] = Some(Pan(Y2Strip::Mic(i), 0));
+            map[64 + i] = Some(On(Y2Strip::Mic(i)));
+            map[102 + i] = Some(Send(Y2Strip::Mic(i), 6));
+        }
+        for l in 0..4 {
+            map[17 + 2 * l] = Some(Fader(Y2Strip::Line(l)));
+            map[80 + 2 * l] = Some(Fader(Y2Strip::Line(l)));
+            map[54 + 2 * l] = Some(Pan(Y2Strip::Line(l), 0));
+            map[55 + 2 * l] = Some(Pan(Y2Strip::Line(l), 1));
+        }
+        for e in 0..2 {
+            map[26 + e] = Some(Fader(Y2Strip::Eff(e)));
+            map[89 + e] = Some(On(Y2Strip::Eff(e)));
+        }
+        for k in 0..4 {
+            map[28 + k] = Some(Fader(Y2Strip::Aux(k)));
+            map[33 + k] = Some(Fader(Y2Strip::Bus(k)));
+        }
+        map[37] = Some(Fader(Y2Strip::Stereo));
+        map[95] = Some(On(Y2Strip::Stereo));
+        map[119] = Some(Pan(Y2Strip::Stereo, 0));
+        CcMap { map }
+    }
+
+    /// The Programmable Mixer 01's: its faders from controller 0, its ONs,
+    /// pans and the balance, AUX 7's and AUX 8's sends.
+    fn promix01() -> Self {
+        use CcTarget::*;
+        let mut map = [None; 128];
+        for i in 0..16 {
+            map[i] = Some(Fader(Y2Strip::Mic(i)));
+            map[22 + i] = Some(On(Y2Strip::Mic(i)));
+            map[44 + i] = Some(Pan(Y2Strip::Mic(i), 0));
+            map[68 + i] = Some(Send(Y2Strip::Mic(i), 6));
+        }
+        for (cc, s) in [(16, Y2Strip::Line(0)), (17, Y2Strip::Eff(0)), (18, Y2Strip::Eff(1)), (19, Y2Strip::Aux(6)), (20, Y2Strip::Aux(7)), (21, Y2Strip::Stereo)] {
+            map[cc] = Some(Fader(s));
+        }
+        for (cc, s) in [(38, Y2Strip::Line(0)), (39, Y2Strip::Eff(0)), (40, Y2Strip::Eff(1)), (43, Y2Strip::Stereo)] {
+            map[cc] = Some(On(s));
+        }
+        for (k, s) in [Y2Strip::Line(0), Y2Strip::Eff(0), Y2Strip::Eff(1)].into_iter().enumerate() {
+            map[60 + 2 * k] = Some(Pan(s, 0));
+            map[61 + 2 * k] = Some(Pan(s, 1));
+        }
+        map[67] = Some(Pan(Y2Strip::Stereo, 0));
+        map[84] = Some(Send(Y2Strip::Line(0), 6));
+        for i in 0..11 {
+            map[85 + i] = Some(Send(Y2Strip::Mic(i), 7));
         }
         CcMap { map }
     }
@@ -188,8 +300,10 @@ impl PcTable {
 pub enum Event {
     /// Recall scene 1-96 (the protocol recalls scene 0, the initial data, itself).
     RecallScene(u8),
-    /// Store the console into scene 1-96.
-    StoreScene(u8),
+    /// Recall the scene UNDO (a link message).
+    RecallUndo,
+    /// Store the console into scene 1-96, titled ("": its own title).
+    StoreScene(u8, String),
     /// A bulk request for scene 1-96: the app answers with `scene_dump`.
     SceneDumpRequest(u8),
     /// A dump of scene 1-96: its title and edit buffer bytes to store there.
@@ -201,8 +315,19 @@ pub enum Event {
     Encoder(u8, i8),
 }
 
-/// The bulk formats' data bytes (MAN pp.213-221; Sidecar's sizes where the
-/// guide's don't fit its layout: the setup's 128 bytes).
+/// What the MIDI asks of the automix (`Midi::run_automix`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AutomixCmd {
+    /// A link command (the automix ones).
+    Link(Link),
+    /// An automix memory's dump (0-15) asked for.
+    DumpRequest(u8),
+    /// An automix memory's dump received: into memory 0-15, titled.
+    Dump(u8, String, Mix),
+}
+
+/// The bulk formats' data bytes (MAN pp.213-221, V2 MAN pp.284-286; Sidecar's
+/// sizes where the guide's don't fit its layout: the setup's 128 bytes).
 fn data_len(kind: u8) -> Option<usize> {
     Some(match kind {
         b'M' => SIZE,
@@ -211,6 +336,7 @@ fn data_len(kind: u8) -> Option<usize> {
         b'E' => 23,
         b'Q' => 18,
         b'Y' => 9,
+        b'H' => 48,
         _ => return None,
     })
 }
@@ -218,7 +344,101 @@ fn data_len(kind: u8) -> Option<usize> {
 /// Whether a dump type has a memory number and a title (scenes, the library
 /// programs), else a second letter (a space; the CC table's 0x20).
 fn numbered(kind: u8) -> bool {
-    matches!(kind, b'M' | b'E' | b'Q' | b'Y')
+    matches!(kind, b'M' | b'E' | b'Q' | b'Y' | b'H')
+}
+
+/// Whether a request of `kind` names a memory (the automix's and compact scene's too).
+fn requested_by_number(kind: u8) -> bool {
+    numbered(kind) || matches!(kind, b'A' | b'a' | b'm')
+}
+
+/// An automix memory's dump: `number` (0-15) titled `title`, its bytes
+/// (`mixdump::mix_to_bytes`) in blocks of 1024, each a message (V2 MAN p.286:
+/// the block's number and the last one's, two 7-bit bytes each, before the
+/// title); `compact` as `a`, its last block as long as it is.
+pub fn automix_dump(channel: u8, number: u8, title: &str, bytes: &[u8], compact: bool) -> Vec<Vec<u8>> {
+    let blocks: Vec<&[u8]> = if bytes.is_empty() { vec![&[][..]] } else { bytes.chunks(mixdump::BLOCK).collect() };
+    let last = blocks.len() - 1;
+    let mut t: Vec<u8> = title.bytes().map(|b| if (0x20..0x7f).contains(&b) { b } else { b' ' }).take(16).collect();
+    t.resize(16, b' ');
+    blocks
+        .iter()
+        .enumerate()
+        .map(|(k, block)| {
+            let mut body = HEADER.to_vec();
+            body.extend([if compact { b'a' } else { b'A' }, number & 0x0f]);
+            body.extend([(k >> 7) as u8 & 0x7f, k as u8 & 0x7f, (last >> 7) as u8 & 0x7f, last as u8 & 0x7f]);
+            body.extend(&t);
+            let mut data = block.to_vec();
+            if !compact {
+                data.resize(mixdump::BLOCK, 0);
+            }
+            for d in data {
+                body.extend([d >> 4, d & 0xf]);
+            }
+            frame_dump(channel, &body)
+        })
+        .collect()
+}
+
+/// An automix block's (channel, compact, memory, block, last block, title, data).
+#[allow(clippy::type_complexity)]
+pub fn parse_automix_block(msg: &[u8]) -> Option<(u8, bool, u8, usize, usize, String, Vec<u8>)> {
+    let (channel, body) = parse_frame(msg, HEADER)?;
+    let compact = match body.get(8)? {
+        b'A' => false,
+        b'a' => true,
+        _ => return None,
+    };
+    let f = |i: usize| body.get(i).map(|&b| b as usize);
+    let (number, block, last) = (body[9], f(10)? << 7 | f(11)?, f(12)? << 7 | f(13)?);
+    let title = String::from_utf8_lossy(body.get(14..30)?).trim_end().to_string();
+    let nibbles = &body[30..];
+    if nibbles.len() % 2 != 0 || (!compact && nibbles.len() != 2 * mixdump::BLOCK) || nibbles.len() > 2 * mixdump::BLOCK {
+        return None;
+    }
+    if number as usize >= MEMORIES || block > last || nibbles.iter().any(|&n| n > 0xf) {
+        return None;
+    }
+    let data = nibbles.chunks(2).map(|p| p[0] << 4 | p[1]).collect();
+    Some((channel, compact, number, block, last, title, data))
+}
+
+/// A compact scene's dump (`m`, V2 MAN p.275): memory `number`, the data
+/// `mixdump::compact_scene` makes, any length.
+pub fn compact_scene_dump(channel: u8, number: u8, title: &str, data: &[u8]) -> Vec<u8> {
+    let mut body = HEADER.to_vec();
+    body.extend([b'm', number & 0x7f]);
+    for d in mixdump::compact_scene(title, data) {
+        body.extend([d >> 4, d & 0xf]);
+    }
+    frame_dump(channel, &body)
+}
+
+/// A compact scene dump's (channel, memory, title, scene bytes).
+pub fn parse_compact_scene(msg: &[u8]) -> Option<(u8, u8, String, Vec<u8>)> {
+    let (channel, body) = parse_frame(msg, HEADER)?;
+    if body.get(8) != Some(&b'm') {
+        return None;
+    }
+    let nibbles = body.get(10..)?;
+    if nibbles.len() % 2 != 0 || nibbles.iter().any(|&n| n > 0xf) {
+        return None;
+    }
+    let data: Vec<u8> = nibbles.chunks(2).map(|p| p[0] << 4 | p[1]).collect();
+    let (title, bytes) = mixdump::expand_scene(&data, SIZE)?;
+    Some((channel, body[9], title, bytes))
+}
+
+/// A type 24 message (MAN p.211): recall (`instr` 0-4) or store (0x10-0x14)
+/// program `number` for channel byte `ch`.
+pub fn recall_store_message(channel: u8, instr: u8, number: u8, ch: u8) -> Vec<u8> {
+    vec![0xf0, YAMAHA, 0x10 | (channel & 0xf), MODEL, 0x18, instr & 0x7f, number & 0x7f, ch & 0x7f, 0xf7]
+}
+
+/// A strip's type 24 channel byte (`recall_channel`'s inverse).
+pub fn channel_byte(s: Y2Strip) -> Option<u8> {
+    (0..=46).find(|&ch| recall_channel(ch) == Some(s))
 }
 
 /// A bulk dump of `kind` for `channel`: memory `number` and `title` where it
@@ -249,7 +469,7 @@ pub fn request(channel: u8, kind: u8, number: u8) -> Vec<u8> {
     let mut out = vec![0xf0, YAMAHA, 0x20 | (channel & 0xf), 0x7e];
     out.extend_from_slice(HEADER);
     out.push(kind);
-    out.push(if numbered(kind) { number } else { b' ' });
+    out.push(if requested_by_number(kind) { number } else { b' ' });
     out.push(0xf7);
     out
 }
@@ -406,10 +626,17 @@ pub struct Midi {
     pub setup: Setup,
     pub cc_map: CcMap,
     pub pc_table: PcTable,
+    /// The preferences it follows (`flag`).
+    pub flags: u32,
     last: Vec<u8>,
     primed: bool,
     out: VecDeque<Vec<u8>>,
     events: VecDeque<Event>,
+    automix: VecDeque<AutomixCmd>,
+    /// An automix dump's blocks so far: its memory, title, the next block, the data.
+    blocks: Option<(u8, String, usize, Vec<u8>)>,
+    /// MIDI 5/5's REMOTE 1-4.
+    pub remotes: [remote::Remote; 4],
 }
 
 impl Default for Midi {
@@ -418,10 +645,14 @@ impl Default for Midi {
             setup: Setup::default(),
             cc_map: CcMap::default(),
             pc_table: PcTable::default(),
+            flags: 0,
             last: vec![0; SIZE],
             primed: false,
             out: VecDeque::new(),
             events: VecDeque::new(),
+            automix: VecDeque::new(),
+            blocks: None,
+            remotes: Default::default(),
         }
     }
 }
@@ -441,6 +672,42 @@ impl Midi {
         self.events.pop_front()
     }
 
+    /// Whether the automix has something to do (`run_automix`).
+    pub fn has_automix(&self) -> bool {
+        !self.automix.is_empty()
+    }
+
+    fn flag(&self, f: u32) -> bool {
+        self.flags & f != 0
+    }
+
+    /// A link command done on this console: sent while Tx 02R Link Message is on.
+    pub fn link(&mut self, l: &Link) {
+        if self.flag(flag::LINK_TX) {
+            self.out.push_back(link_message(self.setup.channel, l));
+        }
+    }
+
+    /// A library program recalled (`store` false) or stored on this console's
+    /// panel: its type 24 message while parameter change Tx is on (MAN p.211).
+    /// `kind` 0 EQ, 1 dynamics, 2 effects (`target` the effect, 0-1), 3 the
+    /// channel library; `target` else the edit buffer's strip; `number` 0-127
+    /// (0-63), or the UNDO (`PROGRAMS`, `CHANNEL_PROGRAMS`).
+    pub fn library_tx(&mut self, kind: u8, number: usize, target: usize, store: bool) {
+        if !self.setup.param_tx || kind > 3 {
+            return;
+        }
+        let ch = if kind == 2 { (target < 2).then_some(36 + target as u8) } else { params::strip(target).and_then(channel_byte) };
+        let Some(ch) = ch else { return };
+        let undo = number == if kind == 3 { CHANNEL_PROGRAMS } else { PROGRAMS };
+        if undo && store {
+            return;
+        }
+        // The UNDO: program 0 on the channel byte's 64 up (V2 MAN p.267).
+        let (n, ch) = if undo { (0, ch + 64) } else { (number as u8, ch) };
+        self.out.push_back(recall_store_message(self.setup.channel, kind + 1 + if store { 0x10 } else { 0 }, n, ch));
+    }
+
     fn is_ours(&self, status: u8) -> bool {
         status & 0xf == self.setup.channel
     }
@@ -448,6 +715,10 @@ impl Midi {
     /// Handles one received message (a channel message or a whole SysEx).
     pub fn receive(&mut self, c: &mut Console, lib: &mut Library, msg: &[u8]) {
         let Some(&status) = msg.first() else { return };
+        // A remote console's own messages move MIDI 5/5's controls, not the 02R.
+        if self.remotes.iter_mut().any(|r| r.receive(msg)) {
+            return;
+        }
         match status & 0xf0 {
             0xf0 if status == 0xf0 => self.receive_sysex(c, lib, msg),
             0xc0 if msg.len() >= 2 => {
@@ -513,10 +784,30 @@ impl Midi {
             }
             return;
         }
+        if let Some((ch, compact, number, block, last, title, data)) = parse_automix_block(msg) {
+            if ch == self.setup.channel {
+                self.take_block(number, block, last, title, data, compact);
+            }
+            return;
+        }
+        if let Some((ch, number, title, data)) = parse_compact_scene(msg) {
+            if ch == self.setup.channel {
+                self.take_dump(c, lib, b'M', number, title, data);
+            }
+            return;
+        }
         if msg.len() < 6 || msg[1] != YAMAHA || msg[3] != MODEL || msg[2] & 0xf != self.setup.channel {
             return;
         }
         match msg[2] & 0xf0 {
+            // The 02R link messages (V2 MAN p.270), on Rx 02R Link Message alone.
+            0x10 if msg[4] == 0x1b => {
+                if self.flag(flag::LINK_RX) {
+                    if let Some(l) = parse_link(&msg[5..msg.len() - 1]) {
+                        self.receive_link(c, l);
+                    }
+                }
+            }
             0x10 if self.setup.param_rx => self.parameter_change(c, lib, &msg[4..msg.len() - 1]),
             0x30 if self.setup.param_tx && msg.len() >= 9 && msg[4] & 0x3f == 0 => {
                 // A request of `count` bytes from an address: their changes.
@@ -526,6 +817,63 @@ impl Midi {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A link command from another console: the scenes here (the app's), the automix's to it.
+    fn receive_link(&mut self, c: &mut Console, l: Link) {
+        match l {
+            Link::SceneRecall(0) => self.recall_initial(c),
+            Link::SceneRecall(UNDO_SCENE) => self.events.push_back(Event::RecallUndo),
+            Link::SceneRecall(m) => self.events.push_back(Event::RecallScene(m)),
+            Link::SceneStore(m, title) => self.events.push_back(Event::StoreScene(m, title)),
+            l => self.automix.push_back(AutomixCmd::Link(l)),
+        }
+    }
+
+    /// An automix dump's block: kept until its last one, then the memory to the automix.
+    fn take_block(&mut self, number: u8, block: usize, last: usize, title: String, data: Vec<u8>, compact: bool) {
+        if block == 0 {
+            self.blocks = Some((number, title, 0, Vec::new()));
+        }
+        let Some((n, t, next, mut bytes)) = self.blocks.take() else { return };
+        if n != number || next != block {
+            return; // a block missing: the dump is dropped
+        }
+        bytes.extend(data);
+        if block < last {
+            self.blocks = Some((n, t, next + 1, bytes));
+        } else if let Some(mix) = mixdump::mix_of_bytes(&bytes, compact) {
+            self.automix.push_back(AutomixCmd::Dump(n, t, mix));
+        }
+    }
+
+    /// Does what the MIDI asked of the automix `a` (on console `c`, at `now`):
+    /// link commands as if done on its pages, memory dumps answered and taken.
+    pub fn run_automix(&mut self, a: &mut Automix, c: &mut Console, now: f64) {
+        while let Some(cmd) = self.automix.pop_front() {
+            match cmd {
+                AutomixCmd::Link(Link::Transport(k)) => a.press(k, c, now),
+                AutomixCmd::Link(Link::AutomixNew) => a.press(Key::New, c, now),
+                AutomixCmd::Link(Link::AutomixUndo) => a.press(Key::Undo, c, now),
+                AutomixCmd::Link(Link::AutomixRecall(n)) => {
+                    a.recall(n as usize);
+                }
+                AutomixCmd::Link(Link::AutomixStore(n, title)) => {
+                    a.store_titled(n as usize, &title);
+                }
+                AutomixCmd::Link(_) => {}
+                AutomixCmd::DumpRequest(n) => {
+                    if let Some(m) = a.memories.get(n as usize).and_then(Option::as_ref) {
+                        let compact = self.flag(flag::COMPACT_AUTOMIX);
+                        let bytes = mixdump::mix_to_bytes(&m.mix, compact);
+                        self.out.extend(automix_dump(self.setup.channel, n, &m.title, &bytes, compact));
+                    }
+                }
+                AutomixCmd::Dump(n, title, mix) => {
+                    a.put_memory(n as usize, &title, mix);
+                }
+            }
         }
     }
 
@@ -579,11 +927,12 @@ impl Midi {
         }
     }
 
-    /// Type 24 (MAN p.211): recall (0-4) or store (0x10-0x14) a scene or a
-    /// library program; the channel names the strip (or effect) it is for.
+    /// Type 24 (MAN p.211, V2 MAN p.267): recall (0-4) or store (0x10-0x14) a
+    /// scene or a library program; the channel names the strip (or effect) it
+    /// is for. The UNDOs' channels (64 up) are the console's to send only.
     fn recall_store(&mut self, c: &mut Console, lib: &mut Library, instr: u8, number: u8, ch: u8) {
-        if ch >= 64 && ch != 62 {
-            return; // the undos
+        if ch >= 64 {
+            return;
         }
         let n = number as usize;
         let strip = recall_channel(ch);
@@ -591,7 +940,7 @@ impl Midi {
         match instr {
             0x00 if number == 0 => self.recall_initial(c),
             0x00 if number <= 96 => self.events.push_back(Event::RecallScene(number)),
-            0x10 if (1..=96).contains(&number) => self.events.push_back(Event::StoreScene(number)),
+            0x10 if (1..=96).contains(&number) => self.events.push_back(Event::StoreScene(number, String::new())),
             // A library program recalled as RECALL on the display does: what was
             // there goes to its UNDO (V2 MAN p.57).
             0x01 | 0x02 => {
@@ -620,6 +969,17 @@ impl Midi {
                     c.store_fx(lib, slot, n, &format!("EFFECT {}", n + 1));
                 }
             }
+            // The channel library (V2 MAN p.267): channels 0-37, programs 0-63.
+            0x04 if n < CHANNEL_PROGRAMS => {
+                if let Some(s) = strip {
+                    c.recall_channel(lib, s, n);
+                }
+            }
+            0x14 => {
+                if let Some(s) = strip {
+                    c.store_channel(lib, s, n, &format!("CH {}", n + 1));
+                }
+            }
             _ => {}
         }
         self.remember(c);
@@ -628,10 +988,20 @@ impl Midi {
     fn answer_request(&mut self, c: &Console, lib: &Library, kind: u8, number: u8) {
         let ch = self.setup.channel;
         let msg = match kind {
-            b'M' if number == 127 => dump(ch, b'M', 127, "", &params::bytes(c)),
-            b'M' if (1..=96).contains(&number) => {
+            b'M' | b'm' if number == 127 => self.scene_message(127, "", &params::bytes(c)),
+            b'M' | b'm' if (1..=96).contains(&number) => {
                 self.events.push_back(Event::SceneDumpRequest(number));
                 return;
+            }
+            b'A' | b'a' if (number as usize) < MEMORIES => {
+                self.automix.push_back(AutomixCmd::DumpRequest(number));
+                return;
+            }
+            b'H' => {
+                let Some(p) = lib.channel.get(number as usize).and_then(Option::as_ref) else { return };
+                let mut data = p.bytes.clone();
+                data.resize(48, 0);
+                dump(ch, b'H', number, &p.name, &data)
             }
             b'P' => dump(ch, b'P', 0, "", &self.pc_table.scenes.map(|s| s.unwrap_or(0x7f))),
             b'S' => dump(ch, b'S', 0, "", &setup_bytes(&self.setup)),
@@ -661,6 +1031,11 @@ impl Midi {
                 }
             }
             b'S' => self.setup = setup_of_bytes(&data),
+            // A channel program: Sidecar's 38 bytes of its 48.
+            b'H' if (number as usize) < CHANNEL_PROGRAMS => {
+                let bytes = data[..params::PER_STRIP + params::PER_SEND_BLOCK].to_vec();
+                lib.channel[number as usize] = Some(ChannelProgram { name: title.chars().take(16).collect(), bytes });
+            }
             b'C' => {
                 for (cc, pair) in assignable().zip(data.chunks_exact(2)) {
                     self.cc_map.map[cc] = CcTarget::of_bytes([pair[0], pair[1]]);
@@ -688,8 +1063,34 @@ impl Midi {
                 }
             }
         }
+        if self.primed && self.flag(flag::TX_KEY_REMOTE) {
+            self.key_remote(&now);
+        }
         self.last = now;
         self.primed = true;
+    }
+
+    /// Transmit Key Remote (V2 MAN p.199): the panel's faders that moved as
+    /// fader remote messages (type 26: faders 1-21 to their steps), its TAPE
+    /// and EFF encoders by their steps (64-81). Its keys' numbers aren't in the
+    /// guide: they send nothing.
+    fn key_remote(&mut self, now: &[u8]) {
+        let level = |b: &[u8], s: Y2Strip| i32::from(b[params::index_of(s) * params::PER_STRIP]);
+        for n in 0..=20u8 {
+            if let Some(s) = panel_fader(n) {
+                let v = level(now, s);
+                if v != level(&self.last, s) {
+                    self.out.push_back(fader_remote(self.setup.channel, n, v as u8));
+                }
+            }
+        }
+        for n in 64..=81u8 {
+            let s = if n < 80 { Y2Strip::Tape(n as usize - 64) } else { Y2Strip::Eff(n as usize - 80) };
+            let delta = (level(now, s) - level(&self.last, s)).clamp(-64, 63);
+            if delta != 0 {
+                self.out.push_back(fader_remote(self.setup.channel, n, (delta & 0x7f) as u8));
+            }
+        }
     }
 
     /// Scene `scene` (0-96) was recalled on the console: its program change.
@@ -704,24 +1105,38 @@ impl Midi {
 
     /// A scene's dump (answering `Event::SceneDumpRequest`).
     pub fn scene_dump(&mut self, scene: u8, title: &str, data: &[u8]) {
-        self.out.push_back(dump(self.setup.channel, b'M', scene, title, data));
+        let msg = self.scene_message(scene, title, data);
+        self.out.push_back(msg);
+    }
+
+    /// A scene's dump as `M`, or `m` with Compact Scene Bulk.
+    fn scene_message(&self, scene: u8, title: &str, data: &[u8]) -> Vec<u8> {
+        if self.flag(flag::COMPACT_SCENE) {
+            compact_scene_dump(self.setup.channel, scene, title, data)
+        } else {
+            dump(self.setup.channel, b'M', scene, title, data)
+        }
     }
 
     /// MIDI 3/5, Bulk Dump & Request (V2 MAN pp.161-162): BULK DUMP or BULK
     /// REQUEST of type `kind` (a dump's letter: `M` scenes 1-96, `Q` `Y` `E` the
-    /// EQ, dynamics and effects programs 0-127, `S` the setup, `P` the program
-    /// change table, `C` the CC table), program or memory `number`; None: every
-    /// one (DUMP ALL, REQUEST ALL). A scene's dump is the app's to answer
-    /// (`Event::SceneDumpRequest`); an empty program sends nothing. How many
-    /// dumps or requests it queued.
+    /// EQ, dynamics and effects programs 0-127, `H` the channel programs 0-63,
+    /// `A` the automix memories 0-15, `S` the setup, `P` the program change
+    /// table, `C` the CC table), program or memory `number`; None: every one
+    /// (DUMP ALL, REQUEST ALL). A scene's dump is the app's to answer
+    /// (`Event::SceneDumpRequest`), an automix memory's the automix's
+    /// (`run_automix`); an empty program sends nothing. How many dumps,
+    /// requests or memories to answer it queued.
     pub fn bulk(&mut self, c: &Console, lib: &Library, kind: u8, number: Option<u8>, request: bool) -> usize {
         let numbers: Vec<u8> = match (kind, number) {
             (b'S' | b'P' | b'C', _) => vec![0],
             (_, Some(n)) => vec![n],
             (b'M', None) => (1..=96).collect(),
+            (b'H', None) => (0..CHANNEL_PROGRAMS as u8).collect(),
+            (b'A', None) => (0..MEMORIES as u8).collect(),
             (_, None) => (0..PROGRAMS as u8).collect(),
         };
-        let before = self.out.len() + self.events.len();
+        let before = self.out.len() + self.events.len() + self.automix.len();
         for n in numbers {
             if request {
                 let mut msg = vec![0xf0, 0x43, 0x20 | self.setup.channel, 0x7e];
@@ -732,7 +1147,7 @@ impl Midi {
                 self.answer_request(c, lib, kind, n);
             }
         }
-        self.out.len() + self.events.len() - before
+        self.out.len() + self.events.len() + self.automix.len() - before
     }
 }
 
@@ -825,6 +1240,70 @@ mod tests {
     }
 
     #[test]
+    fn the_control_change_presets() {
+        use CcTarget::*;
+        let count = |m: &CcMap| assignable().filter(|&cc| m.map[cc].is_some()).count();
+        let (pm, ours, d3) = (CcMap::preset(CcPreset::ProMix01), CcMap::preset(CcPreset::Y02R), CcMap::preset(CcPreset::Y03D));
+        assert_eq!(ours, CcMap::default());
+        // The tables' NO ASSIGNs: 21 of the Programmable Mixer 01's, 19 of the 03D's.
+        assert_eq!((count(&pm), count(&d3)), (93, 95));
+        assert_eq!((pm.map[0], pm.map[21], pm.map[67], pm.map[95]), (Some(Fader(Y2Strip::Mic(0))), Some(Fader(Y2Strip::Stereo)), Some(Pan(Y2Strip::Stereo, 0)), Some(Send(Y2Strip::Mic(10), 7))));
+        assert_eq!((d3.map[0], d3.map[61], d3.map[86], d3.map[117]), (None, Some(Pan(Y2Strip::Line(3), 1)), Some(Fader(Y2Strip::Line(3))), Some(Send(Y2Strip::Mic(15), 6))));
+        assert!((96..102).all(|cc| pm.map[cc].is_none() && d3.map[cc].is_none()));
+    }
+
+    #[test]
+    fn a_remote_consoles_messages_move_its_controls() {
+        use remote::{Config, Control};
+        let e = y02r();
+        let (mut s, mut lib, mut m) = (State::default(), Library::default(), Midi::default());
+        let mut c = Console::new(&e, &mut s);
+        m.remotes[1].configure(true, Config::ProMix01, 4, 127, 10);
+        let before = c.level(Y2Strip::Mic(3));
+        m.receive(&mut c, &mut lib, &[0xb4, 3, 55]);
+        assert_eq!((m.remotes[1].value(Control::Fader(3)), c.level(Y2Strip::Mic(3))), (55, before));
+        // Off, it's the 02R's again (on its own channel only).
+        m.remotes[1].configure(false, Config::ProMix01, 4, 127, 10);
+        m.receive(&mut c, &mut lib, &[0xb0, 3, 55]);
+        assert_eq!(c.level(Y2Strip::Mic(2)), 55);
+    }
+
+    #[test]
+    fn transmit_key_remote() {
+        let e = y02r();
+        let (mut s, mut m) = (State::default(), Midi::default());
+        let mut c = Console::new(&e, &mut s);
+        m.setup.param_tx = false;
+        c.set_level(Y2Strip::Tape(1), 60, Origin::Panel);
+        m.poll(&c);
+        c.set_level(Y2Strip::Mic(2), 91, Origin::Panel);
+        m.poll(&c);
+        assert!(drain(&mut m).is_empty(), "off: nothing");
+        // On: the faders as fader remotes, TAPE 2's encoder by its steps (-2).
+        m.flags = flag::TX_KEY_REMOTE;
+        c.set_level(Y2Strip::Mic(2), 93, Origin::Panel);
+        c.set_level(Y2Strip::Stereo, 77, Origin::Panel);
+        c.set_level(Y2Strip::Tape(1), 58, Origin::Panel);
+        m.poll(&c);
+        let sent = drain(&mut m);
+        assert_eq!(sent, vec![fader_remote(0, 2, 93), fader_remote(0, 20, 77), fader_remote(0, 65, 126)]);
+        // Another 02R takes them as its panel's, and sends none back.
+        let e2 = y02r();
+        let (mut s2, mut lib2, mut m2) = (State::default(), Library::default(), Midi::default());
+        let mut c2 = Console::new(&e2, &mut s2);
+        m2.setup.param_tx = false;
+        m2.flags = flag::TX_KEY_REMOTE;
+        c2.set_level(Y2Strip::Tape(1), 60, Origin::Panel);
+        m2.poll(&c2);
+        for msg in &sent {
+            m2.receive(&mut c2, &mut lib2, msg);
+        }
+        assert_eq!((c2.level(Y2Strip::Mic(2)), c2.level(Y2Strip::Stereo), c2.level(Y2Strip::Tape(1))), (93, 77, 58));
+        m2.poll(&c2);
+        assert!(drain(&mut m2).is_empty());
+    }
+
+    #[test]
     fn bulk_dump_page() {
         let e = y02r();
         let (mut s, lib, mut m) = (State::default(), Library::default(), Midi::default());
@@ -858,7 +1337,7 @@ mod tests {
         assert_eq!(c.state.fx_programs[1], 27);
         m.receive(&mut c, &mut lib, &[0xf0, 0x43, 0x10, 0x3d, 0x18, 0x00, 3, 0, 0xf7]);
         m.receive(&mut c, &mut lib, &[0xf0, 0x43, 0x10, 0x3d, 0x18, 0x10, 4, 0, 0xf7]);
-        assert_eq!(std::iter::from_fn(|| m.take_event()).collect::<Vec<_>>(), [Event::RecallScene(3), Event::StoreScene(4)]);
+        assert_eq!(std::iter::from_fn(|| m.take_event()).collect::<Vec<_>>(), [Event::RecallScene(3), Event::StoreScene(4, String::new())]);
         // An effects program's dump comes back as the same program.
         m.receive(&mut c, &mut lib, &request(0, b'E', 22));
         let out = drain(&mut m);
@@ -895,5 +1374,184 @@ mod tests {
         // A scene request goes to the app.
         m.receive(&mut c, &mut lib, &request(0, b'M', 7));
         assert_eq!(m.take_event(), Some(Event::SceneDumpRequest(7)));
+    }
+
+    fn events(m: &mut Midi) -> Vec<Event> {
+        std::iter::from_fn(|| m.take_event()).collect()
+    }
+
+    #[test]
+    fn linked_consoles_follow_the_master() {
+        use crate::automix::{Automix, Lit};
+        let e = y02r();
+        let (mut s, mut lib, mut master, mut slave) = (State::default(), Library::default(), Midi::default(), Midi::default());
+        let mut c = Console::new(&e, &mut s);
+        let mut a = Automix::default();
+        // Tx off: nothing goes out; on, the master's commands do.
+        master.link(&Link::SceneRecall(4));
+        assert!(drain(&mut master).is_empty());
+        master.flags = flag::LINK_TX;
+        for l in [
+            Link::SceneRecall(4),
+            Link::SceneStore(9, "CHORUS".into()),
+            Link::SceneRecall(UNDO_SCENE),
+            Link::Transport(Key::AutoRec),
+            Link::AutomixStore(2, "FINAL".into()),
+        ] {
+            master.link(&l);
+        }
+        let sent = drain(&mut master);
+        assert_eq!(sent.len(), 5);
+        // Rx off: the slave ignores them all.
+        for msg in &sent {
+            slave.receive(&mut c, &mut lib, msg);
+        }
+        assert!(events(&mut slave).is_empty() && !slave.has_automix());
+        // Rx on (parameter change Rx off: the link messages don't need it).
+        slave.flags = flag::LINK_RX;
+        slave.setup.param_rx = false;
+        for msg in &sent {
+            slave.receive(&mut c, &mut lib, msg);
+        }
+        assert_eq!(events(&mut slave), [Event::RecallScene(4), Event::StoreScene(9, "CHORUS".into()), Event::RecallUndo]);
+        a.title = "MINE".into();
+        slave.run_automix(&mut a, &mut c, 1.0);
+        assert_eq!(a.lit(Key::AutoRec), Lit::On, "AUTO-REC");
+        assert_eq!(a.memories[2].as_ref().map(|m| m.title.as_str()), Some("FINAL"), "stored under the master's title");
+        // Scene 0 is the protocol's own: the initial data, here.
+        c.set_level(Y2Strip::Mic(3), 90, Origin::Panel);
+        slave.receive(&mut c, &mut lib, &link_message(0, &Link::SceneRecall(0)));
+        assert_eq!(c.level(Y2Strip::Mic(3)), 0);
+        // Another channel: nothing.
+        slave.receive(&mut c, &mut lib, &link_message(3, &Link::AutomixNew));
+        assert!(!slave.has_automix());
+    }
+
+    #[test]
+    fn the_channel_library_over_midi() {
+        let e = y02r();
+        let (mut s, mut lib, mut m) = (State::default(), Library::default(), Midi::default());
+        let mut c = Console::new(&e, &mut s);
+        // Type 24: store TAPE 2 (channel 17) as channel program 5, recall it onto MIC 1 (0).
+        c.set_level(Y2Strip::Tape(1), 88, Origin::Panel);
+        m.receive(&mut c, &mut lib, &recall_store_message(0, 0x14, 4, 17));
+        assert_eq!(lib.channel[4].as_ref().map(|p| p.name.as_str()), Some("CH 5"));
+        m.receive(&mut c, &mut lib, &recall_store_message(0, 0x04, 4, 0));
+        assert_eq!(c.level(Y2Strip::Mic(0)), 88);
+        assert!(lib.channel_undo.is_some(), "MIC 1 before it, in the UNDO");
+        // Past program 64, an UNDO channel: nothing.
+        c.set_level(Y2Strip::Mic(0), 10, Origin::Panel);
+        m.receive(&mut c, &mut lib, &recall_store_message(0, 0x04, 64, 0));
+        m.receive(&mut c, &mut lib, &recall_store_message(0, 0x04, 4, 64));
+        assert_eq!(c.level(Y2Strip::Mic(0)), 10);
+        // The panel's recalls and stores go out (parameter change Tx), the UNDO's on channel 64 up.
+        m.library_tx(3, 4, params::index_of(Y2Strip::Tape(1)), true);
+        m.library_tx(0, 7, params::index_of(Y2Strip::Stereo), false);
+        m.library_tx(2, 41, 1, false);
+        m.library_tx(1, PROGRAMS, params::index_of(Y2Strip::Mic(2)), false);
+        m.library_tx(1, PROGRAMS, params::index_of(Y2Strip::Mic(2)), true);
+        assert_eq!(
+            drain(&mut m),
+            vec![
+                recall_store_message(0, 0x14, 4, 17),
+                recall_store_message(0, 0x01, 7, 38),
+                recall_store_message(0, 0x03, 41, 37),
+                recall_store_message(0, 0x02, 0, 66),
+            ]
+        );
+        m.setup.param_tx = false;
+        m.library_tx(0, 7, 0, false);
+        assert!(drain(&mut m).is_empty());
+        // A channel program's dump (MAN p.284's 122 bytes) into another console's library.
+        m.receive(&mut c, &mut lib, &request(0, b'H', 4));
+        let out = drain(&mut m);
+        assert_eq!(((out[0][4] as usize) << 7) | out[0][5] as usize, 122);
+        let (mut lib2, mut m2) = (Library::default(), Midi::default());
+        m2.receive(&mut c, &mut lib2, &out[0]);
+        assert_eq!(lib2.channel[4], lib.channel[4]);
+        // DUMP ALL: the programs held; an empty one sends nothing.
+        assert_eq!(m.bulk(&c, &lib, b'H', None, false), 1);
+    }
+
+    fn a_long_mix() -> Mix {
+        let mut mix = Mix::default();
+        for k in 0..300 {
+            mix.moves.push(livedaw_automix::Move { t: k as f64 * 0.04, strip: k % 39, lane: k % 3, value: (k % 128) as f32 });
+        }
+        mix.cues.push(livedaw_automix::Cue { t: 0.0, kind: 0, number: 3, strip: None });
+        mix
+    }
+
+    #[test]
+    fn automix_memories_dump_in_blocks() {
+        use crate::automix::{Automix, Memory};
+        let e = y02r();
+        let (mut s, mut lib) = (State::default(), Library::default());
+        let mut c = Console::new(&e, &mut s);
+        for compact in [false, true] {
+            let (mut a, mut m) = (Automix::default(), Midi::default());
+            m.flags = if compact { flag::COMPACT_AUTOMIX } else { 0 };
+            a.memories[2] = Some(Memory { title: "SONG A".into(), mix: a_long_mix() });
+            // A request for memory 2: the automix answers, in blocks (the guide's 2078 bytes each).
+            m.receive(&mut c, &mut lib, &request(0, b'A', 2));
+            assert!(m.has_automix());
+            m.run_automix(&mut a, &mut c, 0.0);
+            let blocks = drain(&mut m);
+            let bytes = mixdump::mix_to_bytes(&a_long_mix(), compact);
+            assert_eq!(blocks.len(), bytes.len().div_ceil(mixdump::BLOCK), "compact {compact}");
+            assert!(blocks.len() > 1);
+            if !compact {
+                assert!(blocks.iter().all(|b| ((b[4] as usize) << 7 | b[5] as usize) == 2078));
+            }
+            assert_eq!(blocks[0][14], if compact { b'a' } else { b'A' });
+            // Into another console's memory 2, its last block ending it.
+            let (mut a2, mut m2) = (Automix::default(), Midi::default());
+            for b in &blocks {
+                m2.receive(&mut c, &mut lib, b);
+            }
+            m2.run_automix(&mut a2, &mut c, 0.0);
+            let got = a2.memories[2].as_ref().expect("stored");
+            assert_eq!(got.title, "SONG A");
+            assert_eq!((got.mix.moves.len(), got.mix.cues.len()), (300, 1));
+            if !compact {
+                assert_eq!(got.mix, a_long_mix());
+            }
+            // A block missing: dropped.
+            let (mut a3, mut m3) = (Automix::default(), Midi::default());
+            for b in blocks.iter().skip(1) {
+                m3.receive(&mut c, &mut lib, b);
+            }
+            m3.run_automix(&mut a3, &mut c, 0.0);
+            assert!(a3.memories[2].is_none());
+        }
+        // An empty memory sends nothing; DUMP ALL asks every one.
+        let (mut a, mut m) = (Automix::default(), Midi::default());
+        assert_eq!(m.bulk(&c, &lib, b'A', None, false), MEMORIES);
+        m.run_automix(&mut a, &mut c, 0.0);
+        assert!(drain(&mut m).is_empty());
+        assert_eq!(parse_request(&request(1, b'A', 7)), Some((1, b'A', 7)));
+    }
+
+    #[test]
+    fn compact_scene_dumps() {
+        let e = y02r();
+        let (mut s, mut lib, mut m) = (State::default(), Library::default(), Midi::default());
+        let mut c = Console::new(&e, &mut s);
+        m.flags = flag::COMPACT_SCENE;
+        c.set_level(Y2Strip::Mic(5), 66, Origin::Panel);
+        m.receive(&mut c, &mut lib, &request(0, b'M', 127));
+        let out = drain(&mut m);
+        assert_eq!(out[0][14], b'm');
+        let full = dump(0, b'M', 127, "", &params::bytes(&c));
+        assert!(out[0].len() < full.len());
+        let (mut s2, mut m2) = (State::default(), Midi::default());
+        let e2 = y02r();
+        let mut c2 = Console::new(&e2, &mut s2);
+        m2.receive(&mut c2, &mut lib, &out[0]);
+        assert_eq!(c2.level(Y2Strip::Mic(5)), 66);
+        // A scene's: to the app, titled.
+        m.scene_dump(8, "BRIDGE", &params::bytes(&c));
+        m2.receive(&mut c2, &mut lib, &drain(&mut m)[0]);
+        assert_eq!(m2.take_event(), Some(Event::SceneDump(8, "BRIDGE".into(), params::bytes(&c))));
     }
 }

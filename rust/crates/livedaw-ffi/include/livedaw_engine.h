@@ -2520,9 +2520,10 @@ extern "C"
     int32_t ld_y02r_midi_out (LdY02R*, uint8_t* out, size_t max);
     struct LdY02REvent
     {
-        int32_t kind; // 0 recall scene `value` (1-96), 1 store into it, 2 request for its dump,
-                      // 3 dump of it (`size` bytes, `title`), 4 key remote `value` (`data` on),
-                      // 5 encoder `value` by `data` steps
+        int32_t kind; // 0 recall scene `value` (1-96), 1 store into it (a link message's
+                      // `title`, else ""), 2 request for its dump, 3 dump of it (`size` bytes,
+                      // `title`), 4 key remote `value` (`data` on), 5 encoder `value` by `data`
+                      // steps, 6 recall the scene UNDO (a link message)
         int32_t value, data, size;
         char title[17];
     };
@@ -2534,9 +2535,16 @@ extern "C"
         without recalling it; how many were written (0: none, or no mix in it). */
     int32_t ld_y02r_show_scene_bytes (LdY02R*, Show*, int32_t scene, uint8_t* out, size_t max);
     /** MIDI 3/5's BULK DUMP or BULK REQUEST of type `kind` (a dump's letter: 'M'
-        scenes, 'Q' 'Y' 'E' the EQ, dynamics, effects programs, 'S' setup, 'P' the
-        program change table, 'C' the CC table), `number` (-1: all); how many queued. */
+        scenes, 'Q' 'Y' 'E' the EQ, dynamics, effects programs, 'H' the channel
+        programs, 'A' the automix memories, 'S' setup, 'P' the program change
+        table, 'C' the CC table), `number` (-1: all); how many queued. */
     int32_t ld_y02r_bulk (LdY02R*, int32_t kind, int32_t number, bool request);
+    /** The preferences the MIDI follows: 1 Tx 02R Link Message, 2 Rx 02R Link
+        Message, 4 Compact Automix Bulk, 8 Compact Scene Bulk, 16 Transmit Key Remote. */
+    void ld_y02r_set_midi_flags (LdY02R*, uint32_t flags);
+    /** Scene memory `scene` (0-96, 97 the scene UNDO) recalled on the panel, or
+        (`stored`, 1-96) stored titled: its 02R link message (while Tx is on). */
+    void ld_y02r_link_scene (LdY02R*, int32_t scene, bool stored, const char* title, size_t len);
     /** Queues a bulk dump of scene `scene` (1-96) titled `title`, holding `data`. */
     void ld_y02r_send_scene_dump (LdY02R*, int32_t scene, const char* title, size_t titleLen, const uint8_t* data,
                                   size_t len);
@@ -2578,6 +2586,19 @@ extern "C"
     /** ABI 47: Control Change Assign: controller `cc`'s target (kind | extra << 3, strip << 8; 0 none), and setting it. */
     int32_t ld_y02r_cc_target (const LdY02R*, int32_t cc);
     void ld_y02r_set_cc_target (LdY02R*, int32_t cc, int32_t code);
+    /* MIDI 4/5's INITIALIZE: the map preset `which` (0 Programmable Mixer 01, 1 02R, 2 03D). */
+    void ld_y02r_cc_preset (LdY02R*, int32_t which);
+    /* MIDI 5/5's REMOTE r (0-3): on, configuration (0 BUS/AUX MASTER, 1 MMC, 2 Programmable
+       Mixer 01, 3 02R, 4 03D, 5 GM, 6 XG, 7 ProR3, 8 REV500, 9 DAW), MIDI channel 0-15, MMC
+       device number, the GM page's controller. */
+    void ld_y02r_remote_set (LdY02R*, int32_t r, bool on, int32_t config, int32_t channel, int32_t device, int32_t gmCc);
+    /* A panel control while REMOTE r has the panel: kind 0 fader, 1 encoder (to value 0-127),
+       2 a fader's ON, 3 an encoder's ON (pressed); false if the remote doesn't take it. */
+    bool ld_y02r_remote_operate (LdY02R*, int32_t r, int32_t kind, int32_t i, int32_t value);
+    /* What that control shows (0-127, an ON's 1 or 0); -1 if the remote doesn't take it. */
+    int32_t ld_y02r_remote_value (const LdY02R*, int32_t r, int32_t kind, int32_t i);
+    /* REMOTE r's RCL (program change pgm 0-127) or, pgm -1, its CONNECT. */
+    void ld_y02r_remote_send (LdY02R*, int32_t r, int32_t pgm);
     void ld_y02r_set_library_text (LdY02R*, const char* text, size_t len);
     /** Recalls scene 0, the initial data. */
     void ld_y02r_recall_initial (LdY02R*);
@@ -2627,6 +2648,9 @@ extern "C"
     int32_t ld_y02r_automix_fps (const LdY02R*);
     /** 2/7: 0 STORE, 1 RECALL, 2 CLEAR memory n (0-15), 3 A.CLR. */
     bool ld_y02r_automix_memory (LdY02R*, int32_t op, int32_t n);
+    /** Its preferences (SETUP 4/4, the app's): bit 0 REC Recall Safe Faders, 1 Surround
+        X, Y Edit, 2 Automix Store Undo, 3 Copy Initial Faders, 4 Show Compact Size. */
+    void ld_y02r_automix_set_prefs (LdY02R*, uint32_t bits);
     /** 4/7's choice: channels (bit ch), Parameters (automix::param), Copy To's channel (-1
         the same), Source (-1 current, else a memory), In, Out, Copy To (s). */
     struct LdY02RAutomixRange

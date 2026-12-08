@@ -19,6 +19,10 @@ namespace livedaw::ui
 // Memory Protect is read by the MIDI too (a scene's bulk dump ignored).
 static_assert (y02r::MemoryProtect == Y02RMidi::memoryProtectBit && y02r::FaderStart == Y02RMidi::faderStartBit);
 static_assert (std::string_view (y02r::prefsKey) == std::string_view (Y02RMidi::prefsKey));
+static_assert (std::string_view (y02r::prefs2Key) == std::string_view (Y02RMidi::prefs2Key));
+static_assert (y02r::TxBulkWait - y02r::AutoAutomix == Y02RMidi::txBulkWaitBit && y02r::CompactAutomix - y02r::AutoAutomix == Y02RMidi::compactAutomixBit
+               && y02r::CompactScene - y02r::AutoAutomix == Y02RMidi::compactSceneBit && y02r::TxLink - y02r::AutoAutomix == Y02RMidi::txLinkBit
+               && y02r::RxLink - y02r::AutoAutomix == Y02RMidi::rxLinkBit && y02r::TxKeyRemote - y02r::AutoAutomix == Y02RMidi::txKeyRemoteBit);
 
 using namespace universal;
 
@@ -171,13 +175,24 @@ namespace y02r
     {
         addr = a;
         stereoLaw = stereo;
+        remoteGet = nullptr;
+        remoteSet = nullptr;
+        refresh();
+        repaint();
+    }
+
+    void Fader::bindRemote (std::function<int()> get, std::function<void (int)> set)
+    {
+        addr = -1;
+        remoteGet = std::move (get);
+        remoteSet = std::move (set);
         refresh();
         repaint();
     }
 
     void Fader::refresh()
     {
-        const int now = addr >= 0 ? juce::jmax (0, ctx.engine.getYamaha02R().get (addr)) : 0;
+        const int now = remoteGet ? juce::jmax (0, remoteGet()) : addr >= 0 ? juce::jmax (0, ctx.engine.getYamaha02R().get (addr)) : 0;
         if (now != step)
         {
             step = now;
@@ -194,6 +209,12 @@ namespace y02r
     void Fader::moveTo (int s)
     {
         s = juce::jlimit (0, 127, s);
+        if (remoteSet && s != step)
+        {
+            remoteSet (s);
+            refresh();
+            return;
+        }
         if (addr < 0 || s == step)
             return;
         ctx.engine.getYamaha02R().set (addr, s);
@@ -228,7 +249,7 @@ namespace y02r
             g.setColour (juce::Colour (0xff0d0e0f));
             g.fillRoundedRectangle (slot, 2.0f);
         }
-        if (addr < 0)
+        if (addr < 0 && ! remoteGet)
             return;
         const float y = t.getBottom() - t.getHeight() * (float) step / 127.0f;
         // Never over the printed numbers (they end 20 px from the strip's edge): a narrower cap on a narrow strip.
@@ -347,12 +368,20 @@ namespace y02r
         moveTo (value + (w.deltaY > 0 ? 1 : -1));
     }
 
-    bool pref (juce::PropertiesFile& settings, Pref p) { return ((settings.getIntValue (prefsKey, kDefaultPrefs) >> (int) p) & 1) != 0; }
+    bool pref (juce::PropertiesFile& settings, Pref p)
+    {
+        if (p >= AutoAutomix)
+            return ((settings.getIntValue (prefs2Key, kDefaultPrefs2) >> (p - AutoAutomix)) & 1) != 0;
+        return ((settings.getIntValue (prefsKey, kDefaultPrefs) >> (int) p) & 1) != 0;
+    }
 
     void setPref (juce::PropertiesFile& settings, Pref p, bool on)
     {
-        const int was = settings.getIntValue (prefsKey, kDefaultPrefs);
-        settings.setValue (prefsKey, on ? (was | (1 << (int) p)) : (was & ~(1 << (int) p)));
+        const bool second = p >= AutoAutomix;
+        const auto* key = second ? prefs2Key : prefsKey;
+        const int bit = 1 << (second ? p - AutoAutomix : (int) p);
+        const int was = settings.getIntValue (key, second ? kDefaultPrefs2 : kDefaultPrefs);
+        settings.setValue (key, on ? (was | bit) : (was & ~bit));
     }
 
     //==========================================================================
@@ -1176,29 +1205,62 @@ namespace y02r
                         fixed ("AUX OUT 1-6", "AUX 1-6");
                         fixed ("BUS 1-6", "NOT EMULATED");
                     }
-                    else if (page == 2)
+                    // One the hardware has and Sidecar hasn't (a word clock, timecode, an
+                    // MB02, the cards): its box as it stands, ENTER saying so.
+                    auto inert = [this] (const juce::String& label, bool on)
                     {
-                        // PREFERENCES 1 (V2 MAN pp.198-200): what Sidecar acts on; the
-                        // rest are the hardware's (word clock, timecode, MB02, cards).
+                        fields.push_back ({ label, [on] { return on ? 1 : 0; }, [this] (int) { flash ("Not emulated!"); },
+                                            [] (int v) { return juce::String (v != 0 ? "ON" : "OFF"); }, 0, 1 });
+                    };
+                    if (page == 2)
+                    {
+                        // PREFERENCES 1 (V2 MAN pp.198-200), the page's two columns.
                         prefField ("AUTO EQ DISP", AutoEq);
                         prefField ("AUTO PAN DISP", AutoPan);
                         prefField ("AUTO ROUTING", AutoRouting);
+                        prefField ("AUTO AUTOMIX", AutoAutomix);
                         prefField ("AUTO SOLO DISP", AutoSolo);
+                        inert ("AUTO WCLK DISP", false);
                         prefField ("STORE CONFIRM", StoreConfirm);
                         prefField ("RECALL CONFIRM", RecallConfirm);
+                        inert ("REMOTE TALKBACK", false);
+                        prefField ("TX KEY REMOTE", TxKeyRemote);
+                        prefField ("TX BULK WAIT", TxBulkWait);
+                        inert ("FAST METER FALL", false);
+                        inert ("CR LEVEL MB02", false);
+                        inert ("PRE FADER DIRECT", false);
+                        inert ("PRE EQ DIRECT", false);
+                        inert ("SLATE TONE", false);
+                        inert ("TC DROP WARN OFF", false);
+                        inert ("DIO WARN OFF", false);
+                        prefField ("MIDI WARN OFF", MidiWarningOff);
                         prefField ("INIT NOMINAL", InitialNominal);
-                        fixed ("OTHERS", "NOT EMULATED");
+                        prefField ("FADER START", FaderStart);
+                        inert ("FORCE SUB BOOT", false);
                     }
                     else
                     {
-                        // PREFERENCES 2 (V2 MAN pp.201-202): TOUCH SENSE SELECT and EDIT, FADER
-                        // START; the other automix ones aren't Sidecar's.
+                        // PREFERENCES 2 (V2 MAN pp.201-202). [FLIP] isn't a scene's here:
+                        // FADER FLIP RECALL SAFE stands on.
+                        prefField ("MIX UPDATE CNF", MixUpdateConfirm);
+                        prefField ("REC RCL SAFE FDR", RecRecallSafe);
+                        inert ("FLIP RCL SAFE", true);
                         prefField ("TOUCH SELECT", TouchSelect);
                         prefField ("TOUCH EDIT", TouchEdit);
-                        prefField ("FADER START", FaderStart);
-                        fixed ("FLIP RCL SAFE", "ON");
-                        fixed ("MIX UPDATE CNF", "NOT EMULATED");
-                        fixed ("OTHERS", "NOT EMULATED");
+                        inert ("AUTO EQ EDIT IN", false);
+                        inert ("RESTORE LAST CH", false);
+                        prefField ("SURROUND X,Y", SurroundXy);
+                        prefField ("SURROUND CSR", SurroundCsr);
+                        prefField ("SURROUND SWF", SurroundSwf);
+                        inert ("LINK SURR MASTER", false);
+                        prefField ("AUTO INC CAPTURE", AutoIncCapture);
+                        prefField ("COMPACT AUTOMIX", CompactAutomix);
+                        prefField ("COMPACT SCENE", CompactScene);
+                        prefField ("SHOW COMPACT SZ", ShowCompactSize);
+                        prefField ("AUTOMIX STO UNDO", AutomixStoreUndo);
+                        prefField ("COPY INIT FADERS", CopyInitialFaders);
+                        prefField ("TX 02R LINK", TxLink);
+                        prefField ("RX 02R LINK", RxLink);
                     }
                     layoutSetup();
                     break;
@@ -1263,7 +1325,20 @@ namespace y02r
                             fields.push_back ({ kind == 4 ? "AUX" : "SIDE", [extra] { return extra; }, [setPart, kind, st] (int v) { setPart (kind, v, st); },
                                                 [kind] (int v) { return kind == 4 ? juce::String (v + 1) : juce::String (v == 0 ? "L" : "R"); }, 0, kind == 4 ? 7 : 1 });
                     }
-                    for (int k = 1; k <= 12; ++k)
+                    // INITIALIZE: a map picked (the Programmable Mixer 01's, the 02R's,
+                    // the 03D's) and [ENTER], then EXECUTE (CANCEL first).
+                    Field init { "INITIALIZE", [this] { return ccPreset; }, [this] (int v) { ccPreset = v; },
+                                 [] (int v) { const char* m[] = { "P.MIX01", "02R", "03D" }; return juce::String (m[juce::jlimit (0, 2, v)]); }, 0, 2 };
+                    init.action = [this, save]
+                    {
+                        choose ("Initialize the map?", "CANCEL", "EXECUTE", nullptr, [this, save]
+                        {
+                            y.setCcPreset (ccPreset);
+                            save();
+                        });
+                    };
+                    fields.push_back (init);
+                    for (int k = 1; k <= 11; ++k)
                     {
                         int cc = ccNumber + k;
                         if (cc >= 96 && cc < 102)
@@ -1779,11 +1854,11 @@ namespace y02r
     {
         // MIDI 3/5 (V2 MAN pp.161-162): the TYPE of data, its NUMBER (a memory's
         // or program's number and title), BULK DUMP, BULK REQUEST, DUMP ALL and
-        // REQUEST ALL; STATUS under them. The automix and the channel library
-        // have no dump in Sidecar's format: STATUS says so.
+        // REQUEST ALL; STATUS under them. The automix memories' and the
+        // channel library's dumps are in Sidecar's own layout.
         static const char* const types[] = { "SCENE MEMORY", "AUTOMIX MEMORY", "CHANNEL LIBRARY", "DYNAMICS LIBRARY",
                                              "EFFECT LIBRARY", "EQ LIBRARY", "SYSTEM SETUP", "PGM CHANGE TABLE" };
-        static const char letters[] = { 'M', 0, 0, 'Y', 'E', 'Q', 'S', 'P' };
+        static const char letters[] = { 'M', 'A', 'H', 'Y', 'E', 'Q', 'S', 'P' };
         static const int libraries[] = { -1, -1, Yamaha02R::Channel, Yamaha02R::Dynamics, Yamaha02R::Effects, Yamaha02R::Eq, -1, -1 };
         const bool scenes = bulkType == 0, single = bulkType >= 6;
         Field type;
@@ -1805,13 +1880,15 @@ namespace y02r
         number.get = [this, single] { return single ? 0 : bulkNumber; };
         number.set = [this] (int v) { bulkNumber = v; };
         number.lo = single ? 0 : 1;
-        number.hi = single ? 0 : scenes ? 96 : bulkType == 2 ? 64 : 128; // the channel library's 64
+        // The automix's 16 memories, the channel library's 64.
+        number.hi = single ? 0 : scenes ? 96 : bulkType == 1 ? 16 : bulkType == 2 ? 64 : 128;
         const int library = libraries[bulkType];
         number.text = [this, scenes, single, library] (int v)
         {
             if (single)
                 return juce::String ("--");
             const auto name = scenes ? (Y02RMidi::isEmptyScene (ctx.show, v) ? juce::String() : ctx.show.getScene (v - 1)->name)
+                            : bulkType == 1 ? y.automixText (2, v - 1)
                             : library >= 0 ? y.programName (library, v - 1) : juce::String();
             return juce::String (v).paddedLeft ('0', scenes ? 2 : 3) + " " + name;
         };
@@ -1835,6 +1912,13 @@ namespace y02r
                 sent = 0;
                 for (int m = all ? 1 : bulkNumber; m <= (all ? 96 : bulkNumber); ++m)
                     sent += Y02RMidi::isEmptyScene (ctx.show, m) ? 0 : 1;
+            }
+            else if (letter == 'A' && ! request)
+            {
+                // An automix memory's goes out in blocks: count the memories.
+                sent = 0;
+                for (int m = all ? 1 : bulkNumber; m <= (all ? 16 : bulkNumber); ++m)
+                    sent += y.automixGet (Yamaha02R::AmMemorySize, m - 1) >= 0 ? 1 : 0;
             }
             midi->sendFeedback(); // answered and sent now
             bulkStatus = juce::String (request ? "Requested " : "Transmitted ") + juce::String (sent);
@@ -1865,11 +1949,15 @@ namespace y02r
 
     void Display::buildRemote()
     {
-        // MIDI 5/5 (V2 MAN pp.165-167): REMOTE 1-4, ENTER switching one on or off;
+        // MIDI 5/5 (V2 MAN pp.165-180): REMOTE 1-4, ENTER switching one on or off;
         // under each its configuration (the wheel) and MIDI channel, one MIDI
-        // 1/5 doesn't use. BUS/AUX MASTER puts the 02R's own masters on the
-        // faders; the others are chosen and kept but send nothing yet.
+        // 1/5 doesn't use, then MMC's DEVICE NO, GM's controller or a mixer's
+        // PGM (ENTER: RCL). BUS/AUX MASTER puts the 02R's own masters on the
+        // faders; MMC, the mixers and GM take the panel (livedaw_02r::midi::remote);
+        // XG, ProR3, REV500 and PRO TOOLS are kept but send nothing.
         auto* midi = dynamic_cast<Y02RMidi*> (ctx.consoleMidi);
+        for (int r = 0; r < 4; ++r)
+            syncRemote (r);
         const int own = midi != nullptr ? midi->getSetupText().upToFirstOccurrenceOf (" ", false, false).getIntValue() - 1 : -1;
         for (int r = 0; r < 4; ++r)
         {
@@ -1878,7 +1966,7 @@ namespace y02r
             Field on;
             on.label = "REMOTE " + juce::String (r + 1);
             on.get = [&remote] { return remote.on ? 1 : 0; };
-            on.set = [&remote] (int v) { remote.on = v != 0; };
+            on.set = [this, &remote, r] (int v) { remote.on = v != 0; syncRemote (r); };
             on.hi = 1;
             on.text = [r] (int) { return "REMOTE " + juce::String (r + 1); };
             on.look = Field::Look::Button;
@@ -1890,7 +1978,7 @@ namespace y02r
             type.set = [this, &remote] (int v)
             {
                 remote.type = v;
-                build();
+                build(); // syncs it
             };
             type.hi = (int) std::size (kRemoteNames) - 1;
             type.text = [] (int v) { return juce::String (kRemoteNames[juce::jlimit (0, (int) std::size (kRemoteNames) - 1, v)]); };
@@ -1899,21 +1987,94 @@ namespace y02r
             Field ch;
             ch.label = "MIDI CH";
             ch.get = [&remote] { return remote.channel; };
-            ch.set = [&remote, own] (int v)
+            ch.set = [this, &remote, own, r] (int v)
             {
                 if (v == own)
                     v += v > remote.channel ? 1 : -1; // not MIDI 1/5's channel
                 if (juce::isPositiveAndBelow (v, 16))
                     remote.channel = v;
+                syncRemote (r);
             };
             ch.hi = 15;
             ch.text = [] (int v) { return juce::String (v + 1); };
             fields.push_back (ch);
-            spots.push_back ({ x, 0.55f, 0.22f, 0.15f });
-            if (remote.type != 0)
-                marks.push_back ({ Mark::Caption, { x, 0.72f, 0.22f, 0.07f }, "not emulated" });
+            spots.push_back ({ x, 0.5f, 0.22f, 0.15f });
+            const juce::Rectangle<float> fourth { x, 0.69f, 0.22f, 0.12f };
+            if (remote.type == 1)
+            {
+                // MMC's DEVICE NO (p.168): the recorder's; 127 all.
+                fields.push_back ({ "DEVICE", [&remote] { return remote.device; },
+                                    [this, &remote, r] (int v) { remote.device = v; syncRemote (r); },
+                                    [] (int v) { return v == 127 ? juce::String ("ALL") : juce::String (v); }, 0, 127 });
+                spots.push_back (fourth);
+            }
+            else if (remote.type == 5)
+            {
+                // GM's CONTROLLER ASSIGN (p.175): what TAPE 1-16 send.
+                fields.push_back ({ "CC", [&remote] { return remote.gmCc; }, [this, &remote, r] (int v) { remote.gmCc = v; syncRemote (r); },
+                                    [] (int v) { return v == 10 ? juce::String ("PAN") : v == 91 ? juce::String ("REV") : v == 93 ? juce::String ("CHO") : "CC" + juce::String (v); },
+                                    0, 119 });
+                spots.push_back (fourth);
+            }
+            else if (remote.type >= 2 && remote.type <= 4)
+            {
+                // The mixers' PGM (pp.170-174): a program change picked, ENTER its RCL.
+                Field pgm { "PGM", [&remote] { return remote.pgm; }, [&remote] (int v) { remote.pgm = v; },
+                            [] (int v) { return "RCL " + juce::String (v); }, 0, 127 };
+                pgm.action = [this, &remote, r]
+                {
+                    if (remote.on)
+                        y.remoteSend (r, remote.pgm);
+                    flash (remote.on ? "Recalled." : "Remote is off.");
+                };
+                fields.push_back (pgm);
+                spots.push_back (fourth);
+            }
+            else if (remote.type != 0)
+                marks.push_back ({ Mark::Caption, { x, 0.71f, 0.22f, 0.07f }, "not emulated" });
         }
-        marks.push_back ({ Mark::Caption, { 0.0f, 0.0f, 1.0f, 0.08f }, "MIDI Remote" });
+        // CONNECT (pp.170-180): the remote that has the panel; the 02R asks a remote
+        // 02R for its settings, sends a GM tone generator its own.
+        Field connect;
+        connect.label = "CONNECT";
+        connect.get = [] { return 0; };
+        connect.look = Field::Look::Icon;
+        connect.action = [this]
+        {
+            const int r = panelRemote();
+            const int type = r >= 0 ? remotes[(size_t) r].type : -1;
+            if (type == 3 || type == 5)
+                y.remoteSend (r, -1);
+            flash (type == 3 || type == 5 ? "Connected." : "Not emulated!");
+        };
+        fields.push_back (connect);
+        spots.push_back ({ 0.78f, 0.0f, 0.2f, 0.08f });
+        marks.push_back ({ Mark::Caption, { 0.0f, 0.0f, 0.76f, 0.08f }, "MIDI Remote" });
+    }
+
+    void Display::syncRemote (int r)
+    {
+        const auto& x = remotes[(size_t) juce::jlimit (0, 3, r)];
+        y.setRemote (r, x.on, x.type, x.channel, x.device, x.gmCc);
+    }
+
+    int Display::panelRemote() const
+    {
+        if (function != Function::Midi || page != 4)
+            return -1;
+        const auto drives = [this] (int r) { const auto& x = remotes[(size_t) r]; return x.on && x.type >= 1 && x.type <= 5; };
+        // The cursor's column: its fields come four (or three) to a remote, CONNECT last.
+        int column = -1;
+        if (juce::isPositiveAndBelow (focus, (int) fields.size()) && fields[(size_t) focus].label != "CONNECT")
+            for (int k = 0, r = -1; k <= focus; ++k)
+                if (fields[(size_t) k].label.startsWith ("REMOTE "))
+                    column = ++r;
+        if (column >= 0 && column < 4 && drives (column))
+            return column;
+        for (int r = 0; r < 4; ++r)
+            if (drives (r))
+                return r;
+        return -1;
     }
 
     bool Display::remoteMasters() const
@@ -2006,25 +2167,20 @@ namespace y02r
             }
             return;
         }
-        // PREFERENCES and AUX OUTPUT SELECT: a check box a line, two columns.
+        // PREFERENCES and AUX OUTPUT SELECT: a check box a line, two columns (the
+        // preferences eleven lines each, as the pages).
         const char* titles[] = { "", "Aux Output Select", "Preferences 1", "Preferences 2" };
         marks.push_back ({ Mark::Caption, { 0.0f, 0.0f, 1.0f, 0.08f }, titles[juce::jlimit (0, 3, page)] });
+        const int lines = page >= 2 ? 11 : 6;
+        const float step = page >= 2 ? 0.078f : 0.13f, tall = page >= 2 ? 0.074f : 0.12f;
         int row = 0;
         for (auto& f : fields)
         {
             const bool fixedOne = f.lo == f.hi;
-            const int col = row / 6, line = row % 6;
-            if (fixedOne)
-            {
-                // A fixed value: its line as words, not a box to tick.
-                f.look = Field::Look::Row;
-                spots.push_back ({ 0.02f + 0.5f * (float) col, 0.12f + 0.13f * (float) line, 0.46f, 0.12f });
-            }
-            else
-            {
-                f.look = Field::Look::Check;
-                spots.push_back ({ 0.02f + 0.5f * (float) col, 0.12f + 0.13f * (float) line, 0.46f, 0.12f });
-            }
+            const int col = row / lines, line = row % lines;
+            // A fixed value: its line as words, not a box to tick.
+            f.look = fixedOne ? Field::Look::Row : Field::Look::Check;
+            spots.push_back ({ 0.02f + 0.5f * (float) col, 0.11f + step * (float) line, 0.46f, tall });
             ++row;
         }
         marks.push_back ({ Mark::Frame, { 0.0f, 0.1f, 1.0f, 0.88f }, {} });
@@ -4593,6 +4749,15 @@ namespace y02r
                         const float db = (float) amTrimDb / 10.0f;
                         if (! y.automixEdit (op, op == 4 ? nullptr : &r, db, amTrimIn / 10.0, amTrimOut / 10.0))
                             flash (amSource >= 0 ? "Automix Memory Empty!" : "Cannot Edit!");
+                        else if (op != 4 && pref (ctx.settings, MixUpdateConfirm))
+                        {
+                            // MIX Update Confirmation (V2 MAN p.201): keep the edit, or have it undone.
+                            choose ("Update Mix?", "CANCEL", "EXECUTE", [this]
+                            {
+                                y.automixEdit (4, nullptr);
+                                flash ("Cancelled.");
+                            }, [] {});
+                        }
                     });
                 };
                 icon ("ERASE", { 0.57f, 0.61f, 0.13f, 0.075f }, [edit] { edit (0, "Erase"); });
@@ -4861,6 +5026,9 @@ namespace y02r
                 icon ("CAPTURE", { 0.81f, 0.565f, 0.175f, 0.065f }, [this]
                 {
                     y.automixSet (Am::AmCapture, y.automixGet (Am::AmTime), amCapture);
+                    // Auto Inc. TC Capture (V2 MAN p.202): the next capture memory for the next one.
+                    if (pref (ctx.settings, AutoIncCapture))
+                        amCapture = (amCapture + 1) % 8;
                 });
                 add (timeField ("CAPTURED", [this] { return y.automixGet (Am::AmCapture, amCapture); },
                                 [this] (double v) { y.automixSet (Am::AmCapture, v, amCapture); }),
@@ -5181,11 +5349,18 @@ Y02RSurface::Y02RSurface (UiContext& c)
         addAndMakeVisible (*tapes[(size_t) i]);
         auto& sel = selKeys[(size_t) i];
         sel = std::make_unique<ToggleKey> ("SEL", kSelLed, theme);
-        sel->onClick = [this, i] { pressSel (faderStrip (i)); };
+        sel->onClick = [this, i]
+        {
+            if (display.panelRemote() >= 0 && i < 16)
+                return; // local off while a remote has the panel (V2 MAN p.166)
+            pressSel (faderStrip (i));
+        };
         // Lit for the selected channel; flashing while AUTOMIX has it armed (V2 MAN p.147).
         sel->isOn = [this, i] { return selLit (faderStrip (i)); };
         faders[(size_t) i]->onTouch = [this, i]
         {
+            if (display.panelRemote() >= 0)
+                return;
             // TOUCH SENSE SELECT; in an AUX function fader 21 is the aux master, not STEREO.
             const bool master = auxShown() >= 0 && i == kNumFaders - 1;
             if (y02r::pref (ctx.settings, y02r::TouchSelect) && ! master)
@@ -5198,8 +5373,20 @@ Y02RSurface::Y02RSurface (UiContext& c)
         addAndMakeVisible (*sel);
         auto& on = onKeys[(size_t) i];
         on = std::make_unique<ToggleKey> ("ON", onColour, theme);
-        on->onClick = [this, i] { y.set (y02r::address (faderStrip (i), kOn), y.get (y02r::address (faderStrip (i), kOn)) == 1 ? 0 : 1); };
-        on->isOn = [this, i] { return y.get (y02r::address (faderStrip (i), kOn)) == 1; };
+        // While a MIDI 5/5 remote has the panel its [ON]s are the remote's (or do nothing).
+        on->onClick = [this, i]
+        {
+            if (const int r = display.panelRemote(); r >= 0)
+                y.remoteOperate (r, 2, i);
+            else
+                y.set (y02r::address (faderStrip (i), kOn), y.get (y02r::address (faderStrip (i), kOn)) == 1 ? 0 : 1);
+        };
+        on->isOn = [this, i]
+        {
+            if (const int r = display.panelRemote(); r >= 0)
+                return y.remoteValue (r, 2, i) == 1;
+            return y.get (y02r::address (faderStrip (i), kOn)) == 1;
+        };
         addAndMakeVisible (*on);
     }
     for (int i = 0; i < kNumEncoders; ++i)
@@ -5208,11 +5395,18 @@ Y02RSurface::Y02RSurface (UiContext& c)
         enc = std::make_unique<y02r::Encoder> ("", theme);
         enc->get = [this, i]
         {
+            if (const int r = display.panelRemote(); r >= 0)
+                return juce::jmax (0, y.remoteValue (r, 1, i));
             const int s = encoderStrip (i), aux = auxShown();
             return juce::jmax (0, aux >= 0 && memberOf (s) >= 0 ? y.get (y02r::sendAddress (memberOf (s), aux)) : y.get (y02r::address (s, kLevel)));
         };
         enc->set = [this, i] (int v)
         {
+            if (const int r = display.panelRemote(); r >= 0)
+            {
+                y.remoteOperate (r, 1, i, v);
+                return;
+            }
             const int s = encoderStrip (i), aux = auxShown();
             y.set (aux >= 0 && memberOf (s) >= 0 ? y02r::sendAddress (memberOf (s), aux) : y02r::address (s, kLevel), v);
         };
@@ -5221,7 +5415,7 @@ Y02RSurface::Y02RSurface (UiContext& c)
         enc->cap = juce::Colour (0xffe9e3cf); // the tape strips' cream knobs
         enc->onTouch = [this, i]
         {
-            if (y02r::pref (ctx.settings, y02r::TouchSelect))
+            if (y02r::pref (ctx.settings, y02r::TouchSelect) && display.panelRemote() < 0)
                 selectStrip (encoderStrip (i));
         };
         addAndMakeVisible (*enc);
@@ -5232,8 +5426,19 @@ Y02RSurface::Y02RSurface (UiContext& c)
         addAndMakeVisible (*sel);
         auto& on = encOnKeys[(size_t) i];
         on = std::make_unique<ToggleKey> ("ON", onColour, theme);
-        on->onClick = [this, i] { y.set (y02r::address (encoderStrip (i), kOn), y.get (y02r::address (encoderStrip (i), kOn)) == 1 ? 0 : 1); };
-        on->isOn = [this, i] { return y.get (y02r::address (encoderStrip (i), kOn)) == 1; };
+        on->onClick = [this, i]
+        {
+            if (const int r = display.panelRemote(); r >= 0)
+                y.remoteOperate (r, 3, i);
+            else
+                y.set (y02r::address (encoderStrip (i), kOn), y.get (y02r::address (encoderStrip (i), kOn)) == 1 ? 0 : 1);
+        };
+        on->isOn = [this, i]
+        {
+            if (const int r = display.panelRemote(); r >= 0)
+                return y.remoteValue (r, 3, i) == 1;
+            return y.get (y02r::address (encoderStrip (i), kOn)) == 1;
+        };
         addAndMakeVisible (*on);
     }
     flipKey.onClick = [this] { setFlip (! flip); };
@@ -5674,6 +5879,7 @@ Strip* Y02RSurface::engineStrip (int s) const
 void Y02RSurface::bind()
 {
     mastersBound = display.remoteMasters();
+    remoteBound = remoteKey();
     const int aux = auxShown();
     for (int i = 0; i < kNumFaders; ++i)
     {
@@ -5681,6 +5887,14 @@ void Y02RSurface::bind()
         // In an AUX function the faders are the inputs' sends to it (MAN p.85).
         const int a = aux >= 0 && i < 20 ? y02r::sendAddress (memberOf (s), aux) : y02r::address (s, kLevel);
         faders[(size_t) i]->bind (a, s == y02r::kStereo);
+        // A MIDI 5/5 remote's (V2 MAN p.166): the remote's control, or local off (stays put).
+        if (const int r = display.panelRemote(); r >= 0)
+        {
+            if (y.remoteValue (r, 0, i) >= 0)
+                faders[(size_t) i]->bindRemote ([this, r, i] { return y.remoteValue (r, 0, i); }, [this, r, i] (int v) { y.remoteOperate (r, 0, i, v); });
+            else
+                faders[(size_t) i]->bindRemote ([this, a] { return y.get (a); }, [] (int) {});
+        }
     }
     for (int i = 0; i < kNumEncoders; ++i)
         encoders[(size_t) i]->setLabel (i < 16 ? "TAPE\n" + juce::String (i + 1) : "EFF" + juce::String (i - 15) + "\nRTN"); // as printed
@@ -5718,6 +5932,18 @@ bool Y02RSurface::selLit (int s) const
 
 void Y02RSurface::automixTick()
 {
+    // SETUP 4/4's automix preferences (V2 MAN pp.201-202), to the automix (bits 0-4).
+    const y02r::Pref automixPrefs[] = { y02r::RecRecallSafe, y02r::SurroundXy, y02r::AutomixStoreUndo, y02r::CopyInitialFaders, y02r::ShowCompactSize };
+    uint32_t bits = 0;
+    for (size_t k = 0; k < std::size (automixPrefs); ++k)
+        if (y02r::pref (ctx.settings, automixPrefs[k]))
+            bits |= 1u << k;
+    y.setAutomixPrefs (bits);
+    // Auto AUTOMIX Display (V2 MAN p.198): AUTOMIX 1/7 once a take's recording stops.
+    const bool recording = y.automixGet (Yamaha02R::AmRecording) != 0.0;
+    if (wasRecording && ! recording && y02r::pref (ctx.settings, y02r::AutoAutomix))
+        showFunction (y02r::Function::Automix, 0);
+    wasRecording = recording;
     // The scenes the automix recalls (V2 MAN p.138), each before the moves at its time.
     for (int k = 0; k < 4; ++k)
     {
@@ -5754,6 +5980,7 @@ void Y02RSurface::store()
     {
         Y02RMidi::storeScene (ctx.show, y, m, title.value_or (juce::String()));
         y.automixScene (m, true); // AUTOMIX's NEW starts with it (V2 MAN p.150)
+        y.linkScene (m, true, ctx.show.getScene (m - 1)->name); // linked consoles store too (V2 MAN p.270)
         display.resetSceneTitle();
         display.refresh();
     });
@@ -5778,6 +6005,7 @@ void Y02RSurface::recall()
             recallMemory (m);
             y.automixScene (m, false); // an AUTOMIX take keeps it (V2 MAN p.139)
         }
+        y.linkScene (m, false); // linked consoles recall too (V2 MAN p.270)
         display.resetSceneTitle(); // the recalled scene's title in the edit buffer
         display.refresh();
     });
@@ -5883,8 +6111,8 @@ void Y02RSurface::selectionChanged()
 void Y02RSurface::timerCallback()
 {
     automixTick();
-    if (display.remoteMasters() != mastersBound)
-        bind(); // a BUS/AUX MASTER remote switched on or off
+    if (display.remoteMasters() != mastersBound || remoteKey() != remoteBound)
+        bind(); // a BUS/AUX MASTER remote, or one that takes the panel, switched on or off
     // MOTOR OFF (V2 MAN p.151): while AUTOMIX plays the faders stay put (the levels move).
     const bool motorsOff = y.automixGet (Yamaha02R::AmRunning) != 0.0 && y.automixGet (Yamaha02R::AmMotorOn) == 0.0;
     for (int i = 0; i < kNumFaders; ++i)
