@@ -188,28 +188,10 @@ std::atomic<int32_t>* RoutingView::outputOf (const Signal& s) const
 
 void RoutingView::patchInput (Strip& s, int source)
 {
-    // As ROUTING > CHANNELS patches (RoutingPage): a strip's signal or a stereo
-    // (or mid/side) source takes the pair, in stereo; a mono source the one input.
-    auto& p = s.params;
-    if (MixerEngine::isStripSource (source))
-    {
-        const int first = source - (source - ld::kStripSourceBase) % 2;
-        p.inputLeft = first;
-        p.inputRight = first + 1;
-        p.stereo = true;
-    }
-    else if (auto* src = ctx.engine.getSource (MixerEngine::sourceIndex (source)); src != nullptr && src->mode.load() != ld::kSourceMono)
-    {
-        const int first = MixerEngine::sourcePort (MixerEngine::sourceIndex (source) & ~1);
-        p.inputLeft = first;
-        p.inputRight = first + 1;
-        p.stereo = true;
-    }
-    else
-    {
-        p.inputLeft = source;
-        p.inputRight = -1; // a stereo channel takes the next input
-    }
+    // As ROUTING > CHANNELS patches: the channel takes its source's mode. A strip's
+    // signal or a stereo (or mid/side) source gives it the pair, in stereo; a mono
+    // source the one input, and the channel is mono (left stereo, it took the next too).
+    ctx.engine.patchInput (s, source);
 }
 
 void RoutingView::patchOneToOne()
@@ -269,8 +251,7 @@ void RoutingView::rebuild()
             auto& s = *inputStrips[(size_t) r];
             if (s.params.inputLeft.load() == sources[(size_t) c])
             {
-                s.params.inputLeft = -1;
-                s.params.inputRight = -1;
+                ctx.engine.patchInput (s, -1);
             }
             else
             {

@@ -984,9 +984,18 @@ public:
             view.grid.tap (0, 2);
             expectEquals (ch1.params.inputLeft.load(), iface + 2);
             expect (view.grid.getState (0, 2) == PatchGrid::On);
+            // The channel takes its source's mode: a stereo channel on a mono input goes mono
+            // (it would take the next input too); on a stereo pair it is stereo, both sides.
             ch2.params.stereo = true;
             view.grid.tap (1, 4);
             view.refresh();
+            expect (! ch2.params.stereo.load() && ch2.params.inputRight.load() == -1, "a mono input: the channel is mono");
+            expect (view.grid.getState (1, 4) == PatchGrid::On && view.grid.getState (1, 5) == PatchGrid::Off, "the one input");
+            engine.setSourceMode (MixerEngine::sourceIndex (iface + 4), ld::kSourceStereo);
+            view.grid.tap (1, 5);
+            view.refresh();
+            expect (ch2.params.stereo.load(), "a stereo pair: the channel is stereo");
+            expectEquals (ch2.params.inputLeft.load(), iface + 4, "the pair's first side");
             expect (view.grid.getState (1, 4) == PatchGrid::On && view.grid.getState (1, 5) == PatchGrid::Pair, "a stereo channel's pair");
             view.grid.tap (0, 2);
             expectEquals (ch1.params.inputLeft.load(), -1, "a tap on the patch takes it away");
