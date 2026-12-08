@@ -324,12 +324,36 @@ pub const USB_PLAY_REC_FUNCTIONS: [&str; 12] = [
     "TOGGLE PLAY/PAUSE",
 ];
 
-/// Button category 16, SD RECORDER (the WING's SD-1 RECORDER: Sidecar's
-/// multitrack recorder stands in for the WING-LIVE card): the option is the
-/// key, in this order.
+/// Button category 16, SD RECORDER (the WING's SD-1 RECORDER, SD-1 SESSION
+/// and SD-1 MARKER: Sidecar's multitrack recorder stands in for the
+/// WING-LIVE card): the option is the key, in this order, then SESSION 1-20
+/// (from [`SD_SESSION_FIRST`]: opens the recorder list's session) and MARKER
+/// 1-20 (from [`SD_MARKER_FIRST`]: goes to the open session's marker).
+/// Sidecar's readings: PLAY / GO TO MARKER act on the last marker at or
+/// before the play position (else the session's start), PREV / NEXT SESSION
+/// open the session above or below the open one, SELECT SESSION shows the
+/// recorder screen to choose one.
 pub const SD_RECORDER_CATEGORY: i32 = 16;
-pub const SD_RECORDER_FUNCTIONS: [&str; 9] =
-    ["STOP", "PLAY", "RECORD", "PAUSE", "TOGGLE PLAY/STOP", "TOGGLE PLAY/PAUSE", "ADD MARKER", "PREV MARKER", "NEXT MARKER"];
+pub const SD_RECORDER_FUNCTIONS: [&str; 14] = [
+    "STOP",
+    "PLAY",
+    "RECORD",
+    "PAUSE",
+    "TOGGLE PLAY/STOP",
+    "TOGGLE PLAY/PAUSE",
+    "ADD MARKER",
+    "PREV MARKER",
+    "NEXT MARKER",
+    "PLAY MARKER",
+    "GO TO MARKER",
+    "SELECT SESSION",
+    "PREV SESSION",
+    "NEXT SESSION",
+];
+pub const SD_SESSION_FIRST: i32 = 14;
+pub const SD_MARKER_FIRST: i32 = SD_SESSION_FIRST + SD_NUMBERED;
+/// How many SESSION and MARKER keys there are (the WING's S1-S20, M1-M20).
+pub const SD_NUMBERED: i32 = 20;
 
 /// Button category 18, CC BANK (WING 3.0.6: a CC key switches the custom
 /// controls bank): the option is the upper part's layer to show, 0-15 (lit

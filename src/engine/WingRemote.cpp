@@ -1,5 +1,6 @@
 #include "engine/WingRemote.h"
 #include "daw/Session.h"
+#include "engine/WingRecorder.h"
 #include "engine/AppPaths.h"
 #include "engine/ConsoleState.h"
 
@@ -707,11 +708,7 @@ void WingRemote::setRecording (daw::Session* session)
 void WingRemote::scanSessions()
 {
     auto& rec = *recording;
-    auto& project = rec.getProject();
-    sessionFiles = rec.getSessions();
-    // The open project stays in the list even if it lives elsewhere (as on the recorder screen).
-    if (project.hasFolder() && std::find (sessionFiles.begin(), sessionFiles.end(), project.getFile()) == sessionFiles.end())
-        sessionFiles.insert (sessionFiles.begin(), project.getFile());
+    sessionFiles = wingrec::sessions (rec);
     sessionDates.clear();
     for (const auto& f : sessionFiles)
         sessionDates.add (f.getParentDirectory().getCreationTime().formatted ("%Y-%m-%d %H:%M:%S"));
@@ -789,32 +786,9 @@ void WingRemote::pumpRecorder()
                 }
                 break;
             case 10:
-            {
-                const auto f = sessionAt (index);
-                if (f == juce::File() || isOpen (f))
-                    break;
-                if (rec.isRecording())
-                {
-                    tell ("Open session", juce::Result::fail ("Stop the recording first"));
-                    break;
-                }
-                rec.stop();
-                // The open session's changes are kept (a card has nothing unsaved).
-                if (project.isDirty())
-                {
-                    auto saved = project.hasFolder() ? juce::Result::ok() : rec.ensureFolder();
-                    if (saved.wasOk())
-                        saved = rec.save();
-                    if (saved.failed())
-                    {
-                        tell ("Open session", saved);
-                        break;
-                    }
-                }
-                tell ("Open session", rec.openProject (f));
+                tell ("Open session", wingrec::openSession (rec, sessionAt (index)));
                 rescan = true;
                 break;
-            }
             case 11:
             {
                 // Not the open one (Sidecar moves the folder to the trash).

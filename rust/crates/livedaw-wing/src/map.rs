@@ -5456,7 +5456,7 @@ mod tests {
         f("/$ctl/user/user/2/bu/name", Value::str("Band")).unwrap();
         f("/$ctl/user/5/2/bd/mode", Value::str("MIDICCT")).unwrap();
         f("/$ctl/user/U2/1/bu/mode", Value::str("SCENES")).unwrap();
-        assert!(matches!(f("/$ctl/user/1/2/bu/mode", Value::str("SESSIONA")), Err(SetError::Unsupported(_))));
+        assert!(matches!(f("/$ctl/user/1/2/bu/mode", Value::str("SDRECB")), Err(SetError::Unsupported(_))));
         assert_eq!(f("/$ctl/user/1/1/enc/$fname", Value::str("x")), Err(SetError::ReadOnly));
         f("/$ctl/user/sel", Value::Int(9)).unwrap();
         let r = sync(&mut custom, 2);
@@ -5655,7 +5655,7 @@ mod tests {
     fn fader_start_daw_vpot_keys_lighting_encoders_and_function_names() {
         use livedaw_session::custom::{
             CcFunction, CustomControls, DAW_VPOT_KEY_CATEGORY, ENCODER_LIGHTING_CATEGORY, FADER_SPILL_CATEGORY,
-            FADER_START_CATEGORY,
+            FADER_START_CATEGORY, SD_MARKER_FIRST, SD_RECORDER_CATEGORY, SD_SESSION_FIRST,
         };
         use livedaw_session::layers::LayerSet;
         let e = engine();
@@ -5731,6 +5731,9 @@ mod tests {
             ("MIDIPGM", "ch", Value::Int(2), "PGM 2:8"), // a MIDI key keeps its number (CC 7: program 8)
             ("USBPR", "usbpr", Value::str("RSTOP"), "|REC STOP"),
             ("SDRECA", "sdrec", Value::str("PLAY"), "|SD PLAY"),
+            ("SDRECA", "sdrec", Value::str("GOMARKER"), "|SD GOMARKER"),
+            ("SESSIONA", "session", Value::str("S3"), "|SD S3"),
+            ("MARKERA", "marker", Value::str("M20"), "|SD M20"),
             ("DAWBTN", "btn", Value::str("OT4"), "|DAW *TIME"),
             ("PAGE", "pg", Value::str("SRC"), "SRC"),
             ("PAGE", "pg", Value::str("2TRK"), "2TRK"),
@@ -5740,6 +5743,23 @@ mod tests {
             sync(&mut custom);
             assert_eq!(get("/$ctl/user/2/1/bu/$fname"), Value::str(name), "{mode}");
         }
+        // SD-1 SESSION and SD-1 MARKER are SD RECORDER keys past its functions; the mode stays.
+        for (mode, field, value, option) in [
+            ("SESSIONA", "session", "S3", SD_SESSION_FIRST + 2),
+            ("MARKERA", "marker", "M20", SD_MARKER_FIRST + 19),
+            ("SDRECA", "sdrec", "NEXT_S", 13),
+        ] {
+            f("/$ctl/user/2/1/bu/mode", Value::str(mode)).unwrap();
+            f(&format!("/$ctl/user/2/1/bu/{field}"), Value::str(value)).unwrap();
+            sync(&mut custom);
+            let upper = custom.control(1, 0).unwrap().upper;
+            assert_eq!((upper.category, upper.option), (SD_RECORDER_CATEGORY, option), "{mode}");
+            assert_eq!(get("/$ctl/user/2/1/bu/mode"), Value::str(mode));
+            assert_eq!(get(&format!("/$ctl/user/2/1/bu/{field}")), Value::str(value));
+        }
+        f("/$ctl/user/2/1/bu/mode", Value::str("SESSIONA")).unwrap();
+        assert_eq!(f("/$ctl/user/2/1/bu/session", Value::str("S21")), Err(SetError::BadValue));
+        f("/$ctl/user/2/1/bu/mode", Value::str("PAGE")).unwrap();
         // GLOBAL PAGE's SRC, OUTS and 2TRK are ROUTING's SOURCES, OUTPUTS and the USB recorder.
         for (pg, option) in [("CHINS", 3), ("SRC", 14), ("OUTS", 15), ("2TRK", 16)] {
             f("/$ctl/user/2/1/bu/pg", Value::str(pg)).unwrap();

@@ -1,6 +1,7 @@
 #include "ui/CustomControlsPage.h"
 #include "daw/Session.h"
 #include "engine/Models.h"
+#include "engine/WingRecorder.h"
 #include "ui/MidiRemoteUi.h"
 #include "ui/TapTempo.h"
 #include "ui/UsbRecorderPage.h"
@@ -133,12 +134,28 @@ namespace
     /** CC EDIT's list in WING Edit's order (PSTOP, PLAY, PPAUSE, PPLST, PPLPS, PNEXT,
         PPREV, RSTOP, RECORD, RPAUSE, RNEW), Sidecar's REPEAT last. */
     constexpr int usbOrder[] = { 2, 0, 1, 10, 11, 4, 3, 7, 5, 6, 8, 9 };
-    // SD RECORDER: the WING's SD-1 RECORDER keys that Sidecar's multitrack
-    // recorder can answer (custom.rs SD_RECORDER_FUNCTIONS, append-only; it
-    // stands in for the WING-LIVE card, and there is only one of it).
-    const char* const sdNames[] = { "STOP", "PLAY", "RECORD", "PAUSE", "TOGGLE PLAY/STOP", "TOGGLE PLAY/PAUSE", "ADD MARKER", "PREV MARKER", "NEXT MARKER" };
-    constexpr int kNumSdFunctions = 9;
+    // SD RECORDER: the WING's SD-1 RECORDER keys, then its SD-1 SESSION and
+    // SD-1 MARKER keys 1-20 (custom.rs SD_RECORDER_FUNCTIONS, SD_SESSION_FIRST,
+    // SD_MARKER_FIRST; append-only). Sidecar's multitrack recorder stands in
+    // for the WING-LIVE card, and there is only one of it.
+    const char* const sdNames[] = { "STOP",        "PLAY",        "RECORD",       "PAUSE",          "TOGGLE PLAY/STOP",
+                                    "TOGGLE PLAY/PAUSE", "ADD MARKER", "PREV MARKER", "NEXT MARKER", "PLAY MARKER",
+                                    "GO TO MARKER", "SELECT SESSION", "PREV SESSION", "NEXT SESSION" };
+    constexpr int kNumSdFunctions = 14, kSdNumbered = 20;
+    constexpr int kSdSessionFirst = kNumSdFunctions, kSdMarkerFirst = kSdSessionFirst + kSdNumbered;
+    constexpr int kNumSdOptions = kSdMarkerFirst + kSdNumbered;
     static_assert (std::size (sdNames) == kNumSdFunctions);
+
+    /** An SD RECORDER option's name: its key, SESSION n or MARKER n. */
+    juce::String sdName (int option)
+    {
+        option = juce::jlimit (0, kNumSdOptions - 1, option);
+        if (option >= kSdMarkerFirst)
+            return "MARKER " + juce::String (option - kSdMarkerFirst + 1);
+        if (option >= kSdSessionFirst)
+            return "SESSION " + juce::String (option - kSdSessionFirst + 1);
+        return sdNames[option];
+    }
 
     Strip* stripOf (UiContext& ctx, int target) { return state::findStrip (ctx.engine, decodeStrip (target)); }
 
@@ -689,7 +706,43 @@ void press (UiContext& ctx, const Function& f)
                 case 6: rec.addMarkerAtPosition(); break;
                 case 7: rec.jumpToMarker (false); break;
                 case 8: rec.jumpToMarker (true); break;
-                default: break;
+                case 9:
+                case 10:
+                {
+                    // The last marker at or before the play position, else the
+                    // session's start; PLAY MARKER plays from it.
+                    const auto markers = rec.getProject().getMarkers();
+                    const int at = wingrec::markerAt (rec);
+                    if (rec.locateUnlessRecording (at > 0 ? markers[(size_t) at - 1].position : 0) && f.option == 9 && ! rec.isRolling())
+                        rec.play();
+                    break;
+                }
+                case 11:
+                    // SELECT SESSION: the recorder screen, whose list opens one.
+                    if (ctx.showScreen)
+                        ctx.showScreen (Screen::Recorder);
+                    break;
+                default:
+                {
+                    if (f.option >= kSdMarkerFirst)
+                    {
+                        const auto markers = rec.getProject().getMarkers();
+                        const int n = f.option - kSdMarkerFirst;
+                        if (juce::isPositiveAndBelow (n, (int) markers.size()))
+                            rec.locateUnlessRecording (markers[(size_t) n].position);
+                        break;
+                    }
+                    // PREV / NEXT SESSION: the one above or below the open one in
+                    // the recorder's list (NEXT with none open: the first);
+                    // SESSION n: the list's n-th.
+                    const auto list = wingrec::sessions (rec);
+                    const int open = wingrec::openIndex (rec, list);
+                    const int to = f.option == 12 ? (open < 0 ? -1 : open - 1) : f.option == 13 ? open + 1 : f.option - kSdSessionFirst;
+                    if (f.option >= 12 && juce::isPositiveAndBelow (to, (int) list.size()) && to != open)
+                        if (auto r = wingrec::openSession (rec, list[(size_t) to]); r.failed())
+                            ctx.log.warning ("Open session: " + r.getErrorMessage());
+                    break;
+                }
             }
             break;
         }
@@ -882,7 +935,7 @@ bool isLit (UiContext& ctx, const Function& f)
         {
             if (ctx.recording == nullptr)
                 return false;
-            const auto& rec = *ctx.recording;
+            auto& rec = *ctx.recording;
             switch (f.option)
             {
                 case 0: return ! rec.isRolling();
@@ -890,8 +943,11 @@ bool isLit (UiContext& ctx, const Function& f)
                 case 2: return rec.isRecording();
                 case 4:
                 case 5: return rec.isRolling();
-                default: return false;
+                default: break;
             }
+            // MARKER n while it's the last one passed (SESSION keys stay dark:
+            // their list is a folder scan, too slow for the keys' timer).
+            return f.option >= kSdMarkerFirst && f.option - kSdMarkerFirst + 1 == wingrec::markerAt (rec);
         }
         case BtnUsbPlayer:
         {
@@ -967,8 +1023,16 @@ juce::String describe (UiContext& ctx, Slot s, const Function& f)
     static const char* const usbShort[] = { "PL PLAY", "PL PAUSE", "PL STOP",  "PL PREV",  "PL NEXT",  "REC REC",
                                             "REC PAUSE", "REC STOP", "REC NEW", "REPEAT", "PL PL/ST", "PL PL/PA" };
     static_assert (std::size (usbShort) == kNumUsbFunctions);
-    static const char* const sdShort[] = { "SD STOP", "SD PLAY", "SD REC", "SD PAUSE", "SD PL/ST", "SD PL/PA", "SD MARK", "SD PREV", "SD NEXT" };
+    static const char* const sdShort[] = { "SD STOP", "SD PLAY", "SD REC",  "SD PAUSE", "SD PL/ST", "SD PL/PA", "SD MARK",
+                                           "SD PREV", "SD NEXT", "SD PL MK", "SD GO MK", "SD SESS", "SD PRV S", "SD NXT S" };
     static_assert (std::size (sdShort) == kNumSdFunctions);
+    const auto sdShortName = [] (int option)
+    {
+        option = juce::jlimit (0, kNumSdOptions - 1, option);
+        return option >= kSdMarkerFirst    ? "SD M" + juce::String (option - kSdMarkerFirst + 1)
+               : option >= kSdSessionFirst ? "SD S" + juce::String (option - kSdSessionFirst + 1)
+                                           : juce::String (sdShort[option]);
+    };
     static const char* const areas[kNumOverviewAreas] = { "L", "C", "R", "CMPCT", "RCK", "EXT", "VRT" };
     switch (f.category)
     {
@@ -1004,7 +1068,7 @@ juce::String describe (UiContext& ctx, Slot s, const Function& f)
             return midi (kinds[juce::jlimit (0, 4, type)], f.target % 16, type == 4 ? f.option + 1 : f.option);
         }
         case BtnUsbPlayer:    return usbShort[juce::jlimit (0, kNumUsbFunctions - 1, f.option)];
-        case BtnSdRecorder:   return sdShort[juce::jlimit (0, kNumSdFunctions - 1, f.option)];
+        case BtnSdRecorder:   return sdShortName (f.option);
         case BtnCcBank:       return "CC " + juce::String (f.option + 1);
         case BtnInsertPre:    return strip() + " INS1";
         case BtnInsertPost:   return strip() + " INS2";
@@ -1471,9 +1535,9 @@ void CustomControlsPage::rebuildLists()
             }
             case BtnSdRecorder:
                 options.title = "SD RECORDER";
-                for (int code = 0; code < kNumSdFunctions; ++code)
+                for (int code = 0; code < kNumSdOptions; ++code)
                 {
-                    options.rows.add (sdNames[code]);
+                    options.rows.add (sdName (code));
                     optionCodes.push_back (code);
                 }
                 break;
