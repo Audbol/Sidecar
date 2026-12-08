@@ -286,16 +286,9 @@ fn the_measurement_kit_reads_sidecars_own_mixer_back() {
         near(g.makeup_db, w.makeup_db, 0.3, &format!("comp[{i}] makeup"));
     }
     near(got.comp_knee_db, want.comp_knee_db, 2.0, "comp_knee_db");
-    assert!(
-        got.comp_attack_ms > want.comp_attack_ms * 0.4 && got.comp_attack_ms < want.comp_attack_ms * 2.5,
-        "attack {}",
-        got.comp_attack_ms
-    );
-    assert!(
-        got.comp_release_ms > want.comp_release_ms * 0.4 && got.comp_release_ms < want.comp_release_ms * 2.5,
-        "release {}",
-        got.comp_release_ms
-    );
+    // The times come back as Sidecar's own settings (the reading's lag taken off).
+    near(got.comp_attack_ms, want.comp_attack_ms, 0.6, "comp_attack_ms");
+    rel(got.comp_release_ms, want.comp_release_ms, 0.02, "comp_release_ms");
     for pos in [0.05f32, 0.1, 0.2, 0.36, 0.5, 0.57, 0.79, 1.0] {
         near(law_db(&got.main_law, pos), law_db(&want.main_law, pos), 0.3, &format!("main law at {pos}"));
     }

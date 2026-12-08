@@ -628,6 +628,18 @@ pub struct TimesFit {
     pub reduction_db: f64,
 }
 
+/// What the reading adds to Sidecar's own ATTACK and RELEASE on [`Signal::Jumps`] (ms): its
+/// compressor glides in dB at the set times, and [`fit_times`] reads it a little later (the jump
+/// reaching the detector, the detector letting go). Taken off a measurement, the rest is the
+/// setting that makes Sidecar show the same times; the kit's engine test reads Sidecar's own
+/// settings back through it.
+pub const SIDECAR_TIMES_LAG_MS: (f64, f64) = (0.75, 4.25);
+
+/// Sidecar's ATTACK and RELEASE (ms) for times read off a recording.
+pub fn times_to_settings(f: &TimesFit) -> (f64, f64) {
+    ((f.attack_ms - SIDECAR_TIMES_LAG_MS.0).max(0.1), (f.release_ms - SIDECAR_TIMES_LAG_MS.1).max(1.0))
+}
+
 pub fn fit_times(x: &[f32], sr: f64) -> Option<TimesFit> {
     let onset = find_marker(x, sr)?;
     let segs = Signal::Jumps.segments();
@@ -657,12 +669,16 @@ pub fn fit_times(x: &[f32], sr: f64) -> Option<TimesFit> {
         let limit = b.len * 0.9;
         let mut t = 0.0025;
         let mut found = None;
+        let mut last: Option<f64> = None;
         while t < limit {
             let g = gain_at(t_jump + t, b.level_db) - base;
             if (up && g <= target) || (!up && g >= target) {
-                found = Some(t);
+                // Between this step and the last, where the gain crossed.
+                let back = last.filter(|l| (l - g).abs() > 1e-9).map_or(0.0, |l| hop * (target - g) / (l - g));
+                found = Some(t - back.clamp(0.0, hop));
                 break;
             }
+            last = Some(g);
             t += hop;
         }
         if let Some(t) = found {
@@ -980,12 +996,13 @@ pub fn analyze(takes: &[Take], source: &'static str) -> Report {
     if let Some(t) = take("times10") {
         match fit_times(t.mono(), t.sr) {
             Some(f) => {
+                let (attack, release) = times_to_settings(&f);
                 lines.push(format!(
-                    "times10: attack {:.1} ms, release {:.0} ms (63 % of the change; {:.1} dB of reduction)",
-                    f.attack_ms, f.release_ms, f.reduction_db
+                    "times10: attack {:.1} ms, release {:.0} ms (63 % of the change; {:.1} dB of reduction); Sidecar's settings for them: {:.1} and {:.0} ms",
+                    f.attack_ms, f.release_ms, f.reduction_db, attack, release
                 ));
-                cal.comp_attack_ms = f.attack_ms as f32;
-                cal.comp_release_ms = f.release_ms as f32;
+                cal.comp_attack_ms = attack as f32;
+                cal.comp_release_ms = release as f32;
                 measured.push("comp_attack_ms, comp_release_ms");
             }
             None => lines.push("times10: no reduction to time (COMP at 10? GAIN as for the comp takes?)".into()),
@@ -1292,5 +1309,35 @@ mod tests {
         assert!(s.starts_with("pub const MEASURED: Calibration = Calibration {"));
         assert!(s.contains("mid_hz: 2500.0,") && s.contains("CompPoint { threshold_dbu: -3.0, ratio: 4.0, makeup_db: 3.5 }"));
         assert!(s.contains("main_law: [(0.0, -90.0), (0.05, -60.0)"));
+    }
+
+    #[test]
+    fn the_times_are_read_off_a_gain_that_glides_in_db() {
+        // A compressor gliding in dB, 10 ms down and 150 ms back, 4:1 over -30 dBFS on the
+        // jumps: 63 % of an exponential's change takes 0.994 of its time.
+        let sr = SAMPLE_RATE as f64;
+        let x = Signal::Jumps.render(SAMPLE_RATE);
+        let segs = Signal::Jumps.segments();
+        let (ka, kr) = ((-1.0 / (0.010 * sr)).exp(), (-1.0 / (0.150 * sr)).exp());
+        let mut g = 0.0f64;
+        let y: Vec<f32> = x
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let t = i as f64 / sr - LEAD_S - CONTENT_S;
+                let level = segs.iter().find(|s| t >= s.start && t < s.start + s.len).map(|s| s.level_db);
+                let target = level.map_or(0.0, |l| -(l + 30.0).max(0.0) * 0.75);
+                g = target + (g - target) * if target < g { ka } else { kr };
+                (*v as f64 * db_to_amp(g)) as f32
+            })
+            .collect();
+        let f = fit_times(&y, sr).unwrap();
+        assert!((f.attack_ms - 9.94).abs() < 0.3 && (f.release_ms / 149.1 - 1.0).abs() < 0.01, "{f:?}");
+        assert!((f.reduction_db - 12.0).abs() < 0.3, "{f:?}");
+        // Sidecar's settings for them: less the lag its own compressor shows on this reading.
+        let (a, r) = times_to_settings(&f);
+        assert!(
+            (f.attack_ms - a - SIDECAR_TIMES_LAG_MS.0).abs() < 1e-9 && (f.release_ms - r - SIDECAR_TIMES_LAG_MS.1).abs() < 1e-9
+        );
     }
 }
