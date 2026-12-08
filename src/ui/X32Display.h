@@ -375,6 +375,9 @@ private:
     // TIME | DATE: the figure being edited (-1 none; 0-2 HOUR MIN SEC, DAY MONTH YEAR),
     // the console clock's offset from the computer's, the second last drawn.
     int timeField = -1, dateField = -1, shownSecond = -1;
+    /** HOME's block when it holds another console's model (`foreignBlock`): a swap redraws. */
+    const void* shownForeign = nullptr;
+    void paintForeignBlock (juce::Graphics&, juce::Rectangle<float>, const models::Model&, const std::atomic<float>* values);
     juce::int64 clockOffsetMs = 0;
     /** The keys whose push reaches outside the app or ends it (SYS CONTROL's GO), named
         for the monkey (the "outsideKey" property), which never presses them. */

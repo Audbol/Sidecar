@@ -836,6 +836,19 @@ fn the_monitors_level_mute_dim_and_mono_are_the_engines() {
 }
 
 #[test]
+fn the_clock_rate_is_the_interfaces() {
+    let (e, server) = start();
+    let c = Client::new(&server);
+    let map: Vec<i32> = (0..8).collect();
+    unsafe { e.prepare(44100.0, 64, &map, &map) };
+    assert_eq!(c.get_i("/-prefs/clockrate"), 1, "44K1");
+    c.set_text("/-prefs/clockrate 48K");
+    assert_eq!(c.get_i("/-prefs/clockrate"), 1, "a remote can't change the interface's rate");
+    unsafe { e.prepare(96000.0, 64, &map, &map) };
+    assert_eq!(c.get_i("/-prefs/clockrate"), 0, "48K for any other rate");
+}
+
+#[test]
 fn the_assign_sections_sets_are_kept() {
     let (_engine, server) = start();
     let c = Client::new(&server);

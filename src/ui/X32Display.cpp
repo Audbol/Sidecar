@@ -427,6 +427,24 @@ namespace
     {
         return [&a] { return a.load(); };
     }
+
+    /** The model of HOME tab `tab`'s block (2 gate, 3 dynamics, 4 EQ) when it is another
+        console's (the Universal Mixer's swap), else null. */
+    const models::Model* foreignBlock (Strip* s, int tab)
+    {
+        if (s == nullptr || tab < 2 || tab > 4)
+            return nullptr;
+        auto& p = s->params;
+        const bool channel = s->getKind() == StripKind::Channel;
+        const models::Model* m = nullptr;
+        if (tab == 2 && channel)
+            m = &models::model (models::Dynamics, p.gate().model.load());
+        else if (tab == 3 && (channel || s->isOutput()))
+            m = &models::model (models::Dynamics, p.dynamics().model.load());
+        else if (tab == 4)
+            m = &models::model (s->isOutput() ? models::BusEq : models::ChannelEq, p.eq().model.load());
+        return m != nullptr && m->foreign ? m : nullptr;
+    }
 } // namespace
 
 Display::Display (UiContext& c, const Theme& t)
@@ -1639,6 +1657,9 @@ int Display::numLayers() const
         return tab == 1 ? 2 : 1; // config's second layer: Sidecar's own recording format
     if (screen != Screen::Home)
         return 1;
+    // Another console's block: its parameters, six per layer.
+    if (const auto* m = foreignBlock (selected(), tab))
+        return juce::jmax (1, ((int) m->params.size() + 5) / 6);
     // HOME's home, gate, dynamics and sends tabs have a second layer of encoders.
     return tab == 0 || tab == 2 || tab == 3 || tab == 5 ? 2 : 1;
 }
@@ -1707,9 +1728,11 @@ void Display::showTab (int t)
         const bool home = shown == Screen::Home;
         auto* s = selected();
         const bool hasGate = s != nullptr && s->getKind() == StripKind::Channel;
-        eqView.setVisible (home && shownT == 4);
-        gateView.setVisible (home && shownT == 2 && hasGate);
-        dynView.setVisible (home && shownT == 3 && s != nullptr && (hasGate || s->isOutput()));
+        const bool own = foreignBlock (s, shownT) == nullptr; // another console's block draws its parameters instead
+        eqView.setVisible (home && shownT == 4 && own);
+        gateView.setVisible (home && shownT == 2 && hasGate && own);
+        dynView.setVisible (home && shownT == 3 && s != nullptr && (hasGate || s->isOutput()) && own);
+        shownForeign = home ? foreignBlock (s, shownT) : nullptr;
     }
     assignEncoders();
     for (auto& k : screenKeys)
@@ -1737,8 +1760,11 @@ void Display::refreshStrip()
     {
         const bool home = (screen == Screen::MuteGroups ? underScreen : screen) == Screen::Home;
         const bool hasGate = s != nullptr && s->getKind() == StripKind::Channel;
-        gateView.setVisible (home && shownTab() == 2 && hasGate);
-        dynView.setVisible (home && shownTab() == 3 && s != nullptr && (hasGate || s->isOutput()));
+        const bool own = foreignBlock (s, shownTab()) == nullptr;
+        gateView.setVisible (home && shownTab() == 2 && hasGate && own);
+        dynView.setVisible (home && shownTab() == 3 && s != nullptr && (hasGate || s->isOutput()) && own);
+        eqView.setVisible (home && shownTab() == 4 && own);
+        shownForeign = home ? foreignBlock (s, shownTab()) : nullptr;
     }
     eqView.refresh();
     updateRta(); // the RTA follows the selection
@@ -1798,6 +1824,26 @@ void Display::assignEncoders()
         // What the strip has (an X32's aux ins and FX returns: an EQ only; no gate on a bus).
         const bool hasGate = s->getKind() == StripKind::Channel;
         const bool hasDyn = hasGate || s->isOutput();
+        // Another console's block (the Universal Mixer's swap): its own parameters, six per
+        // layer, as the FX pages show an effect's; the first push turns the block on or off.
+        const auto foreign = [&] (std::atomic<float>* values, std::atomic<bool>& on, const juce::String& key)
+        {
+            const auto* m = foreignBlock (s, tab);
+            if (m == nullptr)
+                return false;
+            for (int k = 0; k < 6; ++k)
+            {
+                const int i = layer * 6 + k;
+                if (i >= (int) m->params.size())
+                    break;
+                auto b = bindModelParam (values[i], m->params[(size_t) i]);
+                b.label = m->params[(size_t) i].label;
+                encoders[(size_t) k] = k == 0 ? encoder (b, key, toggle (on), isOn (on)) : encoder (b);
+            }
+            if (m->params.empty())
+                encoders[0] = encoder ({}, key, toggle (on), isOn (on));
+            return true;
+        };
         const auto stripAddress = x32Address (*s);
         const bool isLr = stripAddress == "/main/st";
         const bool toMains = s->isInput() || s->getKind() == StripKind::Bus;
@@ -1995,6 +2041,8 @@ void Display::assignEncoders()
             case 2: // gate
                 if (! hasGate)
                     break; // a channel's only
+                if (foreign (gate.values, gate.on, "GATE"))
+                    break;
                 if (layer == 0)
                 {
                     encoders[0] = encoder (bindParam (models::Dynamics, gate.model.load(), gate.values, "thr", "THRESHOLD"), "GATE", toggle (gate.on), isOn (gate.on));
@@ -2018,6 +2066,8 @@ void Display::assignEncoders()
                 break;
             case 3: // dyn
                 if (! hasDyn)
+                    break;
+                if (foreign (dyn.values, dyn.on, "COMP"))
                     break;
                 if (layer == 0)
                 {
@@ -2057,6 +2107,8 @@ void Display::assignEncoders()
                 break;
             case 4: // eq
             {
+                if (foreign (eq.values, eq.on, "EQ"))
+                    break;
                 const int bands = s->isOutput() ? 6 : 4;
                 eqBand = juce::jlimit (0, bands - 1, eqBand);
                 const auto n = juce::String (eqBand + 1);
@@ -6728,6 +6780,9 @@ void Display::timerCallback()
     if (! isShowing())
         return;
     followRemote();
+    // A block swapped to or from another console's model while HOME shows it.
+    if (screen == Screen::Home && foreignBlock (selected(), tab) != shownForeign)
+        showTab (tab);
     if (screen == Screen::Setup && tab == 2)
     {
         followRemotePrefs();
@@ -7734,6 +7789,8 @@ void Display::paintContent (juce::Graphics& g, juce::Rectangle<int> r)
                     g.setFont (type::font (type::kLabel));
                     g.drawText (tab == 2 ? "No gate on this strip" : "No dynamics on this strip", inner, juce::Justification::centred);
                 }
+                else if (const auto* m = foreignBlock (s, tab))
+                    paintForeignBlock (g, inner, *m, tab == 2 ? s->params.gate().values : tab == 3 ? s->params.dynamics().values : s->params.eq().values);
             }
             break;
         case Screen::Meters:
@@ -7841,6 +7898,37 @@ void Display::paintContent (juce::Graphics& g, juce::Rectangle<int> r)
             paintRows (g, r.reduced (12), { "COPIED FROM", "PASTE ONTO (SELECTED)", "SECTIONS", "" }, right);
             break;
         }
+    }
+}
+
+void Display::paintForeignBlock (juce::Graphics& g, juce::Rectangle<float> r, const models::Model& m, const std::atomic<float>* values)
+{
+    // Another console's block on this strip (the Universal Mixer's swap): its name, then
+    // every parameter as name and value, four columns, this layer's six lit (as the FX
+    // pages light the encoders'). The X32 has no page of its own for it.
+    g.setColour (kNavy);
+    g.setFont (type::font (12.0f, true));
+    g.drawText (m.name, r.removeFromTop (20.0f), juce::Justification::centredLeft);
+    r.removeFromTop (4.0f);
+    const int n = (int) m.params.size(), cols = 4, rows = juce::jmax (1, (n + cols - 1) / cols);
+    const float w = r.getWidth() / (float) cols, h = juce::jmin (34.0f, r.getHeight() / (float) rows);
+    for (int i = 0; i < n; ++i)
+    {
+        const auto& p = m.params[(size_t) i];
+        auto cell = juce::Rectangle<float> (r.getX() + w * (float) (i % cols), r.getY() + h * (float) (i / cols), w, h).reduced (2.0f);
+        const bool lit = i / 6 == layer;
+        g.setColour (lit ? kSky : kBox);
+        g.fillRoundedRectangle (cell, 3.0f);
+        g.setColour (kNavy);
+        g.setFont (type::font (9.5f, true));
+        g.drawFittedText (p.label, cell.removeFromTop (cell.getHeight() * 0.5f).toNearestInt(), juce::Justification::centred, 1, 0.6f);
+        g.setFont (type::font (10.5f, false));
+        g.drawFittedText (p.display (values[i].load()), cell.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+    }
+    if (n == 0)
+    {
+        g.setColour (kDim);
+        g.drawText ("No parameters", r, juce::Justification::centred);
     }
 }
 

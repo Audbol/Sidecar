@@ -184,6 +184,10 @@ pub enum Bind {
     /// The monitor (`/config/solo`): 0 level, 1 mute, 2 dim, 3 dim
     /// attenuation (as the X32's negative dB), 4 mono; the engine's.
     Monitor(u8),
+    /// `/-prefs/clockrate`: the audio interface's rate (44.1 kHz as 44K1, any
+    /// other as 48K). A remote's set changes nothing: the interface's rate is
+    /// set on the computer (the screen's SETUP > global).
+    ClockRate,
 }
 
 /// An X32 key source (`keysrc`: 0 the strip itself, 1-32 In01-32, 33-38 Aux
@@ -687,7 +691,7 @@ fn prefs(b: &mut Builder) {
     b.leaf(p, "ledbright", t, lin(10.0, 100.0, 19), Bind::State, real(100.0));
     b.leaf(p, "lamp", t, lin(10.0, 100.0, 10), Bind::State, real(50.0));
     b.leaf(p, "lampon", t, ONOFF, Bind::State, int(0));
-    b.leaf(p, "clockrate", t, Ty::Enum(&["48K", "44K1"]), Bind::State, int(0));
+    b.leaf(p, "clockrate", t, Ty::Enum(&["48K", "44K1"]), Bind::ClockRate, int(0));
     b.leaf(p, "clocksource", t, Ty::Enum(&["INT", "AES50A", "AES50B", "Exp Card"]), Bind::State, int(0));
     for (name, on) in [
         ("confirm_general", 1),
@@ -1583,6 +1587,7 @@ impl<'a> Console<'a> {
             }
             Bind::TapeGain(port) => return Some(Val::Real(self.engine.usb().rec_trim(port).clamp(-6.0, 24.0))),
             Bind::AutomixEnable(k) => return on(self.engine.controls.automix_enable.get(k)?.load(Relaxed)),
+            Bind::ClockRate => return Some(Val::Int(i32::from(self.engine.sample_rate().round() as i64 == 44100))),
             Bind::Monitor(k) => {
                 let c = &self.engine.controls;
                 return match k {
@@ -1762,6 +1767,7 @@ impl<'a> Console<'a> {
                 self.engine.usb().set_rec_trim(port, v.real().clamp(-6.0, 24.0));
                 return true;
             }
+            Bind::ClockRate => return true,
             Bind::Monitor(k) => {
                 let c = &self.engine.controls;
                 match k {
