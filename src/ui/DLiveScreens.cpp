@@ -2113,6 +2113,20 @@ void ProcessingScreen::buildPreamp (Strip& s)
     addToggle ({ 452, 204, 92, 30 }, "Polarity", kCyan, p.input.invert).fontSize = 14.0f;
     addBox ({ 450, 250, 100, 58 }, bindLinear ("Trim", p.input.trimDb, -24.0f, 24.0f, " dB", 1, 0.0f), kKnobYellow, "Trim");
     addButton ({ 462, 344, 88, 30 }, "Gain Tracking", juce::Colours::white, {}).setEnabled (false);
+    if (s.getKind() == StripKind::Channel && console::read (ctx.engine).vscActive)
+    {
+        // Virtual SoundCheck is on: this channel plays its playback patch (lit) or stays live.
+        const int channel = s.getNumber() - 1;
+        auto& vsc = addButton ({ 290, 344, 160, 30 }, "Virtual SoundCheck", juce::Colour (0xfff0a030), [this, channel]
+        {
+            auto state = console::read (ctx.engine);
+            state.setVscLive (channel, ! state.isVscLive (channel));
+            console::write (ctx.engine, state);
+        });
+        vsc.fontSize = 13.0f;
+        vsc.isOn = [this, channel] { return ! console::read (ctx.engine).isVscLive (channel); };
+        vsc.litFill = juce::Colour (0xffc06a10);
+    }
     auto* d = ld::ld_strip_dlive (s.getHandle());
     if (p.stereo.load() && d != nullptr)
     {
@@ -10618,14 +10632,19 @@ void IoScreen::rebuild()
     }
     if (tab == SoundCheck)
     {
-        auto& inactive = addKey ({ 150, 466, 190, 30 }, "Inactive", kTeal, {});
-        inactive.isOn = [] { return true; };
+        // Inactive, or Virtual SoundCheck; Record Send (the channels to the recorder) is the
+        // recorder's own arming in Sidecar.
+        auto& inactive = addKey ({ 150, 466, 190, 30 }, "Inactive", kTeal, [this] { setSoundCheck (false); });
+        inactive.isOn = [this] { return ! isSoundCheck(); };
         inactive.litFill = kTabOnText;
         inactive.refresh();
-        inactive.setEnabled (false);
         addKey ({ 350, 466, 190, 30 }, "Record Send", juce::Colours::white, {}, true).setEnabled (false);
-        addKey ({ 550, 466, 190, 30 }, "Virtual SoundCheck", juce::Colours::white, {}, true).setEnabled (false);
-        auto& port = addKey ({ 110, 56, 200, 30 }, "Surface I/O Port 4", kCyan, {});
+        auto& vsc = addKey ({ 550, 466, 190, 30 }, "Virtual SoundCheck", juce::Colour (0xfff0a030), [this] { setSoundCheck (true); });
+        vsc.isOn = [this] { return isSoundCheck(); };
+        vsc.litFill = juce::Colour (0xffc06a10);
+        vsc.refresh();
+        // The port: Sidecar's playback channels (its recorder), the only one.
+        auto& port = addKey ({ 110, 56, 200, 30 }, "Sidecar Playback", kCyan, {});
         port.dropdown = true;
         port.setEnabled (false);
     }
@@ -10635,7 +10654,6 @@ void IoScreen::rebuild()
         p.isOn = [this] { return patchMode; };
         p.litFill = kTabOnText;
         p.refresh();
-        p.setEnabled (tab == Outputs || tab == Inputs);
     }
     rebuildGrid();
     repaint();
@@ -10663,15 +10681,19 @@ void IoScreen::rebuildGrid()
     }
     else if (tab == TieLines)
     {
-        for (int i = 0; i < 32; ++i)
-            columns.push_back (i);
+        // The MixRack's Local outputs (Sidecar's audio device's), fed straight from its inputs.
+        const auto info = routing::info (routing::Group::LocalOut);
+        for (int i = 0; i < juce::jmax (32, info.size); ++i)
+            if (const int port = routing::outputAt (routing::Group::LocalOut, i); port >= 0)
+                columns.push_back (port);
         heading = "MixRack Local Outputs";
     }
     else
     {
-        for (int i = 0; i < 32; ++i)
-            columns.push_back (i);
-        heading = "Virtual SoundCheck";
+        // The playback channels the input channels play while Virtual SoundCheck is on.
+        for (int i = 0; i < Recorder::kNumPlaybackChannels; ++i)
+            columns.push_back (Recorder::playbackSource (i));
+        heading = "Virtual SoundCheck: Sidecar Playback";
     }
 
     if (tab == Outputs)
@@ -10698,15 +10720,44 @@ void IoScreen::rebuildGrid()
     else
     {
         for (int i = 0; i < 64; ++i)
-            rows.push_back ({ nullptr, 0, juce::String (i + 1), juce::String(), false, kFrame });
+            if (const int source = routing::sourceAt (routing::Group::LocalIn, i); source >= 0)
+                rows.push_back ({ nullptr, 0, juce::String (i + 1), juce::String(), false, kFrame, source });
     }
+}
+
+bool IoScreen::isSoundCheck() const
+{
+    return console::read (ctx.engine).vscActive;
+}
+
+void IoScreen::setSoundCheck (bool on)
+{
+    if (on)
+    {
+        // A channel without a playback patch takes the playback channel of its own number.
+        const auto& channels = ctx.engine.getChannels();
+        for (int i = 0; i < (int) channels.size() && i < Recorder::kNumPlaybackChannels; ++i)
+            if (auto& p = channels[(size_t) i]->params; p.altInputLeft.load() < 0)
+            {
+                p.altInputLeft = Recorder::playbackSource (i);
+                p.altInputRight = -1;
+            }
+    }
+    auto state = console::read (ctx.engine);
+    state.vscActive = on;
+    console::write (ctx.engine, state);
+    refresh();
 }
 
 bool IoScreen::isOn (int r, int c) const
 {
-    if (! juce::isPositiveAndBelow (r, (int) rows.size()) || ! juce::isPositiveAndBelow (c, (int) columns.size()) || rows[(size_t) r].strip == nullptr)
+    if (! juce::isPositiveAndBelow (r, (int) rows.size()) || ! juce::isPositiveAndBelow (c, (int) columns.size()))
         return false;
     const auto& row = rows[(size_t) r];
+    if (tab == TieLines)
+        return row.source >= 0 && ctx.engine.getOutputSource (columns[(size_t) c]) == row.source;
+    if (row.strip == nullptr)
+        return false;
     auto& p = row.strip->params;
     const int point = columns[(size_t) c];
     if (tab == Outputs)
@@ -10716,16 +10767,40 @@ bool IoScreen::isOn (int r, int c) const
         const int left = p.inputLeft.load(), right = p.inputRight.load();
         return left == point || (p.stereo.load() && left >= 0 && (right == point || (right < 0 && point == left + 1)));
     }
-    return tab == SoundCheck && c == r;
+    // Virtual SoundCheck: the channel's playback patch (its ALT input).
+    const int left = p.altInputLeft.load(), right = p.altInputRight.load();
+    return left == point || (p.stereo.load() && left >= 0 && (right == point || (right < 0 && point == left + 1)));
 }
 
 void IoScreen::tapPoint (int r, int c)
 {
-    if (! patchMode || ! juce::isPositiveAndBelow (r, (int) rows.size()) || ! juce::isPositiveAndBelow (c, (int) columns.size()) || rows[(size_t) r].strip == nullptr)
+    if (! patchMode || ! juce::isPositiveAndBelow (r, (int) rows.size()) || ! juce::isPositiveAndBelow (c, (int) columns.size()))
         return;
     const auto& row = rows[(size_t) r];
-    auto& p = row.strip->params;
     const int point = columns[(size_t) c];
+    if (tab == TieLines)
+    {
+        // The input socket straight onto the output socket (whatever fed it before goes), or off it.
+        if (row.source < 0)
+            return;
+        if (isOn (r, c))
+            ctx.engine.clearOutput (point);
+        else
+            ctx.engine.routeOutputSource (point, row.source);
+        repaint();
+        return;
+    }
+    if (row.strip == nullptr)
+        return;
+    auto& p = row.strip->params;
+    if (tab == SoundCheck)
+    {
+        const bool was = p.altInputLeft.load() == point;
+        p.altInputLeft = was ? -1 : point;
+        p.altInputRight = -1; // a stereo channel takes the next one
+        repaint();
+        return;
+    }
     if (tab == Outputs)
     {
         auto& out = row.side == 0 ? p.outputLeft : p.outputRight;
@@ -11292,7 +11367,7 @@ juce::String screenHelp (const juce::String& key)
         { "Processing", "The selected strip's processing. The tabs open each section; touch a value and turn the data rotary, or drag it. The panel's PEQ rotaries follow the selected strip." },
         { "Processing/Bank", "The selected strip and the eleven beside it (its kind's strips in twelves), a column each: name, source, gain and trim, 48V and polarity, gate, filters, PEQ, compressor, pan and meter. Touch a strip to select it; touch a block of the selected one to open its tab." },
         { "Processing/Overview", "Each section of the strip at a glance, as the guide's picture: the preamp, the filters, gate, PEQ and compressor as small graphs (yellow or blue when in, grey when out), the inserts and the delay. Touch a section to open it; Library opens the libraries." },
-        { "Processing/Preamp", "Channel Source: choose Sockets, touch the Socket box and turn the data rotary, then Apply (Cancel keeps the patch). Socket Preamp has the socket's gain and 48V: they belong to the socket, so they follow it, not the strip. Trim and Polarity are the channel's own, with its meter; Stereo Image on a stereo channel. With ABCD on (Preamp Option), the channel plays one of four sockets: A to D choose, the keys under them patch. Setup held (or a right-click) and a touch on the tab: ABCD on or off on every channel. Dimmed keys have nothing behind them in Sidecar." },
+        { "Processing/Preamp", "Channel Source: choose Sockets, touch the Socket box and turn the data rotary, then Apply (Cancel keeps the patch). Socket Preamp has the socket's gain and 48V: they belong to the socket, so they follow it, not the strip. Trim and Polarity are the channel's own, with its meter; Stereo Image on a stereo channel. With ABCD on (Preamp Option), the channel plays one of four sockets: A to D choose, the keys under them patch. Setup held (or a right-click) and a touch on the tab: ABCD on or off on every channel. While Virtual SoundCheck is on, its key here keeps this channel live (unlit) or lets it play back (lit). Dimmed keys have nothing behind them in Sidecar." },
         { "Processing/Filter", "The high-pass and low-pass filters over their graph. HPF: its frequency, In and slope; LPF: its frequency and In (12 dB/oct)." },
         { "Processing/Gate", "The gate or expander. Side Chain Source picks the key (the strip itself, an input or a mix) and filters it: HPF, BPF or LPF, its frequency, and In. Attack, Hold and Release sit over the curve (input to output, with the input and the cut beside it), Threshold and Depth to its right. Below: the type, the gain reduction, Library and In." },
         { "Processing/Insert", "Sends the strip through an FX unit or a Dyn8 engine at this point; In puts it in circuit, Unassign clears it. Assign an FX unit on the FX page first; pick a Dyn8 here (an engine another insert uses is dimmed) to see its multiband and dynamic EQ pages and its key source. Sidecar has no socket inserts, so the Operating Level is dimmed." },
@@ -11306,7 +11381,7 @@ juce::String screenHelp (const juce::String& key)
         { "Processing/FxUnit", "This return's FX unit. Open it on the FX page." },
         { "Meters", "The levels of every input, FX, mix and an RTA for the selected strip. A strip's coloured key mutes it, its meter selects it. The mouse wheel moves on through the inputs." },
         { "Fx", "The FX units: touch a slot along the top. Front Panel has its device (Device changes it) and its controls; Back Panel makes it Unassigned, an Insert on a channel (its Insert A) or a Mix->Return fed from a mix, then Apply; View Outputs patches its return. Along the bottom: Library and Store New, then the insert's In, Dry and Wet and its meters, or the send's and the return's meters, PAFL, Mute and faders (PEQ opens the return's)." },
-        { "Io", "Patch sockets. Patch mode must be on before a touch changes anything; in Navigate mode dragging moves the grid." },
+        { "Io", "Patch sockets. Patch mode must be on before a touch changes anything; in Navigate mode dragging moves the grid. Tie Lines put a MixRack input socket straight onto output sockets, past the channels. Virtual SoundCheck: the grid patches each input channel to one of Sidecar's playback channels (its recorder); Virtual SoundCheck plays them in place of the sockets until Inactive (a channel without a patch takes the playback channel of its number). The show keeps it, scenes don't touch it." },
         { "Scenes", "Store and recall scenes. Go recalls the highlighted scene, the green one is next. Lock stops a scene being changed (until the show is closed). Copy and Paste take a scene's content and recall filter, not its name. Copy Filter To gives the scene's recall filter to one scene, a range or all of them. Embedded Recall recalls other scenes a while after this one (up to four minutes); a recall of another scene drops those still waiting. Custom MIDI is sent from Sidecar's MIDI out each time the scene is recalled. The icons: stored, locked, filtered, crossfade, embedded, last recalled. Setup held (or a right-click) and a touch on the page opens its preferences: confirmations, Go on Touch, Auto Store, Auto Increment and others. Reset held and GO is Undo Go. The Cues side tab, in place of Modify's keys: the cue list shown, Edit (it opens in the Cue List Editor), Prev and Next Cue, and the selected cue's Surface Recall ID." },
         { "Scenes/Update", "Store into several scenes at once: pick them (Range picks a run of them), then Apply. Scope: Manual stores the kinds of settings chosen; Auto Tracking stores only what you change from the moment it is touched (a pop-up shows it is on; touch it to come back here), and Apply or Cancel ends it. Mode: Absolute puts the console's values in as they are; Relative moves gains, trims, faders, sends and DCA masters by as much as you moved them, so a fader 3 dB up goes 3 dB up in every scene, and puts other changes in as they are. With Manual, Relative takes only what changed since the last recalled scene." },
         { "Scenes/Cue", "Make cue lists: the show's scenes in any order, a scene as often as you like. The menu at the top left chooses a list or adds one; Rename, Duplicate and Delete work on it. Touch scenes on the right (or Select All, Select Range; the menu over them shows all the scenes, those not in this list yet, or those in another list) and drag them into the list: they go in where they are dropped. Touch cues to choose them, then Indent, Remove or Surface Recall ID (an ID kept with the cue: a Cue List Recall with it over MIDI over TCP, on the Surface's port, recalls the cue); drag a cue to move it. Spacer puts a gap after the chosen cue. Renumber numbers the cues 1, 2, 3; Auto Number and Auto Indent number or indent the cues dropped in. On the Scene Manager the All Scenes menu shows a cue list instead: Next, Prev and GO then follow its cues." },

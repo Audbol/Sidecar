@@ -1046,6 +1046,10 @@ namespace console
             chosen << (b ? "1" : "0");
         lines.add ("talkback " + chosen + " " + juce::String (talkAdditive ? 1 : 0));
         lines.add ("safes " + juce::String (safeGangs ? 1 : 0) + " " + juce::String (safeTalkGroups ? 1 : 0));
+        juce::StringArray live;
+        for (int c : vscLive)
+            live.add (juce::String (c + 1));
+        lines.add ("vsc " + juce::String (vscActive ? 1 : 0) + " " + (live.isEmpty() ? juce::String ("-") : live.joinIntoString (",")));
         return lines.joinIntoString ("\n");
     }
 
@@ -1053,7 +1057,8 @@ namespace console
     {
         sigGen = {};
         talkSelected = {};
-        talkAdditive = safeGangs = safeTalkGroups = false;
+        talkAdditive = safeGangs = safeTalkGroups = vscActive = false;
+        vscLive.clear();
         for (const auto& line : juce::StringArray::fromLines (text))
         {
             const auto f = juce::StringArray::fromTokens (line, " ", {});
@@ -1078,7 +1083,29 @@ namespace console
                 safeGangs = f[1].getIntValue() != 0;
                 safeTalkGroups = f[2].getIntValue() != 0;
             }
+            else if (f[0] == "vsc" && f.size() >= 2)
+            {
+                vscActive = f[1].getIntValue() != 0;
+                for (const auto& c : juce::StringArray::fromTokens (f[2], ",", {}))
+                    if (c.getIntValue() > 0)
+                        setVscLive (c.getIntValue() - 1, true);
+            }
         }
+    }
+
+    bool State::isVscLive (int channel) const
+    {
+        return std::find (vscLive.begin(), vscLive.end(), channel) != vscLive.end();
+    }
+
+    void State::setVscLive (int channel, bool live)
+    {
+        if (channel < 0 || live == isVscLive (channel))
+            return;
+        if (live)
+            vscLive.push_back (channel);
+        else
+            vscLive.erase (std::find (vscLive.begin(), vscLive.end(), channel));
     }
 
     std::vector<Mix> State::talkMixes() const
@@ -1139,6 +1166,16 @@ namespace console
         static const int32_t modes[] = { ld::kOscSine, ld::kOscWhite, ld::kOscPink, ld::kOscBandPass };
         const bool on = ! g.mute && g.levelDb > -100.0f && ! g.to.empty() && ! e.isTalking();
         ld::ld_engine_console_osc_set (h, on, modes[juce::jlimit (0, 3, g.type)], g.freqHz, g.levelDb - 18.0f, false, false);
+
+        // Virtual SoundCheck: the input channels on their ALT patch while it's on, but those kept live.
+        const auto& channels = e.getChannels();
+        for (int i = 0; i < (int) channels.size(); ++i)
+        {
+            auto& p = channels[(size_t) i]->params;
+            const bool alt = s.vscActive && ! s.isVscLive (i);
+            if (p.altSelected.load() != alt)
+                p.altSelected = alt;
+        }
 
         // Talkback: the chosen groups' mixes, once the groups are used at all (a show that never
         // touched them keeps the destinations it has).

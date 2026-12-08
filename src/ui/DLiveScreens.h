@@ -983,8 +983,10 @@ private:
 };
 
 /** The right screen's I/O page, as photographs of a real console's have it: Outputs and
-    Inputs as patch grids, group by group, a tap patching only in Patch mode; Tie Lines and
-    Virtual SoundCheck are drawn (Sidecar has nothing behind them yet). */
+    Inputs as patch grids, group by group, a tap patching only in Patch mode. Tie Lines patch a
+    MixRack input socket straight onto output sockets (the guide's 5.3); Virtual SoundCheck
+    (5.4) patches the input channels to the recorder's playback channels and, while on, plays
+    those in place of the sockets. */
 class IoScreen final : public juce::Component, private juce::Timer
 {
 public:
@@ -1014,6 +1016,10 @@ public:
     void tapPoint (int row, int column);
     void setStrip (Strip*);
     void refresh();
+    /** Virtual SoundCheck on (the channels play their playback patch; a channel without one
+        gets the playback channel of its own number) or Inactive. */
+    void setSoundCheck (bool on);
+    bool isSoundCheck() const;
 
     std::function<void (const KnobBinding&)> onTouchTurn;
 
@@ -1031,6 +1037,7 @@ private:
         juce::String name, right;
         bool stereo = false;
         juce::Colour edge;
+        int source = -1; // Tie Lines: the input socket
     };
 
     void timerCallback() override { if (isVisible()) refresh(); }

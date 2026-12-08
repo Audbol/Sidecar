@@ -146,6 +146,13 @@ namespace console
         bool talkAdditive = false;
         /** Global Scene Safes: a scene recall leaves these as they are. */
         bool safeGangs = false, safeTalkGroups = false;
+        /** Virtual SoundCheck (the guide's 5.4), apart from scenes: while on, the input channels
+            play their ALT patch (the recorder's playback channels) in place of their sockets,
+            except the channels (0-based) kept live. */
+        bool vscActive = false;
+        std::vector<int> vscLive;
+        bool isVscLive (int channel) const;
+        void setVscLive (int channel, bool live);
 
         juce::String sceneText() const;
         juce::String showText() const;

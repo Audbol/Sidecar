@@ -4216,10 +4216,54 @@ public:
         shot ("dlive-c3500-io-outputs.png");
         expect (io.getNumRows() > 0);
         expectEquals (io.getNumColumns(), 32);
+        // Tie Lines (5.3): a MixRack input socket straight onto an output socket.
         io.showTab (Io::TieLines);
+        expectEquals (io.getNumRows(), 64);
+        expectEquals (io.getNumColumns(), 32);
+        expect (! io.isOn (2, 30));
+        io.tapPoint (2, 30);
+        expect (! io.isOn (2, 30), "Navigate mode");
+        io.setPatchMode (true);
+        io.tapPoint (2, 30);
+        expect (io.isOn (2, 30) && ! io.isOn (3, 30), "input socket 3 on output 31");
         shot ("dlive-c3500-io-tie.png");
+        io.tapPoint (2, 30);
+        expect (! io.isOn (2, 30));
+        io.setPatchMode (false);
+
+        // Virtual SoundCheck (5.4): the channels play their playback patch while it's on.
         io.showTab (Io::SoundCheck);
+        expectEquals (io.getNumColumns(), (int) ld::kNumPlaybackChannels);
+        expect (! io.isSoundCheck() && ! channels[4]->params.altSelected.load());
+        const int altBefore = channels[4]->params.altInputLeft.load();
+        io.setSoundCheck (true);
+        expect (io.isSoundCheck() && channels[4]->params.altSelected.load(), "the channels play back");
+        expect (altBefore >= 0 || io.isOn (4, 4), "a channel without a patch takes its own number's");
+        io.setPatchMode (true);
+        io.tapPoint (4, 7);
+        expectEquals (channels[4]->params.altInputLeft.load(), (int) ld::kPlaybackSourceBase + 7);
+        io.setPatchMode (false);
         shot ("dlive-c3500-io-vsc.png");
+        {
+            // The Preamp tab's key keeps a channel live.
+            rig.selected = channels[4].get();
+            skin.selectionChanged();
+            processing.showTab (Tab::Preamp);
+            auto* key = processing.findButton ("Virtual SoundCheck");
+            expect (key != nullptr, "on the Preamp tab while Virtual SoundCheck is on");
+            if (key != nullptr)
+                key->onClick();
+            expect (! channels[4]->params.altSelected.load() && channels[5]->params.altSelected.load(), "channel 5 live");
+            expect (ui::dl::console::read (engine).isVscLive (4));
+            if (key != nullptr)
+                key->onClick();
+            expect (channels[4]->params.altSelected.load());
+            rig.selected = channels[5].get();
+            skin.selectionChanged();
+        }
+        io.setSoundCheck (false);
+        expect (! channels[4]->params.altSelected.load() && ! channels[5]->params.altSelected.load(), "Inactive: the sockets again");
+        channels[4]->params.altInputLeft = -1;
 
         // Routing (the guide's chapter 6): an input's sends, its DCAs and its Direct Out.
         {
