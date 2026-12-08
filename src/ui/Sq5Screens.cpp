@@ -2042,8 +2042,8 @@ void Display::buildAudioSetup()
     if (audioTab == 1)
     {
         // As p.96. Sidecar's talkback comes from a channel, so Gain, Pad and 48V are that
-        // channel's socket (as when a socket is shared, p.96); Trim is the talkback's own. The
-        // HPF is the talkback's own on the console, apart from any channel's: none here.
+        // channel's socket (as when a socket is shared, p.96); Trim and the HPF are the talkback's
+        // own, after the channel's processing.
         auto& talk = e.talk;
         const float px = body.getX(), pw = 336.0f;
         add (Field::Header, { px, top, pw, 18 }, "Source Select");
@@ -2087,8 +2087,14 @@ void Display::buildAudioSetup()
             add (Field::Button, { px + 112, top + 100, 66, 30 }, "Pad").enabled = false;
         const float y = top + 146.0f;
         add (Field::Header, { px, y, 106, 34 }, "HPF");
-        add (Field::Value, { px + 14, y + 40, 80, 44 }, "Frequency").enabled = false; // an HPF of the talkback's own: none
-        add (Field::InKey, { px + 34, y + 96, 40, 40 }, "HPF In").enabled = false;
+        // The talkback's own HPF, apart from its channel's (p.96).
+        if (auto* hpf = ld::ld_engine_talk_filter (e.getHandle()))
+        {
+            auto freq = bindFreq ("Frequency", hpf->freqHz, ld::kTalkHpfMinHz, ld::kTalkHpfMaxHz, 100.0f);
+            freq.text = [text_ = freq.text] { return text_() + " Hz"; };
+            addValue ({ px + 14, y + 40, 80, 44 }, "Frequency", std::move (freq));
+            addToggle (Field::InKey, { px + 34, y + 96, 40, 40 }, "HPF In", hpf->on);
+        }
         add (Field::Header, { px + 112, y, 108, 34 }, "Momentary + Latch");
         auto& latch = add (Field::Button, { px + 126, y + 56, 80, 34 }, "Latch");
         latch.caption = "On";

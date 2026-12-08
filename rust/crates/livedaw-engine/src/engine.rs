@@ -77,7 +77,7 @@ use crate::sends::{send_mode, MAX_BUSES};
 use crate::solo::{self, solo_mode, SoloBlock};
 use crate::sources::{user_side, SourceDsp, SourceTable, UserSignalParams, NUM_SEND_FX};
 use crate::strip::{source_ptr, KeyStrips, ProcessContext, Strip};
-use crate::talk::{TalkBlock, TalkGains, TalkRamps};
+use crate::talk::{TalkBlock, TalkFilter, TalkFilterAudio, TalkGains, TalkRamps};
 use crate::taps::{send_tap, FIRST_USER_TAP, NUM_TAP_IDS};
 use crate::ufx::{dyn8_of, FxKey, UfxState, DYN8_FX_BASE, DYN8_TOKEN, NOTES_PER_BLOCK, NUM_FX_ENGINES};
 use livedaw_dsp::dlive_fx::ultra::strip::UltraStrip;
@@ -315,6 +315,8 @@ struct AudioState {
     hw_out_ptrs: Vec<*mut f32>,
     /// The monitor paths SPEAKERS (0) and PHONES (1), left and right.
     monitor: [[Vec<f32>; 2]; 2],
+    /// Talkback's own HPF (`Engine::talk_filter`).
+    talk_filter: TalkFilterAudio,
     monitor_ramps: [MonitorRamps; 2],
     /// Each path's EQ, image, delay and limiter, DIRECT IN and BAND SOLO ramps.
     monitor_dsp: [MonitorPathDsp; 2],
@@ -457,6 +459,8 @@ pub struct Engine {
     sources: SourceTable,
     /// Talkback's ramps per destination (owned by the destination tasks).
     talk_ramps: TalkRamps,
+    /// Talkback's own HPF (an SQ's).
+    pub talk_filter: TalkFilter,
     /// DCAs named MON A / MON B / MON LVL: the DCAs that control the
     /// SPEAKERS path, and the PHONES path.
     dca_monitor: [AtomicGroupSet; 2],
@@ -540,6 +544,7 @@ impl Engine {
                 hw_in_ptrs: Vec::new(),
                 hw_out_ptrs: Vec::new(),
                 monitor: std::array::from_fn(|_| [vec![0.0; DEFAULT_BLOCK], vec![0.0; DEFAULT_BLOCK]]),
+                talk_filter: TalkFilterAudio::new(DEFAULT_BLOCK),
                 monitor_ramps: Default::default(),
                 monitor_dsp: Default::default(),
                 sources: SourceDsp::default(),
@@ -564,6 +569,7 @@ impl Engine {
             analysis: Analyser::new(),
             sources: SourceTable::default(),
             talk_ramps: TalkRamps::default(),
+            talk_filter: TalkFilter::default(),
             dca_monitor: Default::default(),
             num_dcas: AtomicUsize::new(WING_DCAS),
             num_mute_groups: AtomicUsize::new(WING_MUTE_GROUPS),
@@ -2311,6 +2317,7 @@ impl Engine {
         a.hw_in_ptrs = vec![std::ptr::null(); in_map.len()];
         a.hw_out_ptrs = vec![std::ptr::null_mut(); out_map.len()];
         a.monitor = std::array::from_fn(|_| [vec![0.0; block_size], vec![0.0; block_size]]);
+        a.talk_filter = TalkFilterAudio::new(block_size);
         for d in &mut a.monitor_dsp {
             d.prepare(sample_rate, block_size);
         }
@@ -2480,7 +2487,7 @@ impl Engine {
         crate::trace::mark("sources");
 
         // Talkback and the console's solos and mutes for this block.
-        let talk = TalkBlock::new(&self.controls.talk, |kind, i| topo.by_number(kind, i as i32 + 1).map(|s| s.as_ref()));
+        let mut talk = TalkBlock::new(&self.controls.talk, |kind, i| topo.by_number(kind, i as i32 + 1).map(|s| s.as_ref()));
         // SOURCE SOLO: the host plays the soloed source, and solos (monitor.rs).
         let m = &self.controls.monitor;
         let source_solo = m.host().and_then(|(kind, i)| topo.by_number(kind, i as i32 + 1)).and_then(|host| {
@@ -2494,7 +2501,6 @@ impl Engine {
             source_solo.map(|(s, _)| s),
             pro2.then_some(&self.pro2.monitor),
         );
-        let talk = &talk;
         // What is read a block late this block, and the bus stage's order (routing.rs).
         self.plan_returns(topo, a, n, source_solo.map(|(_, p)| p));
         self.tick_selectors(topo, a.sample_rate, n);
@@ -2565,6 +2571,9 @@ impl Engine {
             s.write_pdc(n);
         }
         crate::trace::mark("automix+pdc");
+        // Talkback's own HPF, now that the talkback channel has run.
+        talk.filter(&self.talk_filter, &mut a.talk_filter, a.sample_rate, n);
+        let talk = &talk;
 
         // A console's own oscillator, for the buses and mains it plays on (a PRO2's is its
         // signal generator, set from its own switches).
@@ -3395,7 +3404,7 @@ impl Engine {
             let tk = if c.talk.paths[1].on.load(Relaxed) && level.is_finite() { db_to_gain(level) } else { 0.0 };
             match talk.strip() {
                 Some(src) if !src.dsp().idle() => {
-                    add_with_gain_ramp(t, src.dsp().pfl(0, n), p.talk_gain, tk);
+                    add_with_gain_ramp(t, talk.signal(src, 0, n), p.talk_gain, tk);
                     p.talk_gain = tk;
                 }
                 _ => p.talk_gain = 0.0,
@@ -3649,9 +3658,8 @@ unsafe fn add_talk(dst: &Strip, g: TalkGains, ramp: Option<&mut TalkGains>, talk
     }
     match talk.strip() {
         Some(src) if !src.dsp().idle() => {
-            let s = src.dsp();
-            add_with_gain_ramp(d.work_mut(0, n), s.pfl(0, n), ramp.talk, g.talk);
-            add_with_gain_ramp(d.work_mut(1, n), s.pfl(1, n), ramp.talk, g.talk);
+            add_with_gain_ramp(d.work_mut(0, n), talk.signal(src, 0, n), ramp.talk, g.talk);
+            add_with_gain_ramp(d.work_mut(1, n), talk.signal(src, 1, n), ramp.talk, g.talk);
         }
         _ => {}
     }

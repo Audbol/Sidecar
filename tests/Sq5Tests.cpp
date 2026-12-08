@@ -78,6 +78,7 @@ public:
         groupViews();
         followPrefs();
         delayUnits();
+        talkbackHpf();
     }
 
 private:
@@ -772,6 +773,29 @@ private:
         auto t = d.getRotaryBinding();
         t.set (1.0f);
         expectEquals (delayunits::temperature (rig.settings), 40);
+        rig.surface = nullptr;
+    }
+
+    void talkbackHpf()
+    {
+        beginTest ("Talkback's own HPF: its Frequency and In on the Talkback page");
+        using namespace ui::sq5;
+        Sq5Rig rig;
+        ui::Sq5Surface skin (rig.ctx);
+        rig.surface = &skin;
+        skin.setSize (1920, 1080);
+        auto& d = skin.getDisplay();
+        auto* hpf = ld::ld_engine_talk_filter (rig.engine.getHandle());
+        expect (hpf != nullptr && ! hpf->on.load(), "off by default");
+        d.showScreen (Screen::Setup);
+        touch (d, "Audio");
+        touch (d, "Talkback");
+        expect (d.findField ("HPF In") >= 0 && d.getFields()[(size_t) d.findField ("HPF In")].enabled, "lit");
+        touch (d, "HPF In");
+        expect (hpf->on.load(), "In");
+        touch (d, "Frequency");
+        d.getRotaryBinding().set (1.0f);
+        expectWithinAbsoluteError (hpf->freqHz.load(), ld::kTalkHpfMaxHz, 1.0f);
         rig.surface = nullptr;
     }
 };
