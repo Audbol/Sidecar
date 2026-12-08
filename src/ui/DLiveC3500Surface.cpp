@@ -538,15 +538,18 @@ DLiveC3500Surface::~DLiveC3500Surface() = default;
 
 void DLiveC3500Surface::bindStrips()
 {
+    // A strip frozen in layers stays where it is; a DCA spill goes over the layout.
+    std::vector<dl::Slot> base, current;
     for (int i = 0; i < kStrips; ++i)
     {
         const int bank = i / kBankStrips;
-        auto& unit = *strips[(size_t) i];
-        if (unit.getSlot().kind == dl::Slot::None || ! isFrozen (unit.getSlot()))
-            unit.setSlot (assignments.getShownSlot (bank, layers[(size_t) bank], i % kBankStrips, (int) ctx.engine.getMains().size()));
-        else
-            unit.rebind();
+        current.push_back (strips[(size_t) i]->getSlot());
+        base.push_back (baseSlot (i, current.back(), assignments.getShownSlot (bank, layers[(size_t) bank], i % kBankStrips, (int) ctx.engine.getMains().size())));
     }
+    const auto spill = spillStrips (ctx, base, kBankStrips);
+    noteSpill (! spill.empty(), current);
+    for (int i = 0; i < kStrips; ++i)
+        strips[(size_t) i]->setSlot (spill.empty() || ! spill[(size_t) i].has_value() ? base[(size_t) i] : *spill[(size_t) i]);
 }
 
 void DLiveC3500Surface::bindPeq()
@@ -624,6 +627,7 @@ void DLiveC3500Surface::setLayer (int bank, int layer)
     for (int b = 0; b < kBanks; ++b)
         if (b == bank || ((link >> bank & 1) != 0 && (link >> b & 1) != 0))
             layers[(size_t) b] = layer;
+    endSpill(); // a layer key ends a DCA spill
     bindStrips();
 }
 
@@ -658,6 +662,7 @@ void DLiveC3500Surface::pressHome()
     displayFunction = dl::DisplayFunction::Name;
     setLatch (Latch::None);
     endGeq();
+    endSpill();
     bindStrips();
     processing.mixChanged();
     processing.showTab (dl::ProcessingScreen::Tab::Peq);

@@ -431,6 +431,7 @@ private:
     void pageMouseDown (const juce::MouseEvent&) override;
     bool needsRebuild() override;
     void buildPrefs();
+    void buildSpills();
     void buildSip();
     void buildUsb();
     void buildIoPort();

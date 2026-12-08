@@ -67,6 +67,7 @@ public:
     void setDisplayFunction (dl::DisplayFunction f) { displayFunction = f; }
     dl::DisplayFunction getDisplayFunction() const noexcept override { return displayFunction; }
     void setMixOnFaders (int bus) override;
+    void rebindStrips() override { bindStrips(); }
     int getMixOnFaders() const noexcept override { return mixBus; }
 
     dl::SurfaceSetup& getSetup() noexcept override { return assignments; }
