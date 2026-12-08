@@ -325,6 +325,50 @@ public:
             save (page.createComponentSnapshot (page.getLocalBounds()), "wing-routing-groups.png");
         }
 
+        beginTest ("ROUTING > CHANNELS patches the input a channel listens to; MAIN / ALT is the channel's switch; a mono source makes it mono");
+        {
+            // A tester's scene left CH 1 on its ALT input: VIRGIL 16 patched to its MAIN never reached it.
+            MixerEngine engine (0);
+            engine.prepareOffline (48000.0, OfflineRig::kBlock, 32, 32, true, 32);
+            WingRig wing (engine);
+            ui::setWingScreenHeight (800.0f);
+            ui::RoutingPage page (wing.ctx);
+            page.setSize (1280, 720);
+            page.setVisible (true);
+            page.setLocked (false);
+            test::setChannels (engine, 2);
+            auto& ch1 = *engine.getChannels()[0];
+            const auto heard = [&ch1] { return ch1.isUsingAltInput() ? ch1.getAltInputLeft() : ch1.getInputLeft(); };
+            const int mic = ld::kVirgilSourceBase + 15, alt = ld::kVirgilSourceBase;
+            // As the scene left it: stereo on A 1/2, its ALT input VIRGIL 1, selected.
+            ch1.params.inputLeft = 0;
+            ch1.params.inputRight = 1;
+            ch1.params.stereo = true;
+            ch1.setAltInput (alt);
+            ch1.setAltSelected (true);
+            page.patchChannel (ch1, mic);
+            expect (page.showsAltInput(), "CHANNEL INPUT shows the ALT input CH 1 listens to");
+            expectEquals (heard(), mic);
+            expectEquals (ch1.getInputLeft(), 0, "MAIN stays as it was");
+            // MAIN switches the channel to its MAIN input, which the grid then patches.
+            const auto key = [&page] (float x)
+            {
+                const juce::Point<int> at { juce::roundToInt (ui::wingPx (x)), juce::roundToInt (ui::wingPx (48.0f)) };
+                page.mouseDown (mouseAt (page, at));
+                page.mouseUp (mouseAt (page, at));
+            };
+            key (56.0f);
+            expect (! ch1.isAltSelected() && ! page.showsAltInput(), "MAIN is the channel's switch");
+            page.patchChannel (ch1, mic);
+            expectEquals (heard(), mic);
+            expect (! ch1.params.stereo.load() && ch1.getInputRight() == -1, "a mono source: CH 1 is mono, not VIRGIL 16/17");
+            // The switch moved elsewhere (a scene, HOME > INPUT): the keys follow it.
+            ch1.setAltSelected (true);
+            page.patchChannel (ch1, mic + 1);
+            expectEquals (ch1.getAltInputLeft(), mic + 1);
+            expectEquals (heard(), mic + 1);
+        }
+
         beginTest ("The old INTERFACE PATCH (kept in the settings) as the engine's legacy cabling, for old shows");
         {
             InterfacePatch patch;
