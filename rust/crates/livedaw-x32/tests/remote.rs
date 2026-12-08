@@ -11,7 +11,14 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// How long a client waits for a reply it expects: long, for a busy machine
+/// running a debug build (a reply that never comes is checked with `quiet`).
+const REPLY_WAIT: Duration = Duration::from_secs(2);
+
 fn start_with(life: Duration) -> (Arc<Engine>, X32Server) {
+    // The OSC tree is built once, by whoever asks first: here, not inside the
+    // first request a client times.
+    livedaw_x32::map::Tree::get();
     let engine = Arc::new(Engine::new(0));
     engine.configure(&ConsoleConfig { profile: Profile::X32, counts: Counts::X32 });
     assert_eq!(engine.profile(), Profile::X32);
@@ -40,7 +47,7 @@ struct Client {
 impl Client {
     fn new(server: &X32Server) -> Self {
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-        sock.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        sock.set_read_timeout(Some(REPLY_WAIT)).unwrap();
         Self { sock, to: server.status().osc.unwrap() }
     }
 
@@ -70,7 +77,7 @@ impl Client {
     fn quiet(&self, wait: Duration) -> Option<Message> {
         self.sock.set_read_timeout(Some(wait)).unwrap();
         let m = self.recv();
-        self.sock.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        self.sock.set_read_timeout(Some(REPLY_WAIT)).unwrap();
         m
     }
 
@@ -340,6 +347,52 @@ fn node_text_and_sets_from_text() {
 }
 
 #[test]
+fn the_usb_recorders_trim_is_the_engines() {
+    let (e, server) = start();
+    let c = Client::new(&server);
+    // -6..+24 dB in 0.5 dB steps; 0 dB at first.
+    assert!((c.get_f("/config/tape/gainL") - 0.2).abs() < 1e-6);
+    c.set("/config/tape/gainL", vec![Arg::Float(0.4)]);
+    assert_eq!(e.usb().rec_trim(0), 6.0, "the recorder's left side");
+    assert_eq!(e.usb().rec_trim(1), 0.0);
+    c.set_text("/config/tape/gainR -3.5");
+    assert_eq!(e.usb().rec_trim(1), -3.5);
+    // Set around the server (the screen, a saved setting): read back from the engine.
+    e.usb().set_rec_trim(0, 12.0);
+    assert!((c.get_f("/config/tape/gainL") - 0.6).abs() < 1e-6);
+    assert_eq!(c.node("config/tape"), "/config/tape +12.0 -3.5 ON\n");
+}
+
+#[test]
+fn automix_on_channels_1_to_8_is_the_engines() {
+    let (e, server) = start();
+    let c = Client::new(&server);
+    let ch = |n: usize| e.channel_at(n).unwrap();
+    // The groups' enables.
+    assert_eq!(c.get_i("/config/amixenable/X"), 1);
+    c.set("/config/amixenable/Y", vec![s("OFF")]);
+    assert!(!e.controls.automix_enable[1].load(Relaxed));
+    assert!(e.controls.automix_enable[0].load(Relaxed));
+    // A channel's group is the engine's INS 2 in AUTO X / AUTO Y; its weight the insert's.
+    c.set("/ch/03/automix/group", vec![s("Y")]);
+    assert_eq!(ch(2).automix_group(), Some(1));
+    c.set_text("/ch/03/automix/weight 4.5");
+    assert_eq!(ch(2).params.post_insert().weight.load(), 4.5);
+    c.set("/ch/03/automix/group", vec![s("OFF")]);
+    assert_eq!(ch(2).automix_group(), None);
+    // Set around the server: read back from the engine.
+    let ch8 = ch(7);
+    let ins = ch8.params.post_insert();
+    ins.mode.store(1, Relaxed);
+    ins.on.store(true, Relaxed);
+    assert_eq!(c.node("ch/08/automix"), "/ch/08/automix X  +0.0\n");
+    // Channel 9 on: kept, not the engine's.
+    c.set("/ch/09/automix/group", vec![s("X")]);
+    assert_eq!(c.get_i("/ch/09/automix/group"), 1);
+    assert_eq!(ch(8).automix_group(), None);
+}
+
+#[test]
 fn values_without_an_engine_equivalent_answer_back() {
     let (e, server) = start();
     let c = Client::new(&server);
@@ -362,7 +415,6 @@ fn values_without_an_engine_equivalent_answer_back() {
         ("/ch/01/config/source", Arg::Int(33), Arg::Int(33)),
         ("/config/chlink/1-2", s("ON"), Arg::Int(1)),
         ("/ch/01/gate/filter/f", Arg::Float(0.5), Arg::Float(0.5)),
-        ("/bus/01/dyn/keysrc", Arg::Int(3), Arg::Int(3)),
     ] {
         c.set(addr, vec![value]);
         assert_eq!(c.get(addr).args, vec![back], "{addr}");
@@ -384,7 +436,7 @@ fn xremote_pushes_changes_to_up_to_four_clients() {
     let me = |c: &Client| c.sock.local_addr().unwrap();
     // The server takes each request in its own time (slower under load).
     let settled = |want: &dyn Fn(&[SocketAddr]) -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let deadline = Instant::now() + REPLY_WAIT;
         while !want(&server.status().xremote) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -625,9 +677,11 @@ fn the_routing_blocks_patch_the_channels_and_the_head_amps_are_the_sources() {
     let (engine, server) = start();
     let c = Client::new(&server);
     let input = |kind: StripKind, i: usize| engine.strips(kind)[i].params.input_left.load(Relaxed);
-    // As a full-size X32: inputs 1-32 the local ones.
-    assert_eq!(c.node("config/routing/IN").trim_end(), "/config/routing/IN AN1-8 AN9-16 AN17-24 AN25-32 AUX1-4");
-    assert_eq!((input(StripKind::Channel, 0), input(StripKind::Channel, 16)), (0, 16));
+    // Sidecar's factory: inputs 1-32 from the card, the computer's interface.
+    use livedaw_engine::profile::x32_ports::CARD;
+    assert_eq!(CARD, livedaw_engine::sources::INTERFACE_SOURCE_BASE);
+    assert_eq!(c.node("config/routing/IN").trim_end(), "/config/routing/IN CARD1-8 CARD9-16 CARD17-24 CARD25-32 AUX1-4");
+    assert_eq!((input(StripKind::Channel, 0), input(StripKind::Channel, 16)), (CARD, CARD + 16));
     assert_eq!(c.get_i("/ch/17/config/source"), 17);
     // Aux in 1-6 the aux inputs, 7-8 the USB player.
     assert_eq!(input(StripKind::Aux, 0), 160);
@@ -646,7 +700,7 @@ fn the_routing_blocks_patch_the_channels_and_the_head_amps_are_the_sources() {
     assert_eq!(c.get_i("/ch/05/config/source"), 49, "Bus 1");
     // PLAY: the playback blocks (the card) feed the inputs instead.
     c.set_text("/config/routing/routswitch PLAY");
-    assert_eq!(input(StripKind::Channel, 0), 128);
+    assert_eq!(input(StripKind::Channel, 0), CARD);
     c.set_text("/config/routing/routswitch REC");
     assert_eq!(input(StripKind::Channel, 0), 80);
     // Head amps: the interface inputs' gain and phantom power.
@@ -668,18 +722,20 @@ fn the_outputs_are_the_x32s_signals_through_its_output_blocks() {
     let bus = |k: usize| strip_source_input(StripKind::Bus, k, 0);
     let main = |side: usize| strip_source_input(StripKind::Main, 0, side);
     // A full-size X32's factory: outputs 1-14 MixBus 1-14, 15-16 Main L / R, on the
-    // local outputs and AES50 A and B; the card records the local inputs.
+    // local outputs and AES50 A and B; and on the card's 1-16 (the computer's
+    // interface), whose 25-32 carry the local inputs 25-32.
     assert_eq!(c.node("outputs/main/15").trim_end(), "/outputs/main/15 1 POST OFF");
     assert_eq!((patch(LOCAL_OUT), patch(LOCAL_OUT + 13)), (bus(0), bus(13)));
     assert_eq!((patch(LOCAL_OUT + 14), patch(LOCAL_OUT + 15)), (main(0), main(1)));
     assert_eq!((patch(AES50_A + 16), patch(AES50_B + 15)), (bus(0), main(1)));
-    assert_eq!((patch(CARD), patch(CARD + 31)), (0, 31));
+    assert_eq!((patch(CARD), patch(CARD + 15), patch(CARD + 16), patch(CARD + 31)), (bus(0), main(1), -1, 31));
     let mains = &engine.strips(StripKind::Main)[0].params;
     assert_eq!(mains.output_left.load(Relaxed), -1, "the main plays through the patch");
     // The map's routing gives the engine's factory patch, port for port.
-    let factory: Vec<i32> = (0..176).map(patch).collect();
+    let ports: Vec<i32> = (0..176).chain(CARD..CARD + 32).collect();
+    let factory: Vec<i32> = ports.iter().map(|&p| patch(p)).collect();
     c.set_text("/config/routing/OUT/1-4 OUT1-4");
-    assert_eq!((0..176).map(patch).collect::<Vec<_>>(), factory);
+    assert_eq!(ports.iter().map(|&p| patch(p)).collect::<Vec<_>>(), factory);
     // A signal: matrix 2; a channel's direct out before its fader; OFF.
     c.set_text("/outputs/main/03 21 POST OFF");
     assert_eq!(patch(LOCAL_OUT + 2), strip_source_input(StripKind::Matrix, 1, 0));
@@ -699,6 +755,136 @@ fn the_outputs_are_the_x32s_signals_through_its_output_blocks() {
     c.set_text("/outputs/p16/01 2 POST OFF");
     assert_eq!((patch(AUX_OUT + 1), patch(P16)), (bus(1), main(1)));
     assert_eq!(patch(AES50_A + 32), main(1), "AES50 A 33-40 carry P16 1-8");
+}
+
+/// The server keeps the routing blocks and shows don't save them: when a show
+/// (or the app's routing pages) changes what they decide, they read it back.
+#[test]
+fn the_routing_blocks_read_back_what_a_show_loaded() {
+    use livedaw_engine::profile::{x32_output_signal, x32_ports::CARD, X32_FACTORY_OUTPUTS};
+    let (engine, server) = start();
+    let c = Client::new(&server);
+    let ch = |i: usize| engine.strips(StripKind::Channel)[i].params.input_left.load(Relaxed);
+    assert_eq!(ch(9), CARD + 9, "Sidecar's factory: channel 10 from the card's 10");
+    assert_eq!(c.node("config/routing/CARD").trim_end(), "/config/routing/CARD OUT1-8 OUT9-16 AUX1-6/Mon AN25-32");
+    // A show loads: channels 9-16 on the local inputs 9-16, channel 17 alone on
+    // AES50 B 3 (one channel doesn't move its block), the card's 1-8 the output
+    // signals 9-16.
+    for k in 0..8 {
+        engine.strips(StripKind::Channel)[8 + k].params.input_left.store(8 + k as i32, Relaxed);
+        engine.output_patch().set(CARD + k as i32, x32_output_signal(X32_FACTORY_OUTPUTS[8 + k]));
+    }
+    engine.strips(StripKind::Channel)[16].params.input_left.store(82, Relaxed);
+    assert_eq!(c.node("config/routing/IN").trim_end(), "/config/routing/IN CARD1-8 AN9-16 CARD17-24 CARD25-32 AUX1-4");
+    assert_eq!(c.node("config/routing/CARD").trim_end(), "/config/routing/CARD OUT9-16 OUT9-16 AUX1-6/Mon AN25-32");
+    assert_eq!(c.get_i("/ch/10/config/source"), 10, "input 10 is local 10 now");
+    assert_eq!(c.get_i("/ch/01/config/source"), 1);
+    // The map's own changes stand: a block moved keeps its choice.
+    c.set_text("/config/routing/IN/25-32 A1-8");
+    assert_eq!(ch(24), 32);
+    assert_eq!(c.node("config/routing/IN").trim_end(), "/config/routing/IN CARD1-8 AN9-16 CARD17-24 A1-8 AUX1-4");
+}
+
+#[test]
+fn an_output_signals_invert_and_delay_reach_every_output_that_plays_it() {
+    use livedaw_engine::profile::x32_ports::*;
+    let (engine, server) = start();
+    let c = Client::new(&server);
+    let io = &engine.console_io;
+    // Output 3 turned over: local output 3 and AES50 A 3 carry it; output 4 doesn't turn.
+    c.set_text("/outputs/main/03/invert ON");
+    assert!(io.output_inverted(LOCAL_OUT + 2) && io.output_inverted(AES50_A + 2));
+    assert!(!io.output_inverted(LOCAL_OUT + 3) && !io.output_inverted(AES50_A + 3));
+    // Its delay counts while on.
+    c.set_text("/outputs/main/03/delay/time 12.5");
+    assert_eq!(io.output_delay(LOCAL_OUT + 2), 0.0, "off: no delay");
+    c.set_text("/outputs/main/03/delay/on ON");
+    // On the console's 0.1 ms steps (as a float, not exactly 12.5).
+    assert!((io.output_delay(LOCAL_OUT + 2) - 12.5).abs() < 0.01, "{}", io.output_delay(LOCAL_OUT + 2));
+    assert_eq!(io.output_delay(AES50_A + 2), io.output_delay(LOCAL_OUT + 2));
+    assert!(c.node("outputs/main/03/delay").ends_with("ON  12.5\n"), "{}", c.node("outputs/main/03/delay"));
+    // Local outputs 1-4 moved to inputs 1-4: they play the inputs, not output 3.
+    c.set_text("/config/routing/OUT/1-4 AN1-4");
+    assert!(!io.output_inverted(LOCAL_OUT + 2));
+    assert_eq!(io.output_delay(LOCAL_OUT + 2), 0.0);
+    assert!(io.output_inverted(AES50_A + 2), "AES50 A still plays it");
+    // Aux out and P16 turn over too; the longest delay is the console's 500 ms.
+    c.set_text("/outputs/aux/06/invert ON");
+    c.set_text("/outputs/p16/05/invert ON");
+    assert!(io.output_inverted(AUX_OUT + 5) && io.output_inverted(P16 + 4));
+    c.set_text("/outputs/main/03/delay/time 500");
+    assert!((io.output_delay(AES50_A + 2) - 500.0).abs() < 0.01);
+    c.set_text("/outputs/main/03/invert OFF");
+    c.set_text("/outputs/main/03/delay/on OFF");
+    assert!(!io.output_inverted(AES50_A + 2));
+    assert_eq!(io.output_delay(AES50_A + 2), 0.0);
+}
+
+#[test]
+fn key_sources_are_the_engines_side_chains() {
+    use livedaw_engine::keytap::KeySource;
+    use livedaw_engine::params::DynSlotParams;
+    let (e, server) = start();
+    let c = Client::new(&server);
+    let key = |d: &DynSlotParams| KeySource::from_code(d.sc_source.load(Relaxed));
+    let ch1 = e.channel_at(0).unwrap();
+    let bus3 = e.strips(StripKind::Bus)[2].clone();
+    assert_eq!(c.get_i("/ch/01/gate/keysrc"), 0, "the strip itself");
+    // In05: channel 5's input; Bus 02; Fx 1L (aux slot 9); USB L (aux 7).
+    c.set("/ch/01/gate/keysrc", vec![Arg::Int(5)]);
+    assert_eq!(key(ch1.params.gate()), KeySource::Channel(4));
+    c.set("/ch/01/dyn/keysrc", vec![Arg::Int(50)]);
+    assert_eq!(key(ch1.params.dynamics()), KeySource::Strip(StripKind::Bus, 1));
+    c.set("/bus/03/dyn/keysrc", vec![Arg::Int(41)]);
+    assert_eq!(key(bus3.params.dynamics()), KeySource::Strip(StripKind::Aux, 8));
+    assert_eq!(bus3.params.dynamics().sc_tap.load(Relaxed), 0, "at the source's input");
+    // Set around the server: read back; what an X32 can't name answers 0.
+    ch1.params.gate().sc_source.store(KeySource::Strip(StripKind::Aux, 6).code(), Relaxed);
+    assert_eq!(c.get_i("/ch/01/gate/keysrc"), 39, "USB L");
+    ch1.params.gate().sc_source.store(KeySource::Strip(StripKind::Matrix, 0).code(), Relaxed);
+    assert_eq!(c.get_i("/ch/01/gate/keysrc"), 0);
+    c.set("/ch/01/gate/keysrc", vec![Arg::Int(0)]);
+    assert_eq!(key(ch1.params.gate()), KeySource::SelfKey);
+    for k in 0..=64 {
+        assert_eq!(livedaw_x32::map::key_from_x32(k).map(livedaw_x32::map::key_to_x32), Some(k), "{k} round trips");
+    }
+    assert_eq!(livedaw_x32::map::key_from_x32(65), None);
+}
+
+#[test]
+fn the_monitors_level_mute_dim_and_mono_are_the_engines() {
+    let (e, server) = start();
+    let c = Client::new(&server);
+    let m = &e.controls;
+    c.set_text("/config/solo/level -10");
+    assert!((m.monitor_level_db.load() + 10.0).abs() < 0.3, "{}", m.monitor_level_db.load());
+    c.set_text("/config/solo/mute ON");
+    c.set_text("/config/solo/dim ON");
+    c.set_text("/config/solo/mono ON");
+    assert!(m.monitor_mute.load(Relaxed) && m.monitor_dim.load(Relaxed) && m.monitor_mono.load(Relaxed));
+    c.set_text("/config/solo/dimatt -12");
+    assert_eq!(m.monitor_dim_db.load(), 12.0);
+    // Set around the server (the screen's MONITOR page): read back.
+    m.monitor_dim_db.store(30.0);
+    m.monitor_mute.store(false, Relaxed);
+    assert_eq!(c.get_i("/config/solo/mute"), 0);
+    assert!((c.get_f("/config/solo/dimatt") - 0.25).abs() < 0.01, "-30 dB on -40..0");
+    // The rest is kept.
+    c.set_text("/config/solo/exclusive ON");
+    assert_eq!(c.get_i("/config/solo/exclusive"), 1);
+}
+
+#[test]
+fn the_clock_rate_is_the_interfaces() {
+    let (e, server) = start();
+    let c = Client::new(&server);
+    let map: Vec<i32> = (0..8).collect();
+    unsafe { e.prepare(44100.0, 64, &map, &map) };
+    assert_eq!(c.get_i("/-prefs/clockrate"), 1, "44K1");
+    c.set_text("/-prefs/clockrate 48K");
+    assert_eq!(c.get_i("/-prefs/clockrate"), 1, "a remote can't change the interface's rate");
+    unsafe { e.prepare(96000.0, 64, &map, &map) };
+    assert_eq!(c.get_i("/-prefs/clockrate"), 0, "48K for any other rate");
 }
 
 #[test]

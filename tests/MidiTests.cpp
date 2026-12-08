@@ -344,6 +344,51 @@ private:
             pm.resetTable (0);
             p->sendFeedback();
             expect (props.getValue (ProMixMidi::pcKey).startsWith ("1 2 3"), "a RESET too");
+            // The Backup Memory (Add-21, Add-26; its contents Sidecar's): asked for, it
+            // comes as 72 bytes; received, it is the console's and kept in the settings.
+            // INTERVAL TIME (300 ms as new) would hold this dump back when it comes within
+            // 300 ms of the Edit Buffer's above: at 0 it goes at once, however fast the test runs.
+            {
+                juce::StringArray v;
+                v.addTokens (pm.getSetupText(), " ", "");
+                v.set (15, "0");
+                pm.setSetupText (v.joinIntoString (" "));
+                expectEquals (pm.bulkInterval(), 0);
+            }
+            p->cancelBulk();
+            sent.clear();
+            const uint8_t backupRequest[] = { 0xf0, 0x43, 0x20, 0x7e, 'L', 'M', ' ', ' ', '8', 'A', '4', '1', 'B', ' ', 0xf7 };
+            p->handleMessage (0, juce::MidiMessage (backupRequest, (int) sizeof (backupRequest)));
+            expect (sent.size() == 1 && sent[0].getRawDataSize() == 6 + 154 + 2, "Add-21's byte count, 72 x 2 + 10");
+            expectEquals (ProMixMidi::blockName (sent[0]), juce::String ("BACKUP MEMORY"));
+            std::vector<uint8_t> backup (72, 0);
+            backup[1] = 1;                   // memories 26-50 protected
+            backup[2] = 12;                  // memory 12 shown
+            backup[3] = 1;                   // PEAK HOLD
+            backup[4] = 33;                  // CH1's current EQ program: 34
+            std::fill (backup.begin() + 5, backup.begin() + 24, (uint8_t) 0x7f);
+            std::vector<uint8_t> dump { 0xf0, 0x43, 0x00, 0x7e, 0x01, 0x1a };
+            for (const char* c = "LM  8A41B "; *c != 0; ++c)
+                dump.push_back ((uint8_t) *c);
+            for (auto b : backup)
+                dump.insert (dump.end(), { (uint8_t) "0123456789ABCDEF"[b >> 4], (uint8_t) "0123456789ABCDEF"[b & 15] });
+            sum = 0;
+            for (size_t i = 6; i < dump.size(); ++i)
+                sum += dump[i];
+            dump.push_back ((uint8_t) ((-sum) & 0x7f));
+            dump.push_back (0xf7);
+            p->handleMessage (0, juce::MidiMessage (dump.data(), (int) dump.size()));
+            expect (! pm.isProtected (0) && pm.isProtected (1) && pm.peakHold());
+            expectEquals (pm.shownMemory(), 12);
+            expectEquals (pm.eqCurrent (0), 33);
+            expectEquals (pm.eqCurrent (1), -1);
+            p->sendFeedback();
+            expect (props.getValue (ProMixMidi::backupKey).startsWith ("0 1 12 1 33 127"), props.getValue (ProMixMidi::backupKey));
+            expectEquals (props.getValue (ProMixMidi::protectKey), juce::String ("0 1"), "where earlier versions look");
+            std::fill (backup.begin(), backup.end(), (uint8_t) 0); // as new, for the tests after
+            backup[2] = 1;
+            std::fill (backup.begin() + 4, backup.begin() + 24, (uint8_t) 0x7f);
+            pm.setBackup (backup);
             props.setNeedsToBeSaved (false);
             props.getFile().deleteFile();
         }
@@ -703,6 +748,18 @@ private:
             p->sendFeedback();
             expect (sent.size() == 1 && sent[0].isSysEx() && sent[0].getSysExData()[6] == 12, "EQ program 13's function call, and not its values");
             sent.clear();
+            // The link port (TO HOST, type 0x04): a title edited here goes to the linked 01V on it alone.
+            std::vector<juce::MidiMessage> linked;
+            p->onLinkSend = [&] (const juce::MidiMessage& m) { linked.push_back (m); };
+            expectEquals (p->getNumPorts(), 2);
+            expectEquals (p->getPortName (1), juce::String ("TO HOST"));
+            y.linkScene (2, 3, "Intro");
+            p->sendFeedback();
+            expect (linked.size() == 1 && linked[0].getSysExDataSize() == 12 && linked[0].getSysExData()[4] == 0x04
+                        && linked[0].getSysExData()[5] == 0x02 && linked[0].getSysExData()[6] == 3,
+                    "status 2, scene 3, its title");
+            expect (sent.empty(), "not on the MIDI port");
+            p->onLinkSend = nullptr;
             y.setSetup (Yamaha01V::ParamTx, 0);
 
             // REMOTE's MMC (p.236) and USER DEFINE strings (p.238) go out whole.

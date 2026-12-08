@@ -121,14 +121,18 @@ impl DelayLine {
 
     /// Delays `chans` in place by `samples` (clamped to the maximum).
     pub fn process(&mut self, chans: &mut [&mut [f32]], samples: usize) {
+        self.process_sides(chans, [samples; 2]);
+    }
+
+    /// As [`Self::process`], each side by its own delay (a 01V's STEREO OUT, its left and
+    /// right delayed apart: Owner's Manual p.91).
+    pub fn process_sides(&mut self, chans: &mut [&mut [f32]], sides: [usize; 2]) {
         let len = self.buf[0].len();
         if len < 2 {
             return;
         }
-        let samples = samples.min(len - 1);
-        if samples != self.delay {
-            self.delay = samples;
-        }
+        let sides = sides.map(|s| s.min(len - 1));
+        self.delay = sides[0];
         let n = chans.iter().map(|c| c.len()).min().unwrap_or(0);
         let nc = chans.len().min(2);
         if self.paused {
@@ -143,6 +147,7 @@ impl DelayLine {
         let start = self.pos;
         for (ch, data) in chans.iter_mut().enumerate().take(2) {
             let buf = &mut self.buf[ch];
+            let samples = sides[ch];
             let mut w = start;
             let mut r = if start >= samples { start - samples } else { start + len - samples };
             for x in data[..n].iter_mut() {
@@ -169,20 +174,25 @@ impl DelayLine {
     /// amount of feedback": the sums are Sidecar's reading. At no delay there is nothing
     /// to feed back. `mix` 1 and `fb` 0, as on every other console, is [`Self::process`].
     pub fn process_mix(&mut self, chans: &mut [&mut [f32]], samples: usize, mix: f32, fb: f32) {
+        self.process_mix_sides(chans, [samples; 2], mix, fb);
+    }
+
+    /// As [`Self::process_mix`], each side by its own delay (see [`Self::process_sides`]).
+    pub fn process_mix_sides(&mut self, chans: &mut [&mut [f32]], sides: [usize; 2], mix: f32, fb: f32) {
         let mix = if mix.is_finite() { mix.clamp(-1.0, 1.0) } else { 1.0 };
         let fb = if fb.is_finite() { fb.clamp(-0.99, 0.99) } else { 0.0 };
         let (mix0, fb0) = self.last_mix_fb.unwrap_or((mix, fb));
         self.last_mix_fb = Some((mix, fb));
         if mix0 == 1.0 && mix == 1.0 && fb0 == 0.0 && fb == 0.0 {
-            self.process(chans, samples);
+            self.process_sides(chans, sides);
             return;
         }
         let len = self.buf[0].len();
         if len < 2 {
             return;
         }
-        let samples = samples.min(len - 1);
-        self.delay = samples;
+        let sides = sides.map(|s| s.min(len - 1));
+        self.delay = sides[0];
         let n = chans.iter().map(|c| c.len()).min().unwrap_or(0);
         let nc = chans.len().min(2);
         if self.paused {
@@ -198,6 +208,7 @@ impl DelayLine {
         let step = 1.0 / n.max(1) as f32;
         for (ch, data) in chans.iter_mut().enumerate().take(2) {
             let buf = &mut self.buf[ch];
+            let samples = sides[ch];
             let mut w = start;
             let mut r = if start >= samples { start - samples } else { start + len - samples };
             for (i, x) in data[..n].iter_mut().enumerate() {
@@ -261,6 +272,26 @@ mod tests {
         d.process(&mut [&mut x[..]], 10);
         assert_eq!(x[..10], [0.0; 10]);
         assert_eq!(x[10], 4.0);
+    }
+
+    /// Each side by its own delay: the left by 10 samples, the right by 25, with and
+    /// without a MIX; a side past the line's length holds at its longest.
+    #[test]
+    fn the_sides_delay_apart() {
+        for mix in [1.0, 0.5] {
+            let mut d = DelayLine::default();
+            d.prepare(48000.0);
+            let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+            l[0] = 1.0;
+            r[0] = 1.0;
+            d.process_mix_sides(&mut [&mut l[..], &mut r[..]], [10, 25], mix, 0.0);
+            assert_eq!((l[10], l[25], r[10], r[25]), (mix, 0.0, 0.0, mix), "MIX {mix}");
+        }
+        let mut d = DelayLine::default();
+        d.prepare(1000.0);
+        let (mut l, mut r) = (vec![1.0f32; 4], vec![1.0f32; 4]);
+        d.process_sides(&mut [&mut l[..], &mut r[..]], [0, 100_000]);
+        assert_eq!((l[0], r[0]), (1.0, 0.0));
     }
 
     /// MIX and FB.GAIN: 100 % and 0 % is the plain delay; 0 % MIX the dry signal; a

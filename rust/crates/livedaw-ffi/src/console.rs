@@ -150,7 +150,8 @@ pub unsafe extern "C" fn ld_engine_console_osc_assign(e: *const Engine, kind: i3
 /// A console's own I/O as the engine plays it (`Engine::console_io`, set through
 /// the console text's hook): `what` 0 hardware output `index`'s delay in ms, 1 the
 /// cascade's first input port (-1 none) if it's on, else -1, 2 extra monitor source
-/// `index` (-1 none).
+/// `index` (-1 none), 3 the monitor's LISTEN (1 PFL, 0 AFL), 4 main `index`'s right
+/// side's own delay (`Strip::delay_right`; -1 as its left).
 #[no_mangle]
 pub unsafe extern "C" fn ld_engine_console_io(e: *const Engine, what: i32, index: i32) -> f32 {
     let Some(e) = engine(e) else { return -1.0 };
@@ -159,6 +160,11 @@ pub unsafe extern "C" fn ld_engine_console_io(e: *const Engine, what: i32, index
         0 => io.output_delay(index),
         1 if io.cascade_on.load(Relaxed) => io.cascade_port.load(Relaxed) as f32,
         2 => usize::try_from(index).ok().and_then(|i| io.monitor_sources.get(i)).map_or(-1.0, |s| s.load(Relaxed) as f32),
+        3 => io.monitor_pfl.load(Relaxed) as i32 as f32,
+        4 => usize::try_from(index)
+            .ok()
+            .and_then(|i| e.strip_at(livedaw_engine::StripKind::Main, i))
+            .map_or(-1.0, |m| m.delay_right.load()),
         _ => -1.0,
     }
 }
@@ -631,6 +637,15 @@ pub unsafe extern "C" fn ld_strip_is_soloed(s: *const Strip) -> bool {
 pub unsafe extern "C" fn ld_engine_press_mute(e: *const Engine, s: *const Strip) {
     if let (Some(e), Some(s)) = (engine(e), strip(s)) {
         guard((), || e.press_mute(s));
+    }
+}
+
+/// Message thread: ROUTING and HOME > INPUT patching `port` to a channel's MAIN
+/// input; the channel takes its source's mode (MONO, or the pair in stereo).
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_patch_input(e: *const Engine, s: *const Strip, port: i32) {
+    if let (Some(e), Some(s)) = (engine(e), strip(s)) {
+        guard((), || e.patch_input(s, port));
     }
 }
 

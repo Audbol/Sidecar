@@ -305,7 +305,10 @@ void MidiRemote::handleMessage (int port, const juce::MidiMessage& m)
         return;
     }
     if (routed (ExternalMidi, port))
+    {
         handleExternal (m);
+        show.pro2MidiIn (m.getRawData(), m.getRawDataSize()); // a PRO2's incoming events
+    }
 
     const int ch = m.getChannel();
     if (ch >= kFaderChannel && ch <= kDcaMuteChannel && routed (ChControl, port) && m.isController())

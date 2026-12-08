@@ -461,6 +461,65 @@ constexpr int32_t kPro2StoreInsertBefore = 0, kPro2StoreToEmpty = 1, kPro2StoreT
 /** A PRO2's copy and paste areas (livedaw_session::pro2_copy::area). */
 constexpr int32_t kPro2AreaConfig = 1, kPro2AreaComp = 2, kPro2AreaGate = 4, kPro2AreaEq = 8, kPro2AreaSends = 16, kPro2AreaMaster = 32,
                   kPro2AreaAll = 63;
+/** A PRO2's events (livedaw_session::pro2_events): kinds, when an outgoing one goes, what one does,
+    an incoming MIDI message's type and what a crossfade takes. */
+constexpr int32_t kPro2EventMidi = 0, kPro2EventGpio = 1, kPro2EventInternal = 2, kPro2EventXfade = 3;
+constexpr int32_t kPro2WhenEntry = 0, kPro2WhenExit = 1, kPro2WhenRecall = 2, kPro2WhenEntryRecall = 3, kPro2WhenEntryExit = 4,
+                  kPro2WhenEntryExitRecall = 5;
+constexpr int32_t kPro2DoMidiTx = 0, kPro2DoGpioTx = 1, kPro2DoLast = 2, kPro2DoNext = 3, kPro2DoNow = 4, kPro2DoJump = 5, kPro2DoNotes = 6,
+                  kPro2DoXfade = 7;
+constexpr int32_t kPro2MsgNoteOff = 0, kPro2MsgNoteOn = 1, kPro2MsgAftertouch = 2, kPro2MsgPressure = 3, kPro2MsgControl = 4,
+                  kPro2MsgProgram = 5, kPro2MsgPitch = 6;
+constexpr int32_t kPro2XfadeFader = 0, kPro2XfadeMute = 1, kPro2XfadePan = 2;
+/** An event's MIDI message: io (IO box 1-18; 0 any, coming in), channel (1-16; 0 any, coming in), msg
+    kPro2Msg*, its data bytes and, coming in, whether each must match. */
+struct LdPro2Midi
+{
+    int32_t io, channel, msg, data1, data2, enable1, enable2;
+};
+static_assert (sizeof (LdPro2Midi) == 28);
+/** An event's settings but its name and notes (ld_show_pro2_event): disabled (missed out in a
+    rehearsal), incoming, when (kPro2When*, outgoing), offsetMs, action (kPro2Do*), the incoming
+    trigger, the outgoing midi, gpio (IO box 1-18, closure 1-8, high), jump (scene number in
+    hundredths), and a crossfade's group, parameter (kPro2Xfade*), fade down and up ms and their
+    % of travel and % of time (50 / 50: one rate). */
+struct LdPro2Event
+{
+    int32_t disabled, incoming, when, offsetMs, action;
+    LdPro2Midi trigger, midi;
+    int32_t gpioIo, gpioClosure, gpioHigh, jump;
+    int32_t xfGroup, xfParam, xfDownMs, xfUpMs, xfDownTravel, xfDownTime, xfUpTravel, xfUpTime;
+};
+static_assert (sizeof (LdPro2Event) == 124 && offsetof (LdPro2Event, trigger) == 20 && offsetof (LdPro2Event, gpioIo) == 76);
+/** The crossfade under way the Automation screen's graph shows: elapsed 0-1, % of travel and of time as
+    fractions, its time and whether it is a fade up. */
+struct LdPro2Progress
+{
+    float elapsed, travel, time, ms;
+    int32_t up;
+};
+static_assert (sizeof (LdPro2Progress) == 20);
+/** The Show Editor's sections (ld_show_pro2_editor_paste). Config: an input's trim, phase, delay,
+    processing order, direct output and 30 Hz filter, an output's bus trim, delay and direct input. Fader:
+    the name and colour, mute, ST and MON, SIS, pan and level. Recall Scope: the Recall Scope screen's
+    selection into the scene's own. Routing: the INS switches and the input sources (main and ALT); an
+    effects unit's input patch. */
+constexpr int32_t kPro2EditConfig = 1, kPro2EditDyn = 2, kPro2EditGate = 4, kPro2EditEq = 8, kPro2EditAuxSends = 16,
+                  kPro2EditMtxSends = 32, kPro2EditFader = 64, kPro2EditRecallScope = 128, kPro2EditRouting = 256,
+                  kPro2EditAll = 511;
+/** A Show Editor source: kind 0 a strip, 1 an output's GEQ, 2 an effects unit, 3 a VCA; strip for 0 and
+    1 (stripKind, stripId), index (0-based) for 2 and 3. */
+struct LdPro2Source
+{
+    int32_t kind;
+    int32_t stripKind, stripId; // a StripRefC
+    int32_t index;
+};
+static_assert (sizeof (LdPro2Source) == 16);
+/** A PRO2 user library (presets): ld_pro2_library_*. Its presets' kinds: a channel's detail areas (kPro2Area*),
+    an output's GEQ, an effects unit, a scope screen's selection. */
+struct LdPro2Library;
+constexpr int32_t kPro2PresetChannel = 0, kPro2PresetGeq = 1, kPro2PresetEffect = 2, kPro2PresetScope = 3;
 
 /** ABI 56: a dLive channel's Automatic Mic Mixer (ld_strip_amm). The settings are ignored on
     any other strip. gainDb and open are read-back, written by the audio thread each block. */
@@ -1470,6 +1529,11 @@ extern "C"
     LdString* ld_engine_console_text (const Engine*);
     uint64_t ld_engine_console_version (const Engine*);
     uint64_t ld_engine_set_console_text (const Engine*, const char* utf8, size_t len);
+    /** The console's own data a show keeps and its scenes don't (a dLive's SigGen and talkback
+        settings): saved with the show, cleared by a reset, never recalled by a scene. */
+    LdString* ld_engine_console_data (const Engine*);
+    uint64_t ld_engine_console_data_version (const Engine*);
+    uint64_t ld_engine_set_console_data (const Engine*, const char* utf8, size_t len);
     /** The FX slot holds something (any model but NONE) or a strip's insert is assigned to it. */
     bool ld_engine_fx_in_use (const Engine*, int32_t slot);
     /** Adds a bus beyond the console's 16 (null if no slot is free). */
@@ -1941,7 +2005,8 @@ extern "C"
     bool ld_show_load_scenes (Show*, const Engine*, const char* path, size_t pathLen, LdString** message);
     /** COPY FROM: `sections` of the console in the show file at `path` copied into this one; `kinds`
         bit i the i-th of channels, aux, buses, mains, matrices (bit 8: KEEP THEIRS, another console's
-        EQ, gate and dynamics models kept rather than fitted to this console's own); channels first..last when first > 0.
+        EQ, gate and dynamics models kept rather than fitted to this console's own; bits 16-31: the channel here
+        the first copied channel goes onto, 0 the same number); channels first..last when first > 0.
         Sets the step back for UNDO. The strips copied, with `message` the other console's name and
         a line per thing left out; -1 with `message` the error (nothing changed). */
     int32_t ld_show_copy_from (Show*, const Engine*, const char* path, size_t pathLen, uint32_t sections, uint32_t kinds,
@@ -2101,6 +2166,9 @@ extern "C"
     /** What RECORDER port 0-3 records (kUsbTapStripBase codes). */
     int32_t ld_usb_rec_tap (const Engine*, int32_t port);
     void ld_usb_set_rec_tap (const Engine*, int32_t port, int32_t code);
+    /** RECORDER port 0-3's input trim in dB (-60..+24, 0 none), before its meter and the file. */
+    float ld_usb_rec_trim (const Engine*, int32_t port);
+    void ld_usb_set_rec_trim (const Engine*, int32_t port, float db);
     void ld_usb_play (const Engine*);
     void ld_usb_pause (const Engine*);
     void ld_usb_stop (const Engine*);
@@ -2354,7 +2422,9 @@ extern "C"
     /** Key `key` pressed at `now` (seconds, a steady clock): 0 ENABLE, 1 REC, 2 RUN, 3 CLEAR, 4 ABORT/UNDO,
         5 SCENE CLOCK, 6 OVERWRITE FADER, 7 OVERWRITE ON, 8 AUTO-REC, 9 TOUCH, 10 LATCH, 11 [TOUCH SENSE],
         12 RELATIVE, 13 ABSOLUTE, 14 RETURN, 15 TAKEOVER, 16 OVERWRITE PAN, 17 AUX, 18 AUX ON, 19 EQ,
-        20 UPDATE TO END. */
+        20 UPDATE TO END, 21 PLAY, 22 STOP, 23 NEW, 24 INSERT (again: the values put in), 25 MOTOR,
+        26 the surface's [RETURN] (OFF, RETURN, TAKEOVER). REC from stop is Record-Ready: PLAY (or
+        timecode coming in) starts the take. */
     void ld_dm2000_automix_press (LdDm2000Automix*, int32_t key, double now);
     bool ld_dm2000_automix_is (const LdDm2000Automix*, int32_t key);
     /** Input Channel `channel`'s (0-95) fader knob held or let go (Touch Sense). */
@@ -2362,14 +2432,77 @@ extern "C"
     /** Runs the clock to `now`: `faders` (dB) and `ons` (0 off) are the first `n` Input Channels';
         what playback sets is written back. True when it set any. */
     bool ld_dm2000_automix_tick (LdDm2000Automix*, double now, float* faders, uint8_t* ons, size_t n);
-    /** A scene was recalled at `now`: with SCENE CLOCK the clock starts again. */
+    /** A scene was recalled at `now` (the last one again: ld_dm2000_automix_recalled says which):
+        with SCENE CLOCK the clock starts again. */
     void ld_dm2000_automix_scene_recalled (LdDm2000Automix*, double now);
     int32_t ld_dm2000_automix_events (const LdDm2000Automix*);
-    /** The clock, seconds since the run started. */
+    /** The pass's position: the timecode (less OFFSET) it last ran at, seconds. */
     double ld_dm2000_automix_time (const LdDm2000Automix*);
     /** RETURN's TIME, 0.0-30.0 seconds in 0.1 steps. */
     float ld_dm2000_automix_return_time (const LdDm2000Automix*);
     void ld_dm2000_automix_set_return_time (LdDm2000Automix*, float seconds);
+    /** How key `key` shows: 0 off, 1 lit, 2 flashing (REC in Record-Ready and Insert mode, [RETURN] for TAKEOVER). */
+    int32_t ld_dm2000_automix_lit (const LdDm2000Automix*, int32_t key);
+    /** Input Channel `channel`'s strip [AUTO] (p.199): arms it in Record-Ready, punches it in or out
+        while recording, turns its playback on or off otherwise. Its lamp: 0 off, 1 green, 2 orange
+        (armed), 3 red (recording), 4 red flashing (TAKEOVER under way). */
+    void ld_dm2000_automix_press_auto (LdDm2000Automix*, int32_t channel);
+    int32_t ld_dm2000_automix_auto_lamp (const LdDm2000Automix*, int32_t channel);
+    /** MTC (quarter and full frames) or MIDI Clock (F8, FA, FB, FC, F2) received at `now`: true if it was. */
+    bool ld_dm2000_automix_midi_in (LdDm2000Automix*, const uint8_t* data, size_t len, double now);
+    /** The recorder's play position for TIME REFERENCE RECORDER (Sidecar's), NaN while stopped. */
+    void ld_dm2000_automix_recorder_at (LdDm2000Automix*, double position, double now);
+    /** A recall at `now`: `kind` 0 scene (`number` 0-99), 1 CH, 2 gate, 3 comp, 4 EQ library (on Input
+        Channel `strip`), 5 effects library (processor `strip`); `by_playback` when a cue asked for it.
+        Kept while a take records. take_cue gives the recalls playback asks for, one a call. */
+    void ld_dm2000_automix_recalled (LdDm2000Automix*, int32_t kind, int32_t number, int32_t strip, double now, bool by_playback);
+    bool ld_dm2000_automix_take_cue (LdDm2000Automix*, int32_t* kind, int32_t* number, int32_t* strip);
+    /** The TIME CODE counter at `now`, and a position (IN, OUT, a capture) as the counters write it
+        ("hh:mm:ss.ff", MIDI Clock's "bar:beat:clock"). Free with ld_string_free. */
+    LdString* ld_dm2000_automix_counter (const LdDm2000Automix*, double now);
+    LdString* ld_dm2000_automix_time_text (const LdDm2000Automix*, double seconds);
+    /** Settings by number: 0 TIME REFERENCE (0 INTERNAL, 1 SMPTE, 2 MIDI CLOCK, 3 MTC, 4 MIDI, 5 RECORDER),
+        1 FRAMES (0 30, 1 30D, 2 29.97, 3 29.97D, 4 25, 5 24), 2 INT START TIME, 3 OFFSET (seconds),
+        4 Receive Full Frame Message, 5 Drop Out Time (seconds), 6 Mix Update Confirmation, 7 Copy
+        Initial Fader, 8 Auto Inc TC Capture, 9 Clear Edit Channel after REC, 10 Timecode Display
+        Relative, 11 the Capture memory chosen (0-7), 12-19 Capture memories 1-8 (seconds). */
+    double ld_dm2000_automix_setting (const LdDm2000Automix*, int32_t which);
+    void ld_dm2000_automix_set_setting (LdDm2000Automix*, int32_t which, double value);
+    /** The Time Signature map (p.202): entry `index`; setting one past the last adds it, `beats` 0 removes it. */
+    bool ld_dm2000_automix_signature (const LdDm2000Automix*, int32_t index, int32_t* bar, int32_t* beats, int32_t* note);
+    bool ld_dm2000_automix_set_signature (LdDm2000Automix*, int32_t index, int32_t bar, int32_t beats, int32_t note);
+    /** The 16 memories (p.173): the title of `memory` (-1 the current Automix; free with ld_string_free);
+        `op` 0 STORE as `title`, 1 RECALL, 2 CLEAR, 3 PROTECT on, 4 off, 5 its title, 6 the current
+        one's title (false when refused); state bit 0 stored, bit 1 protected; bytes of a memory, -1 the
+        current Automix, -2 the undo buffer, -3 FREE, -4 the whole. */
+    LdString* ld_dm2000_automix_title (const LdDm2000Automix*, int32_t memory);
+    bool ld_dm2000_automix_memory (LdDm2000Automix*, int32_t op, int32_t memory, const uint8_t* title, size_t len);
+    int32_t ld_dm2000_automix_memory_state (const LdDm2000Automix*, int32_t memory);
+    int64_t ld_dm2000_automix_bytes (const LdDm2000Automix*, int32_t which);
+    /** INSERT (p.203): `op` 0 into Insert mode between `from` and `to`, 1 out of it; its range while in it. */
+    bool ld_dm2000_automix_insert (LdDm2000Automix*, int32_t op, double from, double to);
+    bool ld_dm2000_automix_insert_range (const LdDm2000Automix*, double* from, double* to);
+    /** Mix Update Confirmation: whether a stop asks to keep the take; the answer. */
+    bool ld_dm2000_automix_asking (const LdDm2000Automix*);
+    void ld_dm2000_automix_answer (LdDm2000Automix*, bool keep);
+    /** The Event Job (p.209): `kind` 0 ERASE, 1 COPY, 2 MOVE/MERGE, 3 TRIM; `channels` 96 Input Channels
+        (non-zero picked); `params` the PARAMETERS window's 41: 0 FADER, 1 ON, 2 PAN, 3 EQ, 4-7 LIB CH,
+        GATE, COMP, EQ, 8 SCENE, 9-16 FX LIB 1-8, 17-28 AUX 1-12, 29-40 AUX ON 1-12; `times` IN, OUT,
+        TIME (destination), TRIM IN, TRIM OUT; `source` -1 CURRENT or a memory; TRIM's LEVEL in dB. */
+    bool ld_dm2000_automix_run_job (LdDm2000Automix*, int32_t kind, const uint8_t* channels, const uint8_t* params,
+                                    const double* times, int32_t source, int32_t dest_channel, float trim_db);
+    /** The Event Edit list (p.213) of `filter` (0 SCENE/LIB, 1 FADER, 2 ON, 3 PAN, 4 EQ-ON, 5 EQ-FREQ, 6 EQ-Q,
+        7 EQ-GAIN, 8 AUX, 9 AUX ON), of Input Channel `channel` (-1 all): its length; a row's column
+        (0 TIME CODE, 1 CH, 2 AUX/BAND/recall, 3 value; free with ld_string_free); a column stepped (TIME
+        by frames), giving the row it is then at; `op` 0 DUPLICATE, 1 DELETE, 2 INSERT at `t` on Input
+        Channel `at_channel`, 3 the row nearest `t` (SYNC, LOCATE): the row to show (-1 none). */
+    int32_t ld_dm2000_automix_event_count (const LdDm2000Automix*, int32_t filter, int32_t channel);
+    LdString* ld_dm2000_automix_event_text (const LdDm2000Automix*, int32_t filter, int32_t channel, int32_t row, int32_t column);
+    int32_t ld_dm2000_automix_event_nudge (LdDm2000Automix*, int32_t filter, int32_t channel, int32_t row, int32_t column, int32_t steps);
+    int32_t ld_dm2000_automix_event_op (LdDm2000Automix*, int32_t filter, int32_t channel, int32_t row, int32_t op, double t,
+                                        int32_t at_channel);
+    /** CAPTURE (p.214): the timecode now into the Capture memory chosen (then the next, with Auto Inc). */
+    void ld_dm2000_automix_capture (LdDm2000Automix*, double now);
 
     // Allen & Heath MIDI over TCP (livedaw-ahmidi): the dLive's and SQ-5's, with the
     // console's profile naming it (RemotesC::network bit 16). Background threads; destroy
@@ -2443,6 +2576,11 @@ extern "C"
     void ld_promix_set_local_level (LdProMix*, int32_t fader, int32_t value);
     int32_t ld_promix_cc_out_settings (const LdProMix*);
     void ld_promix_set_cc_out_settings (LdProMix*, int32_t memory, int32_t mask);
+    /** The Backup Memory (Sidecar's 72 bytes: MEMORY PROTECT 01-25 and 26-50, the
+        memory shown, PEAK HOLD, the 20 EQ strips' current EQ programs, 0x7f none):
+        copied into `out` (at most `max`), its count; and set (too short: nothing). */
+    int32_t ld_promix_backup (const LdProMix*, uint8_t* out, size_t max);
+    void ld_promix_set_backup (LdProMix*, const uint8_t* data, size_t len);
     /** Bumped when received MIDI, a RESET or an initialization changes the setup, the
         tables or the panel's settings: the host saves them again. */
     uint64_t ld_promix_memory_version (const LdProMix*);
@@ -2538,9 +2676,10 @@ extern "C"
     int32_t ld_y02r_midi_out (LdY02R*, uint8_t* out, size_t max);
     struct LdY02REvent
     {
-        int32_t kind; // 0 recall scene `value` (1-96), 1 store into it, 2 request for its dump,
-                      // 3 dump of it (`size` bytes, `title`), 4 key remote `value` (`data` on),
-                      // 5 encoder `value` by `data` steps
+        int32_t kind; // 0 recall scene `value` (1-96), 1 store into it (a link message's
+                      // `title`, else ""), 2 request for its dump, 3 dump of it (`size` bytes,
+                      // `title`), 4 key remote `value` (`data` on), 5 encoder `value` by `data`
+                      // steps, 6 recall the scene UNDO (a link message)
         int32_t value, data, size;
         char title[17];
     };
@@ -2552,9 +2691,16 @@ extern "C"
         without recalling it; how many were written (0: none, or no mix in it). */
     int32_t ld_y02r_show_scene_bytes (LdY02R*, Show*, int32_t scene, uint8_t* out, size_t max);
     /** MIDI 3/5's BULK DUMP or BULK REQUEST of type `kind` (a dump's letter: 'M'
-        scenes, 'Q' 'Y' 'E' the EQ, dynamics, effects programs, 'S' setup, 'P' the
-        program change table, 'C' the CC table), `number` (-1: all); how many queued. */
+        scenes, 'Q' 'Y' 'E' the EQ, dynamics, effects programs, 'H' the channel
+        programs, 'A' the automix memories, 'S' setup, 'P' the program change
+        table, 'C' the CC table), `number` (-1: all); how many queued. */
     int32_t ld_y02r_bulk (LdY02R*, int32_t kind, int32_t number, bool request);
+    /** The preferences the MIDI follows: 1 Tx 02R Link Message, 2 Rx 02R Link
+        Message, 4 Compact Automix Bulk, 8 Compact Scene Bulk, 16 Transmit Key Remote. */
+    void ld_y02r_set_midi_flags (LdY02R*, uint32_t flags);
+    /** Scene memory `scene` (0-96, 97 the scene UNDO) recalled on the panel, or
+        (`stored`, 1-96) stored titled: its 02R link message (while Tx is on). */
+    void ld_y02r_link_scene (LdY02R*, int32_t scene, bool stored, const char* title, size_t len);
     /** Queues a bulk dump of scene `scene` (1-96) titled `title`, holding `data`. */
     void ld_y02r_send_scene_dump (LdY02R*, int32_t scene, const char* title, size_t titleLen, const uint8_t* data,
                                   size_t len);
@@ -2596,6 +2742,24 @@ extern "C"
     /** ABI 47: Control Change Assign: controller `cc`'s target (kind | extra << 3, strip << 8; 0 none), and setting it. */
     int32_t ld_y02r_cc_target (const LdY02R*, int32_t cc);
     void ld_y02r_set_cc_target (LdY02R*, int32_t cc, int32_t code);
+    /* MIDI 4/5's INITIALIZE: the map preset `which` (0 Programmable Mixer 01, 1 02R, 2 03D). */
+    void ld_y02r_cc_preset (LdY02R*, int32_t which);
+    /* MIDI 5/5's REMOTE r (0-3): on, configuration (0 BUS/AUX MASTER, 1 MMC, 2 Programmable
+       Mixer 01, 3 02R, 4 03D, 5 GM, 6 XG, 7 ProR3, 8 REV500, 9 DAW), MIDI channel 0-15, MMC
+       device number, the GM page's controller. */
+    void ld_y02r_remote_set (LdY02R*, int32_t r, bool on, int32_t config, int32_t channel, int32_t device, int32_t gmCc);
+    /* A panel control while REMOTE r has the panel: kind 0 fader, 1 encoder (to value 0-127),
+       2 a fader's ON, 3 an encoder's ON (pressed); false if the remote doesn't take it.
+       An automix take keeps it as a cue of kind 5 (the remote its channel, the control's
+       kind * 32 + i times 128 plus the value its number); ld_y02r_automix_tick sends those due. */
+    bool ld_y02r_remote_operate (LdY02R*, int32_t r, int32_t kind, int32_t i, int32_t value);
+    /* What that control shows (0-127, an ON's 1 or 0); -1 if the remote doesn't take it. */
+    int32_t ld_y02r_remote_value (const LdY02R*, int32_t r, int32_t kind, int32_t i);
+    /* REMOTE r's settings into out[5] (on, configuration, MIDI channel, MMC device, GM
+       controller) as the console's state has them: scenes and shows keep them. */
+    bool ld_y02r_remote_get (LdY02R*, int32_t r, int32_t* out);
+    /* REMOTE r's RCL (program change pgm 0-127) or, pgm -1, its CONNECT. */
+    void ld_y02r_remote_send (LdY02R*, int32_t r, int32_t pgm);
     void ld_y02r_set_library_text (LdY02R*, const char* text, size_t len);
     /** Recalls scene 0, the initial data. */
     void ld_y02r_recall_initial (LdY02R*);
@@ -2645,6 +2809,9 @@ extern "C"
     int32_t ld_y02r_automix_fps (const LdY02R*);
     /** 2/7: 0 STORE, 1 RECALL, 2 CLEAR memory n (0-15), 3 A.CLR. */
     bool ld_y02r_automix_memory (LdY02R*, int32_t op, int32_t n);
+    /** Its preferences (SETUP 4/4, the app's): bit 0 REC Recall Safe Faders, 1 Surround
+        X, Y Edit, 2 Automix Store Undo, 3 Copy Initial Faders, 4 Show Compact Size. */
+    void ld_y02r_automix_set_prefs (LdY02R*, uint32_t bits);
     /** 4/7's choice: channels (bit ch), Parameters (automix::param), Copy To's channel (-1
         the same), Source (-1 current, else a memory), In, Out, Copy To (s). */
     struct LdY02RAutomixRange
@@ -2658,7 +2825,8 @@ extern "C"
     bool ld_y02r_automix_edit (LdY02R*, int32_t op, const LdY02RAutomixRange*, float db, double fadeIn, double fadeOut);
     /** 3/7: channel ch's fader now and (true while a pass runs) the existing data's, steps. */
     bool ld_y02r_automix_fader (LdY02R*, int32_t ch, float* now, float* existing);
-    /** 5/7 and 6/7: an event (a move's channel, lane, value; a cue's kind, number, channel). */
+    /** 5/7 and 6/7: an event (a move's channel, lane, value; a cue's kind, number, channel;
+        kind 5 a MIDI Remote move, see ld_y02r_remote_operate). */
     struct LdY02RAutomixEvent
     {
         double t;
@@ -2695,11 +2863,21 @@ extern "C"
         int32_t kind; // 0 recall scene `value`, 1 store into it, 2 its dump requested, 3 a dump of it
                       // (`size` bytes, `title`), 4 set its title, 5 its title requested, 6 scene 00 about
                       // to load (take the undo, then ld_y01v_recall_initial), 7 effect program `value`
-                      // into EFFECT `data`, 8 key remote: key `value`, bit `data`
+                      // into EFFECT `data`, 8 key remote: key `value`, bit `data`, 9 a screen
+                      // called (type 0x03): channel `value`, `data` the screen * 8 + its page,
+                      // 10 a linked 01V's screen: fader mode `value`, `data` screen * 8 + page,
+                      // 11 a linked 01V's solo mode: bits `value` (type 0x04)
         int32_t value, data, size;
         char title[17];
     };
     bool ld_y01v_event (LdY01V*, LdY01VEvent* out, uint8_t* bytes, size_t max);
+    /** The link port (MIDI page 1's LINK PORT, type 0x04): a message that arrived; the next to
+        send (as ld_y01v_midi_out); one to send (`status`, data); a scene stored (status 1) or
+        retitled (2) here. */
+    void ld_y01v_link_in (LdY01V*, const uint8_t* bytes, size_t len);
+    int32_t ld_y01v_link_out (LdY01V*, uint8_t* out, size_t max);
+    void ld_y01v_link_send (LdY01V*, int32_t status, const uint8_t* data, size_t len);
+    void ld_y01v_link_scene (LdY01V*, int32_t status, int32_t scene, const char* title, size_t len);
     /** Loads scene 00, the initial data. */
     void ld_y01v_recall_initial (LdY01V*);
     /** Scene memory `scene` (1-99) as scene bytes (1014), without recalling it; how many were written. */
@@ -2735,6 +2913,8 @@ extern "C"
     bool ld_y01v_library_fits (LdY01V*, int32_t kind, int32_t strip);
     /** EQ or dynamics program `number` onto a strip (its function call goes out over MIDI). */
     bool ld_y01v_library_recall (LdY01V*, int32_t kind, int32_t number, int32_t strip);
+    /** The surface recalled effects program `number` (1-99) into EFFECT `slot` (0-1): its function call goes out. */
+    void ld_y01v_effect_recalled (LdY01V*, int32_t number, int32_t slot);
     /** A strip's EQ or dynamics into user program `number` (empty title: a default one). */
     bool ld_y01v_library_store (LdY01V*, int32_t kind, int32_t number, int32_t strip, const char* title, size_t len);
     /** A program as it is (an effect's): its model's token and values. */
@@ -2822,6 +3002,22 @@ extern "C"
     void ld_wing_set_safes (LdWing*, uint32_t dcas, uint32_t muteGroups, uint32_t fx);
     void ld_wing_clear_safes (LdWing*);
     bool ld_wing_take_safes (LdWing*, uint32_t* dcas, uint32_t* muteGroups, uint32_t* fx);
+    /** Publishes the multitrack recorder as the WING-LIVE card's SD 1 (/cards/wlive/1):
+        state 0 STOP, 1 PAUSE, 2 PLAY, 3 REC; the position, the session's length and its A->B
+        range in ms; the open session and the last marker at or before the position (1-based,
+        0 none); the rate (Hz) and tracks; recording time left (ms), the disk's size (GB); the
+        sessions' dates and names (newest first) and the markers' names, one per line.
+        ld_wing_clear_recorder: no recorder any more. */
+    void ld_wing_set_recorder (LdWing*, int32_t state, double positionMs, double lengthMs, double startMs, double stopMs,
+                               int32_t session, int32_t marker, int32_t rate, int32_t tracks, double freeMs, int32_t sizeGb,
+                               const char* dates, size_t datesLen, const char* names, size_t namesLen,
+                               const char* markers, size_t markersLen);
+    void ld_wing_clear_recorder (LdWing*);
+    /** The next recorder command a client gave: 1 STOP, 2 PAUSE, 3 PLAY, 4 REC, 5 LOCATE (*ms),
+        6 GO TO MARKER (*index: 1-based; 0 the start, 101 the end), 7 SET MARKER, 8 EDIT MARKER
+        (*index, to the position), 9 DELETE MARKER (*index), 10 OPEN SESSION (*index: 1-based,
+        newest first), 11 DELETE SESSION (*index), 12 NAME SESSION (*text). False if none. */
+    bool ld_wing_take_recorder_action (LdWing*, int32_t* action, int32_t* index, double* ms, LdString** text);
     /** The app settings that are WING parameters (SETUP's surface, metering, solo, MIDI and
         DAW options): their keys, one per line. The host publishes each key's text from its
         settings file (ld_wing_set_host_setting; keys it doesn't have read Sidecar's default)
@@ -2883,7 +3079,8 @@ extern "C"
     void ld_engine_console_osc_assign (const Engine*, int32_t kind, int32_t number, float left, float right);
     /** A console's own I/O as the engine plays it (set by its console text): `what` 0 output
         `index`'s delay in ms, 1 the cascade's first input port if it's on (else -1), 2 extra
-        monitor source `index` (-1 none). */
+        monitor source `index` (-1 none), 3 the monitor's LISTEN (1 PFL, 0 AFL), 4 main `index`'s
+        right side's own delay (-1: as its left). */
     float ld_engine_console_io (const Engine*, int32_t what, int32_t index);
     /** Any thread: TalkTag bits. */
     uint32_t ld_strip_talk_tags (const Strip*);
@@ -2947,6 +3144,82 @@ extern "C"
     bool ld_show_pro2_reorder (Show*, const int32_t* order, int32_t n);
     /** REHEARSAL: set 0 / 1, or -1 to ask; whether it is on (a PRO2 passes skipped scenes only then). */
     bool ld_show_pro2_rehearsal (Show*, int32_t set);
+    /** A PRO2's events (livedaw_session::pro2_events). `scene` is a scene's index, -1 the GLOBAL CROSSFADE
+        AND EVENTS scene. The count (-1: no such scene); an event's settings, set live as the Edit Event
+        window changes them; its name (which 0) or notes (1); ADD (kPro2Event*: its place, or -1); op 0
+        delete, 1 copy, 2 paste at the end (its place), 3 TEST EVENT (-1: couldn't). */
+    int32_t ld_show_pro2_event_count (Show*, int32_t scene);
+    bool ld_show_pro2_event (Show*, int32_t scene, int32_t i, LdPro2Event* out);
+    bool ld_show_pro2_set_event (Show*, int32_t scene, int32_t i, const LdPro2Event*);
+    LdString* ld_show_pro2_event_text (Show*, int32_t scene, int32_t i, int32_t which);
+    bool ld_show_pro2_set_event_text (Show*, int32_t scene, int32_t i, int32_t which, const char* utf8, size_t len);
+    int32_t ld_show_pro2_add_event (Show*, int32_t scene, int32_t kind);
+    int32_t ld_show_pro2_event_op (Show*, int32_t scene, int32_t op, int32_t i);
+    bool ld_show_pro2_has_copied_event (Show*);
+    /** A scene's lock (set 0 / 1, -1 to ask): its events and crossfades held. */
+    bool ld_show_pro2_lock (Show*, int32_t scene, int32_t set);
+    /** Crossfade groups, the example group first: count, name; op 0 New (returns it), 1 Rename, 2 Delete
+        (not the example group); -1: couldn't. Members: a strip (vca -1) or VCA vca (0-based); ALL / NONE. */
+    int32_t ld_show_pro2_xfade_groups (Show*);
+    LdString* ld_show_pro2_xfade_group_name (Show*, int32_t g);
+    int32_t ld_show_pro2_xfade_group_op (Show*, int32_t op, int32_t g, const char* utf8, size_t len);
+    bool ld_show_pro2_xfade_member (Show*, const Engine*, int32_t g, StripRefC strip, int32_t vca);
+    bool ld_show_pro2_set_xfade_member (Show*, const Engine*, int32_t g, StripRefC strip, int32_t vca, bool on);
+    bool ld_show_pro2_set_xfade_all (Show*, const Engine*, int32_t g, bool on);
+    /** Whether events wait or crossfades run (ld_show_tick moves them on); the next LAST, NEXT, NOW or
+        Jump due (kPro2Do*; Jump's scene index in `scene`), for the application to recall. */
+    bool ld_show_pro2_busy (Show*);
+    bool ld_show_pro2_next_recall (Show*, int32_t* action, int32_t* scene);
+    /** A MIDI message received (not SysEx): how many incoming events it triggered. */
+    int32_t ld_show_pro2_midi_in (Show*, const Engine*, const uint8_t* bytes, size_t len);
+    /** During a crossfade: key 0 CANCEL (pause; again: stop), 1 NOW (go on), 2 OK (to its end); false: did
+        nothing. State 0 none, 1 running, 2 paused; the graph's crossfade. */
+    bool ld_show_pro2_xfade_key (Show*, const Engine*, int32_t key);
+    int32_t ld_show_pro2_xfade_state (Show*);
+    bool ld_show_pro2_xfade_progress (Show*, LdPro2Progress* out);
+    /** Events waiting for their time offset, up to capacity: scene number (-1 GLOBAL), place, ms to go,
+        offset ms. How many wait. */
+    int32_t ld_show_pro2_waiting (Show*, int32_t* numbers, int32_t* events, int32_t* leftMs, int32_t* totalMs, int32_t capacity);
+    /** The last Notes event that came (false: none); clear it. */
+    bool ld_show_pro2_notes (Show*, LdString** name, LdString** notes);
+    void ld_show_pro2_clear_notes (Show*);
+    /** A GPIO closure as the events left it: 1 high, 0 low, -1 never set. */
+    int32_t ld_show_pro2_gpio (Show*, int32_t io, int32_t closure);
+    /** The safe scene, scene 0: mutes off, gains 0 dB, levels and faders off but the VCAs' at 0 dB, the
+        hardware safes kept; no scene current after it. Whether it was the last recalled. */
+    bool ld_show_pro2_recall_safe (Show*, const Engine*);
+    bool ld_show_pro2_safe_scene (Show*);
+    /** An event's outgoing MIDI message as hex text ("C2 05"). */
+    LdString* ld_pro2_midi_text (const LdPro2Midi*);
+    /** The Show Editor's PASTE TO SCENES: sections (kPro2Edit*) of the sources as they are now into the
+        scenes (indices); scenes that are files are left. How many scenes took something. */
+    int32_t ld_show_pro2_editor_paste (Show*, const Engine*, const LdPro2Source* sources, int32_t count, int32_t parts,
+                                       const int32_t* scenes, int32_t sceneCount);
+    /** The sections (kPro2Edit*) a strip of this kind (StripKind) has. */
+    int32_t ld_pro2_editor_parts (int32_t kind);
+    /** A PRO2 user library (OM pp.88, 199-202): new, from a file (null with error), freed; SAVE / Save As to a file;
+        Import of another's presets (how many). */
+    LdPro2Library* ld_pro2_library_new (const uint8_t* name, size_t nameLen, const uint8_t* author, size_t authorLen);
+    void ld_pro2_library_free (LdPro2Library*);
+    LdPro2Library* ld_pro2_library_load (const uint8_t* path, size_t len, LdString** error);
+    bool ld_pro2_library_save (LdPro2Library*, const uint8_t* path, size_t len, LdString** error);
+    int32_t ld_pro2_library_import (LdPro2Library*, const LdPro2Library* other);
+    /** The library's name (0) or author (1); changed since saved; how many presets; delete one. */
+    LdString* ld_pro2_library_text (LdPro2Library*, int32_t which);
+    bool ld_pro2_library_dirty (LdPro2Library*);
+    int32_t ld_pro2_library_count (LdPro2Library*);
+    bool ld_pro2_library_delete (LdPro2Library*, int32_t i);
+    /** A preset's kind (kPro2Preset*; -1 none), a channel preset's channel type and areas; its type (0), name (1),
+        notes (2), author (3) or time (4). */
+    int32_t ld_pro2_preset_kind (LdPro2Library*, int32_t i, int32_t* stripKind, int32_t* areas);
+    LdString* ld_pro2_preset_text (LdPro2Library*, int32_t i, int32_t which);
+    /** STORE PRESET of a kind from the channel (its areas; an output's GEQ), effects unit `unit`, or scope screen `unit`
+        (0 Recall, 1 Store). text: name, notes, author, time. The preset's place; -1 nothing, -2 the name is taken
+        (again with overwrite). */
+    int32_t ld_pro2_preset_store (LdPro2Library*, Show*, const Engine*, int32_t kind, StripRefC strip, int32_t areas, int32_t unit,
+                                  const uint8_t* const* text, const size_t* lens, bool overwrite);
+    /** LOAD PRESET: preset i onto the channel, into effects unit `unit` or into scope screen `unit`, by its kind. */
+    bool ld_pro2_preset_load (LdPro2Library*, Show*, const Engine*, int32_t i, StripRefC strip, int32_t unit);
     /** A PRO2's copy: kPro2Area* bits of a channel (null: none of them). Free with ld_pro2_clip_free. */
     LdPro2Clip* ld_pro2_copy (const Engine*, StripRefC from, int32_t areas);
     void ld_pro2_clip_free (LdPro2Clip*);
@@ -2994,6 +3267,8 @@ extern "C"
     AmmParams* ld_engine_amm (const Engine*);
     /** The MUTE key, MUTEGROUP/SIP OVERRIDE aware. */
     void ld_engine_press_mute (const Engine*, const Strip*);
+    /** A channel's MAIN input as ROUTING patches it: the channel takes its source's mode (MONO, or the pair in stereo). */
+    void ld_engine_patch_input (const Engine*, const Strip*, int32_t port);
     /** ABI 22: the global MAIN / ALT switch; switches the channels in GLOBAL INPUT SELECT ENABLE. */
     void ld_engine_set_global_alt (const Engine*, bool alt);
     /** Monitor paths (bit 0 = SPEAKERS, bit 1 = PHONES) DCA `dca` controls (named MON A: PHONES, MON B: SPEAKERS, MON LVL). */

@@ -144,7 +144,7 @@ LayerEditor::LayerEditor (UiContext& c, const Theme& t) : ctx (c), theme (t)
          }, "Add the layers of an exported file");
     bankKey = key ("BANK", [this] { showBankMenu (bankKey->getScreenBounds()); }, "The console bank the layer occupies on a console with user layers (SQ-5, dLive)");
     key ("ADD SELECTED", [this] { addSelectedStrip(); }, "Add the selected strip to the layer");
-    dcaKey = key ("ADD DCA", [this] { showDcaMenu(); }, "Add a DCA to the layer");
+    dcaKey = key ("ADD", [this] { showDcaMenu(); }, "Add a range of strips (CH 9-16, every bus...) or a DCA to the layer");
     dcaKey->menu = true;
     key ("SPACER", [this] { addSpacer(); }, "A gap before the selected entry");
     key ("REMOVE", [this] { removeEntry(); }, "Take the selected entry out of the layer");
@@ -270,6 +270,30 @@ bool LayerEditor::addDca (int index)
     ctx.show.layers.setUserLayerFaders (layerId, faders);
     changed();
     return true;
+}
+
+int LayerEditor::addStrips (StripKind kind, int first, int count)
+{
+    const auto& list = ctx.engine.getStrips (kind);
+    if (layerId.isEmpty() || ! juce::isPositiveAndBelow (first, (int) list.size()) || count <= 0)
+        return 0;
+    auto faders = entriesOf (ctx, layerId);
+    int added = 0;
+    for (int i = first; i < juce::jmin (first + count, (int) list.size()) && (int) faders.size() < layerslots::maxSlots(); ++i)
+    {
+        // A strip the layer has already stays where it is.
+        const auto ref = state::FaderRef::of (state::StripRef::of (*list[(size_t) i]));
+        if (std::find (faders.begin(), faders.end(), ref) != faders.end())
+            continue;
+        faders.push_back (ref);
+        ++added;
+    }
+    if (added > 0)
+    {
+        ctx.show.layers.setUserLayerFaders (layerId, faders);
+        changed();
+    }
+    return added;
 }
 
 bool LayerEditor::moveEntryTo (int from, int to)
@@ -485,18 +509,68 @@ void LayerEditor::showEntryMenu (int row, juce::Rectangle<int> area)
               });
 }
 
-void LayerEditor::showDcaMenu()
+juce::PopupMenu LayerEditor::buildAddMenu()
 {
+    // Strips by kind, in groups of 8 (16 on a big console) and all of them; then the DCAs. An item's id:
+    // kStripItems + (kind * kSpan + first) * kSpan + count, the DCAs from 1.
     juce::PopupMenu menu;
     menu.setLookAndFeel (&lookAndFeelFor (theme));
-    for (int d = 0; d < ctx.engine.getNumDcas(); ++d)
-        menu.addItem (d + 1, "DCA " + juce::String (d + 1) + "  " + ctx.engine.getDcaName (d));
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (dcaKey).withStandardItemHeight (sizes::kTouch).withMinimumWidth (200),
-                        [safe = juce::Component::SafePointer<LayerEditor> (this)] (int item)
-                        {
-                            if (safe != nullptr && item > 0)
-                                safe->addDca (item - 1);
-                        });
+    menu.addSectionHeader ("STRIPS");
+    for (int k = 0; k < kNumStripKinds; ++k)
+    {
+        const auto kind = static_cast<StripKind> (k);
+        const int n = (int) ctx.engine.getStrips (kind).size();
+        if (n == 0)
+            continue;
+        const auto label = labelOf (kind, 1).upToLastOccurrenceOf (" ", false, false);
+        const auto item = [k] (int first, int count) { return kStripItems + (k * kSpan + first) * kSpan + count; };
+        if (n == 1)
+        {
+            menu.addItem (item (0, 1), label + " 1");
+            continue;
+        }
+        juce::PopupMenu ranges;
+        ranges.setLookAndFeel (&lookAndFeelFor (theme));
+        const int group = n > 64 ? 16 : 8;
+        ranges.addItem (item (0, n), "ALL " + juce::String (n));
+        if (n > group)
+            for (int first = 0; first < n && first < kSpan; first += group)
+                ranges.addItem (item (first, juce::jmin (group, n - first)),
+                                label + " " + juce::String (first + 1) + "-" + juce::String (juce::jmin (first + group, n)));
+        menu.addSubMenu (label, ranges);
+    }
+    if (ctx.engine.getNumDcas() > 0)
+    {
+        menu.addSectionHeader ("DCAS");
+        for (int d = 0; d < ctx.engine.getNumDcas(); ++d)
+            menu.addItem (d + 1, "DCA " + juce::String (d + 1) + "  " + ctx.engine.getDcaName (d));
+    }
+    return menu;
+}
+
+void LayerEditor::runAddItem (int item)
+{
+    if (item >= kStripItems)
+    {
+        item -= kStripItems;
+        const int count = item % kSpan, first = (item / kSpan) % kSpan, kind = item / kSpan / kSpan;
+        if (juce::isPositiveAndBelow (kind, kNumStripKinds))
+            addStrips (static_cast<StripKind> (kind), first, count);
+    }
+    else if (item > 0)
+    {
+        addDca (item - 1);
+    }
+}
+
+void LayerEditor::showDcaMenu()
+{
+    buildAddMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (dcaKey).withStandardItemHeight (sizes::kTouch).withMinimumWidth (200),
+                                  [safe = juce::Component::SafePointer<LayerEditor> (this)] (int item)
+                                  {
+                                      if (safe != nullptr && item > 0)
+                                          safe->runAddItem (item);
+                                  });
 }
 
 void LayerEditor::showBankMenu (juce::Rectangle<int> screenArea)

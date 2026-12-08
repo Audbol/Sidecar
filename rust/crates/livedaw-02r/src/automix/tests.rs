@@ -425,3 +425,119 @@ fn the_event_editors_work_on_the_current_mix() {
     assert_eq!(r.am.listed(true, 0, None).len(), r.am.takes.mix().cues.len());
     assert!(r.am.listed(true, 0, Some(MIC1)).is_empty(), "a scene has no channel");
 }
+
+#[test]
+fn the_automix_preferences() {
+    // REC Recall Safe Faders off (the factory's): a Recall Safe channel stays out of a take.
+    let mut r = Rig::new();
+    r.press(Key::OverFader, 0.0);
+    r.st.recall_safe_on = true;
+    r.st.recall_safe[MIC1] = true;
+    r.take(&[(1.0, lane::FADER, 50.0)]);
+    assert!(r.moves(MIC1, lane::FADER).is_empty());
+    r.am.prefs.rec_safe_faders = true;
+    r.take(&[(1.0, lane::FADER, 40.0)]);
+    assert_eq!(r.moves(MIC1, lane::FADER), vec![(1.0, 40.0)], "on: it records");
+
+    // Surround X, Y Edit off: the surround pans aren't recorded, its box stays.
+    let mut r = Rig::new();
+    r.press(Key::OverSurround, 0.0);
+    r.am.prefs.surround_xy = false;
+    r.take(&[(1.0, lane::SUR_X, 10.0)]);
+    assert!(r.moves(MIC1, lane::SUR_X).is_empty());
+    assert!(r.am.takes.overwrite(group::SURROUND));
+    r.am.prefs.surround_xy = true;
+    r.take(&[(1.0, lane::SUR_X, 20.0)]);
+    assert_eq!(r.moves(MIC1, lane::SUR_X), vec![(1.0, 20.0)]);
+    // Off, ERASE leaves them.
+    r.am.prefs.surround_xy = false;
+    r.am.erase(&Range { channels: 1, params: param::SURR, from: 0.0, to: 5.0, ..Range::default() });
+    assert_eq!(r.moves(MIC1, lane::SUR_X).len(), 1);
+
+    // Automix Store Undo: UNDO puts the memory the last STORE wrote back.
+    let mut r = Rig::new();
+    r.press(Key::OverFader, 0.0);
+    r.take(&[(1.0, lane::FADER, 50.0)]);
+    assert!(r.am.store(0));
+    let first = r.am.memories[0].clone();
+    r.take(&[(2.0, lane::FADER, 60.0)]);
+    let taken = r.am.takes.mix().clone();
+    assert!(r.am.store(0));
+    assert_ne!(r.am.memories[0], first);
+    r.press(Key::Undo, 20.0);
+    assert_eq!(r.am.memories[0], first);
+    assert_eq!(r.am.takes.mix(), &taken, "the mix itself untouched");
+    assert!(r.am.store(1));
+    r.am.prefs.store_undo = false;
+    assert!(r.am.store(2));
+    r.press(Key::Undo, 21.0);
+    assert!(r.am.memories[2].is_some(), "off: STORE stays");
+
+    // Copy Initial Faders: COPY puts the fader where it was at the In Time, RET's time before Copy To.
+    let mut r = Rig::new();
+    r.press(Key::OverFader, 0.0);
+    r.take(&[(1.0, lane::FADER, 50.0), (2.0, lane::FADER, 60.0), (3.0, lane::FADER, 70.0)]);
+    r.am.prefs.copy_initial_faders = true;
+    r.am.takes.set_return_time(0.5);
+    let copy = Range { channels: 1, params: param::FADER, from: 2.5, to: 3.5, dest: 10.0, dest_channel: Some(MIC2), ..Range::default() };
+    assert!(r.am.copy(&copy, false));
+    assert_eq!(r.moves(MIC2, lane::FADER), vec![(9.5, 60.0), (10.5, 70.0)]);
+
+    // Show Compact Size: AUTOMIX 1/7's figures as the compact dump's.
+    let mix = r.am.takes.mix().clone();
+    let plain = r.am.shown_size(&mix);
+    assert_eq!(plain, mix_bytes(&mix));
+    r.am.prefs.compact_size = true;
+    let compact = r.am.shown_size(&mix);
+    assert_eq!(compact, crate::midi::mixdump::mix_to_bytes(&mix, true).len());
+    assert!(compact < plain);
+    // A show loaded keeps them.
+    let text = r.am.to_text();
+    r.am.load(&text);
+    assert!(r.am.prefs.compact_size && r.am.prefs.copy_initial_faders);
+}
+
+#[test]
+fn remote_moves_are_recorded_and_played_back() {
+    use crate::midi::remote::{Config, Control, Remote};
+    let mut r = Rig::new();
+    let mut gm = Remote::default();
+    gm.configure(true, Config::Gm, 0, 127, 10);
+    let (fader, on) = (Control::Fader(2), Control::On(2));
+    // REMOTE 2's moves in a take, nothing armed or boxed (p.147).
+    r.press(Key::Rec, 0.0);
+    r.play(0.0);
+    r.tick(0.0);
+    r.tick(1.0);
+    gm.operate(fader, 90, |_| None);
+    r.am.remote_operated(1, fader.code(), gm.recorded(fader));
+    r.tick(2.0);
+    gm.operate(on, 0, |_| None);
+    r.am.remote_operated(1, on.code(), gm.recorded(on));
+    r.tick(3.0);
+    r.press(Key::Stop, 3.0);
+    let cues: Vec<(u8, u16, Option<usize>)> = r.am.takes.mix().cues.iter().map(|q| (q.kind, q.number, q.strip)).collect();
+    assert_eq!(cues, vec![(cue::REMOTE, 2 << 7 | 90, Some(1)), (cue::REMOTE, 66 << 7, Some(1))]);
+    // Event Copy's REMOTE 2, no channel; not on a channel's Event Edit list.
+    let q = r.am.takes.mix().cues[0];
+    assert_eq!(param_of(&q), param::REMOTE << 1);
+    assert_eq!(channel_of_cue(&q), None);
+    assert!(r.am.listed(true, 0, Some(MIC1)).is_empty());
+    assert_eq!(r.am.listed(true, 0, None).len(), 2);
+    // Played back: due for the host, which sends them.
+    gm.operate(on, 0, |_| None);
+    gm.operate(fader, 10, |_| None);
+    r.play(10.0);
+    r.tick(10.0);
+    r.tick(11.5);
+    let due = std::mem::take(&mut r.am.remote_due);
+    assert_eq!(due.len(), 1);
+    let replay = |gm: &mut Remote, q: Cue| gm.replay(q.number >> 7, (q.number & 0x7f) as u8, |_| None);
+    assert_eq!(replay(&mut gm, due[0]), vec![vec![0xb2, 7, 90]]);
+    r.tick(12.5);
+    let due = std::mem::take(&mut r.am.remote_due);
+    assert_eq!(replay(&mut gm, due[0]), vec![vec![0xb2, 7, 0]], "[ON] pressed: the part goes quiet");
+    assert!(replay(&mut gm, due[0]).is_empty(), "an [ON] already as kept isn't pressed again");
+    // Kept with the show.
+    assert_eq!(Automix::from_text(&r.am.to_text()).takes.mix().cues, r.am.takes.mix().cues);
+}

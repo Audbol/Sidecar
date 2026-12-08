@@ -79,11 +79,36 @@ namespace y02r
         MemoryProtect,  // SCENE 1/5's Memory Protect (V2 MAN p.134): STORE refused
         FaderStart,     // MIDI notes as MIC 9-15 and LINE faders leave and reach -oo (V2 MAN p.163)
         TouchEdit,      // TOUCH SENSE EDIT (V2 MAN p.201): a fader moved in an AUTOMIX take arms its channel
+        // Version 2's others (V2 MAN pp.198-202):
+        AutoAutomix,       // AUTOMIX 1/7 shows when a take's recording stops
+        RemoteTalkback,    // note C3 on MIDI switches TALKBACK on, its note off off
+        TxKeyRemote,       // the panel's faders and encoders go out as fader remote messages
+        TxBulkWait,        // bulk dumps go out 50 ms apart
+        FastMeter,         // the meters fall faster
+        MidiWarningOff,    // received MIDI errors aren't shown
+        MixUpdateConfirm,  // an AUTOMIX 4/7 edit asks whether to keep it
+        RecRecallSafe,     // faders set Recall Safe still record in an automix
+        SurroundXy,        // surround X, Y movements record in an automix (and 4/7 works on them)
+        SurroundCsr,       // CSR (Sidecar's surround pans have none)
+        SurroundSwf,       // SWF (likewise)
+        AutoIncCapture,    // a timecode capture moves the capture memory on
+        CompactAutomix,    // the automix memories dump compacted ('a')
+        CompactScene,      // the scenes dump compacted ('m')
+        ShowCompactSize,   // AUTOMIX 1/7's memory as compacted
+        AutomixStoreUndo,  // AUTOMIX 2/7's STORE and RECALL can be undone
+        CopyInitialFaders, // COPY and MOVE add a fader event at Copy To
+        TxLink,            // Tx 02R Link Message
+        RxLink,            // Rx 02R Link Message
         kNumPrefs
     };
     constexpr const char* prefsKey = "y02r.prefs";
     /** The factory settings: AUTO EQ and AUTO PAN DISPLAY on. */
     constexpr int kDefaultPrefs = (1 << AutoEq) | (1 << AutoPan);
+    /** Version 2's others (AutoAutomix on) are kept apart, bit 0 AutoAutomix, so
+        settings saved before them still get their factory settings: SURROUND X,Y
+        EDIT and (as SETUP 4/4's picture) AUTOMIX STORE UNDO on. */
+    constexpr const char* prefs2Key = "y02r.prefs2";
+    constexpr int kDefaultPrefs2 = (1 << (SurroundXy - AutoAutomix)) | (1 << (AutomixStoreUndo - AutoAutomix));
     bool pref (juce::PropertiesFile&, Pref);
     void setPref (juce::PropertiesFile&, Pref, bool);
 
@@ -99,6 +124,8 @@ namespace y02r
         juce::Colour capColour;
         /** The address it moves (-1: none) and whether it is STEREO's (its own law). */
         void bind (int address, bool stereo);
+        /** Bound to a MIDI 5/5 remote's control instead: its value, and where a move goes. */
+        void bindRemote (std::function<int()> get, std::function<void (int)> set);
         int getAddress() const noexcept { return addr; }
         /** Touched (a press or the wheel): TOUCH SENSE SELECT. */
         std::function<void()> onTouch;
@@ -118,6 +145,8 @@ namespace y02r
         const Theme& theme;
         int addr = -1, step = 0, dragStart = 0;
         bool stereoLaw = false;
+        std::function<int()> remoteGet;
+        std::function<void (int)> remoteSet;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Fader)
     };
@@ -475,7 +504,7 @@ namespace y02r
         Function function = Function::View;
         int strip = 0, focus = 0, page = 0;
         /** MIDI 2/5's program and 4/5's controller shown. */
-        int pcProgram = 0, ccNumber = 1;
+        int pcProgram = 0, ccNumber = 1, ccPreset = 1;
         /** MIDI 3/5, Bulk Dump & Request (V2 MAN pp.161-162): the TYPE (its
             list's order), the NUMBER and the STATUS shown. */
         int bulkType = 0, bulkNumber = 1;
@@ -487,11 +516,26 @@ namespace y02r
         {
             bool on = false;
             int type = 0, channel = 1;
+            /** MMC's DEVICE NO (127 all), GM's controller (pan), the mixers' PGM. */
+            int device = 127, gmCc = 10, pgm = 0;
         };
         std::array<Remote, 4> remotes;
         void buildRemote();
+        /** REMOTE r's settings to the engine (its state: scenes keep them, V2 MAN p.201). */
+        void syncRemote (int r);
+        /** The four remotes' settings from the engine; true if any changed. */
+        bool pullRemotes();
 
     public:
+        /** The remote that has the panel (V2 MAN p.166): MIDI 5/5 showing, one on
+            that Sidecar drives (the cursor's, else the first); -1 none. Its faders,
+            encoders and [ON]s are local off meanwhile. */
+        int panelRemote() const;
+        /** REMOTE r's configuration (MIDI 5/5's list: 0 BUS/AUX MASTER ... 9 PRO TOOLS). */
+        int remoteConfig (int r) const { return remotes[(size_t) juce::jlimit (0, 3, r)].type; }
+        /** The remotes as the engine has them now (a recalled scene's): MIDI 5/5 built
+            again if they changed while it shows. */
+        void readRemotes();
         /** MIDI 5/5 showing with a BUS/AUX MASTER remote on: the faders are the
             bus, aux and STEREO masters (V2 MAN p.167). */
         bool remoteMasters() const;
@@ -667,6 +711,10 @@ private:
     bool flip = false;
     /** The faders bound to the masters (MIDI 5/5's BUS/AUX MASTER). */
     bool mastersBound = false;
+    /** The MIDI 5/5 remote the faders are bound to and its configuration (-1 none). */
+    int remoteBound = -1;
+    int remoteKey() const { const int r = display.panelRemote(); return r < 0 ? -1 : r * 16 + display.remoteConfig (r); }
+    bool wasRecording = false; // an AUTOMIX take was recording (Auto AUTOMIX Display)
     double wheelLast = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Y02RSurface)

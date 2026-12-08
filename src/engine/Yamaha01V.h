@@ -5,6 +5,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <deque>
 #include <optional>
 #include <vector>
 
@@ -140,6 +141,8 @@ public:
     }
     bool fits (int kind, int strip) const { return ld::ld_y01v_library_fits (handle, kind, strip); }
     bool recall (int kind, int number, int strip) { return ld::ld_y01v_library_recall (handle, kind, number, strip); }
+    /** The surface recalled effects program `number` (1-99) into EFFECT `slot` (0-1): its function call goes out over MIDI. */
+    void effectRecalled (int number, int slot) { ld::ld_y01v_effect_recalled (handle, number, slot); }
     bool store (int kind, int number, int strip, const juce::String& title)
     {
         return ld::ld_y01v_library_store (handle, kind, number, strip, title.toRawUTF8(), title.getNumBytesAsUTF8());
@@ -188,8 +191,41 @@ public:
     }
     void setInternalBytes (int bank, const std::vector<uint8_t>& b) { ld::ld_y01v_set_internal_bytes (handle, bank, b.data(), b.size()); }
 
+    /** The link port (MIDI page 1's LINK PORT, type 0x04): a message for the linked 01V,
+        `status` and its data; a scene stored (status 1) or retitled (2) on the surface. */
+    void linkSend (int status, std::vector<uint8_t> data) { ld::ld_y01v_link_send (handle, status, data.data(), data.size()); }
+    void linkScene (int status, int scene, const juce::String& title)
+    {
+        ld::ld_y01v_link_scene (handle, status, scene, title.toRawUTF8(), title.getNumBytesAsUTF8());
+    }
+
+    /** What MIDI asks of the panel (Y01VMidi queues it, the surface takes it, message thread):
+        kind 8 a key remote key the protocol leaves to the panel (`a` key, `b` bit: SEL, the
+        function and fader mode keys, the cursor, ENTER, INC/DEC, the EQ bands); kind 9 a screen
+        called (type 0x03: `a` channel 0-30, `b` screen 0-17 * 8 + page); kind 10 a linked 01V's
+        screen (`a` fader mode 0-8, `b` as 9's); kind 11 a linked 01V's solo mode (`a` its
+        bits). At most 64 wait. */
+    struct SurfaceCall
+    {
+        int kind = 0, a = 0, b = 0;
+    };
+    void pushSurfaceCall (SurfaceCall c)
+    {
+        if (surfaceCalls.size() < 64)
+            surfaceCalls.push_back (c);
+    }
+    std::optional<SurfaceCall> takeSurfaceCall()
+    {
+        if (surfaceCalls.empty())
+            return std::nullopt;
+        const auto c = surfaceCalls.front();
+        surfaceCalls.pop_front();
+        return c;
+    }
+
 private:
     ld::LdY01V* handle;
+    std::deque<SurfaceCall> surfaceCalls;
 
     JUCE_DECLARE_NON_COPYABLE (Yamaha01V)
 };

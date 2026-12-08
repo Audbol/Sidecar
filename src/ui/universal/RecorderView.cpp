@@ -7,6 +7,11 @@
 namespace livedaw::ui::universal
 {
 
+namespace
+{
+    constexpr int kWingScreenWidth = 1280;
+}
+
 RecorderView::RecorderView (UiContext& c, const Theme& t)
     : multitrackTab ("MULTITRACK", t.accent, t), usbTab ("USB", t.accent, t), editorKey ("MULTITRACK EDITOR", t.accent, t), ctx (c), theme (t)
 {
@@ -82,7 +87,10 @@ void RecorderView::resized()
     area.removeFromTop (sizes::kGap);
     if (multitrack != nullptr)
         placeHostedPage (*multitrack, area);
-    placeHostedPage (*usb, area);
+    // The USB page is laid out in proportion to the WING's 1280 px screen while its type keeps the
+    // screen's size: narrower, its PAUSE and NEW FILE keys would cut their words, so it is laid out
+    // at that width and drawn smaller.
+    placeHostedPage (*usb, area, kWingScreenWidth);
 }
 
 } // namespace livedaw::ui::universal

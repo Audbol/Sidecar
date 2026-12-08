@@ -162,7 +162,8 @@ private:
 
 ScenesView::ScenesView (UiContext& c, const Theme& t)
     : snippetsTab ("SNIPPETS", t.accent, t), scopeTab ("SCOPE", t.accent, t), safesTab ("SAFES", t.solo, t), snippetItemsKey ("ITEMS", t.accent, t),
-      goKey ("GO", t.accent, t), prevKey ("PREV", t.accent, t), nextKey ("NEXT", t.accent, t), addKey ("ADD", t.accent, t),
+      goKey ("GO", t.accent, t), prevKey ("PREV", t.accent, t), nextKey ("NEXT", t.accent, t),
+      undoKey ("UNDO RECALL", t.accent, t), addKey ("ADD", t.accent, t),
       storeKey ("STORE", t.accent, t), renameKey ("RENAME", t.accent, t), upKey ("UP", t.accent, t), downKey ("DOWN", t.accent, t),
       removeKey ("REMOVE", t.mute, t), importKey ("IMPORT .scn", t.accent, t), exportKey ("EXPORT .scn", t.accent, t),
       skipKey ("SKIP", t.accent, t), linkKey ("LINK", t.accent, t), tagKey ("TAG", t.accent, t), fadeKey ("FADE", t.accent, t), notesKey ("NOTES", t.accent, t),
@@ -247,6 +248,9 @@ ScenesView::ScenesView (UiContext& c, const Theme& t)
         logRecall (ctx, "the next scene", ctx.show.recallNext());
         selectScene (ctx.show.getCurrentSceneIndex());
     };
+    undoKey.onClick = [this] { undoRecall(); };
+    undoKey.setTooltip ("Takes the last scene recall back (again: recalls it again)");
+    undoKey.setEnabled (false);
     addKey.onClick = [this] { add(); };
     storeKey.onClick = [this]
     {
@@ -431,7 +435,7 @@ ScenesView::ScenesView (UiContext& c, const Theme& t)
     viewport.setScrollOnDragMode (juce::Viewport::ScrollOnDragMode::nonHover);
     viewport.getVerticalScrollBar().setColour (juce::ScrollBar::thumbColourId, theme.outline);
     addAndMakeVisible (viewport);
-    for (auto* k : { &goKey, &prevKey, &nextKey, &addKey, &storeKey, &renameKey, &upKey, &downKey, &removeKey })
+    for (auto* k : { &goKey, &prevKey, &nextKey, &undoKey, &addKey, &storeKey, &renameKey, &upKey, &downKey, &removeKey })
         addAndMakeVisible (k);
     selectSnippet (-1); // the snippet keys start disabled, as with no snippet selected
     refresh();
@@ -649,6 +653,16 @@ void ScenesView::go()
     list->repaint();
 }
 
+bool ScenesView::undoRecall()
+{
+    if (! ctx.show.canUndoRecall())
+        return false;
+    logRecall (ctx, "the console from before the last recall (UNDO RECALL)", ctx.show.undoRecall());
+    refresh();
+    list->repaint();
+    return true;
+}
+
 int ScenesView::add()
 {
     const int at = selected >= 0 ? selected + 1 : -1;
@@ -778,6 +792,7 @@ void ScenesView::refresh()
         skipKey.refresh();
         linkKey.refresh();
         goKey.refresh();
+        undoKey.setEnabled (ctx.show.canUndoRecall());
     }
     // The snippet list follows changes made elsewhere (the WING surface, a remote).
     juce::String snippets;
@@ -897,7 +912,7 @@ void ScenesView::resized()
     // In three groups: run the show (GO the widest), make scenes, tidy them.
     constexpr int kGo = 140;
     const int reserve = importKey.isVisible() ? 2 * 130 + 2 * sizes::kGapSmall : 0;
-    const int w = juce::jmax (44, juce::jmin (104, (keys.getWidth() - kGo - reserve - 2 * sizes::kGapLarge - 7 * sizes::kGapSmall) / 8));
+    const int w = juce::jmax (44, juce::jmin (104, (keys.getWidth() - kGo - reserve - 2 * sizes::kGapLarge - 8 * sizes::kGapSmall) / 9));
     goKey.setBounds (keys.removeFromLeft (kGo));
     keys.removeFromLeft (sizes::kGapSmall);
     const auto group = [&keys, w] (std::initializer_list<ToggleKey*> members)
@@ -909,7 +924,7 @@ void ScenesView::resized()
         }
         keys.removeFromLeft (sizes::kGapLarge - sizes::kGapSmall);
     };
-    group ({ &prevKey, &nextKey });
+    group ({ &prevKey, &nextKey, &undoKey });
     group ({ &addKey, &storeKey, &renameKey });
     group ({ &upKey, &downKey, &removeKey });
     if (importKey.isVisible())

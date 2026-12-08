@@ -92,6 +92,12 @@ void RackSection::refresh()
     if (active && spilling && ! spillShown)
         setMode (Mode::Channels);
     spillShown = spilling;
+    // So does a layer chosen elsewhere (a remote client's /$ctl/layer/RCK/sel,
+    // a scene): the section shows what it now holds. [Sidecar: the console's
+    // own keys choose layers only from the channels.]
+    if (active && channels.getLayerId() != shownLayer && shownLayer.isNotEmpty())
+        setMode (Mode::Channels);
+    shownLayer = channels.getLayerId();
     shownDisplay = layerDisplayText();
     repaint();
 }

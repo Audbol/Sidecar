@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ui/DLiveConsole.h"
 #include "ui/DLiveSurface.h"
 #include "engine/Analysis.h"
 #include "engine/ConsoleState.h"
@@ -106,6 +107,8 @@ public:
     float fontSize = 15.0f;
     /** A pale key (Mono, Off), or a dark one with a list's arrow. */
     bool pale = false, dropdown = false;
+    /** Set: the key's text follows isOn (ON and OFF). */
+    juce::String onText, offText;
     void refresh();
     void paintButton (juce::Graphics&, bool highlighted, bool down) override;
 
@@ -126,6 +129,37 @@ public:
 private:
     bool title, shownOn = false;
 };
+
+/** A mix's key on the SigGen, Talkback and Mute Groups pages and the Ext In tab (the guide's
+    pictures): a dark key with its kind's coloured edge, its label (St Aux 1) over its name or
+    number, and a light per side it can be on: two for a stereo mix whose sides count, where a
+    touch on the left or right half is that side's. */
+class MixKey final : public juce::Component
+{
+public:
+    MixKey (const juce::String& label, const juce::String& second, juce::Colour edge, int lights);
+    /** Side 0 (the left, or the only one) or 1. */
+    std::function<bool (int side)> isLit;
+    /** The side touched (0 with one light). */
+    std::function<void (int side)> onPress;
+    int getLights() const noexcept { return lights; }
+    const juce::String& getLabel() const noexcept { return label; }
+    void press (int side);
+    void refresh();
+    void paint (juce::Graphics&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+private:
+    juce::String label, second;
+    juce::Colour edge;
+    int lights = 1, shown = -1;
+};
+
+/** A mix's label as its key shows it (St Aux 1, Mtx 2, Main (LR)), the name or number under it,
+    and its kind's colour. */
+juce::String mixKeyLabel (MixerEngine&, const Strip&);
+juce::String mixKeySecond (MixerEngine&, const Strip&);
+juce::Colour mixKeyColour (MixerEngine&, const Strip&);
 
 /** The six soft controls' widget at the right of a screen: two blocks of three over three
     layers, the rotaries' colours and values. */
@@ -351,6 +385,13 @@ public:
     int getExtNumber() const noexcept { return extNumber; }
     void applyExtIn();
     void cancelExtIn();
+    /** Ext In's SigGen and Talkback keys (the guide's 1.6). SigGen on a side of the mix (0 the
+        left, or a mono mix's one; 1 the right), or off it again; Talkback to the mix, in the
+        chosen Talkback Group (the first chosen; Group 1 if none is), or out of the chosen ones. */
+    void toggleSigGen (int side);
+    bool isSigGenOn (int side) const;
+    void toggleTalkback();
+    bool isTalkbackOn() const;
     /** How many sources a kind has on this console, and the engine's input for one (-1: none). */
     int extCount (ExtType) const;
     int extInSource (ExtType, int number) const;
@@ -391,6 +432,12 @@ public:
     /** Touch & Turn: what the data rotary turns now. */
     std::function<void (const KnobBinding&)> onTouchTurn;
     std::function<void()> onLibrary, onFxUnit, onSoftChanged;
+    /** Setup held (latched; a right-click does the same): a touch on the Preamp tab opens the
+        settings for every input channel (the guide's 1.1): ABCD on or off on them all. */
+    std::function<bool()> isSetupHeld;
+    void openPreampGlobals();
+    /** ABCD on or off on every input channel; how many changed. */
+    int setAbcdAll (bool on);
     /** A tap that wants the processing page, while another is hosted (the C1500). */
     std::function<void()> onWantsProcessing;
     /** Delay: shows page `page` of its strips (delayPages() names them). */
@@ -514,7 +561,12 @@ public:
         IoPort,
         AudioSync,
         SourceSelector,
-        Amm
+        Amm,
+        TalkGroups,
+        TalkSettings,
+        MuteGroups,
+        SigGen,
+        Controllers
     };
 
     MixRackScreen (UiContext&, Desk&);
@@ -546,6 +598,10 @@ public:
     /** A member touched: it plays (the others fade out) and its on-level goes to the rotary.
         -1: Off. */
     void playSelectorMember (int member);
+    /** A member's own name and colour (empty and 0: the source's), kept in scenes. A second
+        touch on a member offers them. */
+    void setMemberLabel (int member, const juce::String& name, int colour);
+    console::MemberLabel getMemberLabel (int member) const;
     /** Set Output: a mono or stereo Aux or Matrix, nullptr: unassigned. */
     void setSelectorOutput (Strip*);
     Strip* getSelectorOutput() const;
@@ -557,6 +613,39 @@ public:
     void applyMidiChannel();
     /** A key of the tab showing, by its text (nullptr: none). */
     ScreenButton* findButton (const juce::String& text) const;
+    /** A mix's (or strip's) key of the tab showing, by its label (St Aux 1; nullptr: none). */
+    MixKey* findMixKey (const juce::String& label) const;
+    /** The help note for the tab showing (MixRack, MixRack/Talkback...). */
+    juce::String helpKey() const;
+
+    /** Talkback, Groups (the guide's 9.11): Select (touching a group turns it on and the others
+        off, or with Additive Mode on only toggles it) or Assign (touching a group chooses it, a
+        second touch names it; touching a mix puts it in the chosen group or takes it out). */
+    void setTalkAssign (bool);
+    bool isTalkAssign() const noexcept { return talkAssign; }
+    void touchTalkGroup (int group);
+    int getTalkChosen() const noexcept { return talkChosen; }
+    void touchTalkMix (const Strip&);
+    void setTalkAdditive (bool);
+    /** Talkback, Settings: the talkback channel (Sidecar talks through an input channel; 0-based,
+        -1 none), pending until Apply. */
+    void setPendingTalkChannel (int);
+    int getPendingTalkChannel() const;
+    void applyTalkSource();
+    void cancelTalkSource();
+    /** Mute Groups: the group shown (0 to 7) and its strip type tab (0 Input, FX Return, Group,
+        Aux, FX Send, Main, 6 Matrix), the strips of a type, and a strip touched in the grid (it
+        joins the group shown or leaves it). */
+    void showMuteGroup (int);
+    int getMuteGroup() const noexcept { return muteGroup; }
+    void showMuteType (int);
+    int getMuteType() const noexcept { return muteType; }
+    std::vector<Strip*> muteTypeStrips (int type) const;
+    void toggleMuteMember (Strip&);
+    /** SigGen: a mix's key touched at a side (0 the left or a mono mix's; 1 the right), and the
+        signal type (Sine, White Noise, Pink Noise, Band Pass Noise). */
+    void toggleSigGenMix (const Strip&, int side);
+    void setSigGenType (int);
 
     std::function<void (const KnobBinding&)> onTouchTurn;
     std::function<void()> onOpenSetup;
@@ -604,6 +693,7 @@ private:
     juce::Rectangle<float> selectorSlot (int member) const;
     KnobBinding selectorFade (bool out);
     KnobBinding selectorLevel (int member);
+    void showMemberMenu (int member);
 
     void buildMixerConfig();
     void buildInputStereos();
@@ -613,6 +703,26 @@ private:
     void buildSync();
     void buildSourceSelector();
     void buildAmm();
+    void buildTalkGroups();
+    void buildTalkSettings();
+    void buildMuteGroups();
+    void buildSigGen();
+    void buildControllers();
+    bool isAudioSub() const noexcept { return (int) sub >= (int) Sub::IoPort && (int) sub <= (int) Sub::Amm; }
+    bool isTalkSub() const noexcept { return sub == Sub::TalkGroups || sub == Sub::TalkSettings; }
+    /** Keys for mixes or strips in rows of `columns` over `area`, `rowsShown` rows at a time from
+        gridFirst (the mouse wheel scrolls them). */
+    struct GridKey
+    {
+        juce::String label, second;
+        juce::Colour edge;
+        int lights = 1;
+        std::function<bool (int)> isLit;
+        std::function<void (int)> onPress;
+    };
+    void addGrid (std::vector<GridKey>, juce::Rectangle<int> area, int columns, int rowsShown);
+    GridKey mixGridKey (const Strip&, bool sides, std::function<bool (const console::Mix&, int)> lit, std::function<void (const console::Mix&, int)> press);
+    juce::String gridSignature() const;
 
     UiContext& ctx;
     Desk& desk;
@@ -636,6 +746,10 @@ private:
     int selector = 0, selectorTouched = -1, pendingMidi = 0;
     bool selectorMixes = false;
     juce::String selectorShown;
+    int talkChosen = 0, pendingTalk = -2, muteGroup = 0, muteType = 0, gridFirst = 0, gridRows = 0, gridShown = 0;
+    bool talkAssign = false;
+    juce::String gridShownSignature;
+    std::vector<juce::Rectangle<float>> gridFrames;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixRackScreen)
 };
@@ -701,12 +815,33 @@ public:
     void setAllFollow (int which, bool on);
     void applyFollow();
 
+    /** An input's Main panning in a 5.1 or LCR+ Main mode, a window over the page (the guide's
+        two pictures): in 5.1 the Main route's surround icon opens it, with the panning mode (LR,
+        LCR, LCR+ for the front three), the Main level, the 5.0 picture (drag its red pointer:
+        left to right the pan, top to bottom front to rear), Divergence (LCR+ only), LFE and
+        Non-LFE; in LCR+ touching the Main pan opens it, with the mode, the level and pan and
+        Divergence. None outside those modes and on a mix. */
+    enum class Surround
+    {
+        None,
+        FivePointOne,
+        LcrPlus
+    };
+    void openSurround (Surround);
+    Surround getSurround() const noexcept { return surround; }
+    /** The 5.0 picture's pointer put at (x, y), 0 to 1 each way: the pan and the rear position. */
+    void placeSurround (float x, float y);
+
     /** A key of the page, by its text (nullptr: none). */
     ScreenButton* findButton (const juce::String& text) const;
     /** A level or pan of the page, by its binding's label (nullptr: none). */
     Touchable* findBox (const juce::String& label) const;
 
     std::function<void (const KnobBinding&)> onTouchTurn;
+    /** Setup held (latched; a right-click does the same): a touch on a channel's page opens the
+        Direct Out's options (Follow Fader, Follow Mute, Follow All), as a touch on its words does. */
+    std::function<bool()> isSetupHeld;
+    void openDirectOutOptions();
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -730,6 +865,13 @@ private:
     void buildMix();
     void buildGroups (Strip&, bool muteGroups, juce::Rectangle<int> area, int columns);
     void buildFollow();
+    void buildSurround();
+    void paintPage (juce::Graphics&);
+    void paintSurround (juce::Graphics&);
+    /** The window's place on the page. */
+    juce::Rectangle<int> surroundArea() const noexcept;
+    /** The console's Main mode (ld_engine_dlive_structure: 5 LCR+, 6 5.1). */
+    int mainMode() const;
     void touch (Touchable&);
     int rowsShown() const noexcept;
     KnobBinding levelOf (const Route&) const;
@@ -745,6 +887,7 @@ private:
     Strip* strip = nullptr;
     int tab = 0, first = 0, softLayer = 0;
     bool followOpen = false;
+    Surround surround = Surround::None;
     std::vector<Route> routes;
     std::vector<Pending> pending;
     ScreenTab titleTab;
@@ -840,8 +983,10 @@ private:
 };
 
 /** The right screen's I/O page, as photographs of a real console's have it: Outputs and
-    Inputs as patch grids, group by group, a tap patching only in Patch mode; Tie Lines and
-    Virtual SoundCheck are drawn (Sidecar has nothing behind them yet). */
+    Inputs as patch grids, group by group, a tap patching only in Patch mode. Tie Lines patch a
+    MixRack input socket straight onto output sockets (the guide's 5.3); Virtual SoundCheck
+    (5.4) patches the input channels to the recorder's playback channels and, while on, plays
+    those in place of the sockets. */
 class IoScreen final : public juce::Component, private juce::Timer
 {
 public:
@@ -871,6 +1016,10 @@ public:
     void tapPoint (int row, int column);
     void setStrip (Strip*);
     void refresh();
+    /** Virtual SoundCheck on (the channels play their playback patch; a channel without one
+        gets the playback channel of its own number) or Inactive. */
+    void setSoundCheck (bool on);
+    bool isSoundCheck() const;
 
     std::function<void (const KnobBinding&)> onTouchTurn;
 
@@ -888,6 +1037,7 @@ private:
         juce::String name, right;
         bool stereo = false;
         juce::Colour edge;
+        int source = -1; // Tie Lines: the input socket
     };
 
     void timerCallback() override { if (isVisible()) refresh(); }
@@ -1099,6 +1249,11 @@ public:
     bool isSafeColumn (int column) const;
     bool isSafeRow (int category, int row) const;
     void setAllSafe (bool);
+    /** Global Safes' Other tab: its rows (0 Ganging, 1 Talkback Groups), kept from every
+        scene recall while safe. */
+    static constexpr int kSafeOther = 12, kSafeOtherRows = 2;
+    bool isOtherSafe (int row) const;
+    void toggleOtherSafe (int row);
     void toggleUpdateScene (int row);
     int getNumUpdateScenes() const noexcept { return (int) updateRows.size(); }
     bool isUpdateScene (int row) const;

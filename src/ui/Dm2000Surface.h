@@ -71,6 +71,9 @@ namespace dm2k
         Key (const juce::String& name, juce::Colour face, juce::Colour led, Shape);
 
         std::function<bool()> isOn;
+        /** The lamp's colour now, for a key whose lamp changes colour (a strip's [AUTO]): transparent
+            is off. Without it the key lights its own colour when isOn says so. */
+        std::function<juce::Colour()> lamp;
         void setGlyph (const juce::String& newGlyph) { glyph = newGlyph; }
         void refresh();
         void paintButton (juce::Graphics&, bool highlighted, bool down) override;
@@ -80,6 +83,7 @@ namespace dm2k
         Shape shape;
         juce::String glyph;
         bool shownOn = false;
+        juce::Colour shownLamp;
     };
 
     /** A knob: a knurled skirt, a coloured top, a pointer line. A click without a
@@ -404,12 +408,82 @@ namespace dm2k
             the faders held (TOUCH) or touched (LATCH), and the other values from their first move to the
             take's end, the rest playing their take (pp.196, 207). RELATIVE shifts the existing data by
             the fader's move; RETURN and TAKEOVER are what a fader does at its punch out, UPDATE TO END
-            what follows a take's stop (pp.194-196). Undo aborts a run, and undoes while stopped. The
-            numbers are the Rust Key's. */
-        enum class AutomixKey { Enable, Rec, Run, Clear, Undo, Clock, Fader, On, AutoRec, Touch, Latch, TouchSense, Relative, Absolute, Return, Takeover, Pan, Aux, AuxOn, Eq, UpdateToEnd };
+            what follows a take's stop (pp.194-196). Undo aborts a run, and undoes while stopped. REC
+            from stop is Record-Ready: PLAY (or timecode coming in) starts the take, on the channels
+            armed with their [AUTO] keys (p.197). The numbers are the Rust Key's; EditOut is the
+            surface's [RETURN] (OFF, RETURN, TAKEOVER in turn). */
+        enum class AutomixKey { Enable, Rec, Run, Clear, Undo, Clock, Fader, On, AutoRec, Touch, Latch, TouchSense, Relative, Absolute, Return, Takeover, Pan, Aux, AuxOn, Eq, UpdateToEnd,
+                                Play, Stop, New, Insert, Motor, EditOut };
         void automixPress (AutomixKey);
         bool automixIs (AutomixKey) const;
+        /** How a key's lamp shows: 0 off, 1 lit, 2 flashing (REC in Record-Ready, [RETURN] for TAKEOVER). */
+        int automixLit (AutomixKey) const;
+        /** Runs the Automix to now: plays what is due, records, performs the recalls playback asks for,
+            asks the Mix Update question. */
         void automixTick();
+        /** An Input Channel's (0-95) strip [AUTO] pressed (p.199), and its lamp: 0 off, 1 green, 2 orange
+            (armed), 3 red (recording), 4 red flashing (TAKEOVER under way). */
+        void automixPressAuto (int channel);
+        int automixAutoLamp (int channel) const;
+        /** MTC or MIDI Clock from the console's MIDI port; true if it was. */
+        bool automixMidiIn (const juce::MidiMessage&);
+        /** The TIME CODE counter as the Main page and the meter bridge show it. */
+        juce::String automixCounter() const;
+        juce::String automixTimeText (double seconds) const;
+        /** The settings by ld_dm2000_automix_setting's numbers (TIME REFERENCE, FRAMES, INT START TIME,
+            OFFSET, the PREFER3 ones, the Capture memories). */
+        double getAutomixSetting (int which) const;
+        void setAutomixSetting (int which, double value);
+        /** The Automix memories (p.173): 16 of them, kept with the show. */
+        juce::String getAutomixTitle (int memory) const; // -1: the current Automix
+        bool isAutomixStored (int memory) const;
+        bool isAutomixProtected (int memory) const;
+        bool storeAutomix (int memory, const juce::String& title);
+        bool recallAutomix (int memory);
+        bool clearAutomix (int memory);
+        bool protectAutomix (int memory, bool on);
+        bool setAutomixTitle (int memory, const juce::String& title);
+        juce::int64 getAutomixBytes (int which) const;
+        int getAutomixMemory() const noexcept { return automixMemory; }
+        void setAutomixMemory (int m) { automixMemory = juce::jlimit (0, 15, m); refresh(); }
+        /** INSERT (p.203): Insert mode between IN and OUT; INSERT again puts the values in, ABORT leaves. */
+        bool beginAutomixInsert (double from, double to);
+        double getAutomixInsertIn() const noexcept { return insertIn; }
+        double getAutomixInsertOut() const noexcept { return insertOut; }
+        void setAutomixInsertPoints (double in, double out);
+        /** The Event Job (p.209): ERASE, COPY, MOVE/MERGE, TRIM on the channels picked; the times are
+            IN, OUT, TIME (the destination), TRIM IN and TRIM OUT. */
+        struct AutomixJob
+        {
+            int kind = 0, source = -1, destChannel = 0;
+            std::array<uint8_t, 96> channels {};
+            std::array<uint8_t, 41> params {};
+            std::array<double, 5> times {};
+            float trimDb = 0.0f;
+        };
+        AutomixJob& getAutomixJob() noexcept { return job; }
+        bool runAutomixJob();
+        /** The Event Edit list (p.213): its filter (0 SCENE/LIB to 9 AUX ON), channel (-1 ALL), row. */
+        int getEventFilter() const noexcept { return eventFilter; }
+        void setEventFilter (int f);
+        int getEventChannel() const noexcept { return eventChannel; }
+        void setEventChannel (int ch);
+        int getEventCount() const;
+        int getEventRow() const noexcept { return eventRow; }
+        void setEventRow (int row);
+        juce::String getEventText (int row, int column) const;
+        /** A column of the row chosen stepped (TIME by frames); DUPLICATE, DELETE, INSERT (at the
+            timecode now), SYNC (the row at the timecode now), CAPTURE. */
+        void nudgeEvent (int column, int steps);
+        bool eventOp (int op);
+        void captureTimecode();
+        /** The Time Signature map (p.202): its entries, one as {BAR, BEAT, NOTE}; setting one past the
+            last adds it, BEAT 0 removes it (not the first). */
+        int getSignatureCount() const;
+        std::array<int, 3> getSignature (int index) const;
+        bool setSignature (int index, int bar, int beats, int note);
+        bool isJobParameters() const noexcept { return jobParameters; }
+
         /** Input Channel `channel`'s (0-95) fader knob held or let go (Touch Sense). */
         void automixHold (int channel, bool held);
         /** RETURN's TIME (p.200): 0.0-30.0 seconds. */
@@ -684,6 +758,36 @@ namespace dm2k
         void drawData (int);
         void buildAutomix (int);
         void drawAutomix (int);
+        void automixTransport (int y);
+        void automixLower (int y);
+        void drawAutomixLower (int y);
+        void buildAutomixMemory (int);
+        void drawAutomixMemory (int);
+        void buildEventJob (int);
+        void drawEventJob (int);
+        void buildEventEdit (int);
+        void drawEventEdit (int);
+        void buildTimeRef (int);
+        void drawTimeRef (int);
+        void buildTimeSig (int);
+        void drawTimeSig (int);
+        void buildAutomixPrefs (int);
+        void drawAutomixPrefs (int);
+        KnobBinding bindAutomixTime (const juce::String& label, int setting);
+        KnobBinding bindTimeValue (const juce::String& label, std::function<double()> get, std::function<void (double)> set, double lo, double hi);
+        /** A recall playback asked for, or one to record: the scene `n` (1-99), a library memory on a
+            strip or effects processor. */
+        void recallSceneNumber (int n);
+        bool recallLibraryOn (Library, int memory, Strip*, int unit);
+        void automixRecalled (int kind, int number, int strip);
+        int automixMemory = 0, eventFilter = 1, eventChannel = -1, eventRow = 0, signatureRow = 0;
+        double insertIn = 0.0, insertOut = 10.0;
+        AutomixJob job;
+        bool updateAsked = false, cueRecall = false, jobParameters = false;
+
+        const void* timecodeMidi = nullptr; // the MIDI whose MTC and clock come here
+
+
         void buildFaderEdit (int);
         void drawFaderEdit (int);
         void buildBulk (int);

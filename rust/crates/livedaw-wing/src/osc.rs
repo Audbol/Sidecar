@@ -251,7 +251,7 @@ pub(crate) fn describe_line(c: &Console, node: Node, with_value: bool) -> String
         NodeType::Fader => line.push_str(" fader [-oo .. 10.0 dB], 1024 steps"),
         NodeType::Int => line.push_str(&format!(" int [{} .. {}{us}]", def.min_int, def.max_int)),
         NodeType::StrEnum => {
-            let items: Vec<String> = match c.song_names(node) {
+            let items: Vec<String> = match c.list_items(node) {
                 Some(names) => names,
                 None => def.items().iter().map(|i| i.item.to_owned()).collect(),
             };

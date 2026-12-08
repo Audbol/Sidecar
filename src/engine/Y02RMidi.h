@@ -6,6 +6,7 @@
 #include <juce_data_structures/juce_data_structures.h>
 
 #include <array>
+#include <deque>
 #include <functional>
 
 namespace livedaw
@@ -76,6 +77,22 @@ public:
         17/18-23/24 raised from -oo send note on 37-44 (velocity 127) on the
         MIDI channel, back to -oo the same note at velocity 0. */
     static constexpr int faderStartBit = 9;
+    /** Version 2's other preferences: the bits of `prefs2Key` (the surface's
+        y02r::Pref from AutoAutomix on). Insert Tx Bulk Wait (V2 MAN p.199):
+        bulk dumps go out one a tick (50 ms) apart. */
+    static constexpr const char* prefs2Key = "y02r.prefs2";
+    static constexpr int txBulkWaitBit = 3;
+    /** Transmit Key Remote (V2 MAN p.199): the panel's faders and encoders go out as
+        fader remote messages. */
+    static constexpr int txKeyRemoteBit = 2;
+    /** Compact Automix Bulk and Compact Scene Bulk (V2 MAN p.202): the automix
+        memories dump as 'a', the scenes as 'm'. */
+    static constexpr int compactAutomixBit = 12;
+    static constexpr int compactSceneBit = 13;
+    /** Tx and Rx 02R Link Message (V2 MAN pp.202, 270): scenes and AUTOMIX's
+        memories and transport between linked consoles. */
+    static constexpr int txLinkBit = 17;
+    static constexpr int rxLinkBit = 18;
 
     static constexpr const char* inputKey = "y02rmidi.input";
     static constexpr const char* outputKey = "y02rmidi.output";
@@ -89,8 +106,13 @@ private:
     /** Sends what livedaw-02r queued, and does what it asks (scenes). */
     void flush();
 
-    /** A preference bit on (the settings loadSettings was given). */
+    /** A preference bit on (the settings loadSettings was given); `pref2` of `prefs2Key`. */
     bool pref (int bit) const;
+    bool pref2 (int bit) const;
+    /** The preferences livedaw-02r's MIDI follows, passed to it. */
+    void passPrefs();
+    /** Bulk dumps held back by Insert Tx Bulk Wait, sent one a tick. */
+    std::deque<juce::MidiMessage> held;
     bool memoryProtected() const { return pref (memoryProtectBit); }
     /** Fader Start's faders: up (1), at -oo (0), not yet seen (-1). */
     std::array<int, 8> faderUp { -1, -1, -1, -1, -1, -1, -1, -1 };

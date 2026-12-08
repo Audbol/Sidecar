@@ -442,6 +442,7 @@ set(LIVEDAW_UI_SOURCES
     src/ui/universal/RecorderView.cpp
     src/ui/universal/ScreenTheme.cpp
     src/ui/universal/SetupView.cpp
+    src/ui/universal/CopyFromPanel.cpp
     src/ui/universal/BenchmarkPanel.cpp
     src/ui/universal/MixerConfigPanel.cpp
     src/ui/MidiRemoteUi.cpp
@@ -622,6 +623,9 @@ if(LIVEDAW_BUILD_TESTS)
     # The SQ-5's touchscreen.
     target_sources(LiveDAWTests PRIVATE tests/Sq5Tests.cpp)
 
+    # The X32 surface's display (SETUP > global, the USB recorder).
+    target_sources(LiveDAWTests PRIVATE tests/X32UiTests.cpp)
+
     # The Universal Mixer's interface (src/ui/universal).
     target_sources(LiveDAWTests PRIVATE
         tests/UniversalUiTests.cpp
@@ -633,6 +637,9 @@ if(LIVEDAW_BUILD_TESTS)
 
     # The surface's scribble strip LCDs.
     target_sources(LiveDAWTests PRIVATE tests/SurfaceTests.cpp)
+
+    # A PRO2's events, crossfades, scene lock and safe scene (src/ui/Pro2Screen.cpp).
+    target_sources(LiveDAWTests PRIVATE tests/Pro2Tests.cpp)
 
     # The monkey test of the whole program (tests/MonkeyMain.cpp): the real UI on the
     # virtual audio device, sent random input for a while. Run by hand (it opens

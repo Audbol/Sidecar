@@ -106,6 +106,25 @@ impl Ring {
         }
     }
 
+    /// Producer: writes `src` times `gain` into `lane` (like [`write_lane`](Ring::write_lane)).
+    ///
+    /// # Safety
+    /// Only the producer may call this.
+    pub unsafe fn write_lane_scaled(&self, lane: usize, offset: usize, src: &[f32], gain: f32) {
+        if lane >= self.lanes {
+            return;
+        }
+        let n = src.len().min(self.write_space().saturating_sub(offset));
+        let mut done = 0;
+        for (at, len) in self.parts(lane, self.write.load(Relaxed).wrapping_add(offset), n) {
+            let dst = self.base().add(at);
+            for (k, x) in src[done..done + len].iter().enumerate() {
+                *dst.add(k) = x * gain;
+            }
+            done += len;
+        }
+    }
+
     /// Producer: writes `n` zeros into `lane` (like [`write_lane`](Ring::write_lane)).
     ///
     /// # Safety

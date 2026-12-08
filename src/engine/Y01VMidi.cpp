@@ -11,7 +11,7 @@ namespace livedaw
 {
 
 Y01VMidi::Y01VMidi (MixerEngine& e, Show& s, bool useDevices)
-    : show (s), console (e.getYamaha01V()), ports (juce::StringArray ("01V"), useDevices)
+    : show (s), console (e.getYamaha01V()), ports (juce::StringArray ("01V", "01V LINK"), useDevices)
 {
     lastScene = show.getCurrentSceneIndex(); // nothing is sent at start
     ports.onMessage = [this] (int port, const juce::MidiMessage& m) { handleMessage (port, m); };
@@ -33,7 +33,8 @@ void Y01VMidi::loadSettings (juce::PropertiesFile& p)
     console.setCcText (p.getValue (ccKey));
     loadMemory (console, p);
     savedMemory = console.getMemoryVersion();
-    ports.open ({ { true, p.getValue (inputKey, MidiPorts::virtualDevice), p.getValue (outputKey, MidiPorts::virtualDevice) } });
+    ports.open ({ { true, p.getValue (inputKey, MidiPorts::virtualDevice), p.getValue (outputKey, MidiPorts::virtualDevice) },
+                  { true, p.getValue (linkInputKey, MidiPorts::virtualDevice), p.getValue (linkOutputKey, MidiPorts::virtualDevice) } });
 }
 
 juce::String Y01VMidi::getSetupText() const
@@ -49,7 +50,10 @@ void Y01VMidi::setSetupText (const juce::String& text)
 void Y01VMidi::handleMessage (int port, const juce::MidiMessage& m)
 {
     ports.noteReceived (port);
-    ld::ld_y01v_midi_in (console.getHandle(), m.getRawData(), (size_t) m.getRawDataSize());
+    if (port == 1)
+        ld::ld_y01v_link_in (console.getHandle(), m.getRawData(), (size_t) m.getRawDataSize());
+    else
+        ld::ld_y01v_midi_in (console.getHandle(), m.getRawData(), (size_t) m.getRawDataSize());
     flush();
 }
 
@@ -120,9 +124,12 @@ void Y01VMidi::flush()
             show.markRecallUndo();
             ld::ld_y01v_recall_initial (handle);
         }
-        // 7 (an effects program) and 8 (SEL and the function keys) would need
-        // the surface: the effect library has no MIDI list yet, and the keys
-        // select on its panel.
+        else if (ev.kind >= 8 && ev.kind <= 11)
+        {
+            // The panel's keys and screens (key remote, type 0x03): the surface takes them.
+            console.pushSurfaceCall ({ ev.kind, ev.value, ev.data });
+        }
+        // (7, an effects program, the protocol recalls itself.)
     }
 
     std::vector<uint8_t> out (4096);
@@ -145,6 +152,18 @@ void Y01VMidi::flush()
             send (m);
     }
     sendPaced();
+
+    // The link port's: a linked 01V's recalls, stores, titles, screens and solo mode.
+    for (;;)
+    {
+        const int n = ld::ld_y01v_link_out (handle, out.data(), out.size());
+        if (n <= 0)
+            break;
+        const auto m = juce::MidiMessage::createSysExMessage (out.data() + 1, n - 2);
+        if (onLinkSend)
+            onLinkSend (m);
+        ports.send (1, m);
+    }
 
     // A dump or function call changed the libraries or REMOTE's banks: kept in the settings.
     if (const auto v = console.getMemoryVersion(); v != savedMemory && settings != nullptr)

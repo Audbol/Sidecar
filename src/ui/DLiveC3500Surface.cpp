@@ -167,6 +167,8 @@ DLiveC3500Surface::DLiveC3500Surface (UiContext& c)
     processing.onTouchTurn = [this] (const KnobBinding& b) { dataLeft->setBinding (b); };
     scenes.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
     scenes.isSetupHeld = [this] { return litPageKey == "Setup"; };
+    processing.isSetupHeld = [this] { return litPageKey == "Setup"; };
+    routingScreen.isSetupHeld = [this] { return litPageKey == "Setup"; };
     mixRack.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
     routingScreen.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
     metersScreen.onTouchTurn = [this] (const KnobBinding& b) { dataRight->setBinding (b); };
@@ -380,7 +382,7 @@ DLiveC3500Surface::DLiveC3500Surface (UiContext& c)
         silk (1716.0f, 330.0f, 68.0f, 11.0f, "Talk Active", 9.5f);
         auto& talk = key ("Talk", kPale, kPaleLit, { 1722, 348, 56, 32 });
         talk.isOn = [this] { return ctx.engine.isTalkOn (0); };
-        talk.onClick = [this] { ctx.engine.talk.paths[0].on = ! ctx.engine.talk.paths[0].on.load(); };
+        dl::wireTalkKey (talk, ctx.engine);
     }
 
     // The right screen's View, Help and data rotary; the scene keys.
@@ -602,7 +604,7 @@ juce::String DLiveC3500Surface::helpKey (bool right) const
             return subs[juce::jlimit (0, 4, scenes.getSub())];
         }
         case Page::Ganging: return "Ganging";
-        case Page::MixRack: return "MixRack";
+        case Page::MixRack: return mixRack.helpKey();
         case Page::Surface: return "Surface";
         case Page::Util:    return "Util";
         case Page::Routing: return "Routing";
@@ -641,6 +643,8 @@ void DLiveC3500Surface::setRotaryFunction (dl::RotaryFunction f)
 
 void DLiveC3500Surface::setMixOnFaders (int bus)
 {
+    if (dl::selectInsteadOfSends (ctx, bus))
+        return;
     mixBus = bus;
     bindStrips();
     processing.mixChanged();
@@ -699,6 +703,7 @@ void DLiveC3500Surface::showPage (Page p)
 
 void DLiveC3500Surface::refreshAll()
 {
+    consoleWatcher.adopt (ctx.engine); // a show loaded, or the console made anew
     metersScreen.showTab (metersScreen.getTab());
     selectionChanged();
     processing.refreshAll();
@@ -736,6 +741,7 @@ void DLiveC3500Surface::timerCallback()
 {
     if (++linkTick % 5 == 0)
         assignments.pullShowLayers(); // a layer made or edited in the Universal Mixer or on another surface
+    consoleWatcher.sync (ctx.engine);
     gangFollower.follow (ctx.engine, gangScreen.getGangs());
     for (auto& s : strips)
         s->refresh();

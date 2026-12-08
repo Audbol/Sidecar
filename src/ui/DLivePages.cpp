@@ -711,11 +711,23 @@ namespace gang
         return -1;
     }
 
-    Set load (juce::PropertiesFile& settings)
+    juce::String toText (const Set& set)
     {
-        // A gang each, "kind:attributes:member member ...", between semicolons.
+        juce::StringArray list;
+        for (const auto& gang : set)
+        {
+            juce::StringArray members;
+            for (int m : gang.members)
+                members.add (juce::String (m));
+            list.add (juce::String (gang.mixes ? "m" : "i") + ":" + juce::String (gang.attributes) + ":" + members.joinIntoString (" "));
+        }
+        return list.joinIntoString ("/"); // not ';': a scene keeps the console text's lines between those
+    }
+
+    Set fromText (const juce::String& text)
+    {
         Set set;
-        const auto list = juce::StringArray::fromTokens (settings.getValue (settingsKey), ";", {});
+        const auto list = juce::StringArray::fromTokens (text, "/;", {}); // ';' as Sidecar's settings had it
         for (int g = 0; g < kGangs && g < list.size(); ++g)
         {
             const auto parts = juce::StringArray::fromTokens (list[g], ":", {});
@@ -727,19 +739,6 @@ namespace gang
                     gang.members.push_back (m.getIntValue());
         }
         return set;
-    }
-
-    void save (juce::PropertiesFile& settings, const Set& set)
-    {
-        juce::StringArray list;
-        for (const auto& gang : set)
-        {
-            juce::StringArray members;
-            for (int m : gang.members)
-                members.add (juce::String (m));
-            list.add (juce::String (gang.mixes ? "m" : "i") + ":" + juce::String (gang.attributes) + ":" + members.joinIntoString (" "));
-        }
-        settings.setValue (settingsKey, list.joinIntoString (";"));
     }
 
     void Follower::follow (MixerEngine& e, const Set& set)
@@ -804,6 +803,462 @@ namespace gang
         }
     }
 } // namespace gang
+
+//==============================================================================
+namespace console
+{
+    bool mixOf (MixerEngine& e, const Strip& s, Mix& out)
+    {
+        switch (s.getKind())
+        {
+            case StripKind::Bus:
+                out = { StripKind::Bus, s.getId() };
+                return true;
+            case StripKind::Main:
+            case StripKind::Matrix:
+            {
+                const auto& list = s.getKind() == StripKind::Main ? e.getMains() : e.getMatrices();
+                for (int i = 0; i < (int) list.size(); ++i)
+                    if (list[(size_t) i].get() == &s)
+                    {
+                        out = { s.getKind(), i };
+                        return true;
+                    }
+                return false;
+            }
+            default:
+                return false;
+        }
+    }
+
+    Strip* stripOf (MixerEngine& e, const Mix& m)
+    {
+        if (m.kind == StripKind::Bus)
+        {
+            for (const auto& b : e.getBuses())
+                if (b->getId() == m.index)
+                    return b.get();
+            return nullptr;
+        }
+        const auto& list = m.kind == StripKind::Main ? e.getMains() : e.getMatrices();
+        return (m.kind == StripKind::Main || m.kind == StripKind::Matrix) && juce::isPositiveAndBelow (m.index, (int) list.size()) ? list[(size_t) m.index].get() : nullptr;
+    }
+
+    bool twoSided (MixerEngine& e, const Mix& m)
+    {
+        if (m.kind == StripKind::Main)
+            return m.index == 0 || m.index == 3;
+        const auto* s = stripOf (e, m);
+        return s != nullptr && s->params.stereo.load();
+    }
+
+    bool talksTo (MixerEngine& e, const Mix& m)
+    {
+        const auto& path = e.talk.paths[0];
+        return (m.kind == StripKind::Bus ? path.buses : m.kind == StripKind::Main ? path.mains : path.matrices).contains (m.index);
+    }
+
+    std::vector<Strip*> reachable (MixerEngine& e)
+    {
+        int32_t layout[8] {};
+        ld::ld_engine_dlive_layout (e.getHandle(), layout);
+        const int groups = layout[0] + layout[1], aux = layout[2] + layout[3];
+        const auto& buses = e.getBuses();
+        std::vector<Strip*> out;
+        for (int i = groups; i < groups + aux && i < (int) buses.size(); ++i)
+            out.push_back (buses[(size_t) i].get());
+        for (const auto& m : e.getMatrices())
+            out.push_back (m.get());
+        for (int i = 0; i < groups && i < (int) buses.size(); ++i)
+            out.push_back (buses[(size_t) i].get());
+        for (const auto& m : e.getMains())
+            out.push_back (m.get());
+        return out;
+    }
+
+    namespace
+    {
+        juce::String mixText (const Mix& m)
+        {
+            return juce::String (m.kind == StripKind::Main ? "m" : m.kind == StripKind::Matrix ? "x" : "b") + juce::String (m.index);
+        }
+
+        bool parseMix (const juce::String& t, Mix& m)
+        {
+            if (t.length() < 2 || ! t.substring (1).containsOnly ("0123456789"))
+                return false;
+            const auto c = t[0];
+            m.kind = c == 'm' ? StripKind::Main : c == 'x' ? StripKind::Matrix : StripKind::Bus;
+            m.index = t.substring (1).getIntValue();
+            return c == 'm' || c == 'x' || c == 'b';
+        }
+
+        /** Names travel in the text with what would break its lines and fields escaped. */
+        juce::String escaped (const juce::String& s)
+        {
+            return s.replace ("%", "%25").replace ("+", "%2B").replace (";", "%3B").replace ("/", "%2F").replace ("\n", "%0A").replace ("|", "%7C").replace (" ", "%20");
+        }
+
+        juce::String unescaped (const juce::String& s)
+        {
+            return juce::URL::removeEscapeChars (s);
+        }
+
+        /** What write() last put in an engine's console text: that change is the user's, not a scene's. */
+        struct Written
+        {
+            const void* engine = nullptr;
+            juce::String text;
+        };
+        Written& lastWritten()
+        {
+            static Written w;
+            return w;
+        }
+
+        juce::String dataOf (MixerEngine& e)
+        {
+            auto* s = ld::ld_engine_console_data (e.getHandle());
+            return takeString (s);
+        }
+    } // namespace
+
+    bool TalkGroup::has (const Mix& m) const
+    {
+        return std::find (mixes.begin(), mixes.end(), m) != mixes.end();
+    }
+
+    void TalkGroup::toggle (const Mix& m)
+    {
+        if (const auto it = std::find (mixes.begin(), mixes.end(), m); it != mixes.end())
+            mixes.erase (it);
+        else
+            mixes.push_back (m);
+    }
+
+    int SigGen::sidesOf (const Mix& m) const
+    {
+        for (const auto& t : to)
+            if (t.mix == m)
+                return t.sides;
+        return 0;
+    }
+
+    void SigGen::setSides (const Mix& m, int sides)
+    {
+        sides &= 3;
+        for (auto it = to.begin(); it != to.end(); ++it)
+            if (it->mix == m)
+            {
+                if (sides == 0)
+                    to.erase (it);
+                else
+                    it->sides = sides;
+                return;
+            }
+        if (sides != 0)
+            to.push_back ({ m, sides });
+    }
+
+    juce::String State::sceneText() const
+    {
+        // One line each: the gangs, then a Talkback Group a line ("talk n name|b3 b4 x0").
+        juce::StringArray lines;
+        bool anyGang = false;
+        for (const auto& g : gangs)
+            anyGang = anyGang || ! g.members.empty() || g.attributes != 0;
+        if (anyGang)
+            lines.add ("gangs " + gang::toText (gangs));
+        for (int i = 0; i < kTalkGroups; ++i)
+        {
+            const auto& t = talkGroups[(size_t) i];
+            if (t.name.isEmpty() && t.mixes.empty())
+                continue;
+            juce::StringArray mixes;
+            for (const auto& m : t.mixes)
+                mixes.add (mixText (m));
+            lines.add ("talk " + juce::String (i + 1) + " " + escaped (t.name) + "|" + mixes.joinIntoString (" "));
+        }
+        // Source Selector members' own labels ("member selector member colour|name").
+        for (const auto& [key, label] : memberLabels)
+            if (! label.isEmpty())
+                lines.add ("member " + juce::String (key / kSelectorMembers + 1) + " " + juce::String (key % kSelectorMembers + 1) + " " + juce::String (label.colour) + "|" + escaped (label.name));
+        return lines.joinIntoString ("\n");
+    }
+
+    MemberLabel State::memberLabel (int selector, int member) const
+    {
+        const auto it = memberLabels.find (selector * kSelectorMembers + member);
+        return it != memberLabels.end() ? it->second : MemberLabel {};
+    }
+
+    void State::setMemberLabel (int selector, int member, const MemberLabel& label)
+    {
+        if (! juce::isPositiveAndBelow (selector, kSelectors) || ! juce::isPositiveAndBelow (member, kSelectorMembers))
+            return;
+        if (label.isEmpty())
+            memberLabels.erase (selector * kSelectorMembers + member);
+        else
+            memberLabels[selector * kSelectorMembers + member] = label;
+    }
+
+    void State::readScene (const juce::String& text)
+    {
+        gangs = {};
+        talkGroups = {};
+        memberLabels.clear();
+        for (const auto& line : juce::StringArray::fromLines (text))
+        {
+            if (line.startsWith ("gangs "))
+                gangs = gang::fromText (line.substring (6));
+            else if (line.startsWith ("member "))
+            {
+                const auto f = juce::StringArray::fromTokens (line.upToFirstOccurrenceOf ("|", false, false), " ", {});
+                if (f.size() >= 4)
+                    setMemberLabel (f[1].getIntValue() - 1, f[2].getIntValue() - 1, { unescaped (line.fromFirstOccurrenceOf ("|", false, false)), juce::jmax (0, f[3].getIntValue()) });
+            }
+            else if (line.startsWith ("talk "))
+            {
+                const auto rest = line.substring (5);
+                const int n = rest.upToFirstOccurrenceOf (" ", false, false).getIntValue() - 1;
+                if (! juce::isPositiveAndBelow (n, kTalkGroups))
+                    continue;
+                const auto body = rest.fromFirstOccurrenceOf (" ", false, false);
+                auto& t = talkGroups[(size_t) n];
+                t.name = unescaped (body.upToFirstOccurrenceOf ("|", false, false));
+                for (const auto& m : juce::StringArray::fromTokens (body.fromFirstOccurrenceOf ("|", false, false), " ", {}))
+                    if (Mix mix; parseMix (m, mix) && ! t.has (mix))
+                        t.mixes.push_back (mix);
+            }
+        }
+    }
+
+    juce::String State::showText() const
+    {
+        juce::StringArray lines;
+        juce::StringArray to;
+        for (const auto& t : sigGen.to)
+            to.add (mixText (t.mix) + ":" + juce::String (t.sides));
+        lines.add ("siggen " + juce::String (sigGen.type) + " " + juce::String (sigGen.levelDb, 2) + " " + juce::String (sigGen.freqHz, 2) + " " + juce::String (sigGen.mute ? 1 : 0) + " "
+                   + to.joinIntoString (","));
+        juce::String chosen;
+        for (bool b : talkSelected)
+            chosen << (b ? "1" : "0");
+        lines.add ("talkback " + chosen + " " + juce::String (talkAdditive ? 1 : 0));
+        lines.add ("safes " + juce::String (safeGangs ? 1 : 0) + " " + juce::String (safeTalkGroups ? 1 : 0));
+        juce::StringArray live;
+        for (int c : vscLive)
+            live.add (juce::String (c + 1));
+        lines.add ("vsc " + juce::String (vscActive ? 1 : 0) + " " + (live.isEmpty() ? juce::String ("-") : live.joinIntoString (",")));
+        return lines.joinIntoString ("\n");
+    }
+
+    void State::readShow (const juce::String& text)
+    {
+        sigGen = {};
+        talkSelected = {};
+        talkAdditive = safeGangs = safeTalkGroups = vscActive = false;
+        vscLive.clear();
+        for (const auto& line : juce::StringArray::fromLines (text))
+        {
+            const auto f = juce::StringArray::fromTokens (line, " ", {});
+            if (f[0] == "siggen" && f.size() >= 5)
+            {
+                sigGen.type = juce::jlimit (0, 3, f[1].getIntValue());
+                sigGen.levelDb = juce::jlimit (-144.0f, 18.0f, f[2].getFloatValue());
+                sigGen.freqHz = juce::jlimit (20.0f, 20000.0f, f[3].getFloatValue());
+                sigGen.mute = f[4].getIntValue() != 0;
+                for (const auto& t : juce::StringArray::fromTokens (f[5], ",", {}))
+                    if (Mix m; parseMix (t.upToFirstOccurrenceOf (":", false, false), m))
+                        sigGen.setSides (m, t.fromFirstOccurrenceOf (":", false, false).getIntValue());
+            }
+            else if (f[0] == "talkback" && f.size() >= 3)
+            {
+                for (int i = 0; i < kTalkGroups && i < f[1].length(); ++i)
+                    talkSelected[(size_t) i] = f[1][i] == '1';
+                talkAdditive = f[2].getIntValue() != 0;
+            }
+            else if (f[0] == "safes" && f.size() >= 3)
+            {
+                safeGangs = f[1].getIntValue() != 0;
+                safeTalkGroups = f[2].getIntValue() != 0;
+            }
+            else if (f[0] == "vsc" && f.size() >= 2)
+            {
+                vscActive = f[1].getIntValue() != 0;
+                for (const auto& c : juce::StringArray::fromTokens (f[2], ",", {}))
+                    if (c.getIntValue() > 0)
+                        setVscLive (c.getIntValue() - 1, true);
+            }
+        }
+    }
+
+    bool State::isVscLive (int channel) const
+    {
+        return std::find (vscLive.begin(), vscLive.end(), channel) != vscLive.end();
+    }
+
+    void State::setVscLive (int channel, bool live)
+    {
+        if (channel < 0 || live == isVscLive (channel))
+            return;
+        if (live)
+            vscLive.push_back (channel);
+        else
+            vscLive.erase (std::find (vscLive.begin(), vscLive.end(), channel));
+    }
+
+    std::vector<Mix> State::talkMixes() const
+    {
+        std::vector<Mix> out;
+        for (int i = 0; i < kTalkGroups; ++i)
+            if (talkSelected[(size_t) i])
+                for (const auto& m : talkGroups[(size_t) i].mixes)
+                    if (std::find (out.begin(), out.end(), m) == out.end())
+                        out.push_back (m);
+        return out;
+    }
+
+    bool State::talkGroupsUsed() const
+    {
+        for (int i = 0; i < kTalkGroups; ++i)
+            if (talkSelected[(size_t) i] || ! talkGroups[(size_t) i].mixes.empty())
+                return true;
+        return false;
+    }
+
+    juce::String State::talkGroupName (int group) const
+    {
+        const auto& n = talkGroups[(size_t) juce::jlimit (0, kTalkGroups - 1, group)].name;
+        return n.isNotEmpty() ? n : "Talkback Group " + juce::String (group + 1);
+    }
+
+    State read (MixerEngine& e)
+    {
+        State s;
+        s.readScene (e.getConsoleText());
+        s.readShow (dataOf (e));
+        return s;
+    }
+
+    void apply (MixerEngine& e, const State& s)
+    {
+        auto* h = e.getHandle();
+        // SigGen: every mix it can reach at its sides (none elsewhere); off while Talkback talks.
+        const auto& g = s.sigGen;
+        for (const auto& b : e.getBuses())
+            if (b->getId() >= 0)
+            {
+                const Mix m { StripKind::Bus, b->getId() };
+                const int sides = g.sidesOf (m);
+                ld::ld_engine_console_osc_assign (h, (int) StripKind::Bus, b->getId(), (sides & 1) != 0 ? 1.0f : 0.0f, (sides & 2) != 0 || (sides == 1 && ! twoSided (e, m)) ? 1.0f : 0.0f);
+            }
+        for (auto kind : { StripKind::Main, StripKind::Matrix })
+        {
+            const auto& list = kind == StripKind::Main ? e.getMains() : e.getMatrices();
+            for (int i = 0; i < (int) list.size(); ++i)
+            {
+                const Mix m { kind, i };
+                const int sides = g.sidesOf (m);
+                ld::ld_engine_console_osc_assign (h, (int) kind, i, (sides & 1) != 0 ? 1.0f : 0.0f, (sides & 2) != 0 || (sides == 1 && ! twoSided (e, m)) ? 1.0f : 0.0f);
+            }
+        }
+        static const int32_t modes[] = { ld::kOscSine, ld::kOscWhite, ld::kOscPink, ld::kOscBandPass };
+        const bool on = ! g.mute && g.levelDb > -100.0f && ! g.to.empty() && ! e.isTalking();
+        ld::ld_engine_console_osc_set (h, on, modes[juce::jlimit (0, 3, g.type)], g.freqHz, g.levelDb - 18.0f, false, false);
+
+        // Virtual SoundCheck: the input channels on their ALT patch while it's on, but those kept live.
+        const auto& channels = e.getChannels();
+        for (int i = 0; i < (int) channels.size(); ++i)
+        {
+            auto& p = channels[(size_t) i]->params;
+            const bool alt = s.vscActive && ! s.isVscLive (i);
+            if (p.altSelected.load() != alt)
+                p.altSelected = alt;
+        }
+
+        // Talkback: the chosen groups' mixes, once the groups are used at all (a show that never
+        // touched them keeps the destinations it has).
+        if (s.talkGroupsUsed())
+        {
+            auto& path = e.talk.paths[0];
+            for (const auto& b : e.getBuses())
+                path.buses.set (b->getId(), false);
+            for (int i = 0; i < (int) e.getMains().size(); ++i)
+                path.mains.set (i, false);
+            for (int i = 0; i < (int) e.getMatrices().size(); ++i)
+                path.matrices.set (i, false);
+            for (const auto& m : s.talkMixes())
+                (m.kind == StripKind::Bus ? path.buses : m.kind == StripKind::Main ? path.mains : path.matrices).set (m.index, true);
+        }
+    }
+
+    void write (MixerEngine& e, const State& s)
+    {
+        const auto scene = s.sceneText(), show = s.showText();
+        auto& w = lastWritten();
+        w.engine = e.getHandle();
+        w.text = scene;
+        if (e.getConsoleText() != scene)
+            e.setConsoleText (scene); // a dLive's hook turns the console oscillator off: apply() sets it again
+        if (dataOf (e) != show)
+        {
+            const juce::MemoryBlock utf8 (show.toRawUTF8(), show.getNumBytesAsUTF8());
+            ld::ld_engine_set_console_data (e.getHandle(), (const char*) utf8.getData(), utf8.getSize());
+        }
+        apply (e, s);
+    }
+
+    void Watcher::adopt (MixerEngine& e)
+    {
+        engine = e.getHandle();
+        textVersion = e.getConsoleVersion();
+        dataVersion = ld::ld_engine_console_data_version (e.getHandle());
+        const auto s = read (e);
+        sceneSeen = s.sceneText();
+        talking = e.isTalking();
+        seen = true;
+        apply (e, s);
+    }
+
+    void Watcher::sync (MixerEngine& e)
+    {
+        if (! seen || engine != e.getHandle())
+            return adopt (e);
+        const auto tv = e.getConsoleVersion(), dv = ld::ld_engine_console_data_version (e.getHandle());
+        const bool talkingNow = e.isTalking();
+        if (tv == textVersion && dv == dataVersion && talkingNow == talking)
+            return;
+        auto s = read (e);
+        const auto& written = lastWritten();
+        const bool ours = written.engine == e.getHandle() && written.text == e.getConsoleText();
+        if (tv != textVersion && dv == dataVersion && ! ours && (s.safeGangs || s.safeTalkGroups))
+        {
+            // The scene text changed alone, and not by Sidecar's pages: a scene's recall. What a
+            // Global Scene Safe guards goes back to what it was.
+            State before;
+            before.readScene (sceneSeen);
+            bool back = false;
+            if (s.safeGangs && s.gangs != before.gangs)
+            {
+                s.gangs = before.gangs;
+                back = true;
+            }
+            if (s.safeTalkGroups && s.talkGroups != before.talkGroups)
+            {
+                s.talkGroups = before.talkGroups;
+                back = true;
+            }
+            if (back)
+                write (e, s);
+        }
+        apply (e, s);
+        textVersion = e.getConsoleVersion();
+        dataVersion = ld::ld_engine_console_data_version (e.getHandle());
+        sceneSeen = s.sceneText();
+        talking = talkingNow;
+    }
+} // namespace console
 
 //==============================================================================
 namespace
@@ -1482,14 +1937,58 @@ namespace
 
 GangScreen::GangScreen (UiContext& c, Desk& d) : RightPage (c, d, "Ganging")
 {
-    gangs = gang::load (ctx.settings);
+    // Gangs Sidecar kept in its settings before shows held them: into the show, once.
+    int32_t pafl = 0, mainMode = 0;
+    if (const auto old = ctx.settings.getValue (gang::settingsKey); old.isNotEmpty() && ld::ld_engine_dlive_structure (ctx.engine.getHandle(), &pafl, &mainMode))
+    {
+        auto state = console::read (ctx.engine);
+        bool none = true;
+        for (const auto& g : state.gangs)
+            none = none && g.members.empty();
+        if (none)
+        {
+            state.gangs = gang::fromText (old);
+            console::write (ctx.engine, state);
+        }
+        ctx.settings.removeValue (gang::settingsKey);
+    }
+    getGangs();
+    builtVersion = gangsVersion;
     chooseGang (0);
+}
+
+const gang::Set& GangScreen::getGangs() const
+{
+    if (const auto v = ctx.engine.getConsoleVersion(); v != gangsVersion)
+    {
+        gangsVersion = v;
+        gangs = console::read (ctx.engine).gangs;
+    }
+    return gangs;
+}
+
+bool GangScreen::needsRebuild()
+{
+    // A scene's recall or a show load changed the gangs: the page follows (an edit still
+    // pending stays).
+    getGangs();
+    if (gangsVersion == builtVersion)
+        return false;
+    builtVersion = gangsVersion;
+    if (pending == chosenWas)
+    {
+        pending = gangs[(size_t) gangIndex];
+        mixes = pending.mixes;
+    }
+    chosenWas = gangs[(size_t) gangIndex];
+    return true;
 }
 
 void GangScreen::chooseGang (int g)
 {
     gangIndex = juce::jlimit (0, gang::kGangs - 1, g);
-    pending = gangs[(size_t) gangIndex];
+    getGangs();
+    pending = chosenWas = gangs[(size_t) gangIndex];
     mixes = pending.mixes;
     page = 0;
     rebuild();
@@ -1566,14 +2065,19 @@ void GangScreen::toggleAttribute (int a)
 
 void GangScreen::apply()
 {
-    gangs[(size_t) gangIndex] = pending;
-    gang::save (ctx.settings, gangs);
+    auto state = console::read (ctx.engine);
+    state.gangs[(size_t) gangIndex] = pending;
+    console::write (ctx.engine, state);
+    getGangs();
+    builtVersion = gangsVersion;
+    chosenWas = pending;
     rebuild();
 }
 
 void GangScreen::cancel()
 {
-    pending = gangs[(size_t) gangIndex];
+    getGangs();
+    pending = chosenWas = gangs[(size_t) gangIndex];
     mixes = pending.mixes;
     rebuild();
 }
@@ -1657,7 +2161,7 @@ void GangScreen::paintPage (juce::Graphics& g)
     if (pending.attributes == 0 && pending.members.size() < 2)
         text (g, { 40.0f, 494.0f, 650.0f, 22.0f }, "Touch two or more members, the attributes to link, then Apply.", 13.0f, juce::Colours::white.withAlpha (0.7f), juce::Justification::centred);
     else
-        text (g, { 40.0f, 494.0f, 650.0f, 22.0f }, juce::String ((int) pending.members.size()) + " members. Kept in Sidecar's settings; scenes don't recall it.", 13.0f,
+        text (g, { 40.0f, 494.0f, 650.0f, 22.0f }, juce::String ((int) pending.members.size()) + " members. Scenes recall gangs; Global Scene Safes can keep them.", 13.0f,
               juce::Colours::white.withAlpha (0.7f), juce::Justification::centred);
 }
 

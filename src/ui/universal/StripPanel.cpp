@@ -1,5 +1,7 @@
 #include "ui/universal/StripPanel.h"
 
+#include <algorithm>
+
 #include "engine/AppPaths.h"
 #include "engine/Show.h"
 #include "ui/HomeScreens.h"
@@ -24,7 +26,7 @@ namespace
 } // namespace
 
 StripPanel::StripPanel (UiContext& c, const Theme& t)
-    : extIn (t), extTrim (t), mixSource (t), extPolarity ("POLARITY", t.accent, t), amm (t), ammOn ("ON", t.accent, t), ammChair ("CHAIR", t.accent, t), ammSolo ("SOLO", t.accent, t), ammPriority (t), renameKey ("RENAME", t.accent, t), savePresetKey ("SAVE PRESET", t.accent, t), loadPresetKey ("LOAD PRESET", t.accent, t), copyKey ("COPY", t.accent, t), pasteKey ("PASTE", t.accent, t), dcas (t, t.accent), muteGroups (t, t.mute), ctx (c), theme (t)
+    : extIn (t), extTrim (t), mixSource (t), extPolarity ("POLARITY", t.accent, t), amm (t), ammOn ("ON", t.accent, t), ammChair ("CHAIR", t.accent, t), ammSolo ("SOLO", t.accent, t), ammPriority (t), renameKey ("RENAME", t.accent, t), savePresetKey ("SAVE PRESET", t.accent, t), loadPresetKey ("LOAD PRESET", t.accent, t), copyKey ("COPY", t.accent, t), pasteKey ("PASTE", t.accent, t), copyFromKey ("COPY FROM ANOTHER CONSOLE...", t.accent, t), dcas (t, t.accent), muteGroups (t, t.mute), ctx (c), theme (t)
 {
     renameKey.onClick = [this]
     {
@@ -173,6 +175,9 @@ StripPanel::StripPanel (UiContext& c, const Theme& t)
         const std::pair<juce::uint32, const char*> items[] = { { kCopyAll, "Everything" },         { kCopyPreamp, "Input and filter" }, { kCopyGate, "Gate" },
                                                                { kCopyEq, "EQ" },                  { kCopyDynamics, "Dynamics" },      { kCopySends, "Sends" },
                                                                { kCopyMix, "Fader, mute and pan" } };
+        // Onto the gang: said over the list.
+        if (const auto onto = pasteTargets(); onto.size() > 1)
+            menu.addSectionHeader ("ONTO THE GANG (" + juce::String ((int) onto.size()) + " STRIPS)");
         for (auto [bits, name] : items)
             menu.addItem ((int) bits, name);
         juce::Component::SafePointer<StripPanel> safe (this);
@@ -184,6 +189,13 @@ StripPanel::StripPanel (UiContext& c, const Theme& t)
     };
     for (auto* child : std::initializer_list<juce::Component*> { &renameKey, &savePresetKey, &loadPresetKey, &copyKey, &pasteKey, &dcas, &muteGroups })
         addAndMakeVisible (child);
+    copyFromKey.setTooltip ("This channel's settings from another console's channel (a console Sidecar ran before, or a show file)");
+    copyFromKey.onClick = [this]
+    {
+        if (strip != nullptr && strip->getKind() == StripKind::Channel && onCopyFrom)
+            onCopyFrom (strip->getNumber());
+    };
+    addChildComponent (copyFromKey);
     startTimerHz (6);
 }
 
@@ -214,6 +226,7 @@ void StripPanel::setStrip (Strip* s)
     else
         ammPriority.unbind();
     shownAmmNom = ! shownAmmNom; // refresh() sets CHAIR, SOLO and PRIORITY for the mode
+    copyFromKey.setVisible (showsCopyFrom());
     refresh();
     resized();
     repaint();
@@ -267,13 +280,33 @@ void StripPanel::copyStrip()
     refresh();
 }
 
-void StripPanel::paste (juce::uint32 sections)
+std::vector<Strip*> StripPanel::pasteTargets() const
+{
+    if (strip == nullptr)
+        return {};
+    if (getGang)
+        if (auto gang = getGang(); std::find (gang.begin(), gang.end(), strip) != gang.end())
+            return gang;
+    return { strip };
+}
+
+int StripPanel::paste (juce::uint32 sections)
 {
     auto* from = copied.has_value() ? state::findStrip (ctx.engine, *copied) : nullptr;
-    if (from == nullptr || strip == nullptr || from == strip)
-        return;
-    copyStripSections (ctx.engine, *from, *strip, sections);
-    ctx.log.info ("Pasted " + from->getLabel() + " onto " + strip->getLabel());
+    if (from == nullptr || strip == nullptr)
+        return 0;
+    int count = 0;
+    for (auto* to : pasteTargets())
+        if (to != from)
+        {
+            copyStripSections (ctx.engine, *from, *to, sections);
+            ++count;
+        }
+    if (count == 1)
+        ctx.log.info ("Pasted " + from->getLabel() + " onto " + strip->getLabel());
+    else if (count > 1)
+        ctx.log.info ("Pasted " + from->getLabel() + " onto the gang's " + juce::String (count) + " strips");
+    return count;
 }
 
 void StripPanel::refresh()
@@ -282,7 +315,7 @@ void StripPanel::refresh()
     muteGroups.refresh();
     // PASTE names what it holds; it can't go onto the strip it came from.
     auto* source = copied.has_value() ? state::findStrip (ctx.engine, *copied) : nullptr;
-    pasteKey.setEnabled (source != nullptr && source != strip);
+    pasteKey.setEnabled (source != nullptr && (source != strip || pasteTargets().size() > 1));
     pasteKey.setButtonText (source != nullptr ? "PASTE " + source->getLabel() : juce::String ("PASTE"));
     if (strip == nullptr)
         return;
@@ -373,7 +406,13 @@ int StripPanel::heightFor (int width) const
     const int cols = juce::jmax (1, w / kSwatch);
     const int rows = (palette::count() + cols - 1) / cols;
     return (showsMixInput() ? kMixRows : 0) + (showsAmm() ? kAmmRows : 0) + sizes::kGap + kNameRow + sizes::kGap + kCaption + rows * kSwatch + sizes::kGap + kCaption + dcas.heightFor (w) + sizes::kGap + kCaption
-           + muteGroups.heightFor (w) + sizes::kGap + kCaption + 2 * sizes::kTouch + sizes::kGapSmall + sizes::kGap;
+           + muteGroups.heightFor (w) + sizes::kGap + kCaption + 2 * sizes::kTouch + sizes::kGapSmall + sizes::kGap
+           + (showsCopyFrom() ? sizes::kTouch + sizes::kGapSmall : 0);
+}
+
+bool StripPanel::showsCopyFrom() const
+{
+    return strip != nullptr && strip->getKind() == StripKind::Channel && onCopyFrom != nullptr;
 }
 
 void StripPanel::resized()
@@ -433,6 +472,8 @@ void StripPanel::resized()
     keys = area.removeFromTop (sizes::kTouch);
     copyKey.setBounds (keys.removeFromLeft (keys.getWidth() / 2).withTrimmedRight (sizes::kGapSmall / 2));
     pasteKey.setBounds (keys.withTrimmedLeft (sizes::kGapSmall / 2));
+    area.removeFromTop (sizes::kGapSmall);
+    copyFromKey.setBounds (area.removeFromTop (sizes::kTouch));
 }
 
 void StripPanel::mouseUp (const juce::MouseEvent& e)

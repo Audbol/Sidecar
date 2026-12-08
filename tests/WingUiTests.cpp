@@ -27,8 +27,12 @@
 #include "ui/SurfaceParts.h"
 #include "ui/MainComponent.h"
 #include "ui/Dm2000Surface.h"
+#include "ui/MonitorsPage.h"
+#include "ui/RackSection.h"
+#include "ui/ViewPages.h"
 
 #include <functional>
+#include <set>
 #include <typeinfo>
 #include <vector>
 
@@ -93,6 +97,15 @@ juce::MouseEvent mouseAt (juce::Component& c, juce::Point<int> p)
     auto source = juce::Desktop::getInstance().getMainMouseSource();
     const auto now = juce::Time::getCurrentTime();
     return { source, p.toFloat(), {}, juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f, &c, &c, now, p.toFloat(), now, 1, false };
+}
+
+/** A right-click at the middle of `c` (a console key latches as if held). */
+juce::MouseEvent rightClickOn (juce::Component& c)
+{
+    auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto now = juce::Time::getCurrentTime();
+    const auto p = c.getLocalBounds().getCentre().toFloat();
+    return { source, p, juce::ModifierKeys::rightButtonModifier, juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f, &c, &c, now, p, now, 1, false };
 }
 
 /** A press at `down` dragged to `at`. */
@@ -312,6 +325,50 @@ public:
             save (page.createComponentSnapshot (page.getLocalBounds()), "wing-routing-groups.png");
         }
 
+        beginTest ("ROUTING > CHANNELS patches the input a channel listens to; MAIN / ALT is the channel's switch; a mono source makes it mono");
+        {
+            // A tester's scene left CH 1 on its ALT input: VIRGIL 16 patched to its MAIN never reached it.
+            MixerEngine engine (0);
+            engine.prepareOffline (48000.0, OfflineRig::kBlock, 32, 32, true, 32);
+            WingRig wing (engine);
+            ui::setWingScreenHeight (800.0f);
+            ui::RoutingPage page (wing.ctx);
+            page.setSize (1280, 720);
+            page.setVisible (true);
+            page.setLocked (false);
+            test::setChannels (engine, 2);
+            auto& ch1 = *engine.getChannels()[0];
+            const auto heard = [&ch1] { return ch1.isUsingAltInput() ? ch1.getAltInputLeft() : ch1.getInputLeft(); };
+            const int mic = ld::kVirgilSourceBase + 15, alt = ld::kVirgilSourceBase;
+            // As the scene left it: stereo on A 1/2, its ALT input VIRGIL 1, selected.
+            ch1.params.inputLeft = 0;
+            ch1.params.inputRight = 1;
+            ch1.params.stereo = true;
+            ch1.setAltInput (alt);
+            ch1.setAltSelected (true);
+            page.patchChannel (ch1, mic);
+            expect (page.showsAltInput(), "CHANNEL INPUT shows the ALT input CH 1 listens to");
+            expectEquals (heard(), mic);
+            expectEquals (ch1.getInputLeft(), 0, "MAIN stays as it was");
+            // MAIN switches the channel to its MAIN input, which the grid then patches.
+            const auto key = [&page] (float x)
+            {
+                const juce::Point<int> at { juce::roundToInt (ui::wingPx (x)), juce::roundToInt (ui::wingPx (48.0f)) };
+                page.mouseDown (mouseAt (page, at));
+                page.mouseUp (mouseAt (page, at));
+            };
+            key (56.0f);
+            expect (! ch1.isAltSelected() && ! page.showsAltInput(), "MAIN is the channel's switch");
+            page.patchChannel (ch1, mic);
+            expectEquals (heard(), mic);
+            expect (! ch1.params.stereo.load() && ch1.getInputRight() == -1, "a mono source: CH 1 is mono, not VIRGIL 16/17");
+            // The switch moved elsewhere (a scene, HOME > INPUT): the keys follow it.
+            ch1.setAltSelected (true);
+            page.patchChannel (ch1, mic + 1);
+            expectEquals (ch1.getAltInputLeft(), mic + 1);
+            expectEquals (heard(), mic + 1);
+        }
+
         beginTest ("The old INTERFACE PATCH (kept in the settings) as the engine's legacy cabling, for old shows");
         {
             InterfacePatch patch;
@@ -339,6 +396,10 @@ public:
             expect (! ui::cc::categoryAvailable (ui::cc::Slot::Upper, ui::cc::BtnGpio));
             const ui::cc::Function play { ui::cc::BtnSdRecorder, 0, 1 };
             expectEquals (ui::cc::describe (rig.ctx, ui::cc::Slot::Upper, play), juce::String ("SD PLAY"));
+            // Then GO TO MARKER and the rest, SESSION 1-20 (14-33) and MARKER 1-20 (34-53).
+            expectEquals (ui::cc::describe (rig.ctx, ui::cc::Slot::Upper, { ui::cc::BtnSdRecorder, 0, 10 }), juce::String ("SD GO MK"));
+            expectEquals (ui::cc::describe (rig.ctx, ui::cc::Slot::Upper, { ui::cc::BtnSdRecorder, 0, 16 }), juce::String ("SD S3"));
+            expectEquals (ui::cc::describe (rig.ctx, ui::cc::Slot::Upper, { ui::cc::BtnSdRecorder, 0, 53 }), juce::String ("SD M20"));
             // No recorder session on this rig: a press does nothing and nothing lights.
             ui::cc::press (rig.ctx, play);
             expect (! ui::cc::isLit (rig.ctx, play));
@@ -984,3 +1045,370 @@ public:
 };
 
 static WingUiTests wingUiTests;
+
+//==============================================================================
+/** The WING RACK (manual 5.1 p. 30 and chapter 10; its quick start guide):
+    its surface rendered at the usual window sizes, its key combinations (no
+    blank key: UTILITY, SETUP and CLR SOLO stand in), the FADERS screen's left
+    toolbar, and its four-channel section following a layer chosen elsewhere. */
+class WingRackTests final : public juce::UnitTest
+{
+public:
+    WingRackTests() : juce::UnitTest ("WING RACK", "LiveDAW") {}
+
+    void runTest() override
+    {
+        surface();
+        touchKeys();
+        fadersToolbar();
+        layerFromElsewhere();
+    }
+
+private:
+    static void rack (WingRig& rig)
+    {
+        rig.ctx.interfaceKind = ui::InterfaceKind::Wing;
+        rig.ctx.consoleModel = ConsoleModel::Rack;
+        rig.show.layers.setModel (ConsoleModel::Rack);
+    }
+
+    /** The surface at full HD, 2K, 4K and a laptop's window: the keys legible (as
+        the COMPACT's), the display and the section side by side in the window, each
+        screen and section mode drawn (LIVEDAW_UI_SNAPSHOTS keeps the pictures). */
+    void surface()
+    {
+        beginTest ("The WING RACK's surface at full HD, 2K, 4K and 1366 x 728, each screen and section mode (LIVEDAW_UI_SNAPSHOTS keeps the pictures)");
+        MixerEngine engine (0);
+        engine.setNumChannels (40);
+        WingRig rig (engine);
+        rack (rig);
+        ui::setSurfaceFinish (ui::SurfaceFinish::Black);
+        ui::ConsoleLookAndFeel look;
+        juce::LookAndFeel::setDefaultLookAndFeel (&look);
+        daw::Session recording (engine.getRecorder(), &rig.settings);
+        rig.ctx.recording = &recording;
+        ui::cc::Assignments assignments (rig.show);
+        rig.ctx.customControls = &assignments;
+        rig.selected = engine.getChannels()[0].get();
+        const auto folder = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_UI_SNAPSHOTS", {});
+        {
+            ui::WingSurface skin (rig.ctx);
+            auto& section = skin.getRackSection();
+            auto& display = skin.getDisplay();
+            const auto visibleIn = [&skin] (juce::Component* c)
+            {
+                for (; c != nullptr && c != &skin; c = c->getParentComponent())
+                    if (! c->isVisible() || c->getBounds().isEmpty())
+                        return false;
+                return c == &skin;
+            };
+            const auto shown = [&skin] (juce::Component* c, float size)
+            {
+                return size * skin.getLocalArea (c, c->getLocalBounds().toFloat()).getHeight() / (float) juce::jmax (1, c->getHeight());
+            };
+            const auto shoot = [&] (const juce::String& file)
+            {
+                skin.refreshAll();
+                test::pumpMessages (120);
+                const auto picture = skin.createComponentSnapshot (skin.getLocalBounds(), true, 1.0f);
+                expect (picture.isValid(), file);
+                // Neither half is blank.
+                for (auto* part : { static_cast<juce::Component*> (&section), static_cast<juce::Component*> (&display) })
+                {
+                    std::set<juce::uint32> shades;
+                    const auto area = part->getBounds();
+                    for (int y = area.getY(); y < area.getBottom(); y += 9)
+                        for (int x = area.getX(); x < area.getRight(); x += 9)
+                            shades.insert (picture.getPixelAt (x, y).getARGB());
+                    expect (shades.size() > 8, file + ": " + (part == &section ? "the section" : "the display") + " is blank");
+                }
+                if (folder.isNotEmpty())
+                {
+                    juce::FileOutputStream out (juce::File (folder).getChildFile (file));
+                    out.setPosition (0);
+                    out.truncate();
+                    juce::PNGImageFormat().writeImageToStream (picture, out);
+                }
+            };
+            const struct
+            {
+                int w, h;
+                float minPrint;
+                const char* name;
+            } windows[] = { { 2560, 1360, 11.0f, "2k" }, { 1920, 1010, 10.0f, "hd" }, { 3840, 2110, 11.0f, "4k" }, { 1366, 728, 0.0f, "1366" } };
+            for (const auto& win : windows)
+            {
+                skin.setSize (win.w, win.h);
+                skin.selectionChanged();
+                skin.refreshAll();
+                test::pumpMessages (60);
+                const juce::String tag = juce::String ("wing-rack-") + win.name;
+                // One row: the display and the section beside it, inside the window.
+                expect (section.isVisible() && skin.getLocalBounds().contains (section.getBounds()) && skin.getLocalBounds().contains (display.getBounds()),
+                        tag + ": the display and the section fit");
+                expect (! section.getBounds().intersects (display.getBounds()), tag + ": the display and the section overlap");
+                if (win.minPrint > 0.0f)
+                {
+                    int keys = 0;
+                    for (auto* key : findAll<ui::SurfaceKey> (skin))
+                    {
+                        if (! visibleIn (key) || key->getLabel().isEmpty())
+                            continue;
+                        ++keys;
+                        const float print = shown (key, key->labelHeight());
+                        expect (print >= win.minPrint - (key->getLabel().containsChar ('\n') ? 1.0f : 0.0f),
+                                tag + ": " + key->getLabel().replace ("\n", " ") + " prints " + juce::String (print, 1) + " px");
+                    }
+                    expect (keys >= 7, tag + ": " + juce::String (keys) + " keys"); // five layer keys and the two arrows
+                    int screenKeys = 0;
+                    const juce::StringArray screenKeyNames { "HOME", "EFFECTS", "METERS", "ROUTING", "SETUP", "LIBRARY", "UTILITY" };
+                    for (auto* b : findAll<juce::Button> (skin))
+                        if (visibleIn (b) && screenKeyNames.contains (b->getButtonText()))
+                        {
+                            ++screenKeys;
+                            const float print = shown (b, ui::MainDisplay::screenKeyPrint (b->getLocalBounds().toFloat()));
+                            expect (print >= (win.w >= 2560 ? 18.0f : 14.0f), tag + ": " + b->getButtonText() + " prints " + juce::String (print, 1) + " px");
+                        }
+                    expectEquals (screenKeys, 7, tag + ": the keys beside the screen");
+                }
+                // HOME opens FADERS on a RACK (manual 5.1 p. 30), with its left toolbar.
+                rig.ctx.viewSection = LayerSet::Left;
+                display.showScreen (ui::Screen::Faders);
+                shoot (tag + "-faders.png");
+                if (win.w != 2560)
+                    continue;
+                // At 2K: the other screens and modes.
+                for (auto* page : findAll<ui::FadersViewPage> (display))
+                    if (page->isVisible())
+                        expect (page->getToolbar() != nullptr && page->getToolbar()->isVisible(), "the FADERS screen's toolbar");
+                rig.ctx.viewSection = LayerSet::kVirtualSection;
+                display.refresh();
+                shoot (tag + "-faders-virtual.png");
+                rig.ctx.viewSection = LayerSet::Left;
+                display.showScreen (ui::Screen::Overview);
+                shoot (tag + "-overview.png");
+                display.showScreen (ui::Screen::Home);
+                shoot (tag + "-home.png");
+                section.pressKey (ui::RackSection::CustTrans);
+                expect (section.getMode() == ui::RackSection::Mode::Custom);
+                shoot (tag + "-cust.png");
+                section.pressKey (ui::RackSection::CustTrans);
+                expect (section.getMode() == ui::RackSection::Mode::UsbTransport);
+                shoot (tag + "-usb-transport.png");
+                section.pressKey (ui::RackSection::CustTrans);
+                expect (section.getMode() == ui::RackSection::Mode::MultiTransport);
+                shoot (tag + "-multi-transport.png");
+                section.pressKey (ui::RackSection::DcaMute);
+                section.pressKey (ui::RackSection::DcaMute);
+                expect (section.getMode() == ui::RackSection::Mode::MuteGroups);
+                shoot (tag + "-mute-groups.png");
+                section.pressKey (ui::RackSection::BusesMain);
+                expect (section.showsChannels());
+                shoot (tag + "-buses.png");
+                section.pressKey (ui::RackSection::InputAux);
+            }
+        }
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+        ui::setSurfaceFinish (ui::SurfaceFinish::Silver);
+    }
+
+    /** Chapter 10 on a RACK (no blank key): SETUP + UTILITY + CLR SOLO turn touch
+        off; UTILITY + CLR SOLO (its quick start guide) or SETUP + CLR SOLO (the
+        manual) turn it on again; CLR SOLO + UTILITY is still the screenshot. A
+        right-click latches a key as if it were held. */
+    void touchKeys()
+    {
+        beginTest ("WING RACK: SETUP + UTILITY + CLR SOLO turn touch off, UTILITY or SETUP + CLR SOLO on again; CLR SOLO + UTILITY takes a screenshot");
+        MixerEngine engine (0);
+        engine.setNumChannels (40);
+        WingRig rig (engine);
+        rack (rig);
+        rig.selected = engine.getChannels()[0].get();
+        daw::Session recording (engine.getRecorder(), &rig.settings);
+        rig.ctx.recording = &recording;
+        int shots = 0;
+        rig.ctx.takeScreenshot = [&shots] { ++shots; };
+
+        struct Keys
+        {
+            juce::Button *setup = nullptr, *utility = nullptr, *clearSolo = nullptr;
+        };
+        const auto keysOf = [] (ui::MainDisplay& d)
+        {
+            return Keys { findButton (d, "SETUP"), findButton (d, "UTILITY"), findButton (d, "CLR\nSOLO") };
+        };
+        const auto latch = [] (juce::Button* key)
+        {
+            static_cast<juce::Component&> (*key).mouseDown (rightClickOn (*key));
+            static_cast<juce::Component&> (*key).mouseUp (rightClickOn (*key));
+        };
+        const auto press = [] (juce::Button* key)
+        {
+            key->triggerClick();
+            test::pumpMessages (200); // the key's flash ends
+        };
+
+        {
+            ui::MainDisplay display (rig.ctx);
+            display.setRackPanel (true);
+            display.setSize (1600, 1050);
+            const auto k = keysOf (display);
+            expect (k.setup != nullptr && k.utility != nullptr && k.clearSolo != nullptr, "SETUP, UTILITY and CLR SOLO");
+            if (k.setup == nullptr || k.utility == nullptr || k.clearSolo == nullptr)
+                return;
+            latch (k.setup);
+            latch (k.utility);
+            press (k.clearSolo);
+            expect (display.isTouchDisabled(), "SETUP + UTILITY + CLR SOLO: touch off");
+            latch (k.utility);
+            press (k.clearSolo);
+            expect (! display.isTouchDisabled(), "UTILITY + CLR SOLO: touch on");
+            latch (k.setup);
+            latch (k.utility);
+            press (k.clearSolo);
+            expect (display.isTouchDisabled(), "touch off again");
+            latch (k.setup);
+            press (k.clearSolo);
+            expect (! display.isTouchDisabled(), "SETUP + CLR SOLO: touch on");
+            expectEquals (shots, 0);
+
+            // The full-size WING keeps its blank key for this: there CLR SOLO only clears.
+            display.setRackPanel (false);
+            engine.getChannels()[2]->params.solo = true;
+            latch (k.setup);
+            latch (k.utility);
+            press (k.clearSolo);
+            expect (! display.isTouchDisabled(), "the full-size WING: touch stays on");
+            expect (! engine.getChannels()[2]->params.solo.load(), "the full-size WING: CLR SOLO cleared the solo");
+        }
+        {
+            // CLR SOLO held first, UTILITY pressed.
+            ui::MainDisplay display (rig.ctx);
+            display.setRackPanel (true);
+            display.setSize (1600, 1050);
+            const auto k = keysOf (display);
+            latch (k.setup);
+            latch (k.clearSolo);
+            press (k.utility);
+            expect (display.isTouchDisabled(), "SETUP + CLR SOLO + UTILITY: touch off");
+            latch (k.clearSolo);
+            press (k.utility);
+            expect (! display.isTouchDisabled(), "CLR SOLO + UTILITY: touch on");
+            expectEquals (shots, 0);
+            latch (k.clearSolo);
+            press (k.utility);
+            expectEquals (shots, 1, "CLR SOLO + UTILITY: a screenshot");
+            expect (! display.isTouchDisabled());
+        }
+    }
+
+    void fadersToolbar()
+    {
+        beginTest ("WING RACK: the FADERS screen has the MONITOR screen's left toolbar (manual 5.1 p. 30); the other WINGs' has none");
+        MixerEngine engine (0);
+        engine.setNumChannels (40);
+        WingRig rig (engine);
+        rack (rig);
+        rig.selected = engine.getChannels()[0].get();
+        daw::Session recording (engine.getRecorder(), &rig.settings);
+        rig.ctx.recording = &recording;
+        ui::MainDisplay display (rig.ctx);
+        display.setRackPanel (true);
+        display.setSize (1600, 1050);
+        display.setVisible (true);
+        display.showScreen (ui::Screen::Faders);
+        display.refresh();
+        test::pumpMessages (60);
+        const auto pages = findAll<ui::FadersViewPage> (display);
+        expectEquals ((int) pages.size(), 1, "one FADERS page");
+        if (pages.empty())
+            return;
+        auto& page = *pages.front();
+        auto* toolbar = page.getToolbar();
+        expect (toolbar != nullptr && toolbar->isVisible(), "the toolbar shows");
+        if (toolbar == nullptr)
+            return;
+        juce::StringArray names;
+        for (int i = 0; i < toolbar->getNumKeys(); ++i)
+            names.add (toolbar->getKeyName (i));
+        expectEquals (names.joinIntoString (","), juce::String ("TALK A,TALK B,PHONES,SPEAKERS,PH+SPK,DIM,MUTE,MONO,LR SWAP"));
+        // At the page's left edge, the full height of the page above the parameter bar.
+        expect (toolbar->getX() < page.getWidth() / 20 && toolbar->getRight() < page.getWidth() / 8, "at the left edge");
+        expect (toolbar->getHeight() > page.getHeight() / 2, "tall");
+        const auto tap = [toolbar] (int key)
+        {
+            const auto at = toolbar->getKeyArea (key).getCentre();
+            toolbar->mouseDown (mouseAt (*toolbar, at));
+            toolbar->mouseUp (mouseAt (*toolbar, at));
+        };
+        tap (3); // SPEAKERS
+        expectEquals ((int) engine.soloBus.load(), 1, "SPEAKERS: the speakers' path");
+        expect (toolbar->isKeyLit (3) && ! toolbar->isKeyLit (2));
+        tap (2); // PHONES
+        expectEquals ((int) engine.soloBus.load(), 0);
+        const bool dimmed = engine.monitorDim.load();
+        tap (5); // DIM
+        expect (engine.monitorDim.load() != dimmed, "DIM");
+        tap (5);
+        // Clicks on the strips still reach the page (the toolbar takes only its own).
+        expect (page.getComponentAt (page.getLocalBounds().getCentre()) != toolbar, "the strips");
+
+        // On the COMPACT and the full-size WING: no toolbar.
+        for (auto model : { ConsoleModel::Compact, ConsoleModel::Full })
+        {
+            rig.ctx.consoleModel = model;
+            rig.show.layers.setModel (model);
+            display.setRackPanel (false);
+            display.refresh();
+            expect (! toolbar->isVisible(), juce::String ("no toolbar on the ") + consoleModelName (model));
+        }
+    }
+
+    /** A layer chosen while the section shows its custom controls, mute groups or a
+        transport (a remote client's /$ctl/layer/RCK/sel, a scene): it shows the channels. */
+    void layerFromElsewhere()
+    {
+        beginTest ("WING RACK: a layer chosen elsewhere brings the four-channel section back to the channels");
+        MixerEngine engine (0);
+        engine.setNumChannels (40);
+        WingRig rig (engine);
+        rack (rig);
+        ui::cc::Assignments assignments (rig.show);
+        rig.ctx.customControls = &assignments;
+        ui::FaderSection channels (rig.ctx, LayerSet::Left);
+        ui::CustomControlSection controls (rig.ctx);
+        ui::RackSection section (rig.ctx, channels, controls);
+        section.setActive (true);
+        channels.refresh();
+        section.refresh();
+        section.setSize (620, 720);
+        channels.setBounds (section.getChannelsArea());
+        controls.setBounds (section.getChannelsArea());
+        expect (section.showsChannels());
+
+        // Its own keys: the modes stay through a refresh.
+        section.pressKey (ui::RackSection::CustTrans);
+        channels.refresh();
+        section.refresh();
+        expect (section.getMode() == ui::RackSection::Mode::Custom, "CUST stays");
+        section.pressKey (ui::RackSection::DcaMute);
+        section.pressKey (ui::RackSection::DcaMute);
+        channels.refresh();
+        section.refresh();
+        expect (section.getMode() == ui::RackSection::Mode::MuteGroups, "the mute groups stay");
+
+        // A client chooses BUSES: the channels show them.
+        rig.show.layers.setSelectedLayerId (LayerSet::Left, ui::RackSection::kBuses);
+        channels.refresh();
+        section.refresh();
+        expect (section.showsChannels(), "the channels show");
+        expectEquals (channels.getLayerId(), juce::String (ui::RackSection::kBuses));
+        section.pressKey (ui::RackSection::CustTrans);
+        rig.show.layers.setSelectedLayerId (LayerSet::Left, ui::RackSection::kInputs);
+        channels.refresh();
+        section.refresh();
+        expect (section.showsChannels(), "from CUST too");
+    }
+};
+
+static WingRackTests wingRackTests;

@@ -103,6 +103,24 @@ pub struct DynSettings {
     pub in_mode: u8,
 }
 
+/// One of MIDI 5/5's REMOTE 1-4 (V2 MAN pp.165-167): on, its configuration
+/// (`midi::remote::Config::ALL`'s order), MIDI channel (0-15), MMC's device
+/// number and GM's controller. Scene memories keep them (p.201, Force SUB Boot).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RemoteSet {
+    pub on: bool,
+    pub config: u8,
+    pub channel: u8,
+    pub device: u8,
+    pub gm_cc: u8,
+}
+
+impl Default for RemoteSet {
+    fn default() -> Self {
+        RemoteSet { on: false, config: 0, channel: 1, device: 127, gm_cc: 10 }
+    }
+}
+
 /// The oscillator (MAN p.165): ON, its level (0 to -96 dB, as dB below 0),
 /// its wave (0 sine 100 Hz, 1 sine 1 kHz, 2 sine 10 kHz, 3 noise) and where
 /// it plays: bits 0-7 BUS 1-8, 8 STEREO, 9-16 AUX 1-8.
@@ -267,6 +285,8 @@ pub struct State {
     /// While SURROUND is on, the members' own routing to BUS 1-6 (a bit each),
     /// which it gives back when it goes off.
     pub surround_routing: [u8; MEMBERS],
+    /// MIDI 5/5's four remotes.
+    pub remotes: [RemoteSet; 4],
 }
 
 impl Default for State {
@@ -297,6 +317,7 @@ impl Default for State {
             surround: 0,
             surround_pans: [SurroundPan::default(); MEMBERS],
             surround_routing: [0; MEMBERS],
+            remotes: [RemoteSet::default(); 4],
         }
     }
 }
@@ -376,6 +397,8 @@ impl State {
         let pans: Vec<u8> = self.surround_pans.iter().flat_map(|p| p.to_values()).collect();
         put("surround_pans", list(&pans));
         put("surround_routing", list(&self.surround_routing));
+        let remotes: Vec<u8> = self.remotes.iter().flat_map(|r| [r.on as u8, r.config, r.channel, r.device, r.gm_cc]).collect();
+        put("remotes", list(&remotes));
         out
     }
 
@@ -443,6 +466,17 @@ impl State {
                     }
                 }
                 "surround_routing" => fill(&mut s.surround_routing, v, 63),
+                "remotes" => {
+                    for (r, x) in s.remotes.iter_mut().zip(nums(v).chunks_exact(5)) {
+                        *r = RemoteSet {
+                            on: x[0] != 0,
+                            config: x[1].min(9) as u8,
+                            channel: x[2].min(15) as u8,
+                            device: x[3].min(127) as u8,
+                            gm_cc: x[4].min(127) as u8,
+                        };
+                    }
+                }
                 _ => {}
             }
         }
@@ -503,6 +537,7 @@ mod tests {
         s.oscillator = Oscillator { on: true, level: 96, wave: 3, assign: 0x1ffff };
         s.fx_programs = [40, 127];
         s.delay_ms = true;
+        s.remotes[2] = RemoteSet { on: true, config: 5, channel: 15, device: 3, gm_cc: 91 };
         assert_eq!(State::from_text(&s.to_text()), s);
         assert_eq!(State::from_text(""), State::default());
         assert_eq!(State::default().dynamics[DYN_STRIPS - 1].key_in, KeyIn::SelfPreEq, "STEREO's");

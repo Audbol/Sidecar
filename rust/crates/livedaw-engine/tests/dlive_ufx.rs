@@ -39,7 +39,15 @@ struct Rig {
 impl Rig {
     fn dlive() -> Self {
         let layout = DLiveLayout::FOH;
-        Self::of(&ConsoleConfig { profile: Profile::AhDLive(layout), counts: layout.counts() })
+        let rig = Self::of(&ConsoleConfig { profile: Profile::AhDLive(layout), counts: layout.counts() });
+        // These tests insert the engines or feed them themselves: off their UFX sends, as the
+        // FX rack's Insert takes an engine off its send.
+        for slot in UFX_FIRST..UFX_FIRST + NUM_UFX {
+            let p = rig.engine.fx_params(slot).unwrap();
+            p.source_left.store(-1, Relaxed);
+            p.source_right.store(-1, Relaxed);
+        }
+        rig
     }
 
     fn of(config: &ConsoleConfig) -> Self {

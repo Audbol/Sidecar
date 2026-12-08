@@ -13,7 +13,8 @@ namespace livedaw::ui::universal
 /** The SCENES view: the show's scenes in order (the current one marked, SKIP,
     LINK and its tag shown), and keys to run and edit them: GO recalls the
     selected scene, PREV / NEXT the show's previous / next one (as the WING's
-    GO PREV / GO NEXT), ADD captures the console as a new scene after the
+    GO PREV / GO NEXT), UNDO RECALL takes the last recall back (the
+    01V's RECALL UNDO, the dLive's Undo Go; again, it redoes it), ADD captures the console as a new scene after the
     selected one, STORE captures it into the selected one, RENAME, UP / DOWN
     move it, REMOVE deletes it. STORE and REMOVE ask first. On an X32, IMPORT
     .scn and EXPORT .scn read and write X32 scene files (`x32::SceneFiles`).
@@ -46,6 +47,8 @@ public:
 
     // What the keys do (STORE and REMOVE ask first; these don't).
     void go();
+    /** UNDO RECALL: the console as it was before the last recall; again, that recall again. False: none to undo. */
+    bool undoRecall();
     int add();
     void store();
     void remove();
@@ -103,7 +106,7 @@ public:
 
     ToggleKey snippetsTab, scopeTab, safesTab, snippetItemsKey;
 
-    ToggleKey goKey, prevKey, nextKey, addKey, storeKey, renameKey, upKey, downKey, removeKey;
+    ToggleKey goKey, prevKey, nextKey, undoKey, addKey, storeKey, renameKey, upKey, downKey, removeKey;
     ToggleKey importKey, exportKey;
     /** The selected scene: SKIP, LINK, its tag, its fade and its notes. */
     ToggleKey skipKey, linkKey, tagKey, fadeKey, notesKey;

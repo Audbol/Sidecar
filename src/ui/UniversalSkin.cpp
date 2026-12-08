@@ -1,4 +1,5 @@
 #include "ui/UniversalSkin.h"
+#include "ui/HoldToSwitch.h"
 #include "ui/RemoteBar.h"
 
 #include <utility>
@@ -45,6 +46,85 @@ namespace
     the view doesn't use, so the console's shortcuts work from it. Its place and
     size are kept in the app settings while it is open; closing it puts the view
     back. */
+/** Over the skin (and each section window) while the console is locked: a scrim the meters show through,
+    a card saying so, and UNLOCK, held for two seconds. It takes every click. */
+class UniversalSkin::LockOverlay final : public juce::Component
+{
+public:
+    LockOverlay (UniversalSkin& s) : skin (s), hold ([this] { unlock(); }, [this] { repaint (keyArea); }, 2.0)
+    {
+        setWantsKeyboardFocus (true);
+    }
+
+    juce::Rectangle<int> getUnlockArea() const noexcept { return keyArea; }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto& t = skin.theme;
+        g.fillAll (t.background.withAlpha (0.6f));
+        g.setColour (t.panel);
+        g.fillRoundedRectangle (card.toFloat(), universal::sizes::kRadius);
+        g.setColour (t.accent);
+        g.drawRoundedRectangle (card.toFloat().reduced (0.75f), universal::sizes::kRadius, 1.5f);
+        auto text = card.reduced (universal::sizes::kGapLarge);
+        g.setColour (t.text);
+        g.setFont (universal::type::font (universal::type::kTitle, true));
+        g.drawText ("LOCKED", text.removeFromTop (32), juce::Justification::centredLeft);
+        g.setColour (t.textDim);
+        g.setFont (universal::type::font (universal::type::kLabel));
+        g.drawFittedText ("The console, its remotes and the show carry on; its controls here are locked. Hold UNLOCK for two seconds.",
+                          text.removeFromTop (44), juce::Justification::topLeft, 2, 0.9f);
+        // UNLOCK, filling as it is held.
+        const auto key = keyArea.toFloat();
+        g.setColour (t.raised);
+        g.fillRoundedRectangle (key, universal::sizes::kRadius);
+        if (const float p = hold.progress(); p > 0.0f)
+        {
+            g.setColour (t.accent.withAlpha (0.8f));
+            g.fillRoundedRectangle (key.withWidth (key.getWidth() * p), universal::sizes::kRadius);
+        }
+        g.setColour (t.outline);
+        g.drawRoundedRectangle (key.reduced (0.5f), universal::sizes::kRadius, 1.0f);
+        g.setColour (t.text);
+        g.setFont (universal::type::font (universal::type::kLabel, true));
+        g.drawText ("UNLOCK", keyArea, juce::Justification::centred);
+    }
+
+    void resized() override
+    {
+        card = getLocalBounds().withSizeKeepingCentre (juce::jmin (getWidth() - 2 * universal::sizes::kGap, 460), 200);
+        keyArea = card.reduced (universal::sizes::kGapLarge).removeFromBottom (universal::sizes::kTouch);
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (keyArea.contains (e.getPosition()))
+            hold.press();
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! keyArea.contains (e.getPosition()))
+            hold.release();
+    }
+    void mouseUp (const juce::MouseEvent&) override { hold.release(); }
+    bool keyPressed (const juce::KeyPress&) override { return true; } // nothing while locked
+
+private:
+    void unlock()
+    {
+        // After this callback (the overlays go with the lock).
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<UniversalSkin> (&skin)]
+        {
+            if (safe != nullptr)
+                safe->setLocked (false);
+        });
+    }
+
+    UniversalSkin& skin;
+    HoldKey hold;
+    juce::Rectangle<int> card, keyArea;
+};
+
 class UniversalSkin::SectionWindow final : public juce::DocumentWindow
 {
 public:
@@ -89,15 +169,36 @@ public:
     /** Shows what the section has (the inspector: a strip, or what to do for one). */
     void refreshContent() { holder.refreshContent(); }
 
+    /** The console lock over this window too. */
+    void setLocked (bool on)
+    {
+        if (! on)
+        {
+            holder.lock.reset();
+            return;
+        }
+        if (holder.lock == nullptr)
+        {
+            holder.lock = std::make_unique<LockOverlay> (skin);
+            holder.addAndMakeVisible (*holder.lock);
+            holder.lock->setBounds (holder.getLocalBounds());
+        }
+        holder.lock->toFront (false);
+    }
+
 private:
     /** The content: the view, the skin's look, and the keys it leaves. */
     struct Holder final : public juce::Component
     {
-        Holder (UniversalSkin& s, juce::Component& c, bool inspector) : skin (s), content (c), isInspector (inspector)
+        Holder (UniversalSkin& s, juce::Component& c, bool inspector) : skin (s), content (c), isInspector (inspector), popupLayer (s.theme)
         {
             setLookAndFeel (&universal::lookAndFeelFor (skin.theme));
             setWantsKeyboardFocus (true);
             addChildComponent (content);
+            // The WING pop-ups for anything in this window open over it in this theme, as over the skin
+            // (the skin's layer only serves what is still in the main window).
+            addAndMakeVisible (popupLayer);
+            popupLayer.serve (*this);
             refreshContent();
         }
 
@@ -125,10 +226,18 @@ private:
             }
         }
 
-        void resized() override { content.setBounds (getLocalBounds()); }
+        void resized() override
+        {
+            content.setBounds (getLocalBounds());
+            popupLayer.setBounds (getLocalBounds());
+            if (lock != nullptr)
+                lock->setBounds (getLocalBounds());
+        }
 
         bool keyPressed (const juce::KeyPress& key) override
         {
+            if (skin.isLocked())
+                return true;
             // F11: this window full screen (on its own screen), as F11 does the main one.
             if (key.getKeyCode() == juce::KeyPress::F11Key && ! key.getModifiers().isAnyModifierKeyDown())
                 if (auto* window = dynamic_cast<juce::DocumentWindow*> (getTopLevelComponent()))
@@ -145,6 +254,8 @@ private:
         UniversalSkin& skin;
         juce::Component& content;
         const bool isInspector;
+        universal::PopupLayer popupLayer;
+        std::unique_ptr<LockOverlay> lock;
     };
 
     /** Where it was last, if that is still on a screen; the first time, filling most of a
@@ -377,6 +488,15 @@ UniversalSkin::UniversalSkin (UiContext& c)
         resized();
     };
     mixer.onChannelShownChanged = [this] { resized(); }; // the strip moves (resized sees it)
+    // A channel's COPY FROM ANOTHER CONSOLE... (the STRIP page): the source's list under its key, then
+    // COPY FROM's window in SETUP, which comes forward.
+    inspector.stripPage.onCopyFrom = [this] (int channel) { setup.chooseCopySource (&inspector.stripPage.copyFromKey, channel); };
+    inspector.stripPage.getGang = [this] { return mixer.getGang(); };
+    setup.onCopyFromOpened = [this]
+    {
+        if (view != View::Setup || isDetached (Section::Setup))
+            showView (View::Setup);
+    };
     addAndMakeVisible (popupLayer);
     popupLayer.serve (*this);
     refreshAll();
@@ -398,7 +518,7 @@ UniversalSkin::UniversalSkin (UiContext& c)
             routingView.showPage ((RoutingPage) m.routingPage);
         if (m.scenesPage >= 0 && m.scenesPage <= (int) universal::ScenesView::Page::Safes)
             scenes.showPage ((universal::ScenesView::Page) m.scenesPage);
-        if (m.libraryFilter >= 0 && m.libraryFilter <= (int) universal::LibraryView::Filter::Fx)
+        if (m.libraryFilter >= 0 && m.libraryFilter <= (int) universal::LibraryView::Filter::Other)
             library.setFilter ((universal::LibraryView::Filter) m.libraryFilter);
         if (m.recorderPage >= 0 && m.recorderPage <= (int) universal::RecorderView::Page::Usb)
             recorder.showPage ((universal::RecorderView::Page) m.recorderPage);
@@ -535,6 +655,7 @@ juce::PopupMenu UniversalSkin::buildMenu()
     menu.addItem (kMenuResetStrips, "Reset the strips' sections");
     menu.addItem (kMenuHeader, "Second header row", true, row2Shown);
     menu.addItem (kMenuShortcuts, "Keyboard shortcuts...");
+    addItem (menu, kMenuLock, "Lock the console", shortcut ("L"));
 
     // What has a key that isn't on screen now (a narrow window, the second row put away, another view).
     bool separated = false;
@@ -609,6 +730,8 @@ void UniversalSkin::runMenuCommand (int item)
         setSecondRowShown (! row2Shown);
     else if (item == kMenuShortcuts)
         showShortcuts();
+    else if (item == kMenuLock)
+        setLocked (true);
     else if (item >= kMenuWindow && item < kMenuWindow + kNumSections)
         setDetached ((Section) (item - kMenuWindow), ! isDetached ((Section) (item - kMenuWindow)));
     else if (item == kMenuDockAll)
@@ -616,8 +739,33 @@ void UniversalSkin::runMenuCommand (int item)
             setDetached ((Section) s, false);
 }
 
+void UniversalSkin::setLocked (bool on)
+{
+    if (on == locked)
+        return;
+    locked = on;
+    if (on)
+    {
+        lockOverlay = std::make_unique<LockOverlay> (*this);
+        addAndMakeVisible (*lockOverlay);
+        lockOverlay->setBounds (getLocalBounds());
+        lockOverlay->toFront (true);
+    }
+    else
+    {
+        lockOverlay.reset();
+    }
+    for (auto& w : sectionWindows)
+        if (w != nullptr)
+            w->setLocked (on);
+    ctx.log.info (on ? "Console locked" : "Console unlocked");
+}
+
 bool UniversalSkin::skinKeyPressed (const juce::KeyPress& key)
 {
+    // Locked: the keyboard does nothing (UNLOCK is held on the screen).
+    if (locked)
+        return true;
     // Ctrl+J from any view: the MIXER view's JUMP list. (With Ctrl held, X11 gives a control code
     // as the text and the lowercase key as the code.)
     const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
@@ -626,6 +774,11 @@ bool UniversalSkin::skinKeyPressed (const juce::KeyPress& key)
     {
         showView (View::Mixer);
         mixer.setJumpListShown (true);
+        return true;
+    }
+    if (key.getModifiers().isCommandDown() && ! key.getModifiers().isShiftDown() && (c == 'l' || k == 'l'))
+    {
+        setLocked (true);
         return true;
     }
     if (key.getModifiers().isCommandDown() && (c == 'z' || k == 'z' || c == 'y' || k == 'y'))
@@ -664,7 +817,9 @@ void UniversalSkin::showShortcuts()
                                     "Left  /  Right      Select the previous / next strip",
                                     "Page Up  /  Page Down      Previous / next bank",
                                     "Home  /  End      First / last bank",
+                                    "Ctrl+L      Lock the console (hold UNLOCK for two seconds)",
                                     "",
+                                    "Ctrl or Shift + tap a strip's name      Gang it with the selected strip (Esc ends the gang)",
                                     "Double-tap a fader or pan      Back to 0 dB / centre",
                                     "Shift while dragging      Fine adjustment" };
     auto* window = new juce::AlertWindow ("KEYBOARD SHORTCUTS", lines.joinIntoString ("\n"), juce::MessageBoxIconType::NoIcon, this);
@@ -1068,6 +1223,11 @@ void UniversalSkin::resized()
         if (s != (int) Section::Inspector && ! isDetached ((Section) s))
             sectionComponent ((Section) s).setBounds (area);
     popupLayer.setBounds (getLocalBounds());
+    if (lockOverlay != nullptr)
+    {
+        lockOverlay->setBounds (getLocalBounds());
+        lockOverlay->toFront (false);
+    }
     repaint (getLocalBounds().removeFromTop (headerHeight()));
 }
 

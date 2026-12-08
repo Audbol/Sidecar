@@ -315,6 +315,16 @@ pub struct Strip {
     pub dlive: crate::dlive::DLiveStripParams,
     /// What only a PRO2 uses (`pro2.rs`).
     pub pro2: crate::pro2::Pro2StripParams,
+    /// A stereo strip's right side delayed apart from its left (a 01V's STEREO OUT, Owner's
+    /// Manual p.91): the right side's delay in the input delay's unit, while the input delay
+    /// is on (either side at 0: none); below 0, the default, the left's. Outside the C ABI:
+    /// the console's crate sets it.
+    pub delay_right: AtomicF32,
+    /// A mono bus as one side of a stereo pair (a 01V's AUX 1/2 or 3/4 paired, Owner's
+    /// Manual p.101): 0, the default, none; 1 the pair's left (its odd bus), 2 its right.
+    /// The 01V's AUX sends read it (`engine.rs`, `y01v_aux_gains`). Outside the C ABI: the
+    /// console's crate sets it.
+    pub pair_side: AtomicU32,
     /// What a Source Selector leaves of its sends (`dlive::selector_destination`): 1 for
     /// the sends no selector holds, written by the audio thread.
     pub(crate) selector_gain: [crate::atomic::AtomicF32; crate::dlive::NUM_SELECTOR_DESTINATIONS],
@@ -458,6 +468,8 @@ impl Strip {
             mix_input: Default::default(),
             dlive: Default::default(),
             pro2: crate::pro2::Pro2StripParams::factory(spec, kind, slot),
+            delay_right: AtomicF32::new(-1.0),
+            pair_side: AtomicU32::new(0),
             selector_gain: std::array::from_fn(|_| crate::atomic::AtomicF32::new(1.0)),
             amm: AmmStripParams::default(),
             pdc: StripPdc::default(),
@@ -1532,18 +1544,26 @@ impl Strip {
             d.delay.pause();
             return;
         }
-        let samples = match self.spec.delay_samples {
+        let samples = |value: f32| match self.spec.delay_samples {
             // A console that sets its delay in samples: its own range.
-            Some((lo, hi)) => (p.delay.load().round() as i64).clamp(lo as i64, hi as i64) as usize,
+            Some((lo, hi)) => (value.round() as i64).clamp(lo as i64, hi as i64) as usize,
             // As the WING: 0.3 m per ms, at least 16 samples.
-            None => delay_samples(p.delay.load(), p.delay_mode.load(Relaxed).clamp(0, 3) as usize, d.sample_rate),
+            None => delay_samples(value, p.delay_mode.load(Relaxed).clamp(0, 3) as usize, d.sample_rate),
+        };
+        // The right side apart (`delay_right`), else as the left. Apart, each side's range
+        // starts at no delay (the 01V's 0-300 ms), not at the WING's shortest.
+        let right = self.delay_right.load();
+        let sides = if right >= 0.0 {
+            [p.delay.load(), right].map(|v| if v > 0.0 { samples(v) } else { 0 })
+        } else {
+            [samples(p.delay.load()); 2]
         };
         let nc = d.num_channels;
         let [w0, w1] = &mut d.work;
         let mut chans: [&mut [f32]; 2] = [&mut w0[..n], &mut w1[..n]];
         // MIX and FB.GAIN (a DM2000 Input Channel's; 100 % and 0 % elsewhere: a plain delay).
         let (mix, fb) = (p.delay_mix.load() * 0.01, p.delay_fb.load() * 0.01);
-        d.delay.process_mix(&mut chans[..nc], samples, mix, fb);
+        d.delay.process_mix_sides(&mut chans[..nc], sides, mix, fb);
     }
 
     /// Key signal for a dynamics slot into `d.key`: another channel's signal

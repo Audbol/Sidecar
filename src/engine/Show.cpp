@@ -655,7 +655,7 @@ state::ApplyResult Show::afterRecall (ld::ApplyResultC& r)
     }
 
     glideSeconds = 0.0;
-    if (isFading() || isGliding() || ! embeddedDue.empty())
+    if (isFading() || isGliding() || ! embeddedDue.empty() || ld::ld_show_pro2_busy (handle))
         startTimerHz (60);
     else
         stopTimer();
@@ -734,11 +734,13 @@ void Show::markRecallUndo()
     ld::ld_show_mark_recall_undo (handle, engine.getHandle());
 }
 
-Show::CopyResult Show::copyFrom (const juce::File& file, uint32_t sections, uint32_t kinds, int firstChannel, int lastChannel)
+Show::CopyResult Show::copyFrom (const juce::File& file, uint32_t sections, uint32_t kinds, int firstChannel, int lastChannel, int ontoChannel)
 {
     const Utf8 p (file.getFullPathName());
     ld::LdString* message = nullptr;
     CopyResult r;
+    // The channel the copy goes onto rides in `kinds`' top half (ld_show_copy_from).
+    kinds = (kinds & 0xffffu) | ((uint32_t) juce::jlimit (0, 0xffff, ontoChannel) << 16);
     r.strips = ld::ld_show_copy_from (handle, engine.getHandle(), p.data, p.size, sections, kinds, firstChannel, lastChannel, &message);
     const auto text = takeString (message);
     if (r.strips < 0)
@@ -960,6 +962,219 @@ bool Show::pro2Reorder (const std::vector<int>& order)
     return done;
 }
 
+//==============================================================================
+std::optional<ld::LdPro2Event> Show::getPro2Event (int scene, int i) const
+{
+    ld::LdPro2Event e {};
+    if (! ld::ld_show_pro2_event (handle, scene, i, &e))
+        return std::nullopt;
+    return e;
+}
+
+bool Show::setPro2Event (int scene, int i, const ld::LdPro2Event& e)
+{
+    const bool done = ld::ld_show_pro2_set_event (handle, scene, i, &e);
+    if (done)
+        changed();
+    return done;
+}
+
+juce::String Show::getPro2EventText (int scene, int i, bool notes) const
+{
+    return takeString (ld::ld_show_pro2_event_text (handle, scene, i, notes ? 1 : 0));
+}
+
+bool Show::setPro2EventText (int scene, int i, bool notes, const juce::String& text)
+{
+    const Utf8 u (text);
+    const bool done = ld::ld_show_pro2_set_event_text (handle, scene, i, notes ? 1 : 0, u.data, u.size);
+    if (done)
+        changed();
+    return done;
+}
+
+int Show::addPro2Event (int scene, int kind)
+{
+    const int i = ld::ld_show_pro2_add_event (handle, scene, kind);
+    if (i >= 0)
+        changed();
+    return i;
+}
+
+int Show::pro2EventOp (int scene, int op, int i)
+{
+    const int result = ld::ld_show_pro2_event_op (handle, scene, op, i);
+    if (result >= 0 && op == 3)
+        sendTakenMidi();
+    if (result >= 0 && op != 1)
+        changed();
+    return result;
+}
+
+void Show::setPro2Locked (int scene, bool on)
+{
+    ld::ld_show_pro2_lock (handle, scene, on ? 1 : 0);
+    changed();
+}
+
+juce::String Show::getPro2XfadeGroupName (int g) const
+{
+    return takeString (ld::ld_show_pro2_xfade_group_name (handle, g));
+}
+
+int Show::pro2XfadeGroupOp (int op, int g, const juce::String& name)
+{
+    const Utf8 u (name);
+    const int result = ld::ld_show_pro2_xfade_group_op (handle, op, g, u.data, u.size);
+    if (result >= 0)
+        changed();
+    return result;
+}
+
+bool Show::isPro2XfadeMember (int g, const state::StripRef& r, int vca) const noexcept
+{
+    return ld::ld_show_pro2_xfade_member (handle, engine.getHandle(), g, r.toC(), vca);
+}
+
+bool Show::setPro2XfadeMember (int g, const state::StripRef& r, int vca, bool on)
+{
+    const bool done = ld::ld_show_pro2_set_xfade_member (handle, engine.getHandle(), g, r.toC(), vca, on);
+    if (done)
+        changed();
+    return done;
+}
+
+bool Show::setPro2XfadeAll (int g, bool on)
+{
+    const bool done = ld::ld_show_pro2_set_xfade_all (handle, engine.getHandle(), g, on);
+    if (done)
+        changed();
+    return done;
+}
+
+void Show::pro2MidiIn (const juce::uint8* data, int size)
+{
+    if (data == nullptr || size <= 0 || data[0] == 0xf0 || recallLocked.load())
+        return;
+    if (ld::ld_show_pro2_midi_in (handle, engine.getHandle(), data, (size_t) size) > 0)
+    {
+        sendTakenMidi();
+        startTimerHz (60);
+        changed();
+    }
+}
+
+bool Show::pro2XfadeKey (int key)
+{
+    const bool done = ld::ld_show_pro2_xfade_key (handle, engine.getHandle(), key);
+    if (done)
+        changed();
+    return done;
+}
+
+std::optional<ld::LdPro2Progress> Show::getPro2XfadeProgress() const
+{
+    ld::LdPro2Progress p {};
+    if (! ld::ld_show_pro2_xfade_progress (handle, &p))
+        return std::nullopt;
+    return p;
+}
+
+std::vector<Show::Pro2Waiting> Show::getPro2Waiting() const
+{
+    const int n = ld::ld_show_pro2_waiting (handle, nullptr, nullptr, nullptr, nullptr, 0);
+    std::vector<int32_t> numbers ((size_t) n), events ((size_t) n), left ((size_t) n), total ((size_t) n);
+    const int got = juce::jmin (n, ld::ld_show_pro2_waiting (handle, numbers.data(), events.data(), left.data(), total.data(), n));
+    std::vector<Pro2Waiting> out;
+    for (size_t i = 0; i < (size_t) juce::jmax (0, got); ++i)
+        out.push_back ({ numbers[i], events[i], left[i], total[i] });
+    return out;
+}
+
+std::optional<std::pair<juce::String, juce::String>> Show::getPro2Notes() const
+{
+    ld::LdString* name = nullptr;
+    ld::LdString* notes = nullptr;
+    if (! ld::ld_show_pro2_notes (handle, &name, &notes))
+        return std::nullopt;
+    return std::make_pair (takeString (name), takeString (notes));
+}
+
+bool Show::recallPro2Safe()
+{
+    if (recallLocked.load())
+        return false;
+    embeddedDue.clear();
+    const bool done = ld::ld_show_pro2_recall_safe (handle, engine.getHandle());
+    changed();
+    return done;
+}
+
+int Show::pro2EditorPaste (const std::vector<ld::LdPro2Source>& sources, int parts, const std::vector<int>& scenes)
+{
+    const int n = ld::ld_show_pro2_editor_paste (handle, engine.getHandle(), sources.data(), (int32_t) sources.size(), parts, scenes.data(),
+                                                 (int32_t) scenes.size());
+    if (n > 0)
+        changed();
+    return n;
+}
+
+int Show::pro2PresetStore (ld::LdPro2Library* library, int kind, const state::StripRef& strip, int areas, int unit, const juce::StringArray& text,
+                           bool overwrite)
+{
+    std::string utf8[4];
+    const uint8_t* ptrs[4] {};
+    size_t lens[4] {};
+    for (int i = 0; i < 4; ++i)
+    {
+        utf8[i] = text[i].toStdString();
+        ptrs[i] = reinterpret_cast<const uint8_t*> (utf8[i].data());
+        lens[i] = utf8[i].size();
+    }
+    return ld::ld_pro2_preset_store (library, handle, engine.getHandle(), kind, strip.toC(), areas, unit, ptrs, lens, overwrite);
+}
+
+bool Show::pro2PresetLoad (ld::LdPro2Library* library, int i, const state::StripRef& strip, int unit)
+{
+    const bool done = ld::ld_pro2_preset_load (library, handle, engine.getHandle(), i, strip.toC(), unit);
+    if (done && ld::ld_pro2_preset_kind (library, i, nullptr, nullptr) == ld::kPro2PresetScope)
+        changed();
+    return done;
+}
+
+void Show::sendTakenMidi()
+{
+    if (const auto midi = takeString (ld::ld_show_take_midi (handle)); midi.isNotEmpty() && onSceneMidi)
+    {
+        juce::StringArray lines;
+        lines.addLines (midi);
+        onSceneMidi (lines);
+    }
+}
+
+bool Show::runPro2Events()
+{
+    sendTakenMidi();
+    // One recall a tick: an event that recalls its own scene again can't hang the app (its lock breaks the loop).
+    int32_t action = 0, scene = -1;
+    if (ld::ld_show_pro2_next_recall (handle, &action, &scene) && ! recallLocked.load())
+    {
+        const int current = getCurrentSceneIndex();
+        std::optional<ld::ApplyResultC> r;
+        if (action == ld::kPro2DoNext)
+            r = runRecall (1, 0);
+        else if (action == ld::kPro2DoLast)
+            r = runRecall (2, 0);
+        else if (action == ld::kPro2DoNow && current >= 0)
+            r = runRecall (0, current);
+        else if (action == ld::kPro2DoJump && juce::isPositiveAndBelow (scene, getNumScenes()))
+            r = runRecall (0, scene);
+        if (r)
+            afterSceneRecall (*r);
+    }
+    return ld::ld_show_pro2_busy (handle);
+}
+
 state::Scope Show::getGlobalSafe() const
 {
     ld::ScopeC c {};
@@ -1150,7 +1365,8 @@ void Show::timerCallback()
     const bool gliding = advanceGlides();
     // An embedded recall due now may start a fade of its own.
     const bool waiting = fireDueEmbedded (juce::Time::getMillisecondCounterHiRes());
-    if (! fading && ! gliding && ! waiting && ! isFading() && ! isGliding())
+    const bool events = runPro2Events();
+    if (! fading && ! gliding && ! waiting && ! events && ! isFading() && ! isGliding())
         stopTimer();
 }
 

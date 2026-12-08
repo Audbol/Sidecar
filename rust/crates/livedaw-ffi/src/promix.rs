@@ -301,6 +301,39 @@ pub unsafe extern "C" fn ld_promix_set_cc_out_settings(p: *mut LdProMix, memory:
     }
 }
 
+/// The Backup Memory (Add-21; Sidecar's contents, `livedaw_promix::midi::Backup`):
+/// its 72 bytes copied into `out` (at most `max`); the count (0: none).
+///
+/// # Safety
+/// `p` is from `ld_promix_create` (or null); `out` holds `max` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_backup(p: *const LdProMix, out: *mut u8, max: usize) -> i32 {
+    let Some(p) = p.as_ref() else { return 0 };
+    if out.is_null() {
+        return 0;
+    }
+    let bytes = p.midi.backup.to_bytes();
+    let n = bytes.len().min(max);
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, n);
+    n as i32
+}
+
+/// Sets the Backup Memory from `len` bytes (its layout; too short: nothing),
+/// as the host keeps it (not noted in `ld_promix_memory_version`).
+///
+/// # Safety
+/// `p` is from `ld_promix_create` (or null); `data` holds `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ld_promix_set_backup(p: *mut LdProMix, data: *const u8, len: usize) {
+    let Some(p) = p.as_mut() else { return };
+    if data.is_null() {
+        return;
+    }
+    if let Some(b) = livedaw_promix::midi::Backup::of_bytes(std::slice::from_raw_parts(data, len)) {
+        p.midi.backup = b;
+    }
+}
+
 /// A count bumped whenever received MIDI (a dump of the setup or a table), a
 /// RESET or an initialization changed what the host keeps (the setup, the
 /// tables, the panel's settings): it saves them again when it moves.

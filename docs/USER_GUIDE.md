@@ -533,9 +533,12 @@ like the finish. The COMPACT is black, so it always shows the black finish. It f
     TRIM. The main meter and the LEDs are green below -18 dB and orange from -18 dB (no
     yellow). Gain reduction meters show the processor's own gain.
   - **ROUTING** (status-bar keys CHANNELS / SOURCES / OUTPUTS), laid out as the
-    console's: pick a channel, then its source. **MAIN / ALT** (CHANNEL INPUT) choose
-    which of the channel's two inputs you patch (the ALT input, WING INPUT SELECT, can
-    be a recorder playback channel). **+1 AUTO** moves on to the next channel; the
+    console's: pick a channel, then its source. **MAIN / ALT** (CHANNEL INPUT) are the
+    channel's own input switch, as on HOME > INPUT: they light the input the channel
+    listens to, which is the one you patch, and switch it when pressed (the ALT input,
+    WING INPUT SELECT, can be a recorder playback channel; a GLOBAL channel the global
+    switch holds keeps it, and the key only picks which input you patch). A channel
+    takes its source's mode: mono on a mono source, stereo on a pair. **+1 AUTO** moves on to the next channel; the
     lock (red when locked, green when open) protects the patch; as on the console it
     is locked on a new console and after INITIALIZE CONSOLE. Unlocked, **NONE**
     (clears the patch) and **M** / **ST** / **M/S** (the pairing of the channel's
@@ -846,7 +849,10 @@ At the right, **CLEAR SOLO** (lit while anything is soloed) and, on a wide windo
 taller strips, and brings it back. The top bar also shows the DSP load and the time.
 
 **MENU** holds what has no key: undo and redo, the theme, the strip width, the windows,
-the second header row, resetting the strips' sections and the keyboard shortcuts. An action whose key isn't on
+the second header row, resetting the strips' sections, the keyboard shortcuts and
+**Lock the console** (**Ctrl+L**): nothing on the console moves, and no key does anything,
+until you hold **UNLOCK** for two seconds. The meters keep running under it, and the
+windows on other screens lock with it. An action whose key isn't on
 screen (on a narrow window, with the second row put away, or JUMP outside the MIXER)
 is in MENU until its key is back, so each one is in one place at a time.
 
@@ -884,7 +890,8 @@ bar). **ALL** shows everything; **CHANNELS**, **AUX**, **BUSES**, **MAINS** and
 **MATRICES** one kind; **DCAS** the DCAs and the mute groups. A strip's column has:
 
 - the strip's colour, its label and its name: a tap selects the strip and opens the
-  inspector;
+  inspector; **SAFE** beside the label when the strip is recall safe (SCENES > SAFES: a
+  scene leaves it as it is);
 - its pan (drag sideways);
 - **MUTE**, lit for the strip's own mute and outlined while a mute group, a DCA or SIP
   mutes it, and **SOLO**;
@@ -896,7 +903,9 @@ bar). **ALL** shows everything; **CHANNELS**, **AUX**, **BUSES**, **MAINS** and
 
 **FADERS** chooses what the columns show under their processing: **Faders**, **Knobs**
 (more strips fit) or **No faders**, where the overview takes the whole column to watch
-the processing. The key is named after the choice.
+the processing. The key is named after the choice. Its **METERS** choose where the strips'
+meters read: the **Input (before the trim)**, **After the trim**, **Before the fader** or
+**After the fader** (the default), as a console's meter point; Sidecar remembers it.
 
 The first main stays in view at the right of the columns whatever is scrolled. A tap
 on a strip's overview opens what you tapped in the inspector: **IN**, **GATE**, **DYN**
@@ -911,6 +920,20 @@ A **DCA**'s column has its colour, number and name (a tap offers **Spill members
 show only that DCA's strips until a filter key goes back, renaming and its colour),
 **MUTE**, **SOLO** and its fader; a DCA has no meter, as on a console. The
 strips a DCA controls are chosen on their STRIP page in the inspector.
+
+A strip's menu (right-click or long-press its name tab) has **Rename...**, **Colour** and
+**Recall safe** (the name tab then says SAFE), the user layers it can be added to, and the
+gang's items below.
+
+A **gang** moves several strips together. Hold **Ctrl** or **Shift** and tap a strip's name
+tab: it joins the selected strip in a gang (another tap with Ctrl or Shift takes it out).
+The strip's menu (right-click or long-press its name tab) has the same, **Gang with...**,
+**Take out of the gang** and **End the gang**. The ganged strips' name tabs are ringed and
+marked GANG. Moving one of their faders moves the others by as much travel (one at the
+bottom stays there), and their **MUTE** and **SOLO** go on and off together. **PASTE** on a
+ganged strip's STRIP page goes onto every strip of the gang (copy one channel, gang the
+others, paste its EQ onto them all). The gang lasts until **Esc** or **End the gang**; selecting
+another strip keeps it.
 
 **MUTE GROUPS**, beside the DCAs, has a key per group, named if the group has a name of
 its own: a tap engages the group (it mutes its members) or releases it; **ALL OFF**
@@ -962,6 +985,13 @@ the filter's tool; a tap shows the models' front panels to choose from), its cur
 its handles, a dynamics block's curve and gain reduction and every parameter of its
 model. The strip's own blocks and extra blocks have the same editors. A delay
 keeps its time when you change its unit.
+
+A strip's own **GATE**, **EQ** and **DYNAMICS** have **PRESETS** at the right of the editor's
+title: **Save this EQ as a preset...** keeps the block alone (a channel preset holding only
+that section) in the Library folder, and the list under it loads one onto the block. It lists
+the presets that hold this block: the block presets and whole channel presets, of which only
+this block loads. A channel's presets load onto channels and aux, a bus's onto buses, mains and
+matrices.
 
 On a Universal console the MODEL and DEVICE lists hold every emulated console's
 models: the WING's, then the X32's, the ProMix 01's and the 02R's, named with their
@@ -1039,6 +1069,12 @@ them) and the **LIMITER**'s threshold, with its gain reduction under it.
 for channels, buses, mains and matrices, and **CLEAR SOLO**, lit while anything is
 soloed.
 
+**OSCILLATOR**: the console's two oscillators, **OSC 1** and **OSC 2**: **ON** (lit while it
+sounds), its **MODE** (**SINE**, **PINK NOISE**, **WHITE NOISE** or **BAND OF NOISE**), its
+**LEVEL** in dBFS and, for a sine or a band of noise, its **FREQ** with keys for 440 Hz,
+1 kHz and 10 kHz. Under them, the channels that take it; a channel takes an oscillator as its
+input on ROUTING > INPUTS (the OSC group).
+
 **TALKBACK**: the **TALK CHANNEL** (an input or aux channel with the talkback mic, or
 OFF), **TALK LEVEL**, and the **TALK A** and **TALK B** keys, which act as on the console:
 in AUTO a tap latches and a hold talks while held, PUSH talks while held, LATCH
@@ -1053,7 +1089,8 @@ matrices (X1...) it talks to, a key each: every one of the console's, up to 256 
 
 The show's scenes, the current one marked, with LINK, SKIP and tags shown. **GO**
 recalls the selected scene; **PREV** and **NEXT** recall the show's previous and next
-ones (skipping as the WING does). **ADD** captures the console as a new scene after the
+ones (skipping as the WING does). **UNDO RECALL** takes the last recall back, the console
+as it was before it (only what that recall changed); pressed again, it recalls it again. **ADD** captures the console as a new scene after the
 selected one, **STORE** captures it into the selected one, **RENAME** names it, **UP**
 and **DOWN** move it, and **REMOVE** deletes it. STORE and REMOVE ask first.
 
@@ -1073,17 +1110,22 @@ slots and console settings are the WING surface's LIBRARY's.
 ### LIBRARY
 
 The files in the Library folder (`Documents/Sidecar/Library`, the WING surface's
-LIBRARY INT), in a list that **ALL**, **SCENES**, **SNIPPETS**, **CHANNEL** and **FX**
-narrow. Each row shows the file's kind, name, what it holds and when it was saved. For
-the file selected:
+LIBRARY INT), in a list that **ALL**, **SCENES**, **SNIPPETS**, **CHANNEL**, **FX** and
+**OTHER** narrow (OTHER: WING snapshots and shows, and audio clips). The **FOLDER** key beside them (named after the folder shown) lists the files of
+another folder: **USB**, the folder the WING surface's LIBRARY USB uses (chosen once,
+the first time), or **the show's folder**, where the open show is saved. Each row shows
+the file's kind, name, what it holds and when it was saved. For the file selected:
 
 - **LOAD** puts a scene or snippet file onto the console, a channel preset onto the
-  selected strip, and an FX preset into the **FX SLOT** chosen beside the keys.
+  selected strip, and an FX preset into the **FX SLOT** chosen beside the keys. A WING
+  snapshot comes in onto the console, and a WING show's snapshots become scenes of the
+  show.
 - **ADD TO SHOW** makes it a scene of the show: a scene file is imported, and a snippet
   or preset becomes a scene of its own (a channel preset's loads onto the selected
-  strip, an FX preset's into the FX SLOT).
+  strip, an FX preset's into the FX SLOT), and a clip a scene that plays it.
 - **RENAME**, and **DELETE**, which moves it to the bin after asking.
-- **SAVE SCENE** writes the show's current scene, with its snippets, as a scene file.
+- **SAVE SCENE** writes the show's current scene, with its snippets, as a scene file in
+  the folder shown.
 
 What a key did shows under the keys.
 
@@ -1130,23 +1172,31 @@ REMOTE and DAW (kept in the app settings and applied at once):
 compensation and output protection.
 
 **COPY FROM ANOTHER CONSOLE...** (on PREFERENCES, under the interface) copies another
-console's settings into this one, for a mix made on one console and wanted on another.
-Choose where from: a console Sidecar ran before (it keeps each one when it turns into
-another) or **A SHOW FILE...**. Then choose what: names, preamp, gate, EQ, dynamics, sends
-and faders (the usual choice), all of that with routing and groups, names only, gate, EQ
-and dynamics only, or faders and sends only. Each channel, bus, main and matrix goes onto
-the one with the same number here; a name shown from the other console's input source comes
-across as the strip's own. Effects and scenes stay as they are. A report then says what had
-no place here (channels past this console's count, sends to buses it doesn't have), and its
-**UNDO COPY** puts the console back as it was. An EQ this console doesn't have is set on
+console's settings into this one, for a mix made on one console and wanted on another. It
+opens a window of its own. Its first key chooses where from: a console Sidecar ran before (it
+keeps each one when it turns into another) or **A SHOW FILE...**; the window says what that
+console has and what this one has. Then tick what to copy: **NAME**, **PREAMP**, **GATE**,
+**EQ**, **DYNAMICS**, **SENDS**, **FADER**, **ROUTING** and **GROUPS** (**PRESETS** sets the
+usual choices: names, preamp, gate, EQ, dynamics, sends and faders; all of it; names only;
+gate, EQ and dynamics; faders and sends), and which strips: **CHANNELS**, **AUX**, **BUSES**,
+**MAINS** and **MATRICES**. **ALL CHANNELS** copies each channel onto the one with the same
+number; turn it off for a range, **FROM** and **TO**, and **ONTO HERE**, the channel here the
+first of them goes onto (their 1-24 onto 25-48 here). Each bus, main and matrix goes onto the
+one with the same number. A line under the choices says what **COPY** will do and what finds
+no place here. A name shown from the other console's input source comes across as the strip's
+own. Effects and scenes stay as they are. The report then shows in the window (what had no
+place here: channels past this console's count, sends to buses it doesn't have), and its
+**UNDO COPY** puts the console back as it was. The window remembers the ticks. A channel's
+STRIP page in the inspector has **COPY FROM ANOTHER CONSOLE...** too, which opens the same
+window for that one channel. An EQ this console doesn't have is set on
 this console's own EQ, as close to the other console's curve as it gets; the report says how
 close ("within 0.2 dB of the original"). A console with fewer or fixed bands gets as near as
 its knobs allow. A gate or compressor goes onto this console's own model of its kind (an
 expander onto an expander, a ducker onto a ducker), its threshold, ratio, attack, hold,
 release, range, knee and make-up gain carried over in this console's units and steps; a
 setting this console has no control for is named in the report. A vintage compressor whose
-knobs have no units can't be matched and stays the other console's. **COPY, KEEP THEIRS**
-keeps the other console's EQ, gate and compressor instead: exact, but only the Universal
+knobs have no units can't be matched and stays the other console's. **KEEP THEIRS** (in place of
+**FIT TO THIS CONSOLE**) keeps the other console's EQ, gate and compressor instead: exact, but only the Universal
 Mixer edits them.
 Not offered while a real console is under remote control.
 
@@ -1193,7 +1243,8 @@ foreign block is offered, so the real console never gets one.
 ### User layers and drag editing
 
 LAYERS in the header opens the layer editor: NEW, RENAME, COLOUR, DELETE, DUPLICATE, EXPORT
-and IMPORT, and for the strips ADD SELECTED, SPACER, REMOVE, UP and DOWN. Each layer gets a
+and IMPORT, and for the strips ADD SELECTED, ADD, SPACER, REMOVE, UP and DOWN. **ADD** puts a
+range of strips in at once (**CH 25-32**, every bus, all the matrices) or a DCA. Each layer gets a
 key in the header (one menu key when there are more than three). A layer shows exactly its
 strips in order, with a spacer as a gap, and the filters and ALL work inside it.
 
@@ -1255,8 +1306,7 @@ strips of a heavy model your machine can carry before a show.
 
 ### Still on the WING surface
 
-Custom controls are on the WING surface for now, and so are the LIBRARY's other
-locations (USB, the open show's folder), its WING .snap import and its clips, and a
+Custom controls are on the WING surface for now, and so are a
 snippet's DCAs, mute groups, FX slots and console settings. The show's NEW, OPEN and SAVE are on
 the top bar's SHOW key, SCENES runs the show's scenes and makes and runs their
 snippets, LIBRARY browses the Library folder, channel and FX presets are saved and loaded on the inspector's STRIP page and on FX
@@ -2212,6 +2262,23 @@ its screen.
 An analog mixer with its panel drawn as the real top view: channels as rows (4 mono with
 GAIN, low cut, a one-knob compressor, 3-band EQ, FX, PAN and LEVEL; 4 stereo pairs), then the
 main section with the FX send, PHONES and CTRL ROOM, the USB and 2-TRACK keys and +48 V.
+
+The jacks patch. Click MAIN OUT L or R, FX SEND, PHONES, CTRL ROOM L or R or 2-TRACK OUT on
+the jack panel for a menu of your interface's outputs; a green ring marks a plugged jack. A port
+takes one jack, so plugging one where another was pulls the other out. PHONES is a stereo jack
+and takes two ports. 2-TRACK OUT is wired with the USB send, so it may be on several ports at once
+(click a ticked port to take it off). The stereo channels' LINE IN jacks and 2-TRACK IN pick your
+interface's inputs the same way; with only L plugged a stereo channel is mono. ROUTING shows the
+same patch as grids.
+
+The keys work as on the mixer: PHONES and CTRL ROOM play the main mix; USB/2-TR TO PHONES/CTRL RM
+adds the 2-track return beside it; FX TO CTRL RM plays the FX send instead of both;
+USB/2-TR TO MAIN MIX puts the 2-track on the main mix and mutes what 2-TRACK OUT and the USB send
+carry, so a recording can't feed back into itself.
+
+How the compressor, EQ, soft clip and fader laws sound is Sidecar's estimate until a real mixer
+is measured. `tools/q1202/MEASURING.md` in the repository is a 40-minute procedure for doing that
+with a computer, one cable and the mixer's own USB audio.
 
 ### PLUGIN HOST
 

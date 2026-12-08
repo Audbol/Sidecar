@@ -48,6 +48,19 @@ impl LdY02R {
         r
     }
 
+    /// What the MIDI asked of the automix (another console's link commands,
+    /// the memories' bulk dumps), done.
+    pub(super) fn run_midi_automix(&mut self) {
+        if !self.midi.has_automix() {
+            return;
+        }
+        self.automix_in();
+        let mut automix = std::mem::take(&mut self.automix);
+        self.with_mut(|c, _, m| m.run_automix(&mut automix, c, clock()));
+        self.automix = automix;
+        self.automix_out();
+    }
+
     /// The events the last Event Edit list asked for: their indexes into the mix.
     fn listed(&self) -> Vec<usize> {
         let (cues, kind, only) = self.listing;
@@ -66,6 +79,17 @@ pub unsafe extern "C" fn ld_y02r_automix_press(p: *mut LdY02R, key: i32) {
     guard((), || {
         p.with_automix(|a, c, _| a.press(key, c, clock()));
     });
+    // Linked consoles do the same (V2 MAN p.270): the transport, NEW, UNDO.
+    use am::Key as K;
+    let link = match key {
+        K::AutoRec | K::Rec | K::Play | K::Stop | K::Abort => Some(Link::Transport(key)),
+        K::Undo => Some(Link::AutomixUndo),
+        K::New => Some(Link::AutomixNew),
+        _ => None,
+    };
+    if let Some(l) = link {
+        p.midi.link(&l);
+    }
 }
 
 /// How key `key` shows: 0 off, 1 on, 2 flashing (REC ready).
@@ -92,7 +116,16 @@ pub unsafe extern "C" fn ld_y02r_automix_tick(p: *mut LdY02R) -> i32 {
     if p.automix.idle(now) {
         return -1; // the console isn't touched while nothing runs
     }
-    guard(None, || p.with_automix(|a, c, lib| a.tick(c, lib, now))).flatten().map_or(-1, i32::from)
+    let scene = guard(None, || p.with_automix(|a, c, lib| a.tick(c, lib, now))).flatten().map_or(-1, i32::from);
+    // The remote moves it reached go out (p.165).
+    for q in std::mem::take(&mut p.automix.remote_due) {
+        let Some(r) = q.strip.filter(|&r| r < p.midi.remotes.len()) else { continue };
+        let locate = super::mmc_locate(&p.automix);
+        for msg in p.midi.remotes[r].replay(q.number >> 7, (q.number & 0x7f) as u8, locate) {
+            p.midi.push_out(msg);
+        }
+    }
+    scene
 }
 
 /// Scene memory `scene` (0-96) was recalled on the console (a take keeps it),
@@ -164,6 +197,8 @@ pub unsafe extern "C" fn ld_y02r_automix_get(p: *mut LdY02R, what: i32, i: i32) 
     let i = usize::try_from(i).unwrap_or(usize::MAX);
     let k = |b: usize| am::kilobytes(b) as f64;
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
+    // As the page shows them (Show Compact Size).
+    let free = am::CAPACITY.saturating_sub(a.shown_used());
     match what {
         0 => a.reference as i32 as f64,
         1 => a.frames as i32 as f64,
@@ -173,12 +208,12 @@ pub unsafe extern "C" fn ld_y02r_automix_get(p: *mut LdY02R, what: i32, i: i32) 
         5 => f64::from(a.beats),
         6 => f64::from(a.note),
         7 => a.captures.get(i).copied().unwrap_or(0.0),
-        8 => k(a.used()),
-        9 => (a.free() / 1024) as f64,
-        10 => (a.free() * 100 / am::CAPACITY) as f64,
-        11 => k(am::mix_bytes(a.takes.mix())),
-        12 => k(am::mix_bytes(a.takes.undo_mix())),
-        13 => a.memories.get(i).and_then(Option::as_ref).map_or(-1.0, |m| k(am::mix_bytes(&m.mix))),
+        8 => k(a.shown_used()),
+        9 => (free / 1024) as f64,
+        10 => (free * 100 / am::CAPACITY) as f64,
+        11 => k(a.shown_size(a.takes.mix())),
+        12 => k(a.shown_size(a.takes.undo_mix())),
+        13 => a.memories.get(i).and_then(Option::as_ref).map_or(-1.0, |m| k(a.shown_size(&m.mix))),
         14 => a.position(clock()),
         15 => flag(a.takes.is_running()),
         16 => flag(a.takes.is_rec()),
@@ -187,6 +222,26 @@ pub unsafe extern "C" fn ld_y02r_automix_get(p: *mut LdY02R, what: i32, i: i32) 
         19 => flag(a.enable),
         20 => flag(a.motor),
         _ => 0.0,
+    }
+}
+
+/// The automix preferences (SETUP 4/4, `automix::Prefs`), the app's: bit 0 REC
+/// Recall Safe Faders, 1 Surround X, Y Edit, 2 Automix Store Undo, 3 Copy
+/// Initial Faders, 4 Show Compact Size.
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_automix_set_prefs(p: *mut LdY02R, bits: u32) {
+    if let Some(p) = p.as_mut() {
+        let b = |k: u32| bits >> k & 1 != 0;
+        p.automix.prefs = am::Prefs {
+            rec_safe_faders: b(0),
+            surround_xy: b(1),
+            store_undo: b(2),
+            copy_initial_faders: b(3),
+            compact_size: b(4),
+        };
     }
 }
 
@@ -316,6 +371,13 @@ pub unsafe extern "C" fn ld_y02r_automix_memory(p: *mut LdY02R, op: i32, n: i32)
         _ => false,
     };
     p.automix_out();
+    // Linked consoles store and recall too (V2 MAN p.271).
+    if done && op == 0 {
+        let title = p.automix.memories[n].as_ref().map_or_else(String::new, |m| m.title.clone());
+        p.midi.link(&Link::AutomixStore(n as u8, title));
+    } else if done && op == 1 {
+        p.midi.link(&Link::AutomixRecall(n as u8));
+    }
     done
 }
 
@@ -482,10 +544,14 @@ pub unsafe extern "C" fn ld_y02r_automix_set_event(p: *mut LdY02R, k: i32, e: *c
             let most = match q.kind {
                 am::cue::SCENE => 96,
                 am::cue::CH_LIB => 63,
+                am::cue::REMOTE => 0x3fff,
                 _ => 127,
             };
             q.number = e.number.clamp(0, most) as u16;
             q.strip = (q.kind != am::cue::SCENE).then(|| usize::try_from(e.channel).unwrap_or(0));
+            if q.kind == am::cue::REMOTE {
+                q.strip = q.strip.map(|r| r.min(3));
+            }
         } else {
             m.t = e.t.max(0.0);
             m.strip = usize::try_from(e.channel).unwrap_or(0).min(am::STRIPS - 1);
@@ -597,6 +663,75 @@ mod tests {
             ld_y02r_automix_press(p, 99);
             assert_eq!(ld_y02r_automix_tick(std::ptr::null_mut()), -1);
             ld_y02r_destroy(p);
+        }
+    }
+
+    /// Everything `p` queued to send.
+    unsafe fn sent(p: *mut LdY02R) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; 8192];
+        loop {
+            let n = ld_y02r_midi_out(p, buf.as_mut_ptr(), buf.len());
+            if n <= 0 {
+                return out;
+            }
+            out.push(buf[..n as usize].to_vec());
+        }
+    }
+
+    #[test]
+    fn linked_consoles_and_automix_dumps() {
+        let config = ConsoleConfig { profile: Profile::Yamaha02R, counts: Counts::Y02R };
+        let (ea, eb) = (Engine::new(0), Engine::new(0));
+        ea.configure(&config);
+        eb.configure(&config);
+        unsafe {
+            let (a, b) = (ld_y02r_create(&ea), ld_y02r_create(&eb));
+            let key = |k: am::Key| k as i32;
+            ld_y02r_midi_poll(a);
+            ld_y02r_midi_poll(b);
+            // Tx on the master, Rx on the slave (V2 MAN p.202).
+            ld_y02r_set_midi_flags(a, livedaw_02r::midi::flag::LINK_TX);
+            ld_y02r_set_midi_flags(b, livedaw_02r::midi::flag::LINK_RX);
+            ld_y02r_automix_press(a, key(am::Key::AutoRec));
+            ld_y02r_automix_press(a, key(am::Key::Enable)); // not a link command
+            let title = "VERSE 2";
+            ld_y02r_link_scene(a, 12, true, title.as_ptr(), title.len());
+            ld_y02r_link_scene(a, 97, false, std::ptr::null(), 0);
+            ld_y02r_automix_set_title(a, "TAKE".as_ptr(), 4);
+            assert!(ld_y02r_automix_memory(a, 0, 5));
+            let msgs = sent(a);
+            assert_eq!(msgs.len(), 4);
+            for m in &msgs {
+                ld_y02r_midi_in(b, m.as_ptr(), m.len());
+            }
+            assert_eq!(ld_y02r_automix_lit(b, key(am::Key::AutoRec)), 1, "AUTO-REC followed");
+            assert_eq!(ld_y02r_automix_lit(b, key(am::Key::Enable)), 0);
+            let text = ld_y02r_automix_text(b, 2, 5);
+            assert_eq!(text.as_ref().unwrap().0.as_str(), "TAKE", "memory 6 stored under the master's title");
+            let mut ev = LdY02REvent::default();
+            assert!(ld_y02r_event(b, &mut ev, std::ptr::null_mut(), 0));
+            assert_eq!((ev.kind, ev.value, &ev.title[..7]), (1, 12, title.as_bytes()));
+            assert!(ld_y02r_event(b, &mut ev, std::ptr::null_mut(), 0));
+            assert_eq!(ev.kind, 6, "the scene UNDO");
+            assert!(!ld_y02r_event(b, &mut ev, std::ptr::null_mut(), 0));
+            assert!(sent(b).is_empty(), "nothing goes back");
+            // The memory's dump from the slave back to the master's memory 9.
+            assert_eq!(ld_y02r_bulk(b, i32::from(b'A'), 5, false), 1);
+            let dumps = sent(b);
+            assert_eq!(dumps.len(), 1);
+            let mut d = dumps[0].clone();
+            // Renumbered (its checksum again): the master's memory 9.
+            d[15] = 9;
+            let n = d.len();
+            d[n - 2] = 0;
+            let sum: u32 = d[6..n - 2].iter().map(|&x| u32::from(x)).sum();
+            d[n - 2] = ((!sum).wrapping_add(1) & 0x7f) as u8;
+            ld_y02r_midi_in(a, d.as_ptr(), d.len());
+            let text = ld_y02r_automix_text(a, 2, 9);
+            assert_eq!(text.as_ref().unwrap().0.as_str(), "TAKE");
+            ld_y02r_destroy(a);
+            ld_y02r_destroy(b);
         }
     }
 }

@@ -126,6 +126,16 @@ public:
     std::function<void (Strip&, int stepKind, int uid)> onOpenStep;
     void setSelected (bool shouldBeSelected);
     bool isSelected() const noexcept { return selected; }
+    /** Where its meter reads (the MIXER's FADERS menu, METERS; after the fader by default). */
+    void setMeterPoint (MeterPoint);
+    MeterPoint getMeterPoint() const noexcept { return meterPoint; }
+    /** In the MIXER's gang: its name tab ringed and marked GANG. */
+    void setGanged (bool);
+    bool isGanged() const noexcept { return ganged; }
+    /** Recall safe (a scene leaves it): its name tab says SAFE. */
+    bool isShownSafe() const noexcept { return recallSafe; }
+    /** Ctrl or Shift and a tap on the name tab (the view's gang). */
+    std::function<void (Strip&)> onGangClick;
 
     ToggleKey muteKey, soloKey;
     PanControl pan;
@@ -161,7 +171,8 @@ private:
     juce::String name;
     int colour = 0;
     float shownDb = 0.0f;
-    bool selected = false, faderShown = true, knobsForced = false;
+    bool selected = false, ganged = false, recallSafe = false, faderShown = true, knobsForced = false;
+    MeterPoint meterPoint = MeterPoint::Output;
     Strip* sendDestination = nullptr;
     std::atomic<float>* sendLevel = nullptr;
     std::atomic<bool>* sendOn = nullptr;
@@ -273,6 +284,11 @@ public:
     /** 0: faders, 1: knobs, 2: none (the FADERS key's cycle). */
     void setFaderMode (int);
     bool areKnobsShown() const noexcept { return knobsShown && fadersShown; }
+    /** Where the strips' meters read (FADERS' METERS: the input, after the trim, before or after the
+        fader); kept in the app settings. */
+    void setMeterPoint (MeterPoint);
+    MeterPoint getMeterPoint() const noexcept { return meterPoint; }
+    static constexpr const char* kMeterPointSetting = "ui.universalMeterPoint";
     bool areFadersShown() const noexcept { return fadersShown; }
     /** The CHANNEL key: the selected strip's panel (ChannelPanel) across the top. */
     void setChannelShown (bool);
@@ -338,6 +354,26 @@ public:
     void chooseJumpRow();
     /** The strip before (-1) or after (1) the selected one, among the columns shown. */
     void selectNeighbour (int delta);
+
+    //==============================================================================
+    // The gang: strips whose faders, MUTE and SOLO move together (a fader by as much travel as the one moved,
+    // MUTE and SOLO to the same state as the one pressed). Ctrl or Shift and a tap on a strip's name tab puts it
+    // in, with the selected strip, or takes it out; so does the strip's menu (a right-click or a long press). It
+    // lasts until Esc or the menu's End the gang (selecting another strip keeps it, so a long press can add to it).
+    void toggleGang (Strip&);
+    void clearGang();
+    bool isGanged (const Strip&) const;
+    /** The gang's strips, in the order they joined (empty: no gang). */
+    std::vector<Strip*> getGang() const;
+
+    /** The menu of a strip's or DCA's name (a right-click, or a long press lifted without a drag): a strip's
+        Rename..., Colour and Recall safe; the user layers it can join; in a layer, a spacer before it and taking it
+        out; the gang. `slot`: its place in the layer shown (-1: none). */
+    juce::PopupMenu getStripMenu (const state::FaderRef&, int slot);
+    /** What item `item` of that menu does. */
+    void stripMenuItem (const state::FaderRef&, int slot, int item);
+    static constexpr int kStripMenuRemove = 1000, kStripMenuSpacer = 1001, kStripMenuGang = 1002, kStripMenuEndGang = 1003,
+                         kStripMenuRename = 1004, kStripMenuSafe = 1005, kStripMenuColour = 1100; // + the palette index
     /** The view's keys (see above); true if used. */
     bool handleKey (const juce::KeyPress&);
     ToggleKey& getJumpKey() noexcept { return jumpKey; }
@@ -359,6 +395,15 @@ private:
     void showSofMenu();
     void showFaderMenu();
     void connect (StripColumn&);
+    /** The gang follows a fader moved by `delta` (0 to 1 travel) or a MUTE or SOLO pressed on `strip`. */
+    void gangFader (const Strip&, double delta);
+    void gangSwitch (const Strip&, bool mute);
+    void showGang();
+    StripColumn* columnOf (const Strip&) const;
+    std::vector<state::StripRef> gang;
+    bool ganging = false;
+    MeterPoint meterPoint = MeterPoint::Output;
+    static constexpr int kMeterItems = 100;
     /** Scrolls the selected strip into view when the selection moved. */
     void revealSelection();
 
@@ -401,7 +446,7 @@ private:
     };
     Drop dropFor (juce::Point<int>) const;
     void showAddMenu (const state::FaderRef&);
-    /** The menu of a strip's or DCA's name (right-click, or a long press lifted without a drag). */
+    /** getStripMenu, shown at `screenArea`. */
     void showStripMenu (const state::FaderRef&, int slot, juce::Rectangle<int> screenArea);
     void updateEdgeScroll();
     DragPickup pickup;

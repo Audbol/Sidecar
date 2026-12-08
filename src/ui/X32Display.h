@@ -116,6 +116,23 @@ public:
     int saveSnippet (int slot, const juce::String& name);
     /** SETUP > global's INITIALIZE: 0 the console's strips, 1 the show data (asks), 2 the libraries (not done). */
     void initialize (int item);
+    /** SETUP > global's SYS CONTROL, the first encoder's GO (manual 7.5.1): 0 SHUTDOWN (Sidecar
+        saves its state and quits, as when its window closes), 1 REBOOT (the audio interface
+        closes and opens again; the show stays), 2 UPDATE FW (a newer Sidecar: its offer, or a
+        check for one), each pushed twice (the first push arms it); 3, Sidecar's own, switches
+        the surface between the X32 and the X32 COMPACT at once. */
+    void systemControl (int item);
+    static const juce::StringArray& systemControlItems();
+    /** SETUP > global's status line: what a push did or asks. */
+    const juce::String& getGlobalStatus() const noexcept { return globalStatus; }
+    /** The console's clock: the computer's, moved by SETUP > global's time and date (only
+        Sidecar's X32 screens show it; the computer's clock is never set). The offset is kept
+        in the app settings (`clockOffsetKey`, milliseconds). */
+    juce::Time consoleTime() const;
+    static constexpr const char* clockOffsetKey = "x32.clockOffsetMs";
+    /** Sets one figure of the console's clock: 0 hour (0-23), 1 minute, 2 second, 3 day,
+        4 month (1-12), 5 year; the day is kept within the month. */
+    void setConsoleTimeField (int field, int value);
     /** The screen's brightness (`/-prefs/bright`, 10-100 %), 0.1 to 1. */
     float lcdBrightness() const;
     void paintOverChildren (juce::Graphics&) override;
@@ -239,7 +256,8 @@ private:
     /** EFFECTS > home: the model the fifth encoder points at, not yet assigned (-1 none). */
     int pendingFxModel = -1;
     /** USB > config: playback folder mode (a file's end goes on to the next). */
-    bool usbFolderMode = true;
+    /** The USB player's folder mode (`/config/tape/autoplay`). */
+    bool usbFolderMode() const { return x32Value ("/config/tape/autoplay") == "ON"; }
     std::unique_ptr<juce::FileChooser> usbFolderChooser;
     /** MONITOR's source: the list's pointer (-1: at the source in use). */
     int monitorSourcePick = -1;
@@ -350,6 +368,20 @@ private:
     // armed, what it did; the brightness encoder on the LEDs.
     int initItem = 0, initArmedItem = -1;
     juce::String globalStatus;
+    // SYS CONTROL: the item the first encoder points at and the one its first GO armed;
+    // UPDATE FW's check being followed (its offer comes up when it finds a release).
+    int sysItem = 0, sysArmedItem = -1;
+    bool watchingUpdate = false;
+    // TIME | DATE: the figure being edited (-1 none; 0-2 HOUR MIN SEC, DAY MONTH YEAR),
+    // the console clock's offset from the computer's, the second last drawn.
+    int timeField = -1, dateField = -1, shownSecond = -1;
+    /** HOME's block when it holds another console's model (`foreignBlock`): a swap redraws. */
+    const void* shownForeign = nullptr;
+    void paintForeignBlock (juce::Graphics&, juce::Rectangle<float>, const models::Model&, const std::atomic<float>* values);
+    juce::int64 clockOffsetMs = 0;
+    /** The keys whose push reaches outside the app or ends it (SYS CONTROL's GO), named
+        for the monkey (the "outsideKey" property), which never presses them. */
+    void markOutsideKeys();
     bool brightnessLed = false;
     // SETUP > network: the field (address, mask, gateway) and its four numbers being edited (-1: as kept).
     int netField = 0;

@@ -7,6 +7,8 @@
 #include "ui/UpdateFlow.h"
 #include "ui/universal/Widgets.h"
 
+#include <tuple>
+
 namespace livedaw::ui::universal
 {
 
@@ -215,7 +217,7 @@ SetupView::SetupView (UiContext& c, const Theme& t)
         if (ctx.updater != nullptr)
             updateFlow::act (*ctx.updater, *this);
     };
-    copyFromKey.onClick = [this] { chooseCopySource(); };
+    copyFromKey.onClick = [this] { chooseCopySource (&copyFromKey); };
     copyFromKey.setTooltip ("Copy another console's names, preamp, EQ, dynamics, sends and faders into this one "
                             "(a console Sidecar ran before, or a show file)");
     for (auto* child : std::initializer_list<juce::Component*> { &interfaceChoice, &copyFromKey, &compensationKey, &protectionKey, &gainBypassKey,
@@ -407,6 +409,8 @@ void SetupView::paint (juce::Graphics& g)
 
 void SetupView::resized()
 {
+    if (copyPanel != nullptr)
+        copyPanel->setBounds (getLocalBounds());
     auto area = getLocalBounds().reduced (sizes::kGap, sizes::kGapSmall);
     auto tabs = area.removeFromTop (sizes::kTouch);
     // Five tabs of one width: 170 px, narrower beside the inspector in a small window.
@@ -461,7 +465,7 @@ namespace
     }
 }
 
-void SetupView::chooseCopySource()
+void SetupView::chooseCopySource (juce::Component* target, int channel)
 {
     if (ctx.engine.isRemoteControlled())
     {
@@ -474,10 +478,11 @@ void SetupView::chooseCopySource()
 
     juce::PopupMenu menu;
     menu.setLookAndFeel (&lookAndFeelFor (theme));
-    menu.addSectionHeader ("COPY FROM");
+    menu.addSectionHeader (channel > 0 ? "COPY CHANNEL " + juce::String (channel) + " FROM" : juce::String ("COPY FROM"));
+    const auto current = copyPanel != nullptr ? copyPanel->getSource().file : juce::File();
     for (int i = 0; i < kept.size(); ++i)
         menu.addItem (i + 1, "THE " + kept[i].getFileNameWithoutExtension().toUpperCase() + " (AS LEFT "
-                                 + kept[i].getLastModificationTime().formatted ("%d %b %H:%M").toUpperCase() + ")");
+                                 + kept[i].getLastModificationTime().formatted ("%d %b %H:%M").toUpperCase() + ")", true, kept[i] == current);
     if (kept.isEmpty())
         menu.addItem (-1, "NO OTHER CONSOLE YET: ONE IS KEPT WHEN SIDECAR TURNS INTO ANOTHER", false, false);
     menu.addSeparator();
@@ -485,114 +490,66 @@ void SetupView::chooseCopySource()
     menu.addItem (showFileItem, "A SHOW FILE...");
 
     juce::Component::SafePointer<SetupView> safe (this);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&copyFromKey), [safe, kept] (int item)
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target != nullptr ? target : &copyFromKey), [safe, kept, channel] (int item)
     {
         if (safe == nullptr || item == 0)
             return;
         if (item != showFileItem)
         {
             if (juce::isPositiveAndBelow (item - 1, kept.size()))
-                safe->chooseCopyWhat (kept[item - 1]);
+                safe->openCopyFrom (kept[item - 1], channel);
             return;
         }
         safe->copyChooser = std::make_unique<juce::FileChooser> ("Copy from a show", paths::documents(), juce::String ("*") + Show::fileExtension);
-        safe->copyChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe] (const juce::FileChooser& fc)
+        safe->copyChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe, channel] (const juce::FileChooser& fc)
         {
             if (safe != nullptr && fc.getResult().existsAsFile())
-                safe->chooseCopyWhat (fc.getResult());
+                safe->openCopyFrom (fc.getResult(), channel);
         });
     });
 }
 
-void SetupView::chooseCopyWhat (const juce::File& source)
+void SetupView::openCopyFrom (const juce::File& source, int channel)
 {
-    using namespace state;
-    struct Choice
+    const bool fresh = copyPanel == nullptr;
+    if (fresh)
     {
-        const char* text;
-        juce::uint32 sections;
-    };
-    static const Choice choices[] = {
-        { "NAMES, PREAMP, GATE, EQ, DYNAMICS, SENDS AND FADERS", Name | Preamp | Gate | Eq | Dynamics | Sends | Fader },
-        { "ALL OF THAT, WITH ROUTING AND GROUPS", AllSections & ~(juce::uint32) Inserts },
-        { "NAMES ONLY", Name },
-        { "GATE, EQ AND DYNAMICS ONLY", Gate | Eq | Dynamics },
-        { "FADERS AND SENDS ONLY", Fader | Sends },
-    };
-    juce::PopupMenu menu;
-    menu.setLookAndFeel (&lookAndFeelFor (theme));
-    menu.addSectionHeader ("COPY WHAT FROM " + source.getFileNameWithoutExtension().toUpperCase());
-    for (int i = 0; i < (int) std::size (choices); ++i)
-        menu.addItem (i + 1, choices[i].text);
-
-    juce::Component::SafePointer<SetupView> safe (this);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&copyFromKey), [safe, source] (int item)
-    {
-        if (safe == nullptr || ! juce::isPositiveAndBelow (item - 1, (int) std::size (choices)))
-            return;
-        const auto& c = choices[item - 1];
-        juce::String text ("Copy " + juce::String (c.text).toLowerCase() + " from " + source.getFileNameWithoutExtension()
-                           + " into this console?\n\nEach channel, bus, main and matrix goes onto the one with the same number here. "
-                             "Effects and scenes stay as they are. UNDO COPY takes it back.");
-        auto options = juce::MessageBoxOptions().withTitle ("COPY FROM").withButton ("COPY");
-        const bool eq = (c.sections & (state::Eq | state::Gate | state::Dynamics)) != 0;
-        if (eq)
+        copyPanel = std::make_unique<CopyFromPanel> (ctx, theme);
+        copyPanel->onClose = [this]
         {
-            // FIT TO THIS CONSOLE (COPY) or KEEP THEIRS.
-            text << "\n\nAn EQ, gate or compressor this console doesn't have is set on its own: the EQ as close to the other "
-                    "console's curve as it gets, the gate and compressor with their threshold, ratio and times. "
-                    "KEEP THEIRS keeps the other console's instead: exact, but only the Universal Mixer can edit them.";
-            options = options.withButton ("COPY, KEEP THEIRS");
-        }
-        // CANCEL last: it is also what Escape gives (0).
-        juce::AlertWindow::showAsync (options.withMessage (text).withButton ("CANCEL").withAssociatedComponent (safe.getComponent()),
-                                      [safe, source, eq, sections = c.sections, what = juce::String (c.text).toLowerCase()] (int result)
-                                      {
-                                          if (safe != nullptr && (result == 1 || (eq && result == 2)))
-                                              safe->copyFrom (source, sections, what, result == 2);
-                                      });
-    });
+            // After the key's own click has finished with it.
+            juce::Component::SafePointer<SetupView> safe (this);
+            juce::MessageManager::callAsync ([safe]
+            {
+                if (safe != nullptr)
+                    safe->closeCopyFrom();
+            });
+        };
+        // Another source, keeping what is ticked (and a strip's one channel).
+        copyPanel->onChooseSource = [this] (juce::Component& key) { chooseCopySource (&key, 0); };
+        addAndMakeVisible (*copyPanel);
+    }
+    const bool single = ! fresh && ! copyPanel->isAllChannels();
+    const auto keepRange = std::make_tuple (copyPanel->getFirst(), copyPanel->getLast(), copyPanel->getOnto());
+    copyPanel->setSource (source);
+    if (channel > 0)
+        copyPanel->setSingleChannel (channel);
+    else if (single)
+    {
+        // Another source for the same range.
+        copyPanel->setAllChannels (false);
+        copyPanel->setChannelRange (std::get<0> (keepRange), std::get<1> (keepRange), std::get<2> (keepRange));
+    }
+    copyPanel->setBounds (getLocalBounds());
+    copyPanel->toFront (true);
+    if (onCopyFromOpened)
+        onCopyFromOpened();
 }
 
-void SetupView::copyFrom (const juce::File& source, juce::uint32 sections, const juce::String& what, bool keepTheirs)
+void SetupView::closeCopyFrom()
 {
-    const auto r = ctx.show.copyFrom (source, sections, 0x1fu | (keepTheirs ? Show::copyKeepTheirs : 0u));
-    if (r.strips < 0)
-    {
-        notice (*this, "COPY FROM", "Nothing was copied: " + r.error);
-        ctx.log.warning ("COPY FROM " + source.getFileName() + ": " + r.error);
-        return;
-    }
-    if (ctx.structureChanged)
-        ctx.structureChanged();
-    ctx.log.info ("Copied " + what + " from " + r.source + " (" + source.getFileName() + ") onto " + juce::String (r.strips) + " strips");
-    for (const auto& line : r.leftOut)
-        ctx.log.info ("COPY FROM left out: " + line);
-    for (const auto& line : r.notes)
-        ctx.log.info ("COPY FROM: " + line);
-
-    juce::String text;
-    text << "Copied " << what << " from the " << r.source << " onto " << r.strips << " strips.";
-    if (! r.notes.isEmpty())
-        text << "\n\n" << r.notes.joinIntoString ("\n");
-    if (! r.leftOut.isEmpty())
-        text << "\n\nLeft out, with no place in this console:\n" << r.leftOut.joinIntoString ("\n");
-    juce::Component::SafePointer<SetupView> safe (this);
-    // UNDO COPY first: the last key (OK) is also what Escape gives (0).
-    juce::AlertWindow::showAsync (juce::MessageBoxOptions().withTitle ("COPY FROM").withMessage (text).withButton ("UNDO COPY").withButton ("OK").withAssociatedComponent (this),
-                                  [safe] (int result)
-                                  {
-                                      if (safe == nullptr || result != 1)
-                                          return;
-                                      // UNDO COPY (the copy set the step back first).
-                                      if (safe->ctx.show.canUndoRecall())
-                                      {
-                                          safe->ctx.show.undoRecall();
-                                          if (safe->ctx.structureChanged)
-                                              safe->ctx.structureChanged();
-                                          safe->ctx.log.info ("COPY FROM undone");
-                                      }
-                                  });
+    copyPanel.reset();
+    refresh();
 }
 
 } // namespace livedaw::ui::universal

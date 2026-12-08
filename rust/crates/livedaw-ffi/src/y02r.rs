@@ -15,6 +15,7 @@ use super::promix::scene_engine;
 use super::session::{str_arg, LdShow, LdString};
 use livedaw_02r::automix::{self as am, Automix};
 use livedaw_02r::library::{Kind, Library, CHANNEL_PROGRAMS, PROGRAMS};
+use livedaw_02r::midi::link::{Link, UNDO_SCENE};
 use livedaw_02r::midi::{Event, Midi, Setup};
 use livedaw_02r::state::{FADERS, MEMBERS};
 use livedaw_02r::{params, Console, State, Y2Strip};
@@ -63,8 +64,21 @@ impl LdY02R {
                 self.version = version;
             }
         }
-        let mut c = Console::new(engine, &mut self.state);
-        Some(f(&mut c, &mut self.library, &mut self.midi))
+        let r = {
+            let mut c = Console::new(engine, &mut self.state);
+            f(&mut c, &mut self.library, &mut self.midi)
+        };
+        self.remotes_from_state();
+        Some(r)
+    }
+
+    /// MIDI 5/5's remotes as the state has them (a recalled scene or a show
+    /// may have changed them; V2 MAN p.201).
+    fn remotes_from_state(&mut self) {
+        use livedaw_02r::midi::remote::Config;
+        for (m, s) in self.midi.remotes.iter_mut().zip(&self.state.remotes) {
+            m.configure(s.on, Config::of_index(usize::from(s.config)), s.channel, s.device, s.gm_cc);
+        }
     }
 
     /// As `with`, then the state written back to the engine.
@@ -129,6 +143,7 @@ pub unsafe extern "C" fn ld_y02r_midi_in(p: *mut LdY02R, bytes: *const u8, len: 
     }
     guard((), || {
         p.with_mut(|c, lib, m| m.receive(c, lib, &msg));
+        p.run_midi_automix();
     });
 }
 
@@ -185,10 +200,11 @@ pub unsafe extern "C" fn ld_y02r_midi_out(p: *mut LdY02R, out: *mut u8, max: usi
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LdY02REvent {
-    /// 0 recall scene `value` (1-96), 1 store into scene `value`, 2 a request
-    /// for scene `value`'s dump, 3 a dump of scene `value` (its bytes in the
-    /// buffer, `size` of them; its title in `title`), 4 key remote `value`
-    /// (`data` 1 on), 5 encoder `value` by `data` steps.
+    /// 0 recall scene `value` (1-96), 1 store into scene `value` (a link
+    /// message's title in `title`, else empty), 2 a request for scene `value`'s
+    /// dump, 3 a dump of scene `value` (its bytes in the buffer, `size` of them;
+    /// its title in `title`), 4 key remote `value` (`data` 1 on), 5 encoder
+    /// `value` by `data` steps, 6 recall the scene UNDO (a link message).
     pub kind: i32,
     pub value: i32,
     pub data: i32,
@@ -208,7 +224,14 @@ pub unsafe extern "C" fn ld_y02r_event(p: *mut LdY02R, out: *mut LdY02REvent, by
     let ev = |kind: i32, value: i32, data: i32| LdY02REvent { kind, value, data, ..Default::default() };
     *out = match e {
         Event::RecallScene(s) => ev(0, s as i32, 0),
-        Event::StoreScene(s) => ev(1, s as i32, 0),
+        Event::RecallUndo => ev(6, 0, 0),
+        Event::StoreScene(s, title) => {
+            let mut e = ev(1, s as i32, 0);
+            for (d, b) in e.title.iter_mut().zip(title.bytes().take(16)) {
+                *d = b;
+            }
+            e
+        }
         Event::SceneDumpRequest(s) => ev(2, s as i32, 0),
         Event::SceneDump(s, title, data) => {
             let n = data.len().min(max);
@@ -298,7 +321,45 @@ pub unsafe extern "C" fn ld_y02r_show_scene_bytes(p: *mut LdY02R, s: *mut LdShow
 pub unsafe extern "C" fn ld_y02r_bulk(p: *mut LdY02R, kind: i32, number: i32, request: bool) -> i32 {
     let Some(p) = p.as_mut() else { return 0 };
     let (Ok(kind), number) = (u8::try_from(kind), u8::try_from(number).ok()) else { return 0 };
-    guard(None, || p.with(|c, lib, midi| midi.bulk(c, lib, kind, number, request) as i32)).unwrap_or(0)
+    guard(0, || {
+        let n = p.with(|c, lib, midi| midi.bulk(c, lib, kind, number, request) as i32).unwrap_or(0);
+        // The automix memories' dumps (`A`).
+        p.run_midi_automix();
+        n
+    })
+}
+
+/// The preferences the MIDI follows (`livedaw_02r::midi::flag`: 1 Tx 02R Link
+/// Message, 2 Rx 02R Link Message, 4 Compact Automix Bulk, 8 Compact Scene Bulk,
+/// 16 Transmit Key Remote).
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_set_midi_flags(p: *mut LdY02R, flags: u32) {
+    if let Some(p) = p.as_mut() {
+        p.midi.flags = flags;
+    }
+}
+
+/// Scene memory `scene` (0-96; 97 the scene UNDO) was recalled on the
+/// console's panel, or (`stored`, 1-96) stored titled `title`: the 02R link
+/// message while Tx 02R Link Message is on (V2 MAN p.270). Not for a recall
+/// the MIDI asked for (another console's own).
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null); `title` holds `len` bytes of UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_link_scene(p: *mut LdY02R, scene: i32, stored: bool, title: *const u8, len: usize) {
+    let Some(p) = p.as_mut() else { return };
+    let title = str_arg(title, len).into_owned();
+    let l = match scene {
+        1..=96 if stored => Link::SceneStore(scene as u8, title),
+        0..=96 if !stored => Link::SceneRecall(scene as u8),
+        97 if !stored => Link::SceneRecall(UNDO_SCENE),
+        _ => return,
+    };
+    p.midi.link(&l);
 }
 
 /// Queues a bulk dump of scene `scene` (1-96) titled `title`, holding `data`
@@ -489,6 +550,10 @@ pub unsafe extern "C" fn ld_y02r_recall(p: *mut LdY02R, kind: i32, n: i32, strip
     })
     .unwrap_or(false);
     let programs = if kind == 3 { CHANNEL_PROGRAMS } else { PROGRAMS };
+    if done {
+        // Its type 24 message (MAN p.211), the UNDO's too.
+        p.midi.library_tx(kind as u8, n, strip, false);
+    }
     if done && n < programs {
         // A take keeps it (V2 MAN p.139).
         let cue = [am::cue::EQ_LIB, am::cue::DY_LIB, am::cue::EF_LIB, am::cue::CH_LIB][kind.clamp(0, 3) as usize];
@@ -525,7 +590,7 @@ pub unsafe extern "C" fn ld_y02r_clear_program(p: *mut LdY02R, kind: i32, n: i32
 pub unsafe extern "C" fn ld_y02r_store(p: *mut LdY02R, kind: i32, n: i32, strip: i32, name: *const u8, len: usize) -> bool {
     let (Some(p), Ok(n), Ok(strip)) = (p.as_mut(), usize::try_from(n), usize::try_from(strip)) else { return false };
     let name = str_arg(name, len);
-    guard(None, || {
+    let done = guard(None, || {
         p.with_mut(|c, lib, _| match kind {
             0 => params::strip(strip).is_some_and(|s| c.store_eq(lib, s, n, &name)),
             1 => params::strip(strip).is_some_and(|s| c.store_dyn(lib, s, n, &name)),
@@ -534,7 +599,11 @@ pub unsafe extern "C" fn ld_y02r_store(p: *mut LdY02R, kind: i32, n: i32, strip:
             _ => false,
         })
     })
-    .unwrap_or(false)
+    .unwrap_or(false);
+    if done {
+        p.midi.library_tx(kind as u8, n, strip, true);
+    }
+    done
 }
 
 /// ABI 49: clears channel program `n` (0-63) into its UNDO (V2 MAN p.49);
@@ -600,6 +669,144 @@ pub unsafe extern "C" fn ld_y02r_cc_target(p: *const LdY02R, cc: i32) -> i32 {
     let t = p.midi.cc_map.map.get(cc).copied().flatten();
     let b = livedaw_02r::midi::CcTarget::to_bytes(t);
     i32::from(b[0]) | i32::from(b[1]) << 8
+}
+
+/// MIDI 4/5's INITIALIZE (V2 p.164): the whole map as preset `which` has it
+/// (0 Programmable Mixer 01, 1 02R, 2 03D).
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_cc_preset(p: *mut LdY02R, which: i32) {
+    use livedaw_02r::midi::{CcMap, CcPreset};
+    let Some(p) = p.as_mut() else { return };
+    let preset = match which {
+        0 => CcPreset::ProMix01,
+        2 => CcPreset::Y03D,
+        _ => CcPreset::Y02R,
+    };
+    p.midi.cc_map = CcMap::preset(preset);
+}
+
+/// MIDI 5/5's REMOTE `r` (0-3): on or off, its configuration (`remote::Config`'s
+/// order: 0 BUS/AUX MASTER, 1 MMC, 2 Programmable Mixer 01, 3 02R, 4 03D, 5 GM,
+/// 6 XG, 7 ProR3, 8 REV500, 9 DAW), MIDI channel (0-15), MMC device number and
+/// the GM page's controller.
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_remote_set(p: *mut LdY02R, r: i32, on: bool, config: i32, channel: i32, device: i32, gm_cc: i32) {
+    use livedaw_02r::midi::remote::Config;
+    use livedaw_02r::state::RemoteSet;
+    let (Some(p), Ok(r)) = (p.as_mut(), usize::try_from(r)) else { return };
+    if r >= p.midi.remotes.len() {
+        return;
+    }
+    let set = RemoteSet {
+        on,
+        config: config.clamp(0, 9) as u8,
+        channel: channel.clamp(0, 15) as u8,
+        device: device.clamp(0, 127) as u8,
+        gm_cc: gm_cc.clamp(0, 127) as u8,
+    };
+    // The state, so scenes and the show keep it (V2 MAN p.201); the remote follows it.
+    if guard(None, || p.with_mut(|c, _, _| c.state.remotes[r] = set)).is_none() {
+        p.midi.remotes[r].configure(on, Config::of_index(usize::from(set.config)), set.channel, set.device, set.gm_cc);
+    }
+}
+
+/// REMOTE `r`'s settings into `out` (five: on, configuration, MIDI channel,
+/// MMC device number, GM controller) as the state has them: a recalled scene
+/// brings its own. False if there is no such remote or the console isn't an 02R.
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null); `out` holds five.
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_remote_get(p: *mut LdY02R, r: i32, out: *mut i32) -> bool {
+    let (Some(p), Ok(r)) = (p.as_mut(), usize::try_from(r)) else { return false };
+    if out.is_null() || r >= p.midi.remotes.len() {
+        return false;
+    }
+    let Some(s) = guard(None, || p.with(|c, _, _| c.state.remotes[r])) else { return false };
+    let v = [i32::from(s.on), i32::from(s.config), i32::from(s.channel), i32::from(s.device), i32::from(s.gm_cc)];
+    std::ptr::copy_nonoverlapping(v.as_ptr(), out, v.len());
+    true
+}
+
+/// A panel control operated while REMOTE `r` has the panel: `kind` 0 a fader,
+/// 1 an encoder (to `value`, 0-127), 2 a fader's [ON], 3 an encoder's [ON]
+/// (pressed); `i` its number. Its messages go out; false if the remote
+/// doesn't take that control.
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_remote_operate(p: *mut LdY02R, r: i32, kind: i32, i: i32, value: i32) -> bool {
+    use livedaw_02r::midi::remote::Control;
+    let (Some(p), Ok(r), Ok(i)) = (p.as_mut(), usize::try_from(r), usize::try_from(i)) else { return false };
+    let Some(c) = Control::of(kind, i) else { return false };
+    let _ = p.with(|_, _, _| ()); // a recalled scene's remotes
+    if !p.midi.remotes.get(r).is_some_and(|x| x.on && x.handles(c)) {
+        return false;
+    }
+    p.automix_in();
+    for msg in p.midi.remotes[r].operate(c, value, mmc_locate(&p.automix)) {
+        p.midi.push_out(msg);
+    }
+    // A take keeps it (V2 MAN p.147).
+    let kept = p.midi.remotes[r].recorded(c);
+    p.automix.remote_operated(r, c.code(), kept);
+    p.automix_out();
+    true
+}
+
+/// MMC's locate points (p.168): the automix's capture buffers at its frame
+/// rate, as (hours, minutes, seconds, frames, rate code).
+pub(crate) fn mmc_locate(a: &livedaw_02r::automix::Automix) -> impl Fn(usize) -> Option<[u8; 5]> {
+    use livedaw_02r::automix::Frames;
+    let (frames, captures) = (a.frames, a.captures);
+    move |k: usize| {
+        let t = *captures.get(k)?;
+        let (label, fps) = (frames.label(t), frames.nominal());
+        let s = label / fps;
+        let rate = match frames {
+            Frames::F24 => 0,
+            Frames::F25 => 1,
+            Frames::F30D => 2,
+            Frames::F30 => 3,
+        };
+        Some([((s / 3600) % 24) as u8, ((s / 60) % 60) as u8, (s % 60) as u8, (label % fps) as u8, rate])
+    }
+}
+
+/// What control `kind`/`i` shows while REMOTE `r` has the panel: a value
+/// (0-127), an [ON]'s 1 or 0; -1 if the remote doesn't take it.
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_remote_value(p: *const LdY02R, r: i32, kind: i32, i: i32) -> i32 {
+    use livedaw_02r::midi::remote::Control;
+    let (Some(p), Ok(r), Ok(i)) = (p.as_ref(), usize::try_from(r), usize::try_from(i)) else { return -1 };
+    match (p.midi.remotes.get(r), Control::of(kind, i)) {
+        (Some(x), Some(c)) if x.on => x.value(c),
+        _ => -1,
+    }
+}
+
+/// REMOTE `r`'s RCL (program change `pgm`, 0-127) or, `pgm` -1, its CONNECT.
+///
+/// # Safety
+/// `p` is from `ld_y02r_create` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn ld_y02r_remote_send(p: *mut LdY02R, r: i32, pgm: i32) {
+    let (Some(p), Ok(r)) = (p.as_mut(), usize::try_from(r)) else { return };
+    let Some(x) = p.midi.remotes.get(r).filter(|x| x.on) else { return };
+    let msgs = if pgm < 0 { x.connect() } else { x.recall(pgm.clamp(0, 127) as u8) };
+    for msg in msgs {
+        p.midi.push_out(msg);
+    }
 }
 
 /// Sets it (0: none).
@@ -860,6 +1067,34 @@ mod recall_tests {
             ld_y02r_after_recall(p);
             assert_eq!(fader(0), 0.0);
             ld_show_destroy(s);
+            ld_y02r_destroy(p);
+        }
+    }
+
+    #[test]
+    fn scenes_keep_the_remotes() {
+        let e = Engine::new(0);
+        e.configure(&ConsoleConfig { profile: Profile::Yamaha02R, counts: Counts::Y02R });
+        unsafe {
+            let p = ld_y02r_create(&e);
+            ld_y02r_remote_set(p, 1, true, 5, 3, 127, 91); // REMOTE 2: GM on MIDI channel 4
+            let mut out = [0i32; 5];
+            assert!(ld_y02r_remote_get(p, 1, out.as_mut_ptr()));
+            assert_eq!(out, [1, 5, 3, 127, 91]);
+            let text = e.console_text().0;
+            assert!(text.contains("remotes=0 0 1 127 10 1 5 3 127 91 "), "{text}");
+            assert_eq!(ld_y02r_remote_value(p, 1, 0, 0), 100, "GM's part 1 has the fader");
+            // A scene without them: REMOTE 2 off, the panel the 02R's.
+            ld_y02r_set_state_text(p, "".as_ptr(), 0);
+            assert!(ld_y02r_remote_get(p, 1, out.as_mut_ptr()));
+            assert_eq!(out, [0, 0, 1, 127, 10]);
+            assert_eq!(ld_y02r_remote_value(p, 1, 0, 0), -1);
+            // Recalled again (the engine's text, as a scene recall sets it).
+            e.set_console_text(&text);
+            assert!(ld_y02r_remote_get(p, 1, out.as_mut_ptr()));
+            assert_eq!(out[..2], [1, 5]);
+            assert!(ld_y02r_remote_operate(p, 1, 0, 0, 90));
+            assert!(!ld_y02r_remote_get(p, 4, out.as_mut_ptr()));
             ld_y02r_destroy(p);
         }
     }

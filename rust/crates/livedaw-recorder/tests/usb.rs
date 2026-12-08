@@ -212,6 +212,41 @@ fn rec_meters_and_taps() {
     assert_eq!(d.rec_level(1), 0.0, "peak since the last read");
 }
 
+#[test]
+fn rec_trim_scales_the_meter_and_the_file() {
+    let d = deck();
+    for port in 0..4 {
+        assert_eq!(d.rec_trim(port), 0.0, "no trim by default");
+    }
+    d.set_rec_trim(0, 6.0);
+    d.set_rec_trim(1, -6.0);
+    assert_eq!(d.rec_trim(0), 6.0);
+    d.set_rec_trim(2, 99.0);
+    assert_eq!(d.rec_trim(2), 24.0, "kept within range");
+    d.set_rec_trim(2, f32::NAN);
+    assert_eq!(d.rec_trim(2), 0.0, "nonsense is no trim");
+    assert_eq!(d.rec_trim(9), 0.0, "no such port");
+
+    let x = vec![0.25f32; BLOCK];
+    chunk(&d, BLOCK, &[Some(&x), Some(&x), Some(&x), None]);
+    let up = 10f32.powf(6.0 / 20.0);
+    assert!((d.rec_level(0) - 0.25 * up).abs() < 1e-6, "the meter reads after the trim");
+    assert!((d.rec_level(1) - 0.25 / up).abs() < 1e-6);
+    assert_eq!(d.rec_level(2), 0.25);
+
+    let dir = temp_dir("trim");
+    let path = dir.join("R_trim.wav");
+    d.record(&path, RecFormat { channels: 2, bits: 24, ..Default::default() }).unwrap();
+    chunk(&d, BLOCK, &[Some(&x), Some(&x), None, None]);
+    d.stop_recording();
+    chunk(&d, BLOCK, &SILENT);
+    settle(&d);
+    let (_, chans) = read_wav(&path);
+    assert!(chans[0].iter().all(|v| (v - 0.25 * up).abs() < 1e-5), "left trimmed up 6 dB");
+    assert!(chans[1].iter().all(|v| (v - 0.25 / up).abs() < 1e-5), "right trimmed down 6 dB");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // ---- player -------------------------------------------------------------------------------
 
 /// Writes a 16-bit clip of `frames` whose samples encode (clip, channel, frame).

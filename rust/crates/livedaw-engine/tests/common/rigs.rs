@@ -102,6 +102,14 @@ impl Rig {
         let config = console.config();
         let engine = Arc::new(Engine::new(num_workers));
         engine.configure(&config);
+        // An X32's card is the computer's interface (INTERFACE 1-32), which the
+        // rig's wiring (`prepare`) also puts on the console's own ports: the
+        // card's factory outputs would play outputs 1-16 a second time. The rig
+        // renders the console's own ports, as it always did.
+        if console == Console::X32 {
+            let card = livedaw_engine::profile::x32_ports::CARD;
+            (card..card + 32).for_each(|port| engine.output_patch().set(port, -1));
+        }
         let host = console == Console::Host64;
         let channels = engine.strips(StripKind::Channel);
         let in_ports = if host { channels.len() + 2 } else { channels.len().next_power_of_two().max(32) };
