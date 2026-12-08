@@ -10,6 +10,7 @@
 - dLive: Setup held (or a right-click) on the Preamp tab turns ABCD on or off on every channel; on a channel's Routing page it opens the Direct Out's Follow options.
 - dLive: Tie Lines patch input sockets straight onto outputs; Virtual SoundCheck plays the recorder's playback channels into the input channels (1:1 by default), with a per-channel key on the Preamp tab.
 - dLive: help for each MixRack tab.
+- dLive: Surface Preferences' No Sends On Faders works: a mix's Mix key then selects the mix and leaves the faders as they are.
 - dLive: the surfaces' Talk keys follow the talk Switch Mode (Auto holds or latches, Push holds, Latch toggles).
 - dLive: changing the Main mode (say 5.1 to LCR+) no longer warns about Mains it drops.
 - dLive: the RackUltra card's 8 stereo UFX sends (after the mixes, outside the 64) and FX returns 17-24 are strips of their own; each UFX send feeds its UFX engine (FX 17-24). Older dLive shows get them on loading.
@@ -22,7 +23,8 @@
 - Done: Scenes/I-O: Tie Lines and Virtual SoundCheck (Record Send stays dimmed).
 - Found already done: Bank as columns (commit 2669e0f); Help (HelpPanel exists).
 - Done (engine side): RackUltra's 8 extra stereo send mixes and 8 return channels as strips (bus slots `DLiveLayout::ufx_at()`.., aux slots 16-23, labels UFX/UFXR, names UFX1/Ufx1Rtn). Not done: their MIDI-over-TCP addresses (the protocol puts UFX sends/returns at N+4; note numbers unknown here), and a Mixer Config change still resets the UFX sends with the mixes.
-- Left: the still-dimmed items list; Actions.
+- Dimmed items: No Sends On Faders is now backed (a Sidecar setting, `dlive.noSendsOnFaders`). Still dimmed: Global Tap Tempo, Mix Follows Input PAFL (meaning not clear from the guide), PAFL Number, Display Parameter Values On LCD, Roles, Dimmer, DCA/MCA Spills, Metering Ballistics, Network, Target MixRack, Date/Time, Calibration, Diagnostic, Security, factory libraries, Allow Surface Only Recall.
+- Left: the other dimmed items; Actions (no public description); keeping the UFX sends through a Mixer Config change (see the question below).
 
 ## Completion estimate
 
@@ -41,6 +43,7 @@ About 95 % (was 93 %): every screen in the guide has a page and the RackUltra se
 
 ## Test status
 
+- No Sends On Faders (2026-12-08, slot `dlive`): build OK, "Universal Mixer screenshots" all pass (C++ only; no Rust change).
 - Verified 2026-12-08 on slot `dlive` (whole branch plus this commit): build OK; "Universal Mixer screenshots" and "Universal Mixer UI" all pass; `cargo test --release --no-fail-fast -p livedaw-engine -p livedaw-ffi -p livedaw-session -p livedaw-ahmidi` all pass after the fixes below (dlive_ufx and null_render rerun alone).
 - Fixed from the first run: the old `gang::load` compile error was already gone; the gang scene test stored into a scene that didn't exist (now adds its own); 5.1 to LCR+ warned "Unknown main skipped" (engine fix); `analyser::tests::the_thread_publishes_bands` failed once under load and passed on the rerun.
 - null_reference.txt: only the dLive line is new (148 ports: the 16 new stereo strips' outputs; the rig sends every channel to every mix and every mix to LR, so the UFX sends change the LR). The X32 line the server wrote differed only within the test's tolerance and was not taken.

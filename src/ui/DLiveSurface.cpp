@@ -1852,6 +1852,8 @@ void DLiveSurface::setRotaryFunction (RotaryFunction f)
 
 void DLiveSurface::setMixOnFaders (int bus)
 {
+    if (dl::selectInsteadOfSends (ctx, bus))
+        return;
     mixBus = bus;
     bindStrips();
 }
