@@ -697,7 +697,13 @@ void Display::buildHome()
     auto& lock = add (Field::Button, next(), "Lock");
     lock.press = [this] { setLocked (true); };
     add (Field::Button, next(), "Change User").enabled = false; // Sidecar has no users
-    add (Field::Button, next(), "Brightness").enabled = false;  // nor a backlight
+    // Brightness: straight to Surface Prefs (p.92).
+    add (Field::Button, next(), "Brightness").press = [this]
+    {
+        setupTab = 1;
+        surfaceTab = 3;
+        showScreen (Screen::Setup);
+    };
 }
 
 void Display::buildBank()
@@ -2351,6 +2357,12 @@ void Display::paint (juce::Graphics& g)
         g.setColour (juce::Colours::black.withAlpha (0.75f));
         g.fillRect (getLocalBounds().withTrimmedTop (kTitleBar));
         text (g, getLocalBounds().toFloat().withTrimmedTop ((float) kTitleBar), "Locked: touch to unlock", 22.0f, juce::Colours::white);
+    }
+    // Surface Prefs' Touchscreen brightness: the backlight dims.
+    if (const float backlight = brightness::level (ctx.settings, brightness::Touchscreen); backlight < 1.0f)
+    {
+        g.setColour (juce::Colours::black.withAlpha (1.0f - backlight));
+        g.fillAll();
     }
 }
 

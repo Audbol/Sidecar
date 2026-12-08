@@ -255,6 +255,22 @@ namespace delayunits
     juce::String temperatureText (juce::PropertiesFile&);
 } // namespace delayunits
 
+/** Surface Prefs' Brightness (p.92), kept in the app settings, 0 to 100 % in steps of 5: the
+    touchscreen, the surface's LEDs (keys, rotary centres, meters), the strip LCDs, and the light
+    bar under the screen, its brightness and its colour (balance: 0 cool, 100 warm). */
+namespace brightness
+{
+    enum Setting { Touchscreen, Leds, Lcds, LightBar, Balance, numSettings };
+    const char* key (int setting);
+    /** 0 to 100; all 100 but the balance, 50, until set. */
+    int percent (juce::PropertiesFile&, int setting);
+    void setPercent (juce::PropertiesFile&, int setting, int percent);
+    /** How bright a setting draws: never quite dark, as a backlight at its lowest. */
+    float level (juce::PropertiesFile&, int setting);
+    /** The light bar's colour at a balance: `normal` at 50, bluer below, warmer above. */
+    juce::Colour lightBarColour (juce::Colour normal, int balance);
+} // namespace brightness
+
 /** The scene recall filters (Reference Guide pp.71, 74-77; `livedaw_session::sq_scenes`): a
     filter blocks, per type, a mask of its items. The bits are the session's. */
 namespace sqfilter
@@ -406,6 +422,8 @@ public:
     std::function<void (int band)> onPeqBand;
     /** A Setup page changed what the surface shows. */
     std::function<void()> onSurfaceChanged;
+    /** Surface Prefs' Brightness changed (p.92): the surface redraws its lights. */
+    std::function<void()> onBrightnessChanged;
     /** Utility > Data's "USB" (pp.80-82): the folder its shows and scenes are kept in.
         Sidecar's Library folder (Documents/Sidecar/Library) until set. */
     void setDataFolder (const juce::File&);

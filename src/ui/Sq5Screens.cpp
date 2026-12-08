@@ -225,6 +225,35 @@ namespace delayunits
     }
 } // namespace delayunits
 
+namespace brightness
+{
+    const char* key (int setting)
+    {
+        static const char* const keys[] = { "sq5.prefs.brightTouchscreen", "sq5.prefs.brightLeds", "sq5.prefs.brightLcds",
+                                            "sq5.prefs.lightBar", "sq5.prefs.lightBarBalance" };
+        return keys[juce::jlimit (0, numSettings - 1, setting)];
+    }
+
+    int percent (juce::PropertiesFile& settings, int setting)
+    {
+        return juce::jlimit (0, 100, settings.getIntValue (key (setting), setting == Balance ? 50 : 100));
+    }
+
+    void setPercent (juce::PropertiesFile& settings, int setting, int value) { settings.setValue (key (setting), juce::jlimit (0, 100, value)); }
+
+    float level (juce::PropertiesFile& settings, int setting)
+    {
+        const float p = (float) percent (settings, setting) / 100.0f;
+        return setting == LightBar ? p : 0.2f + 0.8f * p; // the light bar goes out; a backlight dims
+    }
+
+    juce::Colour lightBarColour (juce::Colour normal, int balance)
+    {
+        const float t = (float) (juce::jlimit (0, 100, balance) - 50) / 50.0f;
+        return t < 0.0f ? normal.interpolatedWith (juce::Colour (0xff5fa8ff), -t) : normal.interpolatedWith (juce::Colour (0xffffd8a0), t);
+    }
+} // namespace brightness
+
 namespace soft
 {
     juce::StringArray typeNames()
@@ -2247,9 +2276,22 @@ void Display::buildSurfaceSetup()
             .enabled = delayunits::isDistance (delayunits::units (ctx.settings));
         const float bx = x0 + 370.0f;
         add (Field::Header, { bx, top - 4, body.getRight() - bx, 18 }, "Brightness");
+        // Brightness: 0 to 100 % in steps of 5, as Sidecar draws the screen, the lights and the strips.
         int r = 0;
         for (const char* name : { "Touchscreen", "LEDs", "Channel Strip LCDs", "Light Bar Brightness", "Light Bar Balance" })
-            add (Field::Value, { bx + 34.0f, top + 20.0f + (float) r++ * 56.0f, 150, 46 }, name).enabled = false;
+        {
+            const int setting = r;
+            addValue ({ bx + 34.0f, top + 20.0f + (float) r++ * 56.0f, 150, 46 }, name,
+                      choiceBinding (name, 21, [this, setting] { return brightness::percent (ctx.settings, setting) / 5; },
+                                     [this, setting] (int v)
+                                     {
+                                         brightness::setPercent (ctx.settings, setting, v * 5);
+                                         if (onBrightnessChanged)
+                                             onBrightnessChanged();
+                                         repaint();
+                                     },
+                                     [] (int v) { return juce::String (v * 5) + " %"; }));
+        }
         return;
     }
 
