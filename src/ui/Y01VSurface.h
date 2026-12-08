@@ -229,6 +229,8 @@ namespace y01v
         /** SETUP page 2's SOLO (ENABLE) and SEL MODE (LAST SOLO: one at a time). */
         bool isSoloEnabled() const noexcept { return panel.soloOn; }
         bool isLastSolo() const noexcept { return panel.lastSolo; }
+        /** Both, as a linked 01V sets them (disabling clears the solos). */
+        void setSoloSettings (bool enabled, bool lastSolo);
         /** The groups and pairs at work: the surface's timer calls it. */
         void tickLinks();
         /** The pairs' linked values again (the structure changed). */
@@ -629,6 +631,12 @@ private:
     /** Type 0x03's screen (0-17) and page, its fader mode, and a function call's channel (0-30). */
     void callScreen (int channel, int lcd, int page);
     Strip* functionChannelStrip (int channel) const;
+    /** The link port (type 0x04): the screen as (fader mode * 32 + screen) * 8 + page, and the
+        solo mode's bits; what changed here goes to the linked 01V, what it sends is taken. */
+    int linkedScreenCode() const;
+    int linkedSoloBits() const;
+    void linkTick();
+    int linkedScreen = -1, linkedSolo = -1;
     /** The 15/16 - 2TR IN switch (p.77): CH 15/16 take the 2TR IN jacks. */
     void pressTwoTrack();
     y01v::Key& key (const juce::String& name, juce::Colour face, bool led, juce::Rectangle<int>);

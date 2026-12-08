@@ -1578,6 +1578,17 @@ public:
             skin.midiCall (8, 6, 6);
             expect (skin.getFaderMode() == FaderMode::Home);
             expect (rig.selected == channels[0].get());
+            // A linked 01V's screen (type 0x04): AUX 2's fader mode, EQ/ATT's page 2; its solo mode.
+            skin.midiCall (10, 2, 11 * 8 + 1);
+            expect (skin.getFaderMode() == FaderMode::Aux2 && display.getFunction() == Function::EqAtt && display.getPage() == 1);
+            const bool wasLast = display.isLastSolo(), wasAfl = engine.soloAfl.load();
+            const int wasMode = engine.soloMode.load();
+            skin.midiCall (11, 0x40 | 0x04 | 0x02 | 0x01, 0);
+            expect (display.isSoloEnabled() && display.isLastSolo() && engine.soloAfl.load() && engine.soloMode.load() == (int) ld::kSoloStudio);
+            display.setSoloSettings (true, wasLast);
+            engine.soloAfl = wasAfl;
+            engine.soloMode = wasMode;
+            skin.midiCall (8, 6, 6); // HOME
             skin.midiCall (8, 10, 4); // UTILITY
             expect (display.getFunction() == Function::Utility);
             rig.selected = channels[4].get();

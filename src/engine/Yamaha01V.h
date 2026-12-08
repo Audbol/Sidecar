@@ -191,10 +191,20 @@ public:
     }
     void setInternalBytes (int bank, const std::vector<uint8_t>& b) { ld::ld_y01v_set_internal_bytes (handle, bank, b.data(), b.size()); }
 
+    /** The link port (MIDI page 1's LINK PORT, type 0x04): a message for the linked 01V,
+        `status` and its data; a scene stored (status 1) or retitled (2) on the surface. */
+    void linkSend (int status, std::vector<uint8_t> data) { ld::ld_y01v_link_send (handle, status, data.data(), data.size()); }
+    void linkScene (int status, int scene, const juce::String& title)
+    {
+        ld::ld_y01v_link_scene (handle, status, scene, title.toRawUTF8(), title.getNumBytesAsUTF8());
+    }
+
     /** What MIDI asks of the panel (Y01VMidi queues it, the surface takes it, message thread):
         kind 8 a key remote key the protocol leaves to the panel (`a` key, `b` bit: SEL, the
         function and fader mode keys, the cursor, ENTER, INC/DEC, the EQ bands); kind 9 a screen
-        called (type 0x03: `a` channel 0-30, `b` screen 0-17 * 8 + page). At most 64 wait. */
+        called (type 0x03: `a` channel 0-30, `b` screen 0-17 * 8 + page); kind 10 a linked 01V's
+        screen (`a` fader mode 0-8, `b` as 9's); kind 11 a linked 01V's solo mode (`a` its
+        bits). At most 64 wait. */
     struct SurfaceCall
     {
         int kind = 0, a = 0, b = 0;

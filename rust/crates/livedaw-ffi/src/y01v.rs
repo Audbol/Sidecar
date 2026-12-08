@@ -133,6 +133,63 @@ pub unsafe extern "C" fn ld_y01v_midi_out(p: *mut LdY01V, out: *mut u8, max: usi
     msg.len() as i32
 }
 
+/// One message that arrived on the link port (MIDI page 1's LINK PORT): a linked
+/// 01V's (type 0x04).
+///
+/// # Safety
+/// `p` is from `ld_y01v_create` (or null); `bytes` holds `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ld_y01v_link_in(p: *mut LdY01V, bytes: *const u8, len: usize) {
+    let Some(p) = p.as_mut() else { return };
+    if bytes.is_null() || len == 0 {
+        return;
+    }
+    let msg = std::slice::from_raw_parts(bytes, len).to_vec();
+    guard((), || p.midi.link_receive(&msg));
+}
+
+/// The next message for the link port: its length, 0 for none, minus its length if
+/// `max` is too small (it stays first).
+///
+/// # Safety
+/// `p` is from `ld_y01v_create` (or null); `out` holds `max` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ld_y01v_link_out(p: *mut LdY01V, out: *mut u8, max: usize) -> i32 {
+    let Some(p) = p.as_mut() else { return 0 };
+    let Some(msg) = p.midi.take_link_out() else { return 0 };
+    if out.is_null() || msg.len() > max {
+        let len = msg.len() as i32;
+        p.midi.unpop_link_out(msg);
+        return -len;
+    }
+    std::ptr::copy_nonoverlapping(msg.as_ptr(), out, msg.len());
+    msg.len() as i32
+}
+
+/// A linking message (type 0x04) out of the link port: `status` and `len` bytes of data.
+/// A scene's store or title edit: `ld_y01v_link_scene`.
+///
+/// # Safety
+/// `p` is from `ld_y01v_create` (or null); `data` holds `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ld_y01v_link_send(p: *mut LdY01V, status: i32, data: *const u8, len: usize) {
+    let Some(p) = p.as_mut() else { return };
+    let data = if data.is_null() { &[][..] } else { std::slice::from_raw_parts(data, len) };
+    p.midi.link_send(status as u8, data);
+}
+
+/// Scene `scene` (1-99) stored (`status` 1) or retitled (2) on the surface, titled `title`:
+/// the linked 01V does the same.
+///
+/// # Safety
+/// `p` is from `ld_y01v_create` (or null); `title` holds `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ld_y01v_link_scene(p: *mut LdY01V, status: i32, scene: i32, title: *const u8, len: usize) {
+    let (Some(p), Ok(scene)) = (p.as_mut(), u8::try_from(scene)) else { return };
+    let title = str_arg(title, len);
+    p.midi.link_scene(status as u8, scene, &title);
+}
+
 /// What the MIDI asks the app to do (`ld_y01v_event`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -144,7 +201,8 @@ pub struct LdY01VEvent {
     /// load (take the undo first; `ld_y01v_recall_initial` loads it); 7 effects
     /// program `value` into EFFECT `data` (0-1); 8 key remote: key `value`, bit `data`;
     /// 9 a screen called (type 0x03): channel `value` (0-30), `data` the LCD screen
-    /// (0-17) times 8 plus its page (0-4).
+    /// (0-17) times 8 plus its page (0-4); 10 a linked 01V's screen: fader mode `value`
+    /// (0-8), `data` its screen * 8 + page; 11 a linked 01V's solo mode, bits `value`.
     pub kind: i32,
     pub value: i32,
     pub data: i32,
@@ -190,6 +248,8 @@ pub unsafe extern "C" fn ld_y01v_event(p: *mut LdY01V, out: *mut LdY01VEvent, by
         Event::RecallEffect(n, slot) => ev(7, n as i32, slot as i32),
         Event::Key(k, b) => ev(8, k as i32, b as i32),
         Event::Screen(channel, lcd, page) => ev(9, channel as i32, lcd as i32 * 8 + page as i32),
+        Event::LinkScreen(mode, lcd, page) => ev(10, mode as i32, lcd as i32 * 8 + page as i32),
+        Event::LinkSolo(bits) => ev(11, bits as i32, 0),
     };
     true
 }

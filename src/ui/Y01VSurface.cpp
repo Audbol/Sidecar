@@ -996,6 +996,18 @@ namespace y01v
         }
     }
 
+    void Display::setSoloSettings (bool enabled, bool lastSolo)
+    {
+        panel.soloOn = enabled;
+        panel.lastSolo = lastSolo;
+        if (! enabled)
+            for (auto* list : { &ctx.engine.getChannels(), &ctx.engine.getAux() })
+                for (const auto& s : *list)
+                    s->params.solo = false;
+        savePanel();
+        rebuild();
+    }
+
     void Display::showPage (Function f, int p)
     {
         setFunction (f);
@@ -1725,6 +1737,7 @@ namespace y01v
                 show.addScene (title);
             if (index < show.getNumScenes())
                 show.setSceneName (index, title);
+            safe->ctx.engine.getYamaha01V().linkScene (1, index + 1, title);
             safe->refresh();
         };
         const auto number = "SCENE " + juce::String (memory).paddedLeft ('0', 2);
@@ -1813,6 +1826,7 @@ namespace y01v
                         if (safe != nullptr)
                         {
                             safe->ctx.show.setSceneName (index, title.substring (0, 8));
+                            safe->ctx.engine.getYamaha01V().linkScene (2, index + 1, title.substring (0, 8));
                             safe->refresh();
                         }
                     });
@@ -6829,6 +6843,7 @@ void Y01VSurface::timerCallback()
     // What MIDI asks of the panel: keys of the key remote, type 0x03's screens.
     while (const auto call = ctx.engine.getYamaha01V().takeSurfaceCall())
         midiCall (call->kind, call->a, call->b);
+    linkTick();
     if (isCovered())
         return;
     if (boundStrip != (ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr))
@@ -6866,6 +6881,32 @@ void Y01VSurface::midiCall (int kind, int a, int b)
         callScreen (a, b / 8, b % 8);
         return;
     }
+    if (kind == 10)
+    {
+        // A linked 01V's screen (type 0x04): its fader mode, then the screen, not sent back.
+        using y01v::Function;
+        static const Function functions[] = { Function::Dynamics, Function::EqAtt, Function::PhaseDelay, Function::PanRouting,
+                                              Function::Utility, Function::Midi, Function::Setup, Function::View };
+        const int lcd = b / 8, page = b % 8;
+        setFaderMode ((y01v::FaderMode) juce::jlimit (0, 8, a));
+        if (lcd == 1)
+            display.showPage (Function::Memory, page);
+        else if (lcd >= 2 && lcd <= 9)
+            display.showPage (lcd <= 7 ? Function::Send : lcd == 8 ? Function::OptionIO : Function::Remote, page);
+        else if (lcd >= 10 && lcd < 18)
+            display.showPage (functions[lcd - 10], page);
+        linkedScreen = linkedScreenCode();
+        return;
+    }
+    if (kind == 11)
+    {
+        // A linked 01V's solo mode: ENABLE, RECORDING SOLO, LAST SOLO, AFL.
+        display.setSoloSettings ((a & 0x40) != 0, (a & 0x02) != 0);
+        ctx.engine.soloMode = (int32_t) ((a & 0x04) != 0 ? ld::kSoloStudio : ld::kSoloSip);
+        ctx.engine.soloAfl = (a & 0x01) != 0;
+        linkedSolo = linkedSoloBits();
+        return;
+    }
     // The key remote's keys the protocol leaves to the panel (key 5-11, p.284), pressed as the
     // panel's own: a set bit is a press and release.
     static const char* const names[11][8] = {
@@ -6884,6 +6925,47 @@ void Y01VSurface::midiCall (int kind, int a, int b)
     if (kind == 8 && a >= 0 && a < 11 && b >= 0 && b < 8 && names[a][b] != nullptr)
         if (auto* k = findKey (names[a][b]); k != nullptr && k->onClick)
             k->onClick();
+}
+
+int Y01VSurface::linkedScreenCode() const
+{
+    using y01v::Function;
+    static const Function functions[] = { Function::Dynamics, Function::EqAtt, Function::PhaseDelay, Function::PanRouting,
+                                          Function::Utility, Function::Midi, Function::Setup, Function::View };
+    const auto f = display.getFunction();
+    int lcd = 0;
+    if (f == Function::Memory)
+        lcd = 1;
+    else if (f == Function::Send)
+        lcd = juce::jlimit (2, 7, (int) mode + 1);
+    else if (f == Function::OptionIO)
+        lcd = 8;
+    else if (f == Function::Remote)
+        lcd = 9;
+    else
+        for (int i = 0; i < 8; ++i)
+            if (functions[i] == f)
+                lcd = 10 + i;
+    return ((int) mode * 32 + lcd) * 8 + juce::jlimit (0, 4, display.getPage());
+}
+
+int Y01VSurface::linkedSoloBits() const
+{
+    return (display.isSoloEnabled() ? 0x40 : 0) | (ctx.engine.soloMode.load() == (int) ld::kSoloStudio ? 0x04 : 0)
+         | (display.isLastSolo() ? 0x02 : 0) | (ctx.engine.soloAfl.load() ? 0x01 : 0);
+}
+
+void Y01VSurface::linkTick()
+{
+    // The first look only notes them: nothing goes to the linked 01V at start.
+    const int screen = linkedScreenCode(), solo = linkedSoloBits();
+    auto& y = ctx.engine.getYamaha01V();
+    if (linkedScreen >= 0 && screen != linkedScreen)
+        y.linkSend (0x60, { (uint8_t) (screen / 256), (uint8_t) (screen / 8 % 32), (uint8_t) (screen % 8) });
+    if (linkedSolo >= 0 && solo != linkedSolo)
+        y.linkSend (0x48, { (uint8_t) solo });
+    linkedScreen = screen;
+    linkedSolo = solo;
 }
 
 void Y01VSurface::callScreen (int channel, int lcd, int page)

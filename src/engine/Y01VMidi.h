@@ -46,8 +46,9 @@ public:
     ~Y01VMidi() override;
 
     int getId() const noexcept override { return MidiProtocol::Yamaha01V; }
-    int getNumPorts() const noexcept override { return 1; }
-    juce::String getPortName (int) const override { return "MIDI"; }
+    /** 0 MIDI, 1 TO HOST: the link port (MIDI page 1's LINK PORT, type 0x04). */
+    int getNumPorts() const noexcept override { return 2; }
+    juce::String getPortName (int port) const override { return port == 1 ? "TO HOST" : "MIDI"; }
     MidiPorts::Status getPortStatus (int port) const override { return ports.getStatus (port); }
 
     void loadSettings (juce::PropertiesFile&) override;
@@ -66,11 +67,15 @@ public:
     /** Scene 00 was recalled on the surface: its program change goes out. */
     void initialSceneRecalled();
 
-    /** Every outgoing message (tests, monitors). */
+    /** Every outgoing message (tests, monitors); the link port's apart. */
     std::function<void (const juce::MidiMessage&)> onSend;
+    std::function<void (const juce::MidiMessage&)> onLinkSend;
 
     static constexpr const char* inputKey = "y01vmidi.input";
     static constexpr const char* outputKey = "y01vmidi.output";
+    /** The link port's devices (a linked 01V's MIDI or TO HOST). */
+    static constexpr const char* linkInputKey = "y01vmidi.linkInput";
+    static constexpr const char* linkOutputKey = "y01vmidi.linkOutput";
     static constexpr const char* pcKey = "y01vmidi.pc";
     static constexpr const char* ccKey = "y01vmidi.cc";
     static constexpr const char* setupKey = "y01vmidi.setup";

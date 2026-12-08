@@ -2678,11 +2678,20 @@ extern "C"
                       // (`size` bytes, `title`), 4 set its title, 5 its title requested, 6 scene 00 about
                       // to load (take the undo, then ld_y01v_recall_initial), 7 effect program `value`
                       // into EFFECT `data`, 8 key remote: key `value`, bit `data`, 9 a screen
-                      // called (type 0x03): channel `value`, `data` the screen * 8 + its page
+                      // called (type 0x03): channel `value`, `data` the screen * 8 + its page,
+                      // 10 a linked 01V's screen: fader mode `value`, `data` screen * 8 + page,
+                      // 11 a linked 01V's solo mode: bits `value` (type 0x04)
         int32_t value, data, size;
         char title[17];
     };
     bool ld_y01v_event (LdY01V*, LdY01VEvent* out, uint8_t* bytes, size_t max);
+    /** The link port (MIDI page 1's LINK PORT, type 0x04): a message that arrived; the next to
+        send (as ld_y01v_midi_out); one to send (`status`, data); a scene stored (status 1) or
+        retitled (2) here. */
+    void ld_y01v_link_in (LdY01V*, const uint8_t* bytes, size_t len);
+    int32_t ld_y01v_link_out (LdY01V*, uint8_t* out, size_t max);
+    void ld_y01v_link_send (LdY01V*, int32_t status, const uint8_t* data, size_t len);
+    void ld_y01v_link_scene (LdY01V*, int32_t status, int32_t scene, const char* title, size_t len);
     /** Loads scene 00, the initial data. */
     void ld_y01v_recall_initial (LdY01V*);
     /** Scene memory `scene` (1-99) as scene bytes (1014), without recalling it; how many were written. */
