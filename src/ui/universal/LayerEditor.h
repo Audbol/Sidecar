@@ -65,6 +65,14 @@ public:
     bool addSelectedStrip();
     /** DCA `index` goes to the end of the layer; false when the layer is full or the DCA is out of range. */
     bool addDca (int index);
+    /** Strips `first` to `first + count - 1` (0-based) of `kind` that the layer hasn't got go to its end, as
+        many as it takes; how many went. */
+    int addStrips (StripKind kind, int first, int count);
+    /** ADD's menu (a range of strips of a kind, or a DCA) and running one of its items. */
+    juce::PopupMenu buildAddMenu();
+    void runAddItem (int item);
+    /** ADD's item ids: kStripItems + (kind * kSpan + first) * kSpan + count for strips (counts below kSpan), 1 on for DCAs. */
+    static constexpr int kStripItems = 100000, kSpan = 2048;
     /** A gap before the selected entry (nothing without one: a gap at the end would be dropped). */
     void addSpacer();
     /** A gap at `index` (before the entry there; nothing at the end, where it would be dropped). */

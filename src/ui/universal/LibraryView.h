@@ -29,10 +29,29 @@ public:
         Scenes,
         Snippets,
         Channel,
-        Fx
+        Fx,
+        /** WING snapshots and shows (LOAD imports them) and audio clips (ADD TO SHOW). */
+        Other
     };
     void setFilter (Filter);
     Filter getFilter() const noexcept { return filter; }
+
+    /** Where the files are: the Library folder, the USB folder (the one the WING surface's LIBRARY USB
+        uses, chosen once), or the folder of the show that is open. The FOLDER key's list. */
+    enum class Place
+    {
+        Library,
+        Usb,
+        ShowFolder
+    };
+    /** USB without a folder chosen asks for one first (no dialog in a test run). */
+    void setPlace (Place);
+    Place getPlace() const noexcept { return place; }
+    /** The folder listed (none: USB not chosen yet, or no show saved). */
+    juce::File getFolder() const;
+    /** USB's folder (kept in the app settings, shared with the WING surface's LIBRARY). */
+    void setUsbFolder (const juce::File&);
+    static constexpr const char* kUsbFolderSetting = "library.usbFolder";
 
     /** Reads the folder again (the timer does this every 2 s while shown). */
     void refresh();
@@ -53,7 +72,7 @@ public:
     /** The FX slot an FX preset loads into (0-based). */
     int fxSlot = 0;
 
-    ToggleKey allKey, scenesKey, snippetsKey, channelKey, fxKey;
+    ToggleKey allKey, scenesKey, snippetsKey, channelKey, fxKey, otherKey, placeKey;
     ToggleKey loadKey, addKey, renameKey, deleteKey, saveSceneKey;
     ChoiceBar slotChoice;
 
@@ -70,10 +89,15 @@ private:
     };
     void timerCallback() override { refresh(); }
     void said (const juce::String&);
+    void showPlaceMenu();
+    void chooseUsbFolder();
+    static juce::String placeName (Place);
 
     UiContext& ctx;
     const Theme& theme;
     Filter filter = Filter::All;
+    Place place = Place::Library;
+    std::unique_ptr<juce::FileChooser> chooser;
     std::vector<Entry> files;
     int selected = -1;
     juce::String status, shown;

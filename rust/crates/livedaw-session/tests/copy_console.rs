@@ -105,6 +105,54 @@ fn a_range_copies_only_those_channels_and_routing_stays_unless_chosen() {
 }
 
 #[test]
+fn a_range_goes_onto_other_channels_when_asked() {
+    // The WING's 1-8 onto a DM2000's 41-48 (two consoles' inputs side by side).
+    let (wing, dm) = (console(Profile::Wing), console(Profile::Dm2000));
+    for n in 1..=10 {
+        own_name(&channel(&wing, n), &format!("W{n}"));
+        channel(&wing, n).params.fader_db.store(-(n as f32));
+    }
+    let before = channel(&dm, 1).name();
+    let plan = CopyPlan { channels: Some((1, 8)), onto: Some(41), ..CopyPlan::default() };
+    let report = copy_console(&dm, &wing, &plan, &mut NoPlugins);
+    assert_eq!(channel(&dm, 41).name(), "W1");
+    assert_eq!(channel(&dm, 48).name(), "W8");
+    assert_eq!(channel(&dm, 48).params.fader_db.load(), -8.0);
+    assert_ne!(channel(&dm, 49).name(), "W9", "outside the range");
+    assert_eq!(channel(&dm, 1).name(), before, "channel 1 here is left alone");
+    assert!(!report.left_out.iter().any(|l| l.starts_with("Channel")), "{:?}", report.left_out);
+
+    // A single channel onto another (a strip's own COPY FROM): theirs 5 onto 2 here.
+    let plan = CopyPlan { channels: Some((5, 5)), onto: Some(2), ..CopyPlan::default() };
+    copy_console(&dm, &wing, &plan, &mut NoPlugins);
+    assert_eq!(channel(&dm, 2).name(), "W5");
+    assert_ne!(channel(&dm, 5).name(), "W5", "5 here isn't touched");
+}
+
+#[test]
+fn channels_moved_past_the_end_are_reported() {
+    let (a, b) = (console(Profile::Wing), console(Profile::Wing));
+    for n in 1..=8 {
+        own_name(&channel(&a, n), &format!("A{n}"));
+    }
+    // 1-8 onto 37-44: the WING has 40, so 5-8 have no place.
+    let plan = CopyPlan { channels: Some((1, 8)), onto: Some(37), ..CopyPlan::default() };
+    let report = copy_console(&b, &a, &plan, &mut NoPlugins);
+    assert_eq!(channel(&b, 37).name(), "A1");
+    assert_eq!(channel(&b, 40).name(), "A4");
+    assert!(report.left_out.contains(&"Channels 5-8: they would go past this console's 40".to_owned()), "{:?}", report.left_out);
+    // Down the numbers too: 9-12 onto 1-4, all of the WING's.
+    for n in 9..=12 {
+        own_name(&channel(&a, n), &format!("A{n}"));
+    }
+    let plan = CopyPlan { channels: Some((9, 12)), onto: Some(1), ..CopyPlan::default() };
+    let report = copy_console(&b, &a, &plan, &mut NoPlugins);
+    assert_eq!(channel(&b, 1).name(), "A9");
+    assert_eq!(channel(&b, 4).name(), "A12");
+    assert!(report.left_out.iter().all(|l| !l.starts_with("Channel")), "{:?}", report.left_out);
+}
+
+#[test]
 fn a_name_shown_from_the_source_comes_across_as_the_strips_own() {
     let (wing, dm) = (console(Profile::Wing), console(Profile::Dm2000));
     let ch = channel(&wing, 1);

@@ -4,6 +4,10 @@
 #include "ui/universal/PluginBlockCard.h"
 
 #include "ui/DelayUnits.h"
+#include "ui/ShowPanel.h"
+#include "ui/universal/Groups.h"
+
+#include "engine/Show.h"
 
 #include <algorithm>
 
@@ -12,7 +16,7 @@ namespace livedaw::ui::universal
 
 namespace
 {
-    constexpr int kTitle = 36, kRow = sizes::kTouch, kKey = sizes::kTouch, kCurve = 120, kMaxCurve = 260;
+    constexpr int kTitle = sizes::kTouch, kPresetsKey = 128, kStatusMs = 5000, kRow = sizes::kTouch, kKey = sizes::kTouch, kCurve = 120, kMaxCurve = 260;
     /** A switch beside what it switches. */
     constexpr int kSwitch = 88;
 
@@ -94,6 +98,7 @@ BlockTarget BlockTarget::of (UiContext& ctx, Strip& strip, const ChainStep& step
 
     // The strip's own blocks are its WING template's; an extra block (below) is the core's.
     t.device = devices::shown();
+    t.owner = &strip;
     switch (step.kind)
     {
         case ld::kStepInput:
@@ -122,6 +127,7 @@ BlockTarget BlockTarget::of (UiContext& ctx, Strip& strip, const ChainStep& step
             t.dynamics = &p.gate();
             t.setModel = withModel (ModelBlock::Gate);
             t.modelSlot = 0;
+            t.presetSection = state::Gate;
             t.response = own (5);
             t.reductionDb = [&strip] { return strip.meters.gateReductionDb.load(); };
             break;
@@ -131,6 +137,7 @@ BlockTarget BlockTarget::of (UiContext& ctx, Strip& strip, const ChainStep& step
             t.eq = &p.eq();
             t.table = (models::Table) strip.getEqTable();
             t.setModel = withModel (ModelBlock::Eq);
+            t.presetSection = state::Eq;
             t.fixedModel = ctx.engine.getProfile() == ld::kProfileYamaha01V || ctx.engine.getProfile() == ld::kProfileDLive;
             t.response = own (1);
             break;
@@ -140,6 +147,7 @@ BlockTarget BlockTarget::of (UiContext& ctx, Strip& strip, const ChainStep& step
             t.dynamics = &p.dynamics();
             t.setModel = withModel (ModelBlock::Dynamics);
             t.modelSlot = 1;
+            t.presetSection = state::Dynamics;
             t.response = own (6);
             t.reductionDb = [&strip] { return strip.meters.dynReductionDb.load(); };
             if (ctx.engine.getProfile() == ld::kProfileDLive && strip.getKind() == StripKind::Channel)
@@ -236,8 +244,12 @@ BlockTarget BlockTarget::of (UiContext& ctx, Strip& strip, const ChainStep& step
 }
 
 //==============================================================================
-BlockEditor::BlockEditor (UiContext& c, const Theme& t) : ctx (c), theme (t)
+BlockEditor::BlockEditor (UiContext& c, const Theme& t) : presetsKey ("PRESETS", t.accent, t), ctx (c), theme (t)
 {
+    presetsKey.menu = true;
+    presetsKey.setTooltip ("Save this block as a preset, or load one from the Library folder");
+    presetsKey.onClick = [this] { showPresets(); };
+    addChildComponent (presetsKey);
     viewport.setViewedComponent (&content, false);
     viewport.setScrollBarsShown (true, false);
     viewport.setScrollOnDragMode (juce::Viewport::ScrollOnDragMode::nonHover);
@@ -248,7 +260,116 @@ BlockEditor::BlockEditor (UiContext& c, const Theme& t) : ctx (c), theme (t)
 void BlockEditor::setTarget (BlockTarget newTarget)
 {
     target = std::move (newTarget);
+    presetsKey.setVisible (target.presetSection != 0 && target.owner != nullptr);
+    presetStatus = {};
     build();
+}
+
+juce::String BlockEditor::presetWord() const
+{
+    return target.title;
+}
+
+juce::Array<juce::File> BlockEditor::getPresets() const
+{
+    juce::Array<juce::File> found;
+    if (target.presetSection == 0 || target.owner == nullptr)
+        return found;
+    auto files = ShowPanel::libraryFolder().findChildFiles (juce::File::findFiles, false, juce::String ("*") + Show::channelPresetExtension);
+    files.sort();
+    for (const auto& file : files)
+    {
+        const auto info = Show::readPreset (file);
+        // Only a preset of the same family loads (channels and aux, or buses, mains and matrices).
+        if (info.kind == Show::PresetInfo::Kind::Channel && (info.scope & target.presetSection) != 0 && info.stripKind.has_value()
+            && isInputKind (*info.stripKind) == target.owner->isInput())
+            found.add (file);
+    }
+    return found;
+}
+
+juce::Result BlockEditor::savePreset (const juce::String& name)
+{
+    if (target.presetSection == 0 || target.owner == nullptr)
+        return juce::Result::fail ("This block has no presets");
+    const auto legal = juce::File::createLegalFileName (name.trim());
+    if (legal.isEmpty())
+        return juce::Result::fail ("A preset needs a name");
+    const auto folder = ShowPanel::libraryFolder();
+    folder.createDirectory();
+    auto file = folder.getChildFile (legal + Show::channelPresetExtension);
+    if (file.exists())
+        file = file.getNonexistentSibling (true);
+    const auto r = ctx.show.saveChannelPreset (state::StripRef::of (*target.owner), target.presetSection, file, file.getFileNameWithoutExtension());
+    presetStatus = r.wasOk() ? "Saved " + file.getFileNameWithoutExtension() : r.getErrorMessage();
+    presetStatusAt = juce::Time::getMillisecondCounter();
+    if (r.failed())
+        ctx.log.error (r.getErrorMessage());
+    else
+        ctx.log.info ("Saved " + target.owner->getLabel() + "'s " + presetWord() + " as the preset " + file.getFileName());
+    repaint();
+    return r;
+}
+
+juce::Result BlockEditor::loadPreset (const juce::File& preset)
+{
+    if (target.presetSection == 0 || target.owner == nullptr)
+        return juce::Result::fail ("This block has no presets");
+    // Only this block's part of it, even from a whole channel's preset.
+    const auto r = ctx.show.loadChannelPreset (state::StripRef::of (*target.owner), preset, target.presetSection);
+    const auto name = Show::readPreset (preset).name;
+    presetStatus = r.wasOk() ? "Loaded " + (name.isNotEmpty() ? name : preset.getFileNameWithoutExtension()) : r.getErrorMessage();
+    presetStatusAt = juce::Time::getMillisecondCounter();
+    if (r.failed())
+        ctx.log.error (r.getErrorMessage());
+    else
+        ctx.log.info ("Loaded the " + presetWord() + " of " + preset.getFileName() + " onto " + target.owner->getLabel());
+    refresh();
+    resized(); // another model: other parameters
+    repaint();
+    return r;
+}
+
+void BlockEditor::showPresets()
+{
+    if (target.presetSection == 0 || target.owner == nullptr)
+        return;
+    const auto presets = getPresets();
+    const auto word = presetWord();
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&lookAndFeelFor (theme));
+    menu.addItem (1, "Save this " + word + " as a preset...");
+    menu.addSeparator();
+    if (presets.isEmpty())
+        menu.addItem (2, "No " + word + " presets in the Library folder yet", false);
+    for (int i = 0; i < presets.size(); ++i)
+    {
+        const auto info = Show::readPreset (presets[i]);
+        auto label = info.name.isNotEmpty() ? info.name : presets[i].getFileNameWithoutExtension();
+        // A whole channel's preset lends its block alone.
+        if ((info.scope & ~target.presetSection) != 0)
+            label << "  (from a channel preset)";
+        menu.addItem (100 + i, label);
+    }
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (presetsKey).withStandardItemHeight (sizes::kTouch).withMinimumWidth (240),
+                        [safe = juce::Component::SafePointer<BlockEditor> (this), presets, word] (int item)
+                        {
+                            if (safe == nullptr || safe->target.owner == nullptr)
+                                return;
+                            if (item == 1)
+                            {
+                                auto* strip = safe->target.owner;
+                                const auto name = (strip->getName().isNotEmpty() ? strip->getName() : strip->getLabel()) + " " + word;
+                                askForText (*safe, "SAVE PRESET", "A name for this " + word + ":", name,
+                                            [safe] (const juce::String& text)
+                                            {
+                                                if (safe != nullptr)
+                                                    safe->savePreset (text);
+                                            });
+                            }
+                            else if (item >= 100 && item - 100 < presets.size())
+                                safe->loadPreset (presets[item - 100]);
+                        });
 }
 
 juce::Component* BlockEditor::getControl (int index) const noexcept
@@ -543,6 +664,12 @@ void BlockEditor::refresh()
 {
     for (auto& r : refreshers)
         r();
+    if (presetStatus.isNotEmpty() && juce::Time::getMillisecondCounter() - presetStatusAt > (juce::uint32) kStatusMs)
+    {
+        presetStatus = {};
+        repaint();
+    }
+    presetsKey.refresh();
 }
 
 void BlockEditor::paint (juce::Graphics& g)
@@ -552,15 +679,26 @@ void BlockEditor::paint (juce::Graphics& g)
     const auto font = type::font (type::kHeading, true);
     g.setFont (font);
     const auto text = target.kind == BlockTarget::Kind::None ? juce::String ("Select a block to edit it") : target.title;
+    if (presetsKey.isVisible())
+        title.removeFromRight ((float) (kPresetsKey + sizes::kGapSmall));
     g.drawText (text, title, juce::Justification::centredLeft);
-    drawDeviceTag (g, title.withTrimmedLeft (juce::GlyphArrangement::getStringWidth (font, text) + 10.0f),
-                   target.kind == BlockTarget::Kind::None ? juce::String() : target.tag(), theme, true);
+    const float textWidth = juce::GlyphArrangement::getStringWidth (font, text) + 10.0f;
+    const float tagWidth = drawDeviceTag (g, title.withTrimmedLeft (textWidth), target.kind == BlockTarget::Kind::None ? juce::String() : target.tag(), theme, true);
+    // What SAVE or a preset did, at the right of the title.
+    if (presetStatus.isNotEmpty())
+    {
+        g.setColour (theme.textDim);
+        g.setFont (type::font (type::kCaption));
+        g.drawFittedText (presetStatus, title.withTrimmedLeft (textWidth + tagWidth + (float) sizes::kGap).toNearestInt(), juce::Justification::centredRight, 1,
+                          0.8f);
+    }
 }
 
 void BlockEditor::resized()
 {
     auto area = getLocalBounds();
-    area.removeFromTop (kTitle);
+    presetsKey.setBounds (area.removeFromTop (kTitle).removeFromRight (kPresetsKey));
+    area.removeFromTop (sizes::kGapSmall);
     viewport.setBounds (area);
     const int width = juce::jmax (0, viewport.getWidth() - viewport.getScrollBarThickness() - sizes::kGapSmall);
     int y = 0;

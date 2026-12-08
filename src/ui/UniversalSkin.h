@@ -171,6 +171,7 @@ public:
         kMenuStripWidth = 54, // + 0 narrow, 1 normal, 2 wide
         kMenuResetStrips = 57,
         kMenuHeader = 58,
+        kMenuLock = 59,
         kMenuWindow = 70, // + the section (Section): 70 to 78
         kMenuDockAll = 80
     };
@@ -187,13 +188,24 @@ public:
     universal::MixerHistory& getHistory() noexcept { return history; }
     void showShortcuts();
 
+    /** The console lock (MENU > Lock the console, Ctrl+L): the controls here and in the section windows
+        can't be touched (the meters and the time still show through), the keyboard does nothing, and the
+        console, its remotes and the show carry on. UNLOCK, held for two seconds, unlocks. */
+    void setLocked (bool);
+    bool isLocked() const noexcept { return locked; }
+    /** The lock's UNLOCK, as holding it does (the tests). */
+    void unlockNow() { setLocked (false); }
+
     /** What a show needs at any moment, beside the view keys. */
     universal::ToggleKey prevSceneKey, nextSceneKey, clearSoloKey, dimKey, talkAKey, talkBKey;
     /** The current scene as shown beside the keys ("3  Song 1"; empty: none). */
     juce::String getSceneReadout() const;
 
 private:
+    class LockOverlay;
     class SectionWindow;
+    bool locked = false;
+    std::unique_ptr<LockOverlay> lockOverlay;
     juce::Component& sectionComponent (Section) noexcept;
     /** The settings key holding a section's window (its place and size; absent: not open). */
     static juce::String sectionSetting (Section);

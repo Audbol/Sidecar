@@ -3,6 +3,7 @@
 #include <set>
 #include "TestHelpers.h"
 #include "engine/EventLog.h"
+#include "engine/AppPaths.h"
 #include "engine/Updater.h"
 #include "engine/PluginHost.h"
 #include "engine/Show.h"
@@ -21,6 +22,10 @@
 #include "ui/Xenyx1202Surface.h"
 #include "ui/StripCustomize.h"
 #include "ui/universal/StripPanel.h"
+#include "ui/universal/CopyFromPanel.h"
+#include "ui/universal/SetupView.h"
+#include "ui/universal/MonitorView.h"
+#include "ui/universal/LayerEditor.h"
 #include "ui/ShowPanel.h"
 #include "ui/universal/LibraryView.h"
 #include "ui/universal/ScenesView.h"
@@ -2921,6 +2926,62 @@ public:
                 expect (view.remove().startsWith ("Deleted"));
                 expectEquals (view.getNumFiles(), 2);
                 expect (keepPicture (view.createComponentSnapshot (view.getLocalBounds()), "universal-library.png"));
+
+                // FOLDER: USB (a folder chosen once, kept in the settings) and the open show's folder.
+                expect (view.getPlace() == LibraryView::Place::Library && view.getFolder() == folder);
+                const auto usb = home.getChildFile ("usb-stick");
+                usb.createDirectory();
+                expect (folder.getChildFile ("Verse.lsnap").copyFileTo (usb.getChildFile ("Gig.lsnap")));
+                paths::externalActionsBlocked() = true; // no folder dialog here
+                view.setPlace (LibraryView::Place::Usb); // no folder yet: it asks for one, the place stays
+                paths::externalActionsBlocked() = false;
+                expect (view.getPlace() == LibraryView::Place::Library);
+                view.setUsbFolder (usb);
+                expect (view.getPlace() == LibraryView::Place::Usb && view.getFolder() == usb);
+                expectEquals (rig.settings.getValue (LibraryView::kUsbFolderSetting), usb.getFullPathName());
+                expectEquals (view.getNumFiles(), 1);
+                expectEquals (view.getFile (0).getFileName(), juce::String ("Gig.lsnap"));
+                expectEquals (view.placeKey.getButtonText(), juce::String ("USB"));
+                // SAVE SCENE writes into the folder shown.
+                expect (view.saveScene().startsWith ("Saved scene"), view.getStatus());
+                expectEquals (view.getNumFiles(), 2);
+                expect (usb.findChildFiles (juce::File::findFiles, false, "*.lsnap").size() == 2);
+                // The show's folder: none until the show is saved somewhere.
+                view.setPlace (LibraryView::Place::ShowFolder);
+                expect (view.getFolder() == juce::File() && view.getNumFiles() == 0);
+                const auto showFolder = home.getChildFile ("shows");
+                showFolder.createDirectory();
+                const auto showFile = showFolder.getChildFile (juce::String ("Gig") + Show::fileExtension);
+                expect (rig.show.saveToFile (showFile).wasOk());
+                expect (folder.getChildFile ("Bass DI.lchn").copyFileTo (showFolder.getChildFile ("Bass DI.lchn")));
+                rig.ctx.getShowFile = [showFile] { return showFile; };
+                view.refresh();
+                expect (view.getFolder() == showFolder);
+                expectEquals (view.getNumFiles(), 1, "the preset beside the show (the show file itself isn't listed)");
+                view.setPlace (LibraryView::Place::Library);
+                expectEquals (view.getNumFiles(), 2);
+                rig.ctx.getShowFile = nullptr;
+
+                // OTHER: WING snapshots and shows (LOAD imports them) and audio clips (ADD TO SHOW).
+                ch2.params.faderDb = -9.0f;
+                expect (engine.getWing().exportSnapshot (folder.getChildFile ("Desk.snap")).wasOk());
+                folder.getChildFile ("Walk-in.wav").replaceWithText ("not really audio");
+                view.refresh();
+                expectEquals (view.getNumFiles(), 4, "ALL lists them too");
+                view.setFilter (LibraryView::Filter::Other);
+                expectEquals (view.getNumFiles(), 2);
+                ch2.params.faderDb = 0.0f;
+                view.selectFile (folder.getChildFile ("Desk.snap"));
+                expect (view.load().startsWith ("Loaded Desk"), view.getStatus());
+                expectWithinAbsoluteError (ch2.params.faderDb.load(), -9.0f, 0.01f, "the WING snapshot's fader");
+                expect (view.addToShow().startsWith ("LOAD brings a WING file in"));
+                view.selectFile (folder.getChildFile ("Walk-in.wav"));
+                expect (view.load().contains ("ADD TO SHOW"));
+                folder.getChildFile ("Broken.show").replaceWithText ("{");
+                view.refresh();
+                view.selectFile (folder.getChildFile ("Broken.show"));
+                expect (view.load().startsWith ("Broken.show: "), "a show that won't import says so");
+                view.setFilter (LibraryView::Filter::All);
             }
             setHome ({});
             home.deleteRecursively();
@@ -4823,6 +4884,34 @@ public:
         test::pumpMessages (50);
         expect (! skin->isDetached (Skin::Section::Fx) && skin->getFxRack().getParentComponent() == skin.get());
 
+        beginTest ("A pop-up from a view in a window of its own opens over that window, in the skin's theme");
+        {
+            skin->setDetached (Skin::Section::Recorder, true);
+            auto* window = skin->getSectionWindow (Skin::Section::Recorder);
+            expect (window != nullptr);
+            juce::Component* layer = nullptr;
+            ui::popups::confirm (skin->getRecorder(), "CLEAR", "A pop-up over the recorder in its window", "OK", [] {});
+            if (window != nullptr)
+                if (auto* p = window->getContentComponent())
+                    for (auto* child : p->getChildren())
+                        if (dynamic_cast<ui::universal::PopupLayer*> (child) != nullptr)
+                            layer = child;
+            expect (layer != nullptr && layer->getNumChildComponents() == 1, "in the window's own layer");
+            if (layer != nullptr)
+                expect (ui::universal::themeDrawnIn (*layer) == &skin->getTheme(), "drawn in the theme");
+            expectEquals (skin->getPopupLayer().getNumChildComponents(), 0, "not in the main window's");
+            // One from the main window still opens in the skin's layer.
+            ui::popups::confirm (skin->getMixer(), "CLEAR", "A pop-up over the mixer", "OK", [] {});
+            expectEquals (skin->getPopupLayer().getNumChildComponents(), 1);
+            skin->setDetached (Skin::Section::Recorder, false);
+            test::pumpMessages (20);
+            // The window has gone: a pop-up from the recorder (back in the skin) opens in the skin's layer.
+            ui::popups::confirm (skin->getRecorder(), "CLEAR", "Back in the main window", "OK", [] {});
+            expectEquals (skin->getPopupLayer().getNumChildComponents(), 2);
+            while (skin->getPopupLayer().getNumChildComponents() > 0)
+                delete skin->getPopupLayer().getChildComponent (0);
+        }
+
         main.clearContentComponent();
         skin.reset();
     }
@@ -4981,10 +5070,12 @@ public:
                     // Narrower than the WING's page wants (beside the inspector): drawn smaller, inside the view.
                     recorder->setSize (800, 560);
                     auto& usb = *recorder->getPageComponent();
-                    expect (! usb.getTransform().isIdentity() && usb.getWidth() == kHostedPageMinWidth, "laid out at its width, drawn smaller");
+                    // The USB page at the WING screen's width (narrower, its keys would cut their words).
+                    expect (! usb.getTransform().isIdentity() && usb.getWidth() == 1280, "laid out at its width, drawn smaller");
                     expect (recorder->getLocalBounds().contains (usb.getBoundsInParent()), "inside the view");
+                    recorder->setSize (1320, 640);
+                    expect (usb.getTransform().isIdentity() && usb.getWidth() < 1320, "as it is when there is room");
                     recorder->setSize (1280, 640);
-                    expect (usb.getTransform().isIdentity() && usb.getWidth() < 1280, "as it is when there is room");
 
                     auto controls = std::make_unique<ControlsView> (rig.ctx, *t);
                     controls->setSize (1280, 640);
@@ -5197,3 +5288,962 @@ public:
 };
 
 static UniversalThemeTests universalThemeTests;
+
+/** COPY FROM's window (docs/COPY_BETWEEN_CONSOLES.md): the source read from its file, the tick-list, a channel range
+    onto other channels, what COPY will do, the copy and its report, UNDO COPY, the choice kept, and a strip's own. */
+class UniversalCopyFromTests final : public juce::UnitTest
+{
+public:
+    UniversalCopyFromTests() : juce::UnitTest ("Universal Mixer COPY FROM window", "LiveDAW") {}
+
+    void runTest() override
+    {
+        using namespace livedaw::ui::universal;
+        const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("LiveDAWCopyFromWindow");
+        folder.deleteRecursively();
+        folder.createDirectory();
+        const auto wingFile = folder.getChildFile (juce::String ("WING") + Show::fileExtension);
+
+        MixerEngine engine (0);
+        engine.configure (nullptr); // a WING first, kept as a file
+        UiRig rig (engine);
+        rig.show.clear (engine.getConfiguredCounts().channels);
+        for (int i = 0; i < 10; ++i)
+        {
+            auto& ch = *engine.getChannels()[(size_t) i];
+            ch.params.custLink = false;
+            ch.setName ("W" + juce::String (i + 1));
+            ch.params.faderDb = -1.0f - (float) i;
+        }
+        expect (rig.show.saveToFile (wingFile).wasOk());
+
+        // Now a DM2000 (96 channels), its own names.
+        engine.configureProfile (ld::kProfileDm2000);
+        rig.show.clear (engine.getConfiguredCounts().channels);
+        for (int i = 0; i < 50; ++i)
+            engine.getChannels()[(size_t) i]->setName ("D" + juce::String (i + 1));
+
+        beginTest ("COPY FROM reads the other console from its file");
+        {
+            const auto s = CopyFromPanel::readSource (wingFile);
+            expect (s.ok(), s.error);
+            expectEquals (s.console, juce::String ("WING"));
+            expectEquals (s.profile, juce::String ("wing"));
+            expectEquals (s.counts[0], 40);
+            expect (s.counts[2] > 0 && s.counts[3] > 0, "buses and mains");
+            const auto text = folder.getChildFile ("notes.txt");
+            expect (text.replaceWithText ("not a show"));
+            expect (! CopyFromPanel::readSource (text).ok(), "a text file");
+            expect (! CopyFromPanel::readSource (folder.getChildFile ("none.lshow")).ok(), "no file");
+            expectEquals (CopyFromPanel::consoleName ("dm2000"), juce::String ("DM2000"));
+            expectEquals (CopyFromPanel::consoleName ("xenyx1202"), juce::String ("Q1202USB"));
+        }
+
+        beginTest ("COPY FROM's window: the tick-list, what COPY will do, a range onto other channels, the report and UNDO COPY");
+        {
+            SetupView setup (rig.ctx, Theme::charcoal());
+            setup.setSize (1280, 612); // SETUP in a 1280 x 720 window
+            setup.showPage (SetupView::Page::Preferences);
+            setup.openCopyFrom (wingFile);
+            auto* panel = setup.getCopyPanel();
+            expect (panel != nullptr && panel->isVisible());
+            if (panel == nullptr)
+                return;
+            expect (panel->getBounds() == setup.getLocalBounds(), "over the whole view");
+            expect (panel->fromKey.getButtonText().contains ("WING"), panel->fromKey.getButtonText());
+            // The usual set ticked to start with, every kind, every channel.
+            expectEquals ((int) panel->getSections(), (int) (state::Name | state::Preamp | state::Gate | state::Eq | state::Dynamics | state::Sends | state::Fader));
+            expectEquals ((int) panel->getKinds(), 0x1f);
+            expect (panel->isAllChannels());
+            expect (! panel->firstField.isEnabled(), "the range is off while ALL CHANNELS");
+            auto said = panel->describe().joinIntoString ("\n");
+            expect (said.contains ("Channels 1-40"), said);
+            expect (said.contains ("onto the same numbers here"), said);
+            expect (said.contains ("set on this console's own"), said);
+            expect (firstClipped (*panel).isEmpty(), firstClipped (*panel));
+            for (auto& k : panel->sectionKeys)
+                expect (k->getHeight() >= 36 && k->getWidth() >= 80, k->getButtonText() + " " + k->getBounds().toString());
+            expect (keepPicture (panel->createComponentSnapshot (panel->getLocalBounds()), "copy-from.png"));
+
+            // A tick: ROUTING on, the key lit.
+            panel->sectionKeys[7]->onClick();
+            expect ((panel->getSections() & state::Routing) != 0);
+            panel->sectionKeys[7]->refresh();
+            expect (panel->sectionKeys[7]->isOn(), "lit");
+            panel->sectionKeys[7]->onClick();
+            // Nothing ticked: COPY can't.
+            panel->setSections (0);
+            expect (! panel->canCopy() && ! panel->copyKey.isEnabled());
+            expect (panel->describe().joinIntoString (" ").contains ("Tick what to copy"));
+            panel->choosePreset (0);
+            expect (panel->canCopy() && panel->copyKey.isEnabled());
+
+            // Their 1-8 onto 41-48 here.
+            panel->allChannelsKey.onClick();
+            expect (! panel->isAllChannels() && panel->firstField.isEnabled());
+            panel->setChannelRange (1, 8, 41);
+            said = panel->describe().joinIntoString ("\n");
+            expect (said.contains ("Their channels 1-8 onto channels 41-48 here."), said);
+            // FROM past TO: TO follows.
+            panel->firstField.setValue (12, true);
+            expectEquals (panel->getLast(), 12);
+            panel->setChannelRange (1, 8, 41);
+            // The steppers.
+            panel->ontoUp.onClick();
+            expectEquals (panel->getOnto(), 42);
+            panel->ontoDown.onClick();
+            expectEquals (panel->getOnto(), 41);
+
+            const auto r = panel->copy();
+            expect (r.strips > 0, "strips " + juce::String (r.strips) + " " + r.error);
+            auto& chans = engine.getChannels();
+            expectEquals (chans[40]->getName(), juce::String ("W1"));
+            expectEquals (chans[47]->getName(), juce::String ("W8"));
+            expectEquals (chans[47]->params.faderDb.load(), -8.0f);
+            expectEquals (chans[0]->getName(), juce::String ("D1"));
+            expectEquals (chans[48]->getName(), juce::String ("D49"));
+            expect (panel->isShowingReport() && panel->undoKey.isVisible() && panel->doneKey.isVisible());
+            expect (! panel->copyKey.isVisible() && ! panel->sectionKeys[0]->isVisible(), "the form gives way to the report");
+            expect (panel->getReport().contains ("Copied names, preamp, gate, EQ, dynamics, sends and faders from the WING"), panel->getReport());
+            expect (keepPicture (panel->createComponentSnapshot (panel->getLocalBounds()), "copy-from-report.png"));
+
+            panel->undoKey.onClick();
+            expectEquals (chans[40]->getName(), juce::String ("D41"));
+            test::pumpMessages (50); // the window goes after the click
+            expect (setup.getCopyPanel() == nullptr, "closed");
+        }
+
+        beginTest ("COPY FROM keeps the choice; one channel from a strip's own key; a narrow window");
+        {
+            {
+                CopyFromPanel panel (rig.ctx, Theme::charcoal());
+                panel.setSections (state::Name | state::Fader);
+                panel.setKinds (0x5);
+                panel.setKeepTheirs (true);
+            }
+            CopyFromPanel panel (rig.ctx, Theme::light());
+            expectEquals ((int) panel.getSections(), (int) (state::Name | state::Fader));
+            expectEquals ((int) panel.getKinds(), 0x5);
+            expect (panel.isKeepTheirs());
+            panel.setSource (wingFile);
+            panel.setSingleChannel (5);
+            expectEquals ((int) panel.getKinds(), 0x1);
+            expect (! panel.isAllChannels());
+            expect (panel.getFirst() == 5 && panel.getLast() == 5 && panel.getOnto() == 5);
+            expect (panel.describe().joinIntoString (" ").contains ("Channel 5 onto the same numbers here"), panel.describe().joinIntoString (" | "));
+            // A channel past theirs: their last, onto it.
+            panel.setSingleChannel (90);
+            expect (panel.getFirst() == 40 && panel.getOnto() == 90, juce::String (panel.getFirst()) + " " + juce::String (panel.getOnto()));
+            // Past the end here.
+            panel.setChannelRange (1, 10, 90);
+            expect (panel.describe().joinIntoString (" ").contains ("No place here for channels 8-10 (past this console's 96)"), panel.describe().joinIntoString (" | "));
+
+            for (auto size : { juce::Point<int> (700, 1100), juce::Point<int> (1920, 1000) })
+            {
+                panel.setSize (size.x, size.y);
+                expect (firstClipped (panel).isEmpty(), firstClipped (panel));
+                expect (panel.firstField.getWidth() >= 60, juce::String (panel.firstField.getWidth()));
+                expect (! panel.firstField.getBounds().intersects (panel.allChannelsKey.getBounds()));
+            }
+            expect (keepPicture (panel.createComponentSnapshot (panel.getLocalBounds()), "copy-from-light.png"));
+            rig.settings.removeValue ("ui.copyFrom.sections");
+            rig.settings.removeValue ("ui.copyFrom.kinds");
+            rig.settings.removeValue ("ui.copyFrom.keepTheirs");
+        }
+
+        beginTest ("The STRIP page offers COPY FROM ANOTHER CONSOLE... on a channel only");
+        {
+            StripPanel page (rig.ctx, Theme::charcoal());
+            int asked = 0;
+            page.onCopyFrom = [&asked] (int channel) { asked = channel; };
+            page.setSize (380, 1400);
+            page.setStrip (engine.getChannels()[6].get());
+            page.setSize (380, page.heightFor (380));
+            expect (page.copyFromKey.isVisible());
+            expect (page.copyFromKey.getBottom() <= page.getHeight(), page.copyFromKey.getBounds().toString());
+            page.copyFromKey.onClick();
+            expectEquals (asked, 7);
+            page.setStrip (engine.getStrips (StripKind::Bus).front().get());
+            expect (! page.copyFromKey.isVisible(), "not on a bus");
+        }
+        folder.deleteRecursively();
+    }
+};
+
+static UniversalCopyFromTests universalCopyFromTests;
+
+/** Every view and page of the Universal Mixer on a band's console, to look at (docs/UNIVERSAL_MIXER.md, "Interface pass"):
+    a category of its own, not run with the others.
+
+        LIVEDAW_UI_SNAPSHOTS=<folder> LiveDAWTests UniversalPictures
+
+    Dark (Flagship Black) at 1920 x 1080, light (Brushed Silver) at 1280 x 720, and High Contrast at 1500 x 900; each
+    picture is also checked for children cut off by their parents. */
+class UniversalPicturesTests final : public juce::UnitTest
+{
+public:
+    UniversalPicturesTests() : juce::UnitTest ("Universal Mixer pictures", "UniversalPictures") {}
+
+    void runTest() override
+    {
+        using namespace livedaw::ui::universal;
+        beginTest ("Every view and page of the Universal Mixer, three themes and sizes");
+        const auto previousHome = juce::SystemStats::getEnvironmentVariable ("SIDECAR_HOME", {});
+        const auto setHome = [] (const juce::String& h)
+        {
+           #if JUCE_WINDOWS
+            _putenv_s ("SIDECAR_HOME", h.toRawUTF8());
+           #else
+            setenv ("SIDECAR_HOME", h.toRawUTF8(), 1);
+           #endif
+        };
+        const auto home = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sidecar-universal-pictures");
+        home.deleteRecursively();
+        home.createDirectory();
+        setHome (home.getFullPathName());
+        {
+            MixerEngine engine (0);
+            const Counts counts { 32, 4, 16, 4, 6, 16, 8, 16 };
+            engine.configure (&counts);
+            UiRig rig (engine);
+            ui::ConsoleLookAndFeel look;
+            juce::LookAndFeel::setDefaultLookAndFeel (&look);
+            daw::Session recording (engine.getRecorder(), &rig.settings);
+            rig.ctx.recording = &recording;
+            ui::cc::Assignments assignments (rig.show);
+            rig.ctx.customControls = &assignments;
+            band (engine, rig.show);
+            auto& vox = *engine.getChannels()[18];
+            rig.selected = &vox;
+
+            // A kept console to copy from (COPY FROM's window), in the test's own home.
+            const auto kept = paths::appData().getChildFile ("consoles").getChildFile (juce::String ("WING") + Show::fileExtension);
+            kept.getParentDirectory().createDirectory();
+            expect (rig.show.saveToFile (kept).wasOk());
+
+            using V = ui::UniversalSkin::View;
+            struct Size
+            {
+                const char* look;
+                int w, h;
+                const char* tag;
+            };
+            const Size sizes[] = { { "flagship", 1920, 1080, "dark" }, { "silver", 1280, 720, "light" }, { "contrast", 1500, 900, "contrast" } };
+            for (const auto& size : sizes)
+            {
+                rig.settings.setValue (Theme::kSetting, size.look);
+                rig.settings.setValue (Theme::consoleSetting ((int) engine.getProfile()), size.look);
+                auto skin = std::make_unique<ui::UniversalSkin> (rig.ctx);
+                skin->setSize (size.w, size.h);
+                rig.selected = &vox;
+                skin->selectionChanged();
+                rig.meters.advance (0.02f);
+                const juce::String tag (size.tag);
+                const auto shot = [this, &skin, &tag] (const juce::String& name)
+                {
+                    skin->refreshAll();
+                    const auto clipped = firstClipped (*skin);
+                    expect (clipped.isEmpty(), name + ": " + clipped);
+                    expect (keepPicture (skin->createComponentSnapshot (skin->getLocalBounds(), true, 1.0f), "u-" + tag + "-" + name + ".png"), name);
+                };
+
+                auto& mixer = skin->getMixer();
+                mixer.setChannelShown (true);
+                shot ("mixer");
+                mixer.setChannelShown (false);
+                shot ("mixer-nochannel");
+                mixer.setFaderMode (2);
+                shot ("mixer-overview");
+                mixer.setFaderMode (1);
+                shot ("mixer-knobs");
+                mixer.setFaderMode (0);
+                mixer.setFilter (MixerView::kDcas);
+                shot ("mixer-dcas");
+                mixer.setFilter ((int) StripKind::Bus);
+                shot ("mixer-buses");
+                mixer.setFilter (-1);
+                mixer.setSendsOnFader (engine.getStrips (StripKind::Bus)[4].get());
+                shot ("mixer-sof");
+                mixer.setSendsOnFader (nullptr);
+                // A gang (the vocals) and two recall-safe strips (talkback, click).
+                rig.selected = &vox;
+                for (int i = 19; i < 22; ++i)
+                    mixer.toggleGang (*engine.getChannels()[(size_t) i]);
+                engine.getChannels()[24]->params.recallSafe = true;
+                engine.getChannels()[25]->params.recallSafe = true;
+                shot ("mixer-gang");
+                mixer.clearGang();
+                engine.getChannels()[24]->params.recallSafe = false;
+                engine.getChannels()[25]->params.recallSafe = false;
+                rig.selected = &vox;
+                skin->selectionChanged();
+                const auto layers = rig.show.layers.getUserLayers();
+                if (! layers.empty())
+                {
+                    mixer.setLayer (layers.front().id);
+                    shot ("mixer-layer");
+                    mixer.setLayerEditorShown (true);
+                    shot ("mixer-layer-editor");
+                    mixer.setLayerEditorShown (false);
+                    mixer.setLayer ({});
+                }
+                mixer.setChannelShown (true);
+
+                // The inspector's pages, beside the ROUTING view (the MIXER's CHANNEL panel would hold the strip).
+                skin->showView (V::Routing);
+                skin->selectionChanged();
+                auto& inspector = skin->getInspector();
+                for (auto [page, name] : { std::pair (Inspector::Page::Chain, "inspector-chain"), std::pair (Inspector::Page::Sends, "inspector-sends"),
+                                           std::pair (Inspector::Page::Strip, "inspector-strip") })
+                {
+                    inspector.showPage (page);
+                    shot (name);
+                }
+                inspector.showPage (Inspector::Page::Chain);
+                inspector.closeKey.onClick();
+
+                skin->getRouting().showPage (RoutingView::Page::Inputs);
+                shot ("routing-inputs");
+                skin->getRouting().showPage (RoutingView::Page::Outputs);
+                shot ("routing-outputs");
+                skin->getRouting().showPage (RoutingView::Page::Inputs);
+
+                skin->showView (V::Fx);
+                skin->getFxRack().selectSlot (0);
+                shot ("fx");
+                skin->getFxRack().panelKey.onClick();
+                shot ("fx-other");
+                skin->getFxRack().panelKey.onClick();
+
+                skin->showView (V::Monitoring);
+                shot ("monitoring");
+
+                skin->showView (V::Scenes);
+                skin->getScenes().selectScene (2);
+                for (auto [page, name] : { std::pair (ScenesView::Page::Snippets, "scenes"), std::pair (ScenesView::Page::Scope, "scenes-scope"),
+                                           std::pair (ScenesView::Page::Safes, "scenes-safes") })
+                {
+                    skin->getScenes().showPage (page);
+                    shot (name);
+                }
+                skin->getScenes().showPage (ScenesView::Page::Snippets);
+
+                skin->showView (V::Library);
+                shot ("library");
+                skin->showView (V::Recorder);
+                skin->getRecorder().showPage (RecorderView::Page::Multitrack);
+                shot ("recorder-multitrack");
+                skin->getRecorder().showPage (RecorderView::Page::Usb);
+                shot ("recorder-usb");
+                skin->getRecorder().showPage (RecorderView::Page::Multitrack);
+                skin->showView (V::Controls);
+                shot ("controls");
+
+                skin->showView (V::Setup);
+                auto& setup = skin->getSetup();
+                for (auto [page, name] : { std::pair (SetupView::Page::Console, "setup-console"), std::pair (SetupView::Page::Remote, "setup-remote"),
+                                           std::pair (SetupView::Page::Preferences, "setup-preferences"), std::pair (SetupView::Page::Benchmark, "setup-benchmark") })
+                {
+                    setup.showPage (page);
+                    shot (name);
+                }
+                setup.openCopyFrom (kept);
+                shot ("setup-copy-from");
+                setup.closeCopyFrom();
+                setup.showPage (SetupView::Page::Console);
+                skin->showView (V::Mixer);
+                skin->setLocked (true);
+                shot ("locked");
+                skin->unlockNow();
+            }
+            rig.ctx.customControls = nullptr;
+            rig.ctx.recording = nullptr;
+            juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+        }
+        setHome (previousHome);
+        home.deleteRecursively();
+    }
+
+private:
+    /** A band on the 32-channel console: names, colours, faders and pans, gates, compressors, EQs with some shape,
+        named buses, mains and matrices, FX devices, DCAs and mute groups, a user layer, scenes. */
+    static void band (MixerEngine& engine, Show& show)
+    {
+        struct Ch
+        {
+            const char* name;
+            int colour;
+            float fader, pan;
+        };
+        static const Ch chans[] = {
+            { "Kick In", 2, -2, 0 },     { "Kick Out", 2, -6, 0 },   { "Snare Top", 2, -3, 0 },  { "Snare Bot", 2, -9, 0 },  { "Hi-Hat", 2, -12, 30 },
+            { "Rack Tom", 2, -6, -20 },  { "Floor Tom", 2, -6, 25 }, { "OH L", 2, -8, -70 },     { "OH R", 2, -8, 70 },      { "Room", 2, -14, 0 },
+            { "Bass DI", 5, -4, 0 },     { "Bass Amp", 5, -7, 0 },   { "Gtr L", 8, -6, -45 },    { "Gtr R", 8, -6, 45 },     { "Acoustic", 8, -5, 10 },
+            { "Keys L", 11, -7, -60 },   { "Keys R", 11, -7, 60 },   { "Synth", 11, -10, 0 },    { "Lead Vox", 14, 0, 0 },   { "BV 1", 14, -6, -25 },
+            { "BV 2", 14, -6, 25 },      { "BV 3", 14, -8, 0 },      { "Sax", 16, -6, -15 },     { "Trumpet", 16, -6, 15 },  { "Talkback", 18, -100, 0 },
+            { "Click", 18, -100, 0 },    { "Track L", 9, -10, -100 }, { "Track R", 9, -10, 100 },
+        };
+        const auto& channels = engine.getChannels();
+        for (size_t i = 0; i < std::size (chans) && i < channels.size(); ++i)
+        {
+            auto& s = *channels[i];
+            s.params.custLink = false;
+            s.setName (chans[i].name);
+            s.setColourIndex (chans[i].colour);
+            s.params.faderDb = chans[i].fader;
+            s.params.pan = chans[i].pan;
+            const float level = 0.12f + 0.55f * (float) ((i * 37) % 11) / 10.0f;
+            s.meters.trimPeak[0] = level;
+            s.meters.trimPeak[1] = level * 0.9f;
+            s.meters.outputPeak[0] = level * 0.8f;
+            s.meters.outputPeak[1] = level * 0.75f;
+        }
+        for (int i : { 0, 2, 5, 6 })
+        {
+            channels[(size_t) i]->params.gate().on = true;
+            channels[(size_t) i]->meters.gateReductionDb = 4.0f + (float) i;
+        }
+        for (int i : { 0, 2, 10, 18, 19, 20 })
+        {
+            channels[(size_t) i]->params.dynamics().on = true;
+            channels[(size_t) i]->meters.dynReductionDb = 3.0f + (float) (i % 5);
+        }
+        for (int i : { 0, 1, 2, 10, 12, 13, 18 })
+        {
+            auto& eq = channels[(size_t) i]->params.eq();
+            const auto table = (models::Table) channels[(size_t) i]->getEqTable();
+            eq.on = true;
+            for (auto [id, value] : { std::pair ("lg", i < 2 ? 5.0f : -3.0f), std::pair ("hg", i == 18 ? 2.5f : -2.0f) })
+                if (const int at = models::model (table, eq.model.load()).find (id); at >= 0)
+                    eq.values[at] = value;
+        }
+        static const char* buses[] = { "Drums", "Bass", "Guitars", "Keys", "Vocals", "Reverb", "Delay", "Drum verb",
+                                       "Mon 1",  "Mon 2", "Mon 3",   "Mon 4", "IEM L", "IEM R",   "Sub",   "Spare" };
+        const auto& b = engine.getStrips (StripKind::Bus);
+        for (size_t i = 0; i < std::size (buses) && i < b.size(); ++i)
+        {
+            b[i]->params.custLink = false;
+            b[i]->setName (buses[i]);
+            b[i]->params.faderDb = i < 8 ? -2.0f : -6.0f;
+        }
+        for (auto kind : { StripKind::Bus, StripKind::Main, StripKind::Matrix })
+            for (auto& s : engine.getStrips (kind))
+            {
+                s->meters.outputPeak[0] = 0.45f;
+                s->meters.outputPeak[1] = 0.4f;
+            }
+        static const char* mains[] = { "Main LR", "Subs", "Front fill", "Broadcast" };
+        for (size_t i = 0; i < std::size (mains) && i < engine.getMains().size(); ++i)
+            engine.getMains()[i]->setName (mains[i]);
+        static const char* matrices[] = { "Delay 1", "Delay 2", "Lobby", "Stage L", "Stage R", "Record" };
+        for (size_t i = 0; i < std::size (matrices) && i < engine.getMatrices().size(); ++i)
+            engine.getMatrices()[i]->setName (matrices[i]);
+        auto& fx = engine.getFx();
+        for (auto [slot, token] : { std::pair (0, "HALL"), std::pair (1, "PLATE"), std::pair (2, "ST-DL"), std::pair (3, "CHORUS"), std::pair (8, "LIMITER") })
+            fx.setModel (slot, models::findModel (models::Fx, token));
+        // Sends to the vocal bus and the reverb from the vocals.
+        for (int i : { 18, 19, 20, 21 })
+        {
+            auto& s = *channels[(size_t) i];
+            s.sends[4].enabled = true;
+            s.sends[4].levelDb = 0.0f;
+            s.sends[5].enabled = true;
+            s.sends[5].levelDb = -10.0f;
+        }
+        static const char* dcas[] = { "Drums", "Bass", "Guitars", "Keys", "Vocals", "FX" };
+        for (int i = 0; i < (int) std::size (dcas); ++i)
+            engine.setDcaName (i, dcas[i]);
+        engine.setMuteGroupName (0, "Band");
+        engine.setMuteGroupName (1, "FX");
+        // A user layer: the vocals, a gap, the bass.
+        std::vector<state::FaderRef> faders;
+        for (int i : { 18, 19, 20, 21, -1, 10, 11 })
+        {
+            state::FaderRef f;
+            if (i < 0)
+                f.empty = true;
+            else
+                f.strip = state::StripRef::of (*channels[(size_t) i]);
+            faders.push_back (f);
+        }
+        const auto id = show.layers.addUserLayer ("Vocals", faders);
+        show.layers.setUserLayerColour (id, 0xffd05050);
+        for (auto* scene : { "Doors", "Walk-in music", "Song 1: Opener", "Song 2", "Ballad", "Encore" })
+            show.addScene (scene);
+        show.setSceneSkip (1, true);
+    }
+};
+
+static UniversalPicturesTests universalPicturesTests;
+
+/** MONITORING's OSCILLATOR (a professional console's signal generator): its tabs, ON as its source's mute, MODE,
+    LEVEL, FREQ and the usual tones, and where it is patched. */
+class UniversalOscillatorTests final : public juce::UnitTest
+{
+public:
+    UniversalOscillatorTests() : juce::UnitTest ("Universal Mixer oscillator", "LiveDAW") {}
+
+    void runTest() override
+    {
+        using namespace livedaw::ui::universal;
+        beginTest ("MONITORING's OSCILLATOR: ON, MODE, LEVEL, FREQ, the tones and where it is patched");
+        MixerEngine engine (0);
+        const Counts counts { 32, 4, 16, 4, 6, 16, 8, 16 };
+        engine.configure (&counts);
+        UiRig rig (engine);
+        MonitorView view (rig.ctx, Theme::charcoal());
+        for (auto size : { juce::Point<int> (1920, 972), juce::Point<int> (1280, 612) })
+        {
+            view.setSize (size.x, size.y);
+            auto& osc = view.oscillator;
+            expect (osc.isVisible() && osc.getHeight() >= osc.preferredHeight(), osc.getBounds().toString());
+            expect (osc.getParentComponent() == &view.sideStack && view.talkback.getBottom() <= osc.getY(), "under TALKBACK");
+            expect (firstClipped (view).isEmpty(), firstClipped (view));
+        }
+        auto& osc = view.oscillator;
+        auto* src = osc.source();
+        auto* settings = osc.settings();
+        expect (src != nullptr && settings != nullptr);
+        if (src == nullptr || settings == nullptr)
+            return;
+        const bool wasMuted = src->mute.load();
+        osc.on.onClick();
+        expect (src->mute.load() != wasMuted, "ON is the source's mute");
+        osc.refresh();
+        expect (osc.on.isOn() == ! src->mute.load());
+        osc.on.onClick();
+
+        osc.mode.chooseItem (1);
+        expectEquals (settings->mode.load(), (int) ld::kOscPink);
+        osc.refresh();
+        expect (! osc.frequency.isEnabled() && ! osc.tone1k.isEnabled(), "no FREQ for pink noise");
+        osc.mode.chooseItem (3);
+        expectEquals (settings->mode.load(), (int) ld::kOscBandPass);
+        osc.mode.chooseItem (0);
+        osc.refresh();
+        expect (osc.frequency.isEnabled());
+        osc.tone10k.onClick();
+        expectWithinAbsoluteError (settings->freqHz.load(), 10000.0f, 0.01f);
+        expect (osc.tone10k.isOn() && ! osc.tone1k.isOn());
+        osc.tone1k.onClick();
+        expectWithinAbsoluteError (settings->freqHz.load(), 1000.0f, 0.01f);
+        osc.level.setPositionFromUser (1.0f);
+        expectWithinAbsoluteError (settings->levelDb.load(), -6.0f, 0.01f);
+
+        // OSC 2 has its own settings (while the two aren't a pair).
+        osc.tab2.onClick();
+        expectEquals (osc.getShown(), 1);
+        expect (osc.settings() != settings, "OSC 2's own");
+        osc.tab1.onClick();
+
+        expect (osc.patchedTo().isEmpty());
+        engine.getChannels()[31]->params.inputLeft = MixerEngine::oscSource (0);
+        engine.getAux()[1]->params.inputLeft = MixerEngine::oscSource (0);
+        expectEquals (osc.patchedTo(), juce::String ("CH 32, AUX 2"));
+        osc.tab2.onClick();
+        expect (osc.patchedTo().isEmpty(), "OSC 2 isn't patched");
+        expect (keepPicture (view.createComponentSnapshot (view.getLocalBounds()), "monitoring-oscillator.png"));
+    }
+};
+
+static UniversalOscillatorTests universalOscillatorTests;
+
+/** The layer editor's ADD: a range of strips of a kind, or a DCA, in one tap. */
+class UniversalLayerAddTests final : public juce::UnitTest
+{
+public:
+    UniversalLayerAddTests() : juce::UnitTest ("Universal Mixer layer ADD", "LiveDAW") {}
+
+    void runTest() override
+    {
+        using namespace livedaw::ui::universal;
+        beginTest ("ADD puts a range of strips, every strip of a kind or a DCA at the end of the layer");
+        MixerEngine engine (0);
+        const Counts counts { 32, 4, 16, 4, 6, 16, 8, 16 };
+        engine.configure (&counts);
+        UiRig rig (engine);
+        LayerEditor editor (rig.ctx, Theme::charcoal());
+        editor.setSize (720, 600);
+        const auto id = editor.newLayer();
+        editor.selectLayer (id);
+        // CH 9-16.
+        expectEquals (editor.addStrips (StripKind::Channel, 8, 8), 8);
+        expectEquals (editor.getNumEntries(), 8);
+        expect (editor.entryText (0).startsWith ("CH 9"), editor.entryText (0));
+        expect (editor.entryText (7).startsWith ("CH 16"), editor.entryText (7));
+        // The menu's item for every bus, and for DCA 3.
+        const auto menu = editor.buildAddMenu();
+        int busesAll = 0, chans25 = 0;
+        for (juce::PopupMenu::MenuItemIterator it (menu, true); it.next();)
+        {
+            const auto& item = it.getItem();
+            if (item.text == "ALL 16" && busesAll == 0 && item.itemID >= LayerEditor::kStripItems)
+                if ((item.itemID - LayerEditor::kStripItems) / LayerEditor::kSpan / LayerEditor::kSpan == (int) StripKind::Bus)
+                    busesAll = item.itemID;
+            if (item.text.startsWith ("CH 25-32"))
+                chans25 = item.itemID;
+        }
+        expect (busesAll > 0 && chans25 > 0, "the menu offers every bus and CH 25-32");
+        editor.runAddItem (busesAll);
+        expectEquals (editor.getNumEntries(), 24);
+        expect (editor.entryText (8).startsWith ("BUS 1"), editor.entryText (8));
+        editor.runAddItem (chans25);
+        expectEquals (editor.getNumEntries(), 32);
+        expect (editor.entryText (24).startsWith ("CH 25"), editor.entryText (24));
+        editor.runAddItem (3); // DCA 3
+        expectEquals (editor.getNumEntries(), 33);
+        expect (editor.entryText (32).startsWith ("DCA 3"), editor.entryText (32));
+        // Past the end of a kind: as many as there are.
+        expectEquals (editor.addStrips (StripKind::Main, 2, 8), 2);
+        expectEquals (editor.addStrips (StripKind::Main, 9, 1), 0);
+        // A strip the layer has already isn't added again.
+        expectEquals (editor.addStrips (StripKind::Channel, 8, 8), 0);
+        // A full layer takes no more (CH 1-8 and 17-24 are all that is left of the channels).
+        const int room = layerslots::maxSlots() - editor.getNumEntries();
+        expectEquals (editor.addStrips (StripKind::Channel, 0, 32), juce::jmin (16, room));
+    }
+};
+
+static UniversalLayerAddTests universalLayerAddTests;
+
+/** The console lock: MENU > Lock the console or Ctrl+L, every click and key taken, UNLOCK held two seconds. */
+class UniversalLockTests final : public juce::UnitTest
+{
+public:
+    UniversalLockTests() : juce::UnitTest ("Universal Mixer lock", "LiveDAW") {}
+
+    void runTest() override
+    {
+        beginTest ("Lock the console: nothing can be touched or typed until UNLOCK has been held for two seconds");
+        MixerEngine engine (0);
+        const Counts counts { 16, 2, 8, 2, 2, 8, 4, 8 };
+        engine.configure (&counts);
+        UiRig rig (engine);
+        auto skin = std::make_unique<ui::UniversalSkin> (rig.ctx);
+        skin->setSize (1280, 720);
+        using Skin = ui::UniversalSkin;
+        expect (! skin->isLocked());
+        skin->runMenuCommand (Skin::kMenuLock);
+        expect (skin->isLocked());
+        auto* overlay = skin->getChildComponent (skin->getNumChildComponents() - 1);
+        expect (overlay != nullptr && overlay->getBounds() == skin->getLocalBounds() && overlay->isVisible(), "over all of it, on top");
+        // The keys do nothing: F2 doesn't change the view.
+        expect (skin->skinKeyPressed (juce::KeyPress (juce::KeyPress::F2Key)));
+        expect (skin->getView() == Skin::View::Mixer);
+        // The meters still show through: the picture isn't one flat colour.
+        expect (keepPicture (skin->createComponentSnapshot (skin->getLocalBounds(), true, 1.0f), "universal-locked.png"));
+
+        // A tap on UNLOCK isn't enough; held two seconds, it unlocks.
+        const auto card = skin->getLocalBounds().withSizeKeepingCentre (juce::jmin (skin->getWidth() - 16, 460), 200);
+        const auto unlock = card.reduced (16).removeFromBottom (44).getCentre().toFloat();
+        if (overlay != nullptr)
+        {
+            overlay->mouseDown (mouseEvent (*overlay, unlock, unlock));
+            overlay->mouseUp (mouseEvent (*overlay, unlock, unlock));
+            test::pumpMessages (100);
+            expect (skin->isLocked(), "a tap doesn't unlock");
+            overlay->mouseDown (mouseEvent (*overlay, unlock, unlock));
+            test::pumpMessages (2300);
+            expect (! skin->isLocked(), "held two seconds, it unlocks");
+        }
+        expect (skin->getChildComponent (skin->getNumChildComponents() - 1) != overlay, "the overlay has gone");
+
+        // Ctrl+L locks; unlockNow unlocks.
+        expect (skin->skinKeyPressed (juce::KeyPress ('l', juce::ModifierKeys::commandModifier, 0)));
+        expect (skin->isLocked());
+        skin->unlockNow();
+        expect (! skin->isLocked());
+        // The keyboard works again.
+        expect (skin->skinKeyPressed (juce::KeyPress (juce::KeyPress::F2Key)));
+        expect (skin->getView() == Skin::View::Routing);
+    }
+};
+
+static UniversalLockTests universalLockTests;
+
+//==============================================================================
+/** A block's own presets: the block editor's PRESETS saves a strip's gate, EQ or dynamics
+    on its own and loads that part of a preset onto another strip. */
+class UniversalBlockPresetTests final : public juce::UnitTest
+{
+public:
+    UniversalBlockPresetTests() : juce::UnitTest ("Universal Mixer block presets", "LiveDAW") {}
+
+    void runTest() override
+    {
+        using namespace livedaw::ui::universal;
+        // A Library folder of the test's own.
+        const auto previousHome = juce::SystemStats::getEnvironmentVariable ("SIDECAR_HOME", {});
+        const auto home = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sidecar-universal-block-presets");
+        home.deleteRecursively();
+        home.createDirectory();
+        const auto setHome = [] (const juce::String& h)
+        {
+           #if JUCE_WINDOWS
+            _putenv_s ("SIDECAR_HOME", h.toRawUTF8());
+           #else
+            setenv ("SIDECAR_HOME", h.toRawUTF8(), 1);
+           #endif
+        };
+        setHome (home.getFullPathName());
+        {
+            beginTest ("PRESETS saves a strip's EQ on its own and loads it onto another strip, nothing else with it");
+            MixerEngine engine (0);
+            const Counts counts { 8, 2, 4, 2, 2, 8, 4, 8 };
+            engine.configure (&counts);
+            UiRig rig (engine);
+            auto editor = std::make_unique<BlockEditor> (rig.ctx, Theme::charcoal());
+            editor->setSize (420, 700);
+            auto& ch1 = *engine.getChannels()[0];
+            auto& ch2 = *engine.getChannels()[1];
+            const auto isEq = [] (const ChainStep& s) { return s.kind == ld::kStepEq; };
+            const auto isGate = [] (const ChainStep& s) { return s.kind == ld::kStepGate; };
+
+            const auto eqTable = (models::Table) ch1.getEqTable();
+            const int lowGain = models::model (eqTable, ch1.params.eq().model.load()).find ("lg");
+            expect (lowGain >= 0, "the EQ has a low gain");
+            ch1.setName ("Vocal");
+            ch1.params.eq().on = true;
+            ch1.params.eq().values[lowGain] = 6.0f;
+            ch1.params.faderDb = -3.0f;
+
+            editor->setTarget (BlockTarget::of (rig.ctx, ch1, stepOf (ch1, isEq)));
+            expect (editor->presetsKey.isVisible(), "a strip's own EQ has PRESETS");
+            expect (editor->getPresets().isEmpty());
+            expect (editor->savePreset ("Vocal EQ").wasOk());
+            const auto file = ui::ShowPanel::libraryFolder().getChildFile (juce::String ("Vocal EQ") + Show::channelPresetExtension);
+            expect (file.existsAsFile());
+            const auto info = Show::readPreset (file);
+            expect (info.kind == Show::PresetInfo::Kind::Channel);
+            expectEquals ((int) info.scope, (int) state::Eq, "the EQ alone");
+            expectEquals (editor->getPresets().size(), 1);
+            expect (editor->getPresetStatus().startsWith ("Saved"), editor->getPresetStatus());
+            // The same name again keeps the first.
+            expect (editor->savePreset ("Vocal EQ").wasOk());
+            expectEquals (editor->getPresets().size(), 2);
+            expect (file.existsAsFile());
+
+            // Onto CH 2: its EQ follows, its fader doesn't.
+            ch2.params.eq().on = false;
+            ch2.params.eq().values[lowGain] = 0.0f;
+            ch2.params.faderDb = -20.0f;
+            editor->setTarget (BlockTarget::of (rig.ctx, ch2, stepOf (ch2, isEq)));
+            expect (editor->getPresetStatus().isEmpty(), "a new block, no old status");
+            expect (editor->loadPreset (file).wasOk());
+            expect (ch2.params.eq().on.load(), "EQ on");
+            expectWithinAbsoluteError (ch2.params.eq().values[lowGain].load(), 6.0f, 0.01f);
+            expectWithinAbsoluteError (ch2.params.faderDb.load(), -20.0f, 0.01f);
+            expect (editor->getPresetStatus().startsWith ("Loaded"), editor->getPresetStatus());
+
+            beginTest ("A whole channel's preset lends its block alone; a gate's preset isn't offered for an EQ");
+            ch1.params.gate().on = true;
+            expect (rig.show.saveChannelPreset (state::StripRef::of (ch1), state::AllSections & ~(juce::uint32) state::Routing,
+                                                ui::ShowPanel::libraryFolder().getChildFile (juce::String ("Whole") + Show::channelPresetExtension), "Whole")
+                        .wasOk());
+            editor->setTarget (BlockTarget::of (rig.ctx, ch1, stepOf (ch1, isGate)));
+            expect (editor->presetsKey.isVisible(), "a strip's own gate has PRESETS");
+            expect (editor->savePreset ("Tight gate").wasOk());
+            expectEquals (editor->getPresets().size(), 2, "the gate's own and the whole channel's");
+            editor->setTarget (BlockTarget::of (rig.ctx, ch2, stepOf (ch2, isEq)));
+            expectEquals (editor->getPresets().size(), 3, "two EQs and the whole channel's, not the gate's");
+            ch2.params.gate().on = false;
+            ch2.params.eq().values[lowGain] = 0.0f;
+            expect (editor->loadPreset (ui::ShowPanel::libraryFolder().getChildFile (juce::String ("Whole") + Show::channelPresetExtension)).wasOk());
+            expectWithinAbsoluteError (ch2.params.eq().values[lowGain].load(), 6.0f, 0.01f);
+            expect (! ch2.params.gate().on.load(), "the EQ's part alone: the gate stays off");
+            expectWithinAbsoluteError (ch2.params.faderDb.load(), -20.0f, 0.01f);
+
+            beginTest ("A bus's EQ lists the presets of buses, mains and matrices; an extra block has none");
+            auto& bus = *engine.getBuses()[0];
+            editor->setTarget (BlockTarget::of (rig.ctx, bus, stepOf (bus, isEq)));
+            expect (editor->presetsKey.isVisible());
+            expectEquals (editor->getPresets().size(), 0, "a channel's EQ doesn't load onto a bus");
+            expect (editor->savePreset ("Bus EQ").wasOk());
+            expectEquals (editor->getPresets().size(), 1);
+            const int uid = ch1.insertBlock (BlockKind::Eq, -1);
+            editor->setTarget (BlockTarget::of (rig.ctx, ch1, stepOf (ch1, [uid] (const ChainStep& s) { return s.uid == uid; })));
+            expect (! editor->presetsKey.isVisible(), "an extra block: no PRESETS");
+            expect (editor->savePreset ("Nope").failed());
+            editor->setTarget (BlockTarget::of (rig.ctx, ch1, stepOf (ch1, [] (const ChainStep& s) { return s.kind == ld::kStepInput; })));
+            expect (! editor->presetsKey.isVisible(), "the INPUT: no PRESETS");
+            editor.reset();
+        }
+        setHome (previousHome);
+        home.deleteRecursively();
+    }
+};
+
+static UniversalBlockPresetTests universalBlockPresetTests;
+
+//==============================================================================
+/** The MIXER's gang: strips whose faders, MUTE and SOLO move together. */
+class UniversalGangTests final : public juce::UnitTest
+{
+public:
+    UniversalGangTests() : juce::UnitTest ("Universal Mixer gang", "LiveDAW") {}
+
+    void runTest() override
+    {
+        using namespace livedaw::ui::universal;
+        MixerEngine engine (0);
+        test::setChannels (engine, 4);
+        UiRig rig (engine);
+        auto viewOwner = std::make_unique<MixerView> (rig.ctx, Theme::charcoal()); // on the heap: the test function's frame is big
+        auto& view = *viewOwner;
+        view.setSize (1400, 800);
+        auto& c1 = *view.getColumn (0);
+        auto& c2 = *view.getColumn (1);
+        auto& c3 = *view.getColumn (2);
+        auto& s1 = c1.getStrip();
+        auto& s2 = c2.getStrip();
+        auto& s3 = c3.getStrip();
+
+        beginTest ("Ctrl and a tap on a name tab gangs it with the selected strip");
+        {
+            rig.selected = &s1;
+            view.selectionChanged();
+            view.toggleGang (s2);
+            expect (view.isGanged (s1) && view.isGanged (s2) && ! view.isGanged (s3));
+            expect (c1.isGanged() && c2.isGanged() && ! c3.isGanged(), "their name tabs are marked");
+            expect (rig.selected == &s2, "the strip tapped is selected");
+            view.selectionChanged();
+            expect (view.getGang().size() == 2);
+        }
+
+        beginTest ("A ganged fader moves the others by as much travel; MUTE and SOLO go the same way");
+        {
+            s1.params.faderDb = 0.0f;
+            s2.params.faderDb = -10.0f;
+            s3.params.faderDb = -5.0f;
+            view.refresh();
+            const double p1 = c1.fader.getPosition(), p2 = c2.fader.getPosition();
+            c2.fader.setPositionFromUser (p2 + 0.05);
+            expectWithinAbsoluteError ((double) ui::fader::dbToPos (s1.params.faderDb.load()), p1 + 0.05, 1.0e-4);
+            expectWithinAbsoluteError (s3.params.faderDb.load(), -5.0f, 1.0e-4f, "not in the gang");
+            // To the bottom: the others go as far as they can.
+            c1.fader.setPositionFromUser (0.0);
+            expect (c2.fader.getPosition() <= 1.0e-6, "the other ganged fader is at the bottom too");
+            c2.muteKey.onClick();
+            expect (s1.params.mute.load() && s2.params.mute.load() && ! s3.params.mute.load());
+            c1.muteKey.onClick();
+            expect (! s1.params.mute.load() && ! s2.params.mute.load());
+            c1.soloKey.onClick();
+            expect (s1.params.solo.load() && s2.params.solo.load() && ! s3.params.solo.load());
+            c2.soloKey.onClick();
+            expect (! s1.params.solo.load() && ! s2.params.solo.load());
+        }
+
+        beginTest ("A tap with Ctrl takes a strip out; Esc ends the gang, selecting another strip doesn't");
+        {
+            view.toggleGang (s3);
+            expectEquals ((int) view.getGang().size(), 3);
+            view.toggleGang (s1);
+            expect (! view.isGanged (s1) && view.isGanged (s2) && view.isGanged (s3));
+            view.toggleGang (s2);
+            expect (view.getGang().empty(), "a gang of one is none");
+            expect (! c3.isGanged());
+
+            rig.selected = &s1;
+            view.selectionChanged();
+            view.toggleGang (s2);
+            expectEquals ((int) view.getGang().size(), 2);
+            rig.selected = &s3;
+            view.selectionChanged();
+            expectEquals ((int) view.getGang().size(), 2, "another strip selected: the gang stays (a long press selects too)");
+            expect (! c3.isGanged());
+            expect (view.handleKey (juce::KeyPress (juce::KeyPress::escapeKey)));
+            expect (view.getGang().empty() && ! c1.isGanged() && ! c2.isGanged());
+            expect (! view.handleKey (juce::KeyPress (juce::KeyPress::escapeKey)), "Esc without a gang: not the view's");
+        }
+
+        beginTest ("PASTE on a ganged strip's STRIP page goes onto the whole gang");
+        {
+            auto panelOwner = std::make_unique<StripPanel> (rig.ctx, Theme::charcoal());
+            auto& panel = *panelOwner;
+            panel.setSize (440, 900);
+            panel.getGang = [&view] { return view.getGang(); };
+            auto& s4 = *engine.getChannels()[3];
+            s1.params.faderDb = -12.0f;
+            s2.params.faderDb = 0.0f;
+            s3.params.faderDb = 0.0f;
+            s4.params.faderDb = 0.0f;
+            panel.setStrip (&s1);
+            panel.copyStrip();
+            // Without a gang: onto the strip shown alone.
+            panel.setStrip (&s2);
+            expectEquals ((int) panel.pasteTargets().size(), 1);
+            rig.selected = &s2;
+            view.selectionChanged();
+            view.toggleGang (s3);
+            view.toggleGang (s1);
+            expectEquals ((int) panel.pasteTargets().size(), 3);
+            panel.refresh();
+            expect (panel.pasteKey.isEnabled());
+            expectEquals (panel.paste (ui::kCopyMix), 2, "not onto the strip it came from");
+            expectWithinAbsoluteError (s2.params.faderDb.load(), -12.0f, 1.0e-3f);
+            expectWithinAbsoluteError (s3.params.faderDb.load(), -12.0f, 1.0e-3f);
+            expectWithinAbsoluteError (s4.params.faderDb.load(), 0.0f, 1.0e-3f, "not in the gang");
+            // The copied strip itself in the gang: PASTE is still there for the others.
+            panel.setStrip (&s1);
+            panel.refresh();
+            expect (panel.pasteKey.isEnabled());
+            view.clearGang();
+            panel.refresh();
+            expect (! panel.pasteKey.isEnabled(), "alone, not onto itself");
+            panelOwner.reset();
+        }
+
+        beginTest ("FADERS' METERS sets where the strips' meters read, kept in the settings");
+        {
+            expect (c1.getMeterPoint() == MeterPoint::Output, "after the fader at first");
+            view.setMeterPoint (MeterPoint::PreFader);
+            expect (c1.getMeterPoint() == MeterPoint::PreFader && c3.getMeterPoint() == MeterPoint::PreFader);
+            expectEquals (rig.ctx.settings.getIntValue (MixerView::kMeterPointSetting), (int) MeterPoint::PreFader);
+            auto other = std::make_unique<MixerView> (rig.ctx, Theme::charcoal());
+            other->setSize (1400, 800);
+            expect (other->getMeterPoint() == MeterPoint::PreFader && other->getColumn (0)->getMeterPoint() == MeterPoint::PreFader, "a new view reads it");
+            other.reset();
+            view.setMeterPoint (MeterPoint::Output);
+        }
+
+        beginTest ("A recall-safe strip's name tab says SAFE");
+        {
+            expect (! c3.isShownSafe());
+            s3.params.recallSafe = true;
+            view.refresh();
+            expect (c3.isShownSafe() && ! c2.isShownSafe());
+            s3.params.recallSafe = false;
+            view.refresh();
+            expect (! c3.isShownSafe());
+        }
+
+        beginTest ("A tap on the name tab with Ctrl held gangs, without it selects");
+        {
+            rig.selected = &s1;
+            view.selectionChanged();
+            const auto tab = juce::Point<float> ((float) c3.getWidth() / 2.0f, 0.0f);
+            // The name tab: the first point down the column whose tap selects the strip.
+            juce::Point<float> at;
+            for (int y = 0; y < c3.getHeight(); y += 2)
+            {
+                rig.selected = &s1;
+                const juce::Point<float> p (tab.x, (float) y);
+                c3.mouseUp (mouseEvent (c3, p, p));
+                if (rig.selected == &s3)
+                {
+                    at = p;
+                    break;
+                }
+            }
+            expect (at.y > 0.0f, "found the name tab");
+            rig.selected = &s1;
+            view.selectionChanged();
+            c3.mouseUp (mouseEvent (c3, at, at, juce::ModifierKeys::commandModifier));
+            expect (view.isGanged (s1) && view.isGanged (s3));
+            view.clearGang();
+        }
+        viewOwner.reset();
+    }
+};
+
+static UniversalGangTests universalGangTests;
