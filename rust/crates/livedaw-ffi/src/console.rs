@@ -97,6 +97,15 @@ pub unsafe extern "C" fn ld_source_initialize(e: *const Engine, index: i32) {
     }
 }
 
+/// Talkback's own HPF (an SQ's): on, and its frequency (Hz).
+#[no_mangle]
+pub unsafe extern "C" fn ld_engine_talk_filter(e: *const Engine) -> *const livedaw_engine::talk::TalkFilter {
+    match engine(e) {
+        Some(e) => &e.talk_filter,
+        None => std::ptr::null(),
+    }
+}
+
 /// The oscillators' settings (`*count` entries: OSC 1, OSC 2).
 #[no_mangle]
 pub unsafe extern "C" fn ld_engine_oscillators(e: *const Engine, count: *mut i32) -> *const OscParams {

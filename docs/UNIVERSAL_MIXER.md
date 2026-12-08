@@ -1279,7 +1279,7 @@ strips and on any Universal strip from the start:
    library, Scenes and Safes, Setup's Strip Assign and Soft Controls, Utility, I/O.
    Keys the console holds (Assign, Pre Fade, Copy, Paste, Reset) latch here, as a mouse
    can't hold one key and press another. A new console's layers are Sidecar's reading.
-   Setup's Audio (PAFL's options on the engine's solo, Talkback's mix assignment and
+   Setup's Audio (PAFL's options on the engine's solo, Talkback's mix assignment, HPF and
    Momentary + Latch, SigGen on the console oscillator), Surface (Soft Controls with every
    SoftKey type of p.89; the Surface Prefs Preamp On Surface, FX Screen Follow Sel, Confirm
    Scene Operations, Safe I/O Patching, Processing Screens Follow Surface, PEQ Band Follow
@@ -1399,8 +1399,8 @@ strips and on any Universal strip from the start:
    device's clock and rate), I/O Port (no option card), Network's address settings, Users'
    permissions, Sync, USB Format, Calibration, Soft Keys' DAW Control (without the app's DAW
    remote). Talkback's source is a channel (the SQ-5's Talk socket isn't a port here); its Gain,
-   Pad and 48V are that channel's socket's. Its HPF is dim: the guide's is talkback's own, apart
-   from the channel's, and Sidecar's talkback is the channel's PFL signal.
+   Pad and 48V are that channel's socket's. Its HPF and Trim are its own: the engine's talk filter
+   on the channel's PFL signal, apart from the channel's HPF.
 
 Sidecar's reading until measured on a console: the compressor's ratio steps, the soft
 knee's width, the ducker's controls, the PEQ's filter slopes, every default value, the

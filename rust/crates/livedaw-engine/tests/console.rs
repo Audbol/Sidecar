@@ -507,6 +507,37 @@ fn talk_from_an_aux_channel() {
 }
 
 #[test]
+fn talks_own_hpf_filters_the_talk_signal_only() {
+    let mut rig = Rig::new(2, 4);
+    rig.set_input(1, 0.5); // DC: a high-pass filter stops it
+    let engine = rig.engine.clone();
+    let t = &engine.controls.talk;
+    let aux = rig.strip(StripKind::Aux, 7);
+    aux.params.input_left.store(1, Relaxed);
+    t.assign_kind.store(StripKind::Aux as i32, Relaxed);
+    t.assign_index.store(7, Relaxed);
+    t.paths[0].mains.store(livedaw_engine::GroupSet::from_mask(1));
+    t.paths[0].on.store(true, Relaxed);
+    aux.main_send(0).unwrap().on.store(false, Relaxed);
+    rig.run(4);
+    assert!(close(rig.out(0), 0.5, 1e-5));
+    engine.talk_filter.on.store(true, Relaxed);
+    rig.run(200);
+    assert!(rig.out(0).abs() < 1e-4 && rig.out(1).abs() < 1e-4, "{} {}", rig.out(0), rig.out(1));
+    // The channel itself is untouched: its own send to the main plays the DC.
+    t.paths[0].on.store(false, Relaxed);
+    aux.main_send(0).unwrap().on.store(true, Relaxed);
+    rig.run(8);
+    assert!(rig.out(0) > 0.1, "{}", rig.out(0));
+    // Off again: the talk signal as it was.
+    aux.main_send(0).unwrap().on.store(false, Relaxed);
+    t.paths[0].on.store(true, Relaxed);
+    engine.talk_filter.on.store(false, Relaxed);
+    rig.run(8);
+    assert!(close(rig.out(0), 0.5, 1e-5), "{}", rig.out(0));
+}
+
+#[test]
 fn sources_process_the_ports_before_the_channels() {
     let mut rig = Rig::new(4, 2);
     channels(&mut rig, &[0.25, 0.25]);

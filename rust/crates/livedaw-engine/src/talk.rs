@@ -17,6 +17,7 @@ use crate::atomic::AtomicF32;
 use crate::groups::{AtomicGroupSet, GroupSet, MAX_GROUPS};
 use crate::params::StripKind;
 use crate::strip::Strip;
+use livedaw_dsp::biquad::{Biquad, BiquadCoeffs};
 use livedaw_dsp::util::db_to_gain;
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
@@ -170,6 +171,49 @@ struct PathSnap {
     mon_dim: f32,
 }
 
+/// Talkback's own high-pass filter (an SQ's: Setup > Audio > Talkback), on the talk signal
+/// after the talkback channel's processing and apart from its HPF: 24 dB/octave. Off by default.
+#[repr(C)]
+#[derive(Debug)]
+pub struct TalkFilter {
+    pub on: AtomicBool,
+    /// 20 to 2000 Hz.
+    pub freq_hz: AtomicF32,
+}
+
+pub const TALK_HPF_MIN_HZ: f32 = 20.0;
+pub const TALK_HPF_MAX_HZ: f32 = 2000.0;
+pub const TALK_HPF_DEFAULT_HZ: f32 = 100.0;
+
+impl Default for TalkFilter {
+    fn default() -> Self {
+        Self { on: AtomicBool::new(false), freq_hz: AtomicF32::new(TALK_HPF_DEFAULT_HZ) }
+    }
+}
+
+impl TalkFilter {
+    pub fn reset(&self) {
+        self.on.store(false, Relaxed);
+        self.freq_hz.store(TALK_HPF_DEFAULT_HZ);
+    }
+}
+
+/// The talk filter's audio side: its state and the block it filtered.
+pub(crate) struct TalkFilterAudio {
+    sections: [Biquad; 2],
+    /// The frequency and rate the sections are set for; whether the last block ran them.
+    freq: f32,
+    sample_rate: f64,
+    running: bool,
+    out: [Vec<f32>; 2],
+}
+
+impl TalkFilterAudio {
+    pub fn new(block: usize) -> Self {
+        Self { sections: Default::default(), freq: 0.0, sample_rate: 0.0, running: false, out: [vec![0.0; block], vec![0.0; block]] }
+    }
+}
+
 /// Talkback for one block (built on the audio thread before the channels run).
 pub(crate) struct TalkBlock<'a> {
     /// The talkback channel, if assigned and present.
@@ -178,7 +222,14 @@ pub(crate) struct TalkBlock<'a> {
     pub active: u32,
     level: f32,
     paths: [PathSnap; 2],
+    /// The talk signal through the talk filter this block (`TalkBlock::filter`), left and right.
+    filtered: Option<[*const f32; 2]>,
 }
+
+// SAFETY: `filtered` points into the audio state's filter buffers, written before the
+// destinations read them and left alone until the next block.
+unsafe impl Sync for TalkBlock<'_> {}
+unsafe impl Send for TalkBlock<'_> {}
 
 /// Talk gains for a destination: the talk signal's gain and the dim of the
 /// destination's own sum.
@@ -205,7 +256,55 @@ impl<'a> TalkBlock<'a> {
             bus_dim: db_to_gain(-p.bus_dim_db.load().max(0.0)),
             mon_dim: db_to_gain(-p.mon_dim_db.load().max(0.0)),
         };
-        Self { strip, active, level: db_to_gain(params.level_db.load()), paths: [snap(&params.paths[0]), snap(&params.paths[1])] }
+        Self { strip, active, level: db_to_gain(params.level_db.load()), paths: [snap(&params.paths[0]), snap(&params.paths[1])], filtered: None }
+    }
+
+    /// The talk filter, once the talkback channel has run this block: while it is on, the
+    /// talk signal is the channel's filtered into `audio`'s buffers.
+    ///
+    /// # Safety
+    /// The audio thread, after the channels ran and before any destination reads the signal.
+    pub unsafe fn filter(&mut self, f: &TalkFilter, audio: &mut TalkFilterAudio, sample_rate: f64, n: usize) {
+        self.filtered = None;
+        let src = match self.strip {
+            Some(s) if f.on.load(Relaxed) && !s.dsp().idle() && n <= audio.out[0].len() => s,
+            _ => {
+                audio.running = false;
+                return;
+            }
+        };
+        let hz = f.freq_hz.load().clamp(TALK_HPF_MIN_HZ, TALK_HPF_MAX_HZ);
+        if hz != audio.freq || sample_rate != audio.sample_rate {
+            // Two Butterworth sections: 24 dB/octave.
+            for (section, q) in audio.sections.iter_mut().zip([0.541_196_1, 1.306_563]) {
+                section.set_coefficients(BiquadCoeffs::high_pass(sample_rate, hz as f64, q));
+            }
+            audio.freq = hz;
+            audio.sample_rate = sample_rate;
+        }
+        if !audio.running {
+            audio.sections.iter_mut().for_each(Biquad::reset);
+            audio.running = true;
+        }
+        let dsp = src.dsp();
+        for (ch, out) in audio.out.iter_mut().enumerate() {
+            let out = &mut out[..n];
+            out.copy_from_slice(dsp.pfl(ch, n));
+            Biquad::process_cascade(&mut audio.sections, out, ch);
+        }
+        self.filtered = Some([audio.out[0].as_ptr(), audio.out[1].as_ptr()]);
+    }
+
+    /// The talk signal of side `ch` of the talkback channel `src`: its PFL signal, through
+    /// the talk filter while that is on.
+    ///
+    /// # Safety
+    /// The audio thread, after [`TalkBlock::filter`].
+    pub unsafe fn signal<'s>(&'s self, src: &'s Strip, ch: usize, n: usize) -> &'s [f32] {
+        match self.filtered {
+            Some(p) => std::slice::from_raw_parts(p[ch.min(1)], n),
+            None => src.dsp().pfl(ch, n),
+        }
     }
 
     /// The talkback channel while something talks.

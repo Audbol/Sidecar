@@ -29,6 +29,8 @@
   (on by default): picking a band's value on the PEQ page moves the surface's band keys to it.
 - SQ-5: Surface Prefs' Delay Units (milliseconds, meters, feet or samples) and Temperature (-20 to 40 degrees,
   for meters and feet): the Preamp page's delay, an input's or a mix's, reads in them.
+- SQ-5: Talkback's HPF works: the talkback's own (20 Hz to 2 kHz, 24 dB/octave), on the talk signal after its
+  channel's processing, apart from the channel's HPF. Saved with the show.
 
 ## PLAN.md section 6
 
@@ -36,11 +38,10 @@
   the USB patch filter, the RTA's Stereo view, the scene name field.
 - Still dim, with reasons: the Soft Rotaries and SQ-Control filters (an SQ-5 has neither), the ME patch filter
   (no ME system), SLink, ME and I/O Port sockets (nothing behind them), Digital I/O's choices (Sidecar runs on
-  the audio device's clock and rate), I/O Port (no option card), Talkback's HPF (the console's is talkback's
-  own, apart from the channel's; Sidecar's talkback is a channel's PFL signal, so it would need an engine
-  filter in the talk path), output sockets' Polarity (no per-socket invert in the engine), Mix Ext In from
+  the audio device's clock and rate), I/O Port (no option card), output sockets' Polarity (no per-socket invert in the engine), Mix Ext In from
   SLink, Talkback and Listen outputs on Listen Out, the brightness settings.
-- Done since: Processing Screens Follow Surface, PEQ Band Follow Screen, Delay Units and Temperature.
+- Done since: Processing Screens Follow Surface, PEQ Band Follow Screen, Delay Units and Temperature,
+  Talkback's HPF.
 - Network, Users, Sync, USB Format, Calibration and DAW Control stay dim by the owner's choice.
 
 ## Completion estimate
@@ -66,6 +67,13 @@ HPF) and the owner's checks on a real console.
 - `src/engine/Show.h/.cpp`: `getSceneSurface`, `setSceneSurface`, and two hooks a surface sets while it is up:
   `captureSurface` (called by `addScene` and `storeScene`) and `onSceneRecalled` (after any scene recall).
 - `src/engine/Analysis.h`: `setStereo`, `readRight`.
+- `rust/crates/livedaw-engine/src/talk.rs`: `TalkFilter` (talkback's own HPF: on, frequency) and its audio side;
+  `TalkBlock::filter` and `TalkBlock::signal` (the talk signal, filtered while the filter is on).
+  `engine.rs`: `Engine::talk_filter`, its state in `AudioState`, the filter run after the channels; the
+  destinations take `talk.signal` in place of the channel's PFL. Off (the default), nothing changes.
+  `tests/console.rs`: one test. `livedaw-session/src/globals.rs`: the Talk element's `hpfOn` and `hpfHz`.
+  `livedaw-ffi`: `ld_engine_talk_filter` (console.rs), and `TalkFilter`, `kTalkHpfMinHz/MaxHz` and the
+  function in the header. EngineControls and TalkParams are unchanged.
 - `tests/ScreenshotTests.cpp` (the SQ-5 part only): the I/O patch check turns the Patch switch on and touches
   blocks by name; Data's Store New goes through the keyboard; Stereo and the Control/USB filter items are expected
   lit; the Scene Manager's Store and Go are touched twice (Confirm Scene Operations).

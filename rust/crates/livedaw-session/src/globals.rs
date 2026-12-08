@@ -139,6 +139,9 @@ fn capture_talk(engine: &Engine, parent: &mut Element) {
     put_i(e, "assignKind", &t.assign_kind);
     put_i(e, "assignIndex", &t.assign_index);
     put_f(e, "levelDb", &t.level_db);
+    // Talkback's own HPF (an SQ's).
+    put_b(e, "hpfOn", &engine.talk_filter.on);
+    put_f(e, "hpfHz", &engine.talk_filter.freq_hz);
     for (i, p) in t.paths.iter().enumerate() {
         let x = e.add_new("Path");
         x.set("i", i);
@@ -159,6 +162,9 @@ fn apply_talk(engine: &Engine, parent: &Element) {
     get_i(e, "assignKind", &t.assign_kind);
     get_i(e, "assignIndex", &t.assign_index);
     get_f(e, "levelDb", &t.level_db);
+    engine.talk_filter.reset(); // shows from before it: off
+    get_b(e, "hpfOn", &engine.talk_filter.on);
+    get_f(e, "hpfHz", &engine.talk_filter.freq_hz);
     for x in e.children_named("Path") {
         let Some(p) = usize::try_from(x.int_or("i", -1)).ok().and_then(|i| t.paths.get(i)) else { continue };
         get_b(x, "individual", &p.individual);

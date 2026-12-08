@@ -907,6 +907,16 @@ struct TalkParams
     TalkPathParams paths[2];
 };
 
+/** Talkback's own high-pass filter, 24 dB/octave (ld_engine_talk_filter): off by default,
+    kTalkHpfMinHz to kTalkHpfMaxHz. */
+struct TalkFilter
+{
+    std::atomic<bool> on;
+    std::atomic<float> freqHz;
+};
+static_assert (sizeof (TalkFilter) == 8, "TalkFilter: a bool, padding and a float, as in Rust");
+constexpr float kTalkHpfMinHz = 20.0f, kTalkHpfMaxHz = 2000.0f;
+
 /** A monitor path's SOURCE (0..kNumMonitorSources-1), SRC LEVEL, SRC MIX
     (the source's level while a solo reaches the path; -144 = off) and PFL DIM. */
 struct MonitorSourceParams
@@ -3041,6 +3051,8 @@ extern "C"
     void ld_source_initialize (const Engine*, int32_t index);
     /** The oscillators (*count entries: OSC 1, OSC 2). */
     OscParams* ld_engine_oscillators (const Engine*, int32_t* count);
+    /** Talkback's own HPF (TalkFilter): an SQ's, after the talkback channel and apart from its HPF. */
+    TalkFilter* ld_engine_talk_filter (const Engine*);
     /** A console's own oscillator, set from its surface: what it plays (mode: OscMode;
         burst: 200 ms every 4 s; exclusive: what it's assigned to carries nothing else). */
     void ld_engine_console_osc_set (const Engine*, bool on, int32_t mode, float freqHz, float levelDb, bool burst, bool exclusive);
