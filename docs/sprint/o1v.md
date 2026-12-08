@@ -15,7 +15,7 @@ Done: STEREO OUT delay sides, monitor LISTEN, REMOTE MIX/FB GAIN, aux pans and p
 Not done: cascade links (type 0x04; needs a LINK PORT field on MIDI page 1), LOCAL CONTROL off (needs a whole second parameter set; left out on purpose, so meter data received is ignored), the OMNI OUT delays' page check, the unphotographed LCD pages against the manual.
 
 ## Test status
-d0b162e built on the slot: all livedaw-01v tests passed. The only C++ failures were the Windows pop-up menu test and Benchmark tests, which don't touch the 01V (the server's desktop is shared). The livedaw-dsp failures were the effects cost check (wing/fx/mod.rs:504), which fails when the server is busy. The commit after it is being built and tested now (see the final report).
+7a9acc2 built and tested on the slot (2026-12-08): all Rust tests of livedaw-01v, livedaw-dsp, livedaw-engine and livedaw-ffi passed, and all C++ tests passed except the two Benchmark ones (a DSP score of 0 while the server was busy). Run again alone, those passed. The Windows pop-up menu test failed once in an earlier run and passed in this one.
 
 ## Completion estimate
 About 90 % (was 85 %): what's left is the cascade link, LOCAL CONTROL, and checks of LCD pages without photos.
