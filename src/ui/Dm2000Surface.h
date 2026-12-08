@@ -477,6 +477,12 @@ namespace dm2k
         void nudgeEvent (int column, int steps);
         bool eventOp (int op);
         void captureTimecode();
+        /** The Time Signature map (p.202): its entries, one as {BAR, BEAT, NOTE}; setting one past the
+            last adds it, BEAT 0 removes it (not the first). */
+        int getSignatureCount() const;
+        std::array<int, 3> getSignature (int index) const;
+        bool setSignature (int index, int bar, int beats, int note);
+        bool isJobParameters() const noexcept { return jobParameters; }
 
         /** Input Channel `channel`'s (0-95) fader knob held or let go (Touch Sense). */
         void automixHold (int channel, bool held);
@@ -752,6 +758,21 @@ namespace dm2k
         void drawData (int);
         void buildAutomix (int);
         void drawAutomix (int);
+        void automixTransport (int y);
+        void automixLower (int y);
+        void drawAutomixLower (int y);
+        void buildAutomixMemory (int);
+        void drawAutomixMemory (int);
+        void buildEventJob (int);
+        void drawEventJob (int);
+        void buildEventEdit (int);
+        void drawEventEdit (int);
+        void buildTimeRef (int);
+        void drawTimeRef (int);
+        void buildTimeSig (int);
+        void drawTimeSig (int);
+        void buildAutomixPrefs (int);
+        void drawAutomixPrefs (int);
         KnobBinding bindAutomixTime (const juce::String& label, int setting);
         KnobBinding bindTimeValue (const juce::String& label, std::function<double()> get, std::function<void (double)> set, double lo, double hi);
         /** A recall playback asked for, or one to record: the scene `n` (1-99), a library memory on a
@@ -762,7 +783,8 @@ namespace dm2k
         int automixMemory = 0, eventFilter = 1, eventChannel = -1, eventRow = 0, signatureRow = 0;
         double insertIn = 0.0, insertOut = 10.0;
         AutomixJob job;
-        bool updateAsked = false, cueRecall = false;
+        bool updateAsked = false, cueRecall = false, jobParameters = false;
+
         const void* timecodeMidi = nullptr; // the MIDI whose MTC and clock come here
 
 
