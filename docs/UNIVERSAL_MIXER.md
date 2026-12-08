@@ -1378,7 +1378,7 @@ strips and on any Universal strip from the start:
      ports out, as taps). The Patch switch goes off whenever the screen is left; Safe I/O
      Patching (Surface Prefs) off removes it. Held on an open block, a sequential patch: the
      touchscreen rotary sets how many, touching the block again patches them one to one (open
-     blocks only). A local input socket's number opens its pop-up: 48V (held), Pad, Gain.
+     blocks only). A local input socket's number opens its pop-up: 48V (held), Pad, Gain; a local output socket's, its Polarity (the output turned over, saved with the show).
      Sockets in use are dark along the top. The Library key on Input Channel opens the Input
      Channel Patch library (p.25): user items (every input channel's sockets, files in the
      data folder's "SQ Input Patch Library", named with the keyboard) and two factory items,

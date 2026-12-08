@@ -80,6 +80,7 @@ public:
         delayUnits();
         talkbackHpf();
         brightnessPrefs();
+        outputPolarity();
     }
 
 private:
@@ -847,6 +848,32 @@ private:
         expect (brightness::lightBarColour (normal, 50) == normal, "the balance's middle: the bar's own colour");
         expect (brightness::lightBarColour (normal, 0).getBlue() > normal.getBlue(), "cooler");
         expect (brightness::lightBarColour (normal, 100).getRed() > normal.getRed(), "warmer");
+        rig.surface = nullptr;
+    }
+
+    void outputPolarity()
+    {
+        beginTest ("An output socket's Polarity: its pop-up turns the hardware output over");
+        using namespace ui::sq5;
+        Sq5Rig rig;
+        ui::Sq5Surface skin (rig.ctx);
+        rig.surface = &skin;
+        skin.setSize (1920, 1080);
+        auto& d = skin.getDisplay();
+        const auto* h = rig.engine.getHandle();
+        d.showScreen (Screen::Io);
+        touch (d, "Outputs");
+        touch (d, "Sockets Local");
+        touch (d, "Socket 3");
+        expect (d.findField ("Socket Polarity") >= 0 && d.findField ("Socket 48V") < 0, "an output's pop-up: Polarity, no preamp");
+        expect (! ld::ld_engine_output_inverted (h, 2));
+        touch (d, "Socket Polarity");
+        expect (ld::ld_engine_output_inverted (h, 2), "turned over");
+        expect (! ld::ld_engine_output_inverted (h, 3), "that output only");
+        touch (d, "Socket Polarity");
+        expect (! ld::ld_engine_output_inverted (h, 2), "and back");
+        touch (d, "Socket Close");
+        expectEquals (d.findField ("Socket Polarity"), -1, "closed");
         rig.surface = nullptr;
     }
 };

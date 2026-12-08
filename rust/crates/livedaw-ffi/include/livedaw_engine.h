@@ -920,6 +920,8 @@ struct TalkFilter
 };
 static_assert (sizeof (TalkFilter) == 8, "TalkFilter: a bool, padding and a float, as in Rust");
 constexpr float kTalkHpfMinHz = 20.0f, kTalkHpfMaxHz = 2000.0f;
+/** The hardware outputs ld_engine_set_output_inverted can turn over (console_io's POLARITY_PORTS). */
+constexpr int kPolarityPorts = 256;
 
 /** A monitor path's SOURCE (0..kNumMonitorSources-1), SRC LEVEL, SRC MIX
     (the source's level while a solo reaches the path; -144 = off) and PFL DIM. */
@@ -3072,6 +3074,10 @@ extern "C"
     OscParams* ld_engine_oscillators (const Engine*, int32_t* count);
     /** Talkback's own HPF (TalkFilter): an SQ's, after the talkback channel and apart from its HPF. */
     TalkFilter* ld_engine_talk_filter (const Engine*);
+    /** Hardware output `port` turned over, or back (an SQ's output sockets' Polarity), the
+        first kPolarityPorts outputs; a reset turns them all back. */
+    void ld_engine_set_output_inverted (const Engine*, int port, bool on);
+    bool ld_engine_output_inverted (const Engine*, int port);
     /** A console's own oscillator, set from its surface: what it plays (mode: OscMode;
         burst: 200 ms every 4 s; exclusive: what it's assigned to carries nothing else). */
     void ld_engine_console_osc_set (const Engine*, bool on, int32_t mode, float freqHz, float levelDb, bool burst, bool exclusive);

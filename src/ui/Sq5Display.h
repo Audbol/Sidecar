@@ -678,6 +678,8 @@ private:
         int row = -1, col = -1, count = 1;
     } ioRun;
     int ioSocketPopup = -1;
+    /** The pop-up is an output socket's (its Polarity), not an input's. */
+    bool ioSocketOutput = false;
     int meterTab = 0, sceneTab = 0, safesTab = 0, setupTab = 1, surfaceTab = 0, utilityTab = 0, generalTab = 0, ioTab = 0, fxSlot = 0;
     int audioTab = 1, configTab = 0, ammTab = 0, ammPick = 0, softKeySelected = 0, addonSelected = 0, pendingGroups = -1, resetRoleChoice = 0, fxPage = 0;
     bool softPicking = false, stereoPendingValid = false, resetArmed = false;
