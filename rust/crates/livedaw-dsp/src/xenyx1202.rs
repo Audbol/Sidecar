@@ -23,6 +23,8 @@ use crate::util::{stereo_balance, PanLaw};
 use crate::wing::eq::EqDesign;
 use crate::wing::FILTER_TOOLS;
 
+pub mod measure;
+
 /// The mixer's most, at its line inputs, its outputs and its 2-track outputs (QSG,
 /// specifications: +22 dBu each), is Sidecar's full scale: 0 dBFS here is +22 dBu.
 pub const DBU_AT_FS: f32 = 22.0;

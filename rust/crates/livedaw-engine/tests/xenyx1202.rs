@@ -1,6 +1,11 @@
 //! A XENYX Q1202USB console, end to end: its counts, names and patches, and audio
 //! through its blocks (the curves are Sidecar's reading: `livedaw_dsp::xenyx1202`).
 
+#[path = "common/q1202_takes.rs"]
+mod q1202_takes;
+
+use livedaw_dsp::xenyx1202::measure;
+use livedaw_dsp::xenyx1202::{Calibration, ESTIMATES};
 use livedaw_engine::config::{ConsoleConfig, Counts};
 use livedaw_engine::monitor::direct_index;
 use livedaw_engine::params::{monitor_source_index, StripKind};
@@ -243,4 +248,55 @@ fn the_channel_stops_at_the_mixers_ceiling() {
     rig.run(50, 0.25);
     let clean = rig.run(50, 0.25)[0];
     assert!((clean / 0.25 - 1.0).abs() < 0.02, "-12 dBFS passes untouched: {clean}");
+}
+
+/// A law's dB at `pos` (straight lines between its points).
+fn law_db(law: &[(f32, f32); 8], pos: f32) -> f32 {
+    let i = law.iter().rposition(|p| p.0 <= pos).unwrap_or(0).min(law.len() - 2);
+    let (a, b) = (law[i], law[i + 1]);
+    a.1 + (b.1 - a.1) * ((pos - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)
+}
+
+#[test]
+fn the_measurement_kit_reads_sidecars_own_mixer_back() {
+    // Sidecar's Q1202USB recorded as the procedure records the real one, then analysed:
+    // the table it runs on comes back.
+    let takes = q1202_takes::render_all();
+    let report = measure::analyze(&takes, "Sidecar's own Q1202USB");
+    for l in &report.lines {
+        println!("{l}");
+    }
+    let (got, want): (Calibration, Calibration) = (report.cal, ESTIMATES);
+    println!("{}", measure::calibration_source(&got, "SIDECAR"));
+    let near = |a: f32, b: f32, tol: f32, what: &str| assert!((a - b).abs() <= tol, "{what}: {a} vs {b}");
+    let rel = |a: f32, b: f32, tol: f32, what: &str| assert!((a / b - 1.0).abs() <= tol, "{what}: {a} vs {b}");
+    rel(got.low_hz, want.low_hz, 0.03, "low_hz");
+    rel(got.low_q, want.low_q, 0.05, "low_q");
+    rel(got.mid_hz, want.mid_hz, 0.02, "mid_hz");
+    rel(got.mid_q, want.mid_q, 0.05, "mid_q");
+    rel(got.high_hz, want.high_hz, 0.03, "high_hz");
+    rel(got.high_q, want.high_q, 0.05, "high_q");
+    near(got.eq_range_db, want.eq_range_db, 0.2, "eq_range_db");
+    near(got.clip_knee_db, want.clip_knee_db, 0.6, "clip_knee_db");
+    for (i, (g, w)) in got.comp.iter().zip(&want.comp).enumerate().skip(2) {
+        // COMP 2 hardly compresses: its threshold and ratio trade against each other.
+        near(g.threshold_dbu, w.threshold_dbu, 1.0, &format!("comp[{i}] threshold"));
+        near(g.ratio, w.ratio, 0.25, &format!("comp[{i}] ratio"));
+        near(g.makeup_db, w.makeup_db, 0.3, &format!("comp[{i}] makeup"));
+    }
+    near(got.comp_knee_db, want.comp_knee_db, 2.0, "comp_knee_db");
+    assert!(got.comp_attack_ms > want.comp_attack_ms * 0.4 && got.comp_attack_ms < want.comp_attack_ms * 2.5, "attack {}", got.comp_attack_ms);
+    assert!(got.comp_release_ms > want.comp_release_ms * 0.4 && got.comp_release_ms < want.comp_release_ms * 2.5, "release {}", got.comp_release_ms);
+    for pos in [0.05f32, 0.1, 0.2, 0.36, 0.5, 0.57, 0.79, 1.0] {
+        near(law_db(&got.main_law, pos), law_db(&want.main_law, pos), 0.3, &format!("main law at {pos}"));
+    }
+    for pos in [0.1f32, 0.2, 0.3, 0.5, 0.6, 0.7, 0.85, 1.0] {
+        near(law_db(&got.level_law, pos), law_db(&want.level_law, pos), 1.5, &format!("level law at {pos}"));
+    }
+    for what in ["low_hz, low_q", "mid_hz, mid_q", "high_hz, high_q", "eq_range_db", "clip_knee_db", "comp[5]", "comp_knee_db", "main_law", "level_law"] {
+        assert!(report.measured.contains(&what), "{what} measured: {:?}", report.measured);
+    }
+    let pan = report.lines.iter().find(|l| l.starts_with("pan:")).expect("pan read");
+    assert!(pan.contains("3.0 dB over the centre on L, hard right 3.0 dB"), "{pan}");
+    assert!(report.lines.iter().any(|l| l.starts_with("lowcut: -3 dB at 7")), "{:?}", report.lines);
 }
