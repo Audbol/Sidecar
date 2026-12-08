@@ -6237,6 +6237,25 @@ public:
         }
         skin.pressFunction (F::DigitalIo);
         expectEquals (display.getFields()[0].label, juce::String ("WORD CLOCK"));
+        // The manual's pages, so the title bar counts as it does (V2 MAN p.20):
+        // DIGITAL I/O 5, UTILITY 4, SCENE 5.
+        expectEquals (display.numPages(), 5);
+        skin.pressFunction (F::DigitalIo);
+        expectEquals (display.getFields()[0].label, juce::String ("MIC 1-8"));
+        skin.pressFunction (F::Utility);
+        expectEquals (display.numPages(), 4);
+        for (int k = 0; k < 3; ++k)
+            skin.pressFunction (F::Utility);
+        expectEquals (display.getFields()[0].label, juce::String ("BATTERY"));
+        skin.pressFunction (F::Scene);
+        expectEquals (display.numPages(), 5);
+        for (int k = 0; k < 3; ++k)
+            skin.pressFunction (F::Scene);
+        expectEquals (display.getPage(), 3);
+        expectEquals (display.getFields()[2].label, juce::String ("TAPE 1-8"));
+        display.turn (1);
+        expectEquals (display.getFlash(), juce::String ("Not emulated!"));
+        expectEquals (display.getFields()[0].text (display.getFields()[0].get()), juce::String ("INT"));
         skin.pressFunction (F::Eq);
         skin.refreshAll();
         display.flash ({}); // the last message gone
@@ -6247,7 +6266,7 @@ public:
                                                               { F::Group, 0, "group-fader" }, { F::Group, 1, "group-mute" }, { F::Pair, 0, "pair" },
                                                               { F::Att, 0, "att" }, { F::Delay, 1, "delay-tape" }, { F::Pan, 0, "pan" }, { F::Routing, 0, "routing" },
                                                               { F::Meter, 2, "meter-outputs" }, { F::Meter, 0, "meter-inputs" }, { F::Eq, 0, "eq" }, { F::Dynamics, 0, "dynamics" }, { F::Pair, 1, "pair-aux" }, { F::Aux1, 0, "aux1" }, { F::Aux7, 2, "aux7" },
-                                                              { F::Utility, 0, "utility" }, { F::DigitalIo, 0, "digital-io" }, { F::Setup, 0, "setup" },
+                                                              { F::Utility, 0, "utility" }, { F::Utility, 2, "utility-status" }, { F::DigitalIo, 0, "digital-io" }, { F::Scene, 3, "scene-patch" }, { F::Setup, 0, "setup" },
                                                               { F::Automix, 0, "automix" }, { F::View, 1, "channel-library" },
                                                               { F::Setup, 2, "setup-prefs" }, { F::Setup, 3, "setup-prefs2" }, { F::View, 0, "view" },
                                                               { F::Eq, 1, "eq-library" }, { F::Dynamics, 1, "dynamics-library" }, { F::Aux7, 3, "aux7-edit" },

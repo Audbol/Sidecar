@@ -389,7 +389,7 @@ namespace y02r
         /** SETUP, UTILITY and DIGITAL I/O as the pictures (V2 MAN pp.188, 196-201, 209). */
         void layoutSetup();
         void layoutUtility();
-        void layoutDigitalIo();
+        void layoutRows (const juce::String& caption);
         /** VIEW 1/2 as the picture (V2 MAN pp.44-47): phase / ATT, PAN and PAIR;
             ROUTING and DELAY; the meter, its point, the fader and the groups; the
             sends; EQ and DYNAMICS (or the effect) with their ON and curves; LIB.
