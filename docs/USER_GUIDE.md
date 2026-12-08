@@ -887,7 +887,8 @@ bar). **ALL** shows everything; **CHANNELS**, **AUX**, **BUSES**, **MAINS** and
 **MATRICES** one kind; **DCAS** the DCAs and the mute groups. A strip's column has:
 
 - the strip's colour, its label and its name: a tap selects the strip and opens the
-  inspector;
+  inspector; **SAFE** beside the label when the strip is recall safe (SCENES > SAFES: a
+  scene leaves it as it is);
 - its pan (drag sideways);
 - **MUTE**, lit for the strip's own mute and outlined while a mute group, a DCA or SIP
   mutes it, and **SOLO**;
@@ -899,7 +900,9 @@ bar). **ALL** shows everything; **CHANNELS**, **AUX**, **BUSES**, **MAINS** and
 
 **FADERS** chooses what the columns show under their processing: **Faders**, **Knobs**
 (more strips fit) or **No faders**, where the overview takes the whole column to watch
-the processing. The key is named after the choice.
+the processing. The key is named after the choice. Its **METERS** choose where the strips'
+meters read: the **Input (before the trim)**, **After the trim**, **Before the fader** or
+**After the fader** (the default), as a console's meter point; Sidecar remembers it.
 
 The first main stays in view at the right of the columns whatever is scrolled. A tap
 on a strip's overview opens what you tapped in the inspector: **IN**, **GATE**, **DYN**

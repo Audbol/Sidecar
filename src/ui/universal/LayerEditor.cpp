@@ -279,8 +279,15 @@ int LayerEditor::addStrips (StripKind kind, int first, int count)
         return 0;
     auto faders = entriesOf (ctx, layerId);
     int added = 0;
-    for (int i = first; i < juce::jmin (first + count, (int) list.size()) && (int) faders.size() < layerslots::maxSlots(); ++i, ++added)
-        faders.push_back (state::FaderRef::of (state::StripRef::of (*list[(size_t) i])));
+    for (int i = first; i < juce::jmin (first + count, (int) list.size()) && (int) faders.size() < layerslots::maxSlots(); ++i)
+    {
+        // A strip the layer has already stays where it is.
+        const auto ref = state::FaderRef::of (state::StripRef::of (*list[(size_t) i]));
+        if (std::find (faders.begin(), faders.end(), ref) != faders.end())
+            continue;
+        faders.push_back (ref);
+        ++added;
+    }
     if (added > 0)
     {
         ctx.show.layers.setUserLayerFaders (layerId, faders);

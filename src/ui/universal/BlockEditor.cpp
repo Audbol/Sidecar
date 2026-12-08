@@ -337,6 +337,7 @@ void BlockEditor::showPresets()
     const auto presets = getPresets();
     const auto word = presetWord();
     juce::PopupMenu menu;
+    menu.setLookAndFeel (&lookAndFeelFor (theme));
     menu.addItem (1, "Save this " + word + " as a preset...");
     menu.addSeparator();
     if (presets.isEmpty())

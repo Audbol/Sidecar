@@ -371,7 +371,7 @@ StripColumn::StripColumn (UiContext& c, Strip& s, const Theme& t)
     soloKey.isOn = [this] { return strip.params.solo.load(); };
     pan.bind (&strip.params.pan);
     fader.bind (&strip.params.faderDb);
-    meter.level = [this] (int ch) { return ctx.meters.get (&strip, MeterPoint::Output, ch); };
+    meter.level = [this] (int ch) { return ctx.meters.get (&strip, meterPoint, ch); };
     meter.inset = 8.0f;
     for (auto* child : std::initializer_list<juce::Component*> { &muteKey, &soloKey, &pan, &body, &fader, &meter })
         addAndMakeVisible (child);
@@ -483,11 +483,13 @@ void StripColumn::refresh()
     const auto newName = strip.getName();
     const int newColour = strip.getColourIndex();
     const float db = sendDestination == nullptr ? strip.params.faderDb.load() : (sendLevel != nullptr ? sendLevel->load() : shownDb);
-    if (newName != name || newColour != colour || std::abs (db - shownDb) > 0.005f)
+    const bool safe = strip.params.recallSafe.load();
+    if (newName != name || newColour != colour || std::abs (db - shownDb) > 0.005f || safe != recallSafe)
     {
         name = newName;
         colour = newColour;
         shownDb = db;
+        recallSafe = safe;
         repaint();
     }
 }
@@ -507,6 +509,12 @@ void StripColumn::setKnobsForced (bool forced)
         return;
     knobsForced = forced;
     resized();
+}
+
+void StripColumn::setMeterPoint (MeterPoint point)
+{
+    meterPoint = point;
+    meter.refresh();
 }
 
 void StripColumn::setGanged (bool shouldBeGanged)
@@ -567,9 +575,19 @@ void StripColumn::paint (juce::Graphics& g)
     g.setFont (type::font (type::kMicro, true));
     auto tabText = h.reduced (4.0f, 1.0f);
     auto labelLine = tabText.removeFromTop (12.0f);
-    g.drawText (strip.getLabel(), labelLine, juce::Justification::centredLeft);
+    const auto label = strip.getLabel();
+    g.drawText (label, labelLine, juce::Justification::centredLeft);
+    // Its marks at the right, where there is room: SAFE (recall safe: a scene leaves it), GANG.
+    juce::StringArray marks;
+    if (recallSafe)
+        marks.add ("SAFE");
     if (ganged)
-        g.drawText ("GANG", labelLine, juce::Justification::centredRight);
+        marks.add ("GANG");
+    if (! marks.isEmpty())
+    {
+        const auto room = labelLine.withTrimmedLeft (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), label) + 4.0f);
+        g.drawFittedText (marks.joinIntoString (" "), room.toNearestInt(), juce::Justification::centredRight, 1, 0.7f);
+    }
     g.setFont (type::font (type::kCaption, true));
     g.drawFittedText (name, tabText.toNearestInt(), juce::Justification::centredLeft, 1, 0.75f);
     if (ganged)
@@ -1019,6 +1037,7 @@ MixerView::MixerView (UiContext& c, const Theme& t)
     // FADERS shows or hides the faders at any moment (the overviews then take the columns); an app setting.
     fadersShown = ctx.settings.getBoolValue (uiprefs::universalFaders, true);
     knobsShown = ctx.settings.getBoolValue (uiprefs::universalKnobs, false);
+    meterPoint = static_cast<MeterPoint> (juce::jlimit (0, (int) MeterPoint::Output, ctx.settings.getIntValue (kMeterPointSetting, (int) MeterPoint::Output)));
     // What the columns show under their overview: faders, knobs or nothing; a menu key named after it.
     fadersKey.onClick = [this] { showFaderMenu(); };
     fadersKey.setTooltip ("What the strips show under their processing: faders, knobs, or the processing only");
@@ -1398,15 +1417,38 @@ void MixerView::showFaderMenu()
     menu.addItem (1, "Faders", true, mode == 0);
     menu.addItem (2, "Knobs (more strips fit)", true, mode == 1);
     menu.addItem (3, "No faders (the processing only)", true, mode == 2);
+    // Where the strips' meters read, as a console's meter point.
+    menu.addSectionHeader ("METERS");
+    const std::pair<MeterPoint, const char*> points[] = { { MeterPoint::Input, "Input (before the trim)" },
+                                                          { MeterPoint::Trim, "After the trim" },
+                                                          { MeterPoint::PreFader, "Before the fader" },
+                                                          { MeterPoint::Output, "After the fader" } };
+    for (auto [point, text] : points)
+        menu.addItem (kMeterItems + (int) point, text, true, meterPoint == point);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fadersKey).withStandardItemHeight (sizes::kTouch - 8),
                         [safe = juce::Component::SafePointer<MixerView> (this)] (int item)
                         {
                             if (safe == nullptr || item <= 0)
                                 return;
+                            if (item >= kMeterItems)
+                            {
+                                safe->setMeterPoint (static_cast<MeterPoint> (item - kMeterItems));
+                                return;
+                            }
                             safe->setFaderMode (item - 1);
                             safe->ctx.settings.setValue (uiprefs::universalFaders, safe->fadersShown);
                             safe->ctx.settings.setValue (uiprefs::universalKnobs, safe->knobsShown);
                         });
+}
+
+void MixerView::setMeterPoint (MeterPoint point)
+{
+    meterPoint = point;
+    ctx.settings.setValue (kMeterPointSetting, (int) point);
+    for (auto& c : columns)
+        c->setMeterPoint (point);
+    if (extraPinned != nullptr)
+        extraPinned->setMeterPoint (point);
 }
 
 void MixerView::setFaderMode (int mode)
@@ -1463,6 +1505,7 @@ void MixerView::connect (StripColumn& column)
     };
     column.setFaderShown (fadersShown);
     column.setKnobsForced (knobsShown);
+    column.setMeterPoint (meterPoint);
     // The gang: the others follow this strip's fader, MUTE and SOLO.
     column.onGangClick = [this] (Strip& s) { toggleGang (s); };
     column.fader.onUserMove = [this, &column] (double from, double to) { gangFader (column.getStrip(), to - from); };

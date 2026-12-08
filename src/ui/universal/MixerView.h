@@ -126,9 +126,14 @@ public:
     std::function<void (Strip&, int stepKind, int uid)> onOpenStep;
     void setSelected (bool shouldBeSelected);
     bool isSelected() const noexcept { return selected; }
+    /** Where its meter reads (the MIXER's FADERS menu, METERS; after the fader by default). */
+    void setMeterPoint (MeterPoint);
+    MeterPoint getMeterPoint() const noexcept { return meterPoint; }
     /** In the MIXER's gang: its name tab ringed and marked GANG. */
     void setGanged (bool);
     bool isGanged() const noexcept { return ganged; }
+    /** Recall safe (a scene leaves it): its name tab says SAFE. */
+    bool isShownSafe() const noexcept { return recallSafe; }
     /** Ctrl or Shift and a tap on the name tab (the view's gang). */
     std::function<void (Strip&)> onGangClick;
 
@@ -166,7 +171,8 @@ private:
     juce::String name;
     int colour = 0;
     float shownDb = 0.0f;
-    bool selected = false, ganged = false, faderShown = true, knobsForced = false;
+    bool selected = false, ganged = false, recallSafe = false, faderShown = true, knobsForced = false;
+    MeterPoint meterPoint = MeterPoint::Output;
     Strip* sendDestination = nullptr;
     std::atomic<float>* sendLevel = nullptr;
     std::atomic<bool>* sendOn = nullptr;
@@ -278,6 +284,11 @@ public:
     /** 0: faders, 1: knobs, 2: none (the FADERS key's cycle). */
     void setFaderMode (int);
     bool areKnobsShown() const noexcept { return knobsShown && fadersShown; }
+    /** Where the strips' meters read (FADERS' METERS: the input, after the trim, before or after the
+        fader); kept in the app settings. */
+    void setMeterPoint (MeterPoint);
+    MeterPoint getMeterPoint() const noexcept { return meterPoint; }
+    static constexpr const char* kMeterPointSetting = "ui.universalMeterPoint";
     bool areFadersShown() const noexcept { return fadersShown; }
     /** The CHANNEL key: the selected strip's panel (ChannelPanel) across the top. */
     void setChannelShown (bool);
@@ -382,6 +393,8 @@ private:
     StripColumn* columnOf (const Strip&) const;
     std::vector<state::StripRef> gang;
     bool ganging = false;
+    MeterPoint meterPoint = MeterPoint::Output;
+    static constexpr int kMeterItems = 100;
     /** Scrolls the selected strip into view when the selection moved. */
     void revealSelection();
 

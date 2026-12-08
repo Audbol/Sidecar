@@ -5509,6 +5509,18 @@ public:
                 mixer.setSendsOnFader (engine.getStrips (StripKind::Bus)[4].get());
                 shot ("mixer-sof");
                 mixer.setSendsOnFader (nullptr);
+                // A gang (the vocals) and two recall-safe strips (talkback, click).
+                rig.selected = &vox;
+                for (int i = 19; i < 22; ++i)
+                    mixer.toggleGang (*engine.getChannels()[(size_t) i]);
+                engine.getChannels()[24]->params.recallSafe = true;
+                engine.getChannels()[25]->params.recallSafe = true;
+                shot ("mixer-gang");
+                mixer.clearGang();
+                engine.getChannels()[24]->params.recallSafe = false;
+                engine.getChannels()[25]->params.recallSafe = false;
+                rig.selected = &vox;
+                skin->selectionChanged();
                 const auto layers = rig.show.layers.getUserLayers();
                 if (! layers.empty())
                 {
@@ -5584,6 +5596,9 @@ public:
                 setup.closeCopyFrom();
                 setup.showPage (SetupView::Page::Console);
                 skin->showView (V::Mixer);
+                skin->setLocked (true);
+                shot ("locked");
+                skin->unlockNow();
             }
             rig.ctx.customControls = nullptr;
             rig.ctx.recording = nullptr;
@@ -5825,9 +5840,11 @@ public:
         // Past the end of a kind: as many as there are.
         expectEquals (editor.addStrips (StripKind::Main, 2, 8), 2);
         expectEquals (editor.addStrips (StripKind::Main, 9, 1), 0);
-        // A full layer takes no more.
+        // A strip the layer has already isn't added again.
+        expectEquals (editor.addStrips (StripKind::Channel, 8, 8), 0);
+        // A full layer takes no more (CH 1-8 and 17-24 are all that is left of the channels).
         const int room = layerslots::maxSlots() - editor.getNumEntries();
-        expectEquals (editor.addStrips (StripKind::Channel, 0, 32), juce::jmin (32, room));
+        expectEquals (editor.addStrips (StripKind::Channel, 0, 32), juce::jmin (16, room));
     }
 };
 
@@ -6118,6 +6135,30 @@ public:
             panel.refresh();
             expect (! panel.pasteKey.isEnabled(), "alone, not onto itself");
             panelOwner.reset();
+        }
+
+        beginTest ("FADERS' METERS sets where the strips' meters read, kept in the settings");
+        {
+            expect (c1.getMeterPoint() == MeterPoint::Output, "after the fader at first");
+            view.setMeterPoint (MeterPoint::PreFader);
+            expect (c1.getMeterPoint() == MeterPoint::PreFader && c3.getMeterPoint() == MeterPoint::PreFader);
+            expectEquals (rig.ctx.settings.getIntValue (MixerView::kMeterPointSetting), (int) MeterPoint::PreFader);
+            auto other = std::make_unique<MixerView> (rig.ctx, Theme::charcoal());
+            other->setSize (1400, 800);
+            expect (other->getMeterPoint() == MeterPoint::PreFader && other->getColumn (0)->getMeterPoint() == MeterPoint::PreFader, "a new view reads it");
+            other.reset();
+            view.setMeterPoint (MeterPoint::Output);
+        }
+
+        beginTest ("A recall-safe strip's name tab says SAFE");
+        {
+            expect (! c3.isShownSafe());
+            s3.params.recallSafe = true;
+            view.refresh();
+            expect (c3.isShownSafe() && ! c2.isShownSafe());
+            s3.params.recallSafe = false;
+            view.refresh();
+            expect (! c3.isShownSafe());
         }
 
         beginTest ("A tap on the name tab with Ctrl held gangs, without it selects");

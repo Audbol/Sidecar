@@ -24,6 +24,8 @@ Branch `claude/sprint-universal-8d158e`, cut from 3617841. Slot `universal` on t
 - The MIXER has a gang: Ctrl or Shift and a tap on strips' name tabs (or the strip's menu) gangs them; their faders
   move by the same travel and their MUTE and SOLO go together; PASTE on a ganged strip goes onto the whole gang. It
   lasts until Esc or the menu's End the gang.
+- A recall-safe strip's name tab in the MIXER says SAFE.
+- FADERS > METERS chooses where the MIXER's strip meters read: the input, after the trim, before or after the fader.
 
 ## PLAN.md items
 
@@ -49,7 +51,19 @@ Branch `claude/sprint-universal-8d158e`, cut from 3617841. Slot `universal` on t
 
 ## Completion estimate
 
-(at the end)
+About 78% (from 73%): COPY FROM's open items, the oscillators, the lock, a gang, block presets, a meter point and the
+section windows' pop-ups are in; left are the hosted pages' own type, the user layers' check against real consoles, and
+COPY FROM on the consoles' own SETUP pages.
+
+## Status when the session stopped (usage limit)
+
+- NOT YET BUILT OR TESTED: everything after the first commit's COPY FROM work. The server build of the first full patch
+  (COPY FROM, oscillator, lock, layer ADD, section-window pop-ups, pictures test) was still linking; it had compiled
+  with no errors of ours (the warnings left are other files'). Block presets, the gang, PASTE onto the gang, SAFE, the
+  meter point, the USB page width, the layer ADD de-duplication and the extra pictures have not been compiled.
+- Next: build and run `-Filter LiveDAW -RustArgs "-p livedaw-session --test copy_console"`, fix, then
+  `-Filter UniversalPictures -Env "LIVEDAW_UI_SNAPSHOTS=shots"`, look at every picture (the USB page beside the
+  inspector especially), fix what they show, delete the pictures.
 
 ## Shared files changed (all additive)
 
@@ -59,6 +73,10 @@ Branch `claude/sprint-universal-8d158e`, cut from 3617841. Slot `universal` on t
 - `rust/crates/livedaw-ffi/src/session.rs` and `include/livedaw_engine.h`: `ld_show_copy_from`'s `kinds` bits
   16-31 carry that channel (0: the same numbers); the signature is unchanged, only its comment grew.
 - `src/engine/Show.h/.cpp`: `Show::copyFrom` takes `ontoChannel` (a last argument, 0 by default).
+- `src/ui/universal/Widgets.h/.cpp` (the Universal widgets, which console surfaces use too): `FaderControl::onUserMove`,
+  called after a user's move; unset by default, so the surfaces are unchanged.
+- `docs/USER_GUIDE.md`: the Universal Mixer chapter only (MENU's lock, the gang, block PRESETS, the oscillators, the
+  COPY FROM window, the layer editor's ADD).
 
 ## Questions only the owner (or a real console) can settle
 
