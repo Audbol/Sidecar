@@ -29,7 +29,7 @@ static_assert (sizeof (std::atomic<float>) == 4 && std::atomic<float>::is_always
 static_assert (sizeof (std::atomic<bool>) == 1 && std::atomic<bool>::is_always_lock_free);
 static_assert (sizeof (std::atomic<int32_t>) == 4 && std::atomic<int32_t>::is_always_lock_free);
 
-constexpr int kAbiVersion = 60;
+constexpr int kAbiVersion = 61;
 /** ABI 59: a monitor SOURCE that plays hardware input `port` and `port + 1` as they come in (a
     DM2000's 2TR inputs on its CONTROL ROOM keys): kMonitorPortSourceBase + port
     (Rust: livedaw_engine::params::PORT_SOURCE_BASE). */

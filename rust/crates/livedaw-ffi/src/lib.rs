@@ -132,7 +132,7 @@ use std::sync::Arc;
 // engine's console data, which shows keep, is the Rust side's alone.)
 // ABI 56, among others: a dLive input channel's preamp block (ld_strip_preamp_block),
 // which dynamics models a slot may hold (ld_dyn_model_allowed).
-pub const LD_ABI_VERSION: i32 = 60;
+pub const LD_ABI_VERSION: i32 = 61;
 
 fn guard<T>(default: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(default)
