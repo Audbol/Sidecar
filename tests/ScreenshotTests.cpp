@@ -4050,6 +4050,14 @@ public:
         skin.findKey ("Assign")->onClick();
         expect (skin.getLatch() == ui::dl::Desk::Latch::None);
 
+        // Surface Preferences' No Sends On Faders: a mix's Mix key selects the mix, the faders stay.
+        skin.setMixOnFaders (-1);
+        rig.ctx.settings.setValue (ui::dl::kNoSendsOnFaders, true);
+        skin.getStrip (14).getMix().onClick();
+        expectEquals (skin.getMixOnFaders(), -1, "no sends on the faders");
+        expect (rig.ctx.getSelectedStrip() == engine.getBuses()[2].get(), "the mix selected");
+        rig.ctx.settings.removeValue (ui::dl::kNoSendsOnFaders);
+
         // Safes on a strip's Mix key.
         skin.setMixOnFaders (-1);
         expect (! channels[3]->params.recallSafe.load());

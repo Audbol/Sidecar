@@ -643,6 +643,8 @@ void DLiveC3500Surface::setRotaryFunction (dl::RotaryFunction f)
 
 void DLiveC3500Surface::setMixOnFaders (int bus)
 {
+    if (dl::selectInsteadOfSends (ctx, bus))
+        return;
     mixBus = bus;
     bindStrips();
     processing.mixChanged();

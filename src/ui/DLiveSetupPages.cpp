@@ -915,7 +915,8 @@ void SetupScreen::buildPrefs()
     }
     addArea ({ 556.0f, 96.0f, 300.0f, 110.0f });
     addSwitch ({ 568, 110, 276, 36 }, "Display Parameter Values On LCD", [] { return true; }, [] {}, false);
-    addSwitch ({ 568, 156, 276, 36 }, "No Sends On Faders", [] { return false; }, [] {}, false);
+    addSwitch ({ 568, 156, 276, 36 }, "No Sends On Faders", [this] { return noSendsOnFaders (ctx.settings); },
+               [this] { ctx.settings.setValue (kNoSendsOnFaders, ! noSendsOnFaders (ctx.settings)); });
     addArea ({ 556.0f, 214.0f, 300.0f, 96.0f }, "Layer Link");
     const int banks = numBanks ? numBanks() : 1;
     for (int b = 0; b < 2; ++b)
