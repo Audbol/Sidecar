@@ -7,8 +7,12 @@
 //! reductions), 2 (16 buses, 6 matrices, L, R, M/C, then their dynamics gain
 //! reductions), 6 (one strip: post trim, gate, dynamics, post fader) and 13
 //! (32 channels, 8 aux in, 8 FX returns).
+//!
+//! The client takes a real console's replies to 0, 1 and 2 into the engine's
+//! meters ([`apply`]), which nothing else writes while a console is in control.
 
 use crate::map::{Console, Target};
+use std::sync::atomic::Ordering::Relaxed;
 
 /// Strips by meter id (0-71: channels, aux in, FX returns, buses, matrices, LR, M/C).
 pub const STRIPS: usize = 72;
@@ -100,6 +104,120 @@ pub fn param_count(id: u32) -> usize {
     }
 }
 
+/// The meter requests the client keeps running on a real console: the METERS
+/// page (every input, the buses and matrices), the channels' gate and dynamics
+/// gain reductions, the mix bus page (LR, M/C and the outputs' reductions).
+pub const CLIENT_REQUESTS: [u32; 3] = [0, 1, 2];
+
+/// A reply blob's values: its count, then little-endian floats (as many as it holds).
+pub fn unblob(b: &[u8]) -> Vec<f32> {
+    let Some(count) = b.get(..4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])) else { return Vec::new() };
+    let n = usize::try_from(count).unwrap_or(0).min((b.len() - 4) / 4);
+    (0..n).map(|k| f32::from_le_bytes([b[4 + 4 * k], b[5 + 4 * k], b[6 + 4 * k], b[7 + 4 * k]])).collect()
+}
+
+/// A gain reduction sent as a gain (1.0 none) as the engine keeps it: dB, positive.
+fn reduction_db(g: f32) -> f32 {
+    if g.is_finite() && g > 1e-6 {
+        (-20.0 * g.min(1.0).log10()).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// A level from the console: finite, 0 to +18 dBFS (8.0), as it allows.
+fn level(x: f32) -> f32 {
+    if x.is_finite() {
+        x.clamp(0.0, 8.0)
+    } else {
+        0.0
+    }
+}
+
+/// Meter request `id`'s values from a real console into the engine's meters
+/// (peaks merged, "max since the last read"; reductions as the latest).
+///
+/// The console sends one level per strip: an input's (after trim, before the
+/// fader) is its input, trim and pre-fader peak, and its output peak follows
+/// the fader and mute; a bus's, matrix's or main's (its master, after the
+/// fader) is all of them. The remote servers' peaks get the same.
+pub fn apply(c: &Console, id: u32, v: &[f32]) {
+    let strip = |m: usize| Target::of_meter_id(m).and_then(|t| c.strip(t));
+    let put = |m: usize, l: f32, r: f32| {
+        let Some(s) = strip(m) else { return };
+        let (l, r) = (level(l), level(r));
+        let out = if m < 48 {
+            // Inputs: after the fader (the engine's, which mirrors the console's), unless muted.
+            let g = if s.params.mute.load(Relaxed) { 0.0 } else { 10f32.powf(s.params.fader_db.load().min(10.0) / 20.0) };
+            [l * g, r * g]
+        } else {
+            [l, r]
+        };
+        let m = &s.meters;
+        for (ch, x) in [l, r].into_iter().enumerate() {
+            m.input_peak[ch].fetch_max(x);
+            m.trim_peak[ch].fetch_max(x);
+            m.pfl_peak[ch].fetch_max(x);
+            m.output_peak[ch].fetch_max(out[ch]);
+            s.remote_peaks.input[ch].fetch_max(x);
+            s.remote_peaks.pre[ch].fetch_max(x);
+            s.remote_peaks.output[ch].fetch_max(out[ch]);
+        }
+    };
+    let gate = |m: usize, g: f32| {
+        if let Some(s) = strip(m) {
+            let db = reduction_db(g);
+            s.meters.gate_reduction_db.store(db);
+            s.meters.gate_active.store(db > 3.0, Relaxed);
+        }
+    };
+    let dynamics = |m: usize, g: f32| {
+        if let Some(s) = strip(m) {
+            let db = reduction_db(g);
+            s.meters.dyn_reduction_db.store(db);
+            s.meters.dyn_active.store(db > 0.5, Relaxed);
+        }
+    };
+    match id {
+        // 32 channels, 8 aux in, 8 FX returns, 16 buses, 6 matrices: meter ids 0-69.
+        0 => v.iter().take(70).enumerate().for_each(|(m, &x)| put(m, x, x)),
+        // 32 channels, their gate and dynamics reductions.
+        1 => {
+            for (k, &x) in v.iter().take(32).enumerate() {
+                put(k, x, x);
+            }
+            v.iter().skip(32).take(32).enumerate().for_each(|(k, &g)| gate(k, g));
+            v.iter().skip(64).take(32).enumerate().for_each(|(k, &g)| dynamics(k, g));
+        }
+        // 16 buses, 6 matrices, L, R, M/C; the 24 outputs' dynamics reductions.
+        2 => {
+            for (k, &x) in v.iter().take(22).enumerate() {
+                put(48 + k, x, x);
+            }
+            if let (Some(&l), Some(&r)) = (v.get(22), v.get(23)) {
+                put(70, l, r);
+            }
+            if let Some(&x) = v.get(24) {
+                put(71, x, x);
+            }
+            v.iter().skip(25).take(24).enumerate().for_each(|(k, &g)| dynamics(48 + k, g));
+        }
+        _ => {}
+    }
+}
+
+/// The client's end (or a lost console): the reductions it set back to none.
+pub fn clear(c: &Console) {
+    for m in 0..STRIPS {
+        if let Some(s) = Target::of_meter_id(m).and_then(|t| c.strip(t)) {
+            s.meters.gate_reduction_db.store(0.0);
+            s.meters.dyn_reduction_db.store(0.0);
+            s.meters.gate_active.store(false, Relaxed);
+            s.meters.dyn_active.store(false, Relaxed);
+        }
+    }
+}
+
 /// The reply blob: the count, then the values (little-endian).
 pub fn blob(values: &[f32]) -> Vec<u8> {
     let mut b = Vec::with_capacity(4 + 4 * values.len());
@@ -124,5 +242,24 @@ mod tests {
         assert!(l.frame(6, &[72]).is_none() && l.frame(6, &[]).is_none() && l.frame(3, &[]).is_none());
         assert_eq!(blob(&[1.0]), [1, 0, 0, 0, 0, 0, 0x80, 0x3f]);
         assert!((gain(-6.0) - 0.501).abs() < 1e-3);
+    }
+
+    #[test]
+    fn blobs_and_reductions_back() {
+        let v = [0.5, 0.25, 1.0];
+        assert_eq!(unblob(&blob(&v)), v);
+        // The document's /meters/6 reply (after its OSC blob size).
+        let doc = [0x04, 0, 0, 0, 0xfd, 0x1d, 0x21, 0x37, 0xfd, 0xff, 0x7f, 0x3f, 0, 0, 0x80, 0x3f, 0x6e, 0xbb, 0xd5, 0x34];
+        let got = unblob(&doc);
+        assert_eq!(got.len(), 4);
+        assert!(got[0] > 0.0 && got[0] < 1e-4 && (got[1] - 1.0).abs() < 1e-5 && got[2] == 1.0);
+        assert!(unblob(&[9, 0, 0, 0, 0, 0, 0x80, 0x3f]).len() == 1, "a count past the end: what is there");
+        assert!(unblob(&[1, 0]).is_empty() && unblob(&[0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0]).is_empty());
+        assert_eq!(reduction_db(1.0), 0.0);
+        assert!((reduction_db(0.5) - 6.02).abs() < 0.01);
+        assert_eq!(reduction_db(f32::NAN), 0.0);
+        assert_eq!(reduction_db(0.0), 0.0, "nothing sent is no reduction");
+        assert_eq!(level(f32::INFINITY), 0.0);
+        assert_eq!(level(20.0), 8.0);
     }
 }

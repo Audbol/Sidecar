@@ -133,6 +133,21 @@ pub unsafe extern "C" fn ld_usb_set_rec_tap(e: *const Engine, port: i32, code: i
     }
 }
 
+/// RECORDER port `port`'s input trim in dB (0: none).
+#[no_mangle]
+pub unsafe extern "C" fn ld_usb_rec_trim(e: *const Engine, port: i32) -> f32 {
+    deck(e).map_or(0.0, |d| d.rec_trim(port.max(0) as usize))
+}
+
+/// Sets RECORDER port `port`'s input trim (dB, -60..+24); it comes before the
+/// port's meter and the file.
+#[no_mangle]
+pub unsafe extern "C" fn ld_usb_set_rec_trim(e: *const Engine, port: i32, db: f32) {
+    if let Some(d) = deck(e) {
+        d.set_rec_trim(port.max(0) as usize, db);
+    }
+}
+
 // ---- player ----------------------------------------------------------------------------
 
 #[no_mangle]
@@ -525,6 +540,11 @@ mod tests {
 
             ld_usb_set_rec_tap(e, 3, 0x20001);
             assert_eq!(ld_usb_rec_tap(e, 3), 0x20001);
+            assert_eq!(ld_usb_rec_trim(e, 3), 0.0);
+            ld_usb_set_rec_trim(e, 3, 4.5);
+            assert_eq!(ld_usb_rec_trim(e, 3), 4.5);
+            ld_usb_set_rec_trim(e, 3, -100.0);
+            assert_eq!(ld_usb_rec_trim(e, 3), -60.0);
             assert_eq!(ld_usb_rec_state(e), 0);
             let bad = "/nonexistent-dir/\0/x.wav";
             let mut error: *mut LdString = std::ptr::null_mut();

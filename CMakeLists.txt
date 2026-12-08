@@ -623,6 +623,9 @@ if(LIVEDAW_BUILD_TESTS)
     # The SQ-5's touchscreen.
     target_sources(LiveDAWTests PRIVATE tests/Sq5Tests.cpp)
 
+    # The X32 surface's display (SETUP > global, the USB recorder).
+    target_sources(LiveDAWTests PRIVATE tests/X32UiTests.cpp)
+
     # The Universal Mixer's interface (src/ui/universal).
     target_sources(LiveDAWTests PRIVATE
         tests/UniversalUiTests.cpp
