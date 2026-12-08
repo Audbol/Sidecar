@@ -1,12 +1,13 @@
 //! C ABI for a PRO2's events, crossfades, crossfade groups and safe scene
-//! (`livedaw_session::pro2_events`, `pro2_scenes::recall_safe`). Message thread only. Mirrored in
-//! `include/livedaw_engine.h`.
+//! (`livedaw_session::pro2_events`, `pro2_scenes::recall_safe`), and its Show Editor
+//! (`pro2_editor`). Message thread only. Mirrored in `include/livedaw_engine.h`.
 //!
 //! A scene argument is a scene's index; -1 is the cue list's GLOBAL CROSSFADE AND EVENTS scene.
 
 use super::guard;
 use crate::session::{str_arg, LdShow, LdString, LdStripRef};
 use livedaw_engine::Engine;
+use livedaw_session::pro2_editor::{self as editor, Source};
 use livedaw_session::pro2_events::{self as ev, Crossfade, Gpio, Member, MidiSpec, Pro2Event};
 use std::time::Instant;
 
@@ -450,6 +451,59 @@ pub unsafe extern "C" fn ld_pro2_midi_text(m: *const LdPro2Midi) -> *mut LdStrin
     LdString::new(m.as_ref().map(|m| m.to_spec().text()).unwrap_or_default())
 }
 
+/// A Show Editor source (`pro2_editor::Source`): kind 0 a strip, 1 an output's GEQ, 2 an effects
+/// unit, 3 a VCA; `strip` for 0 and 1, `index` (0-based) for 2 and 3.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct LdPro2Source {
+    pub kind: i32,
+    pub strip: LdStripRef,
+    pub index: i32,
+}
+
+impl LdPro2Source {
+    fn to_source(self) -> Option<Source> {
+        let index = usize::try_from(self.index).ok();
+        match self.kind {
+            0 => Some(Source::Strip(self.strip.to_ref())),
+            1 => Some(Source::Geq(self.strip.to_ref())),
+            2 => index.map(Source::Fx),
+            3 => index.map(Source::Vca),
+            _ => None,
+        }
+    }
+}
+
+/// PASTE TO SCENES: `parts` (kPro2Edit*) of the sources, as they are now, into the scenes (indices).
+/// How many scenes took something.
+#[no_mangle]
+pub unsafe extern "C" fn ld_show_pro2_editor_paste(
+    s: *mut LdShow,
+    e: *const Engine,
+    sources: *const LdPro2Source,
+    count: i32,
+    parts: i32,
+    scenes: *const i32,
+    scene_count: i32,
+) -> i32 {
+    let (Some(s), Some(e)) = (show(s), eng(e)) else { return 0 };
+    let sources: Vec<Source> = match (sources.is_null(), usize::try_from(count)) {
+        (false, Ok(n)) => std::slice::from_raw_parts(sources, n).iter().filter_map(|x| x.to_source()).collect(),
+        _ => Vec::new(),
+    };
+    let scenes: &[i32] = match (scenes.is_null(), usize::try_from(scene_count)) {
+        (false, Ok(n)) => std::slice::from_raw_parts(scenes, n),
+        _ => &[],
+    };
+    guard(0, || editor::paste(&mut s.show, e, &mut s.bridge, &sources, parts, scenes) as i32)
+}
+
+/// The Show Editor's sections (kPro2Edit*) a strip of this kind (StripKind) has.
+#[no_mangle]
+pub extern "C" fn ld_pro2_editor_parts(kind: i32) -> i32 {
+    livedaw_engine::StripKind::from_i32(kind).map_or(0, editor::parts_of)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,5 +530,6 @@ mod tests {
         assert_eq!(std::mem::offset_of!(LdPro2Event, trigger), 20);
         assert_eq!(std::mem::offset_of!(LdPro2Event, gpio_io), 76);
         assert_eq!(std::mem::size_of::<LdPro2Progress>(), 20);
+        assert_eq!(std::mem::size_of::<LdPro2Source>(), 16);
     }
 }

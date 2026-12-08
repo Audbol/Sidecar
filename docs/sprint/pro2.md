@@ -69,3 +69,10 @@ the other solos, surround.
 - Do the global events go on a recall of a locked scene? (Sidecar: no.)
 - Is NOW during a paused crossfade the only way on, or does NOW also recall the highlighted scene
   at the same time? (Sidecar: it only carries on.)
+
+## Show Editor (in progress, untested)
+
+- Rust `livedaw-session/src/pro2_editor.rs`: PASTE TO SCENES (OM p.86, Appendix K). Sources: channels/outputs, an output's GEQ, an effects unit, a VCA's membership. Sections: Config, Dyn, Gate, EQ, Aux Sends, Mtx Sends, Fader, Recall Scope, Routing. Tests in `tests/pro2_editor.rs`.
+- C ABI: `ld_show_pro2_editor_paste`, `ld_pro2_editor_parts`, struct `LdPro2Source` (16 bytes) and the `kPro2Edit*` constants in `livedaw_engine.h` (additive; ABI not bumped). Shared files changed: `livedaw-session/src/lib.rs` (`pub mod pro2_editor;`), `livedaw-ffi/src/pro2.rs`, the header.
+- Not compiled yet. Still to do: build and test on slot pro2; the Show wrapper, a Show Editor page with its menu entry and a SHOW EDITOR button on Automation, and C++ tests.
+- Sidecar keeps no store scope in a scene, so there is no Store Scope section; POP groups are the surface's, not a scene's.

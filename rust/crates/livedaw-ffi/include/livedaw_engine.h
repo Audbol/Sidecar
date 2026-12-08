@@ -499,6 +499,23 @@ struct LdPro2Progress
     int32_t up;
 };
 static_assert (sizeof (LdPro2Progress) == 20);
+/** The Show Editor's sections (ld_show_pro2_editor_paste). Config: an input's trim, phase, delay,
+    processing order, direct output and 30 Hz filter, an output's bus trim, delay and direct input. Fader:
+    the name and colour, mute, ST and MON, SIS, pan and level. Recall Scope: the Recall Scope screen's
+    selection into the scene's own. Routing: the INS switches and the input sources (main and ALT); an
+    effects unit's input patch. */
+constexpr int32_t kPro2EditConfig = 1, kPro2EditDyn = 2, kPro2EditGate = 4, kPro2EditEq = 8, kPro2EditAuxSends = 16,
+                  kPro2EditMtxSends = 32, kPro2EditFader = 64, kPro2EditRecallScope = 128, kPro2EditRouting = 256,
+                  kPro2EditAll = 511;
+/** A Show Editor source: kind 0 a strip, 1 an output's GEQ, 2 an effects unit, 3 a VCA; strip for 0 and
+    1 (stripKind, stripId), index (0-based) for 2 and 3. */
+struct LdPro2Source
+{
+    int32_t kind;
+    int32_t stripKind, stripId; // a StripRefC
+    int32_t index;
+};
+static_assert (sizeof (LdPro2Source) == 16);
 
 /** ABI 56: a dLive channel's Automatic Mic Mixer (ld_strip_amm). The settings are ignored on
     any other strip. gainDb and open are read-back, written by the audio thread each block. */
@@ -3012,6 +3029,12 @@ extern "C"
     bool ld_show_pro2_safe_scene (Show*);
     /** An event's outgoing MIDI message as hex text ("C2 05"). */
     LdString* ld_pro2_midi_text (const LdPro2Midi*);
+    /** The Show Editor's PASTE TO SCENES: sections (kPro2Edit*) of the sources as they are now into the
+        scenes (indices); scenes that are files are left. How many scenes took something. */
+    int32_t ld_show_pro2_editor_paste (Show*, const Engine*, const LdPro2Source* sources, int32_t count, int32_t parts,
+                                       const int32_t* scenes, int32_t sceneCount);
+    /** The sections (kPro2Edit*) a strip of this kind (StripKind) has. */
+    int32_t ld_pro2_editor_parts (int32_t kind);
     /** A PRO2's copy: kPro2Area* bits of a channel (null: none of them). Free with ld_pro2_clip_free. */
     LdPro2Clip* ld_pro2_copy (const Engine*, StripRefC from, int32_t areas);
     void ld_pro2_clip_free (LdPro2Clip*);
