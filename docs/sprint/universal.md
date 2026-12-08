@@ -57,7 +57,9 @@ COPY FROM on the consoles' own SETUP pages.
 
 ## Status when the session stopped (usage limit)
 
-- NOT YET BUILT OR TESTED: everything after the first commit's COPY FROM work. The server build of the first full patch
+- The first full patch (COPY FROM, oscillator, lock, layer ADD, section-window pop-ups, pictures test) built and passed
+  on the server: LiveDAWTests ALL TESTS PASSED (category LiveDAW), Rust `copy_console` passed (2026-12-07 19:20).
+- NOT YET BUILT OR TESTED: what came after that patch (listed below). The server build of the first full patch
   (COPY FROM, oscillator, lock, layer ADD, section-window pop-ups, pictures test) was still linking; it had compiled
   with no errors of ours (the warnings left are other files'). Block presets, the gang, PASTE onto the gang, SAFE, the
   meter point, the USB page width, the layer ADD de-duplication and the extra pictures have not been compiled.
