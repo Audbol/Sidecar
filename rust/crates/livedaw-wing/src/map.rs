@@ -5677,8 +5677,8 @@ mod tests {
     #[test]
     fn fader_start_daw_vpot_keys_lighting_encoders_and_function_names() {
         use livedaw_session::custom::{
-            CcFunction, CustomControls, DAW_VPOT_KEY_CATEGORY, ENCODER_LIGHTING_CATEGORY, FADER_SPILL_CATEGORY,
-            FADER_START_CATEGORY, SD_MARKER_FIRST, SD_RECORDER_CATEGORY, SD_SESSION_FIRST,
+            CcFunction, CustomControls, DAW_VPOT_KEY_CATEGORY, ENCODER_LIGHTING_CATEGORY, ENCODER_SD_RECORDER_CATEGORY,
+            FADER_SPILL_CATEGORY, FADER_START_CATEGORY, SD_MARKER_FIRST, SD_RECORDER_CATEGORY, SD_SESSION_FIRST,
         };
         use livedaw_session::layers::LayerSet;
         let e = engine();
@@ -5790,6 +5790,16 @@ mod tests {
             assert_eq!(custom.control(1, 0).unwrap().upper.option, option, "{pg}");
             assert_eq!(get("/$ctl/user/2/1/bu/pg"), Value::str(pg));
         }
+        // The encoders' SD-1 RECORDER (SD-2 has no recorder).
+        f("/$ctl/user/2/2/enc/mode", Value::str("SD A")).unwrap();
+        f("/$ctl/user/2/2/enc/sdarec", Value::str("SESSION")).unwrap();
+        sync(&mut custom);
+        let sd = CcFunction { category: ENCODER_SD_RECORDER_CATEGORY, target: 0, option: 2 };
+        assert_eq!(custom.control(1, 1).unwrap().encoder, sd);
+        assert_eq!(get("/$ctl/user/2/2/enc/sdarec"), Value::str("SESSION"));
+        assert_eq!(get("/$ctl/user/2/2/enc/$fname"), Value::str("|SD SESSION"));
+        assert!(matches!(f("/$ctl/user/2/2/enc/sdarec", Value::str("TIME")), Err(SetError::BadValue)));
+        assert!(matches!(f("/$ctl/user/2/2/enc/mode", Value::str("SD B")), Err(SetError::Unsupported(_))));
         for (mode, name) in
             [("FDR", "|1 FDR"), ("PAN", "|1 PAN"), ("SSND", "SEND |B1"), ("FSND", "|1 -> B1"), ("MIDICC", "CC 1:0")]
         {
