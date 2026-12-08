@@ -16,17 +16,17 @@ namespace
         int percent;
     };
     constexpr Completion kCompletion[] = {
-        { "WING", 88 },
-        { "ProMix 01", 82 },
-        { "02R", 85 },
-        { "X32", 89 },
-        { "01V", 85 },
-        { "SQ-5", 85 },
-        { "dLive", 89 },
-        { "Universal Mixer", 73 },
-        { "DM2000", 90 },
-        { "PRO2", 80 },
-        { "Q1202USB", 40 },
+        { "WING", 90 },
+        { "ProMix 01", 85 },
+        { "02R", 90 },
+        { "X32", 94 },
+        { "01V", 92 },
+        { "SQ-5", 93 },
+        { "dLive", 96 },
+        { "Universal Mixer", 78 },
+        { "DM2000", 94 },
+        { "PRO2", 87 },
+        { "Q1202USB", 55 },
         { "PLUGIN HOST", 95 },
     };
 } // namespace

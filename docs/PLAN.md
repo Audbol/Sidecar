@@ -6,7 +6,8 @@ they land. The detail behind each console is in `UNIVERSAL_MIXER.md` and `DLIVE_
 ## 1. Save and try what exists
 
 - [x] Commit the 01V, dLive and fast-build work.
-- [x] XENYX Q1202USB: blocks, routing, panel, console tape and scenes (first analog mixer). Still to do: measure a real mixer (compressor law, EQ widths, soft clip, fader law); the FX SEND and CTRL ROOM jack outputs on the panel.
+- [x] XENYX Q1202USB: blocks, routing, panel, console tape and scenes (first analog mixer). The panel's jacks (MAIN OUT, FX SEND, CTRL ROOM, PHONES, 2-TRACK OUT, the stereo inputs) patch to the interface's ports; CTRL ROOM is its own path, with the monitor keys; one calibration table in dBu and a measurement kit (`q1202_measure`, `tools/q1202/MEASURING.md`).
+- [ ] Q1202USB: measure the owner's mixer with the kit and paste the table in (preamp gain range, compressor law, EQ widths, soft clip, fader and LEVEL laws, pan, the USB codec's level); map the measured attack and release onto Sidecar's settings (not written yet).
 - [x] Push the commits (gh is signed in as Audbol on this PC).
 - [x] Try test.6 by hand: the 01V's surface first, then the dLive.
 
@@ -28,11 +29,14 @@ they land. The detail behind each console is in `UNIVERSAL_MIXER.md` and `DLIVE_
       two tables, the EQ and dynamics libraries' programs, a channel's current EQ and dynamics, an
       effect, REMOTE's banks and locate points), the libraries' function calls (recall both ways,
       store, titles), MMC, USER DEFINE strings. Sidecar's bytes inside the dumps.
-- [ ] Still open: LOCAL CONTROL off, Note On for effects (FREEZE, the dyna effects' MIDI source), the
-      fader and LCD remotes (type 0x03), cascade links (type 0x04), the effects library's MIDI (its
-      recall and store calls, its program dumps), the remote meter; the STEREO OUT delay's two sides
-      apart; the monitor's own LISTEN (PFL); REMOTE page 1's delay MIX and FB GAIN, the OMNI OUTs'
-      delays, the aux pans and BALANCE.
+- [x] Note On for effects (FREEZE, the dyna effects' MIDI source), the fader and LCD remotes (type 0x03)
+      and the key remote's panel keys, cascade links (type 0x04, on a second MIDI port), the effects
+      library's MIDI (its recall and store calls, its program dumps), the remote meter; the STEREO OUT
+      delay's two sides apart; the monitor's own LISTEN (PFL); REMOTE page 1's delay MIX and FB GAIN, the
+      OMNI OUTs' delays, the aux pans and BALANCE; AUX 1/2 and 3/4 paired with their own pan page.
+- [ ] Still open: LOCAL CONTROL off (it needs the surface to show and drive a second whole mixer, the
+      "Universal Mixer as a remote" item in section 8, starting with the 01V; until then meter data
+      received is ignored and MIDI page 5 stays at ON); a check of the OMNI OUT delays' page.
 
 ## 3. Finish the dLive
 
@@ -65,8 +69,11 @@ Effects:
 - [x] Screens for the UFX strip, the key source and the Global Key: a UFX page on the Processing screen (an Aux strip's
       UFX tab, or the Overview's UFX tile) with the engine, its device, the strip's five sections, the key source, the
       Global Key and note keys; MIDI notes from the MIDI inputs reach the devices. Sidecar's layout, not the console's.
-- [ ] The RackUltra card's 8 extra stereo send mixes and 8 return channels as strips of their own: for now a UFX
-      engine is fed from any mix and returns on any channel or FX return.
+- [x] The RackUltra card's 8 extra stereo send mixes and 8 return channels as strips of their own (the UFX sends after
+      the mixes, outside the 64, each feeding its UFX engine; FX returns 17-24); older dLive shows get them on loading.
+      Not done: their MIDI over TCP addresses (the protocol puts UFX sends and returns at N+4; the note numbers aren't
+      known here).
+- [ ] A Mixer Config change resets the UFX sends with the mixes; keep their settings if the console does (an owner question).
 
 Console features:
 
@@ -81,9 +88,9 @@ Console features:
       connections on MixRack > Network (the console has them on Utility > Control > MIDI). FFI getters for the selectors
       (`ld_selector_output`, `_source`, `_fades`).
 - [x] Group to Group's source point: a Group's Processing > Routing tab (Post Comp or Post Delay; no picture of the console's).
-- [ ] Still without a screen: a channel's 5.1 panning (panning mode, the 5.0 picture, Divergence,
-      LFE and Non-LFE levels), SigGen and Talkback on the Ext In tab, a Source Selector member's own name and colour, the
-      Follow and ABCD settings behind a held Setup key.
+- [x] Screens for what had none: a channel's 5.1 panning (panning mode, the 5.0 picture, Divergence,
+      LFE and Non-LFE levels) and LCR+ panning, SigGen and Talkback on the Ext In tab, a Source Selector member's own name and
+      colour, the Follow and ABCD settings behind a held Setup key.
 - [x] The Main mode's strips on the surfaces: a C1500's mix layer ends on LR and makes room beside it for M or C, LFE and
       Ls/Rs; a C3500's last layer has the four. Strip Assign shows the same.
 - [ ] Mute Group override: no public description of how it works (firmware V2.11).
@@ -98,7 +105,8 @@ Console features:
       User Profiles, Audio Sync.
 - [x] The Meters page and its RTAs, from photos; the four PEQ bands on View. Sono, LF Damp, Dual View, the
       ballistics knobs and the User pages' Setup aren't built, and UFX stays idle until RackUltra.
-- [ ] MixRack's Talkback, Mute Groups, SigGen and Controllers tabs, once photographed.
+- [x] MixRack's Talkback, Mute Groups, SigGen and Controllers tabs, from the Reference Guide V1.9's pictures, with help for
+      each MixRack tab.
 - [x] The C1500's screen in the same style: Processing, Scenes, Meters, MixRack and I/O in one frame, from photos; Routing, FX,
       Ganging, Util/Shows, Library, Setup and Listen in the same frame.
 - [x] SoftKeys and the custom rotaries assignable (Setup lit and the key, or the Surface page), Strip Assign, Help, the right
@@ -112,7 +120,7 @@ Console features:
       touch opens it), Preamp (Channel Source with Apply and Cancel, Socket Preamp, Trim, Stereo Image, ABCD), Filter (HPF and
       LPF panels under the graph), Ins A/B (In, Unassign; Send and Return), Delay (every input's, 32 to a page, or every mix's of a
       kind). Dimmed, nothing behind them: Pad, Preamp Scene Recall Safe, Preamp On Surface, Gain Tracking, RF Info, Operating Level.
-- [ ] Bank (the guide's columns of the bank's strips): still Sidecar's grid of inputs.
+- [x] Bank (the guide's columns of the bank's strips).
 - [x] The right screen's Routing page from the guide's pictures (chapter 6): an input's sends overview and controls, DCAs and
       mute groups, Direct Out; a mix's Source Point, sends from inputs, FX returns and groups, its own assignments, Follow Main Pan
       Settings. On both surfaces (the I/O patch matrix stays on I/O).
@@ -127,10 +135,14 @@ Console features:
       PAFL keys, SIP and Solo Safe, USB Audio, I/O Port as the audio device, Audio Sync, Sidecar's preferences); Listen (the
       selected strip's PAFL, gate key and comp key, the PAFL tab, the monitor outputs). Sidecar's own Setup and Monitor pages sit
       behind a key on Setup and Listen for what the console has no page for.
-- [ ] Gangs saved with the show and recalled by scenes (Global Scene Safes for them); for now they are in Sidecar's settings.
-- [ ] Still dimmed on those pages, nothing behind them: Global Tap Tempo, Mix Follows Input PAFL, PAFL Number (one PAFL system),
-      Display Parameter Values On LCD, No Sends On Faders, Roles, Dimmer, DCA/MCA Spills, Metering Ballistics, Network, Target
-      MixRack, Utility's Date/Time, Calibration, Diagnostic and Security, factory libraries, Allow Surface Only Recall.
+- [x] Gangs saved with the show and recalled by scenes; Global Scene Safes' Other tab (Ganging, Talkback Groups).
+- [x] No Sends On Faders and DCA Spills (Spill Active, Order, Frozen Strips In Spill, Place DCA On Surface, Layout, Right To
+      Left; Sidecar settings, `dlive.noSendsOnFaders` and `dlive.spill*`). The surfaces' Talk keys follow the Switch Mode.
+- [ ] Still dimmed on those pages, nothing behind them: Global Tap Tempo, Mix Follows Input PAFL (its meaning isn't clear from
+      the guide), PAFL Number (one PAFL system), Display Parameter Values On LCD, Roles, Dimmer, MCA Spills (Sidecar has no
+      MCAs), Metering Ballistics, Network, Target MixRack, Utility's Date/Time, Calibration, Diagnostic and Security, factory
+      libraries, Allow Surface Only Recall.
+- [ ] DCA Spills: the Active Mix display's red square during a spill.
 - [x] Scenes' other tabs and the I/O page from photos. Update stores into chosen scenes; Global Safes works by
       whole rows and columns; Outputs and Inputs patch for real.
 - [x] dLive routing grid: drag the page to move around the whole matrix (owner), on both surfaces. The I/O page's grids still to check.
@@ -141,15 +153,25 @@ Console features:
 - [x] Cue lists' loose ends: a Cue List Recall over MIDI over TCP (Surface port) recalls the cue with that Surface Recall ID
       (`ld_ahmidi_take_cue`); the Scene Manager's Cues side tab; the Cue List Editor's scene filter (All Scenes, Not in This List,
       In a list). The side tab and the filter's choices are Sidecar's reading.
-- [ ] Scenes, still to do: Actions (no public description); Tie Lines and Virtual SoundCheck are drawn only.
+- [x] Tie Lines (input sockets straight onto outputs) and Virtual SoundCheck (the recorder's playback channels into the
+      input channels, a key per channel on Preamp); Record Send stays dimmed.
+- [ ] Scenes, still to do: Actions (no public description).
 - [x] The RTA on the PEQ graph (PEQ+RTA1, purple with its peaks).
-- [ ] Help.
+- [x] Help.
 
 ## 4. Bring the older surfaces up to the 01V's standard
 
 - [x] ProMix 01's panel and 240 x 64 dot LCD, from the owner's photos. Its LCD shares the 01V's fonts.
 - [x] ProMix 01: METER, PAN, COMP and EQ dot for dot from the owner's LCD photos; panel colours sampled.
-- [ ] ProMix 01: check the other LCD pages against the owner's console.
+- [ ] ProMix 01: check the other LCD pages against the owner's console. Meanwhile they follow the User's Guide's
+      pictures, which are dot-exact (with screenshots on, a test writes Sidecar's dots for each pictured page). Done:
+      SEND1 and SEND2 with their EFFECT EDIT pages, SEND3, SEND4 and SEND3-4, the EQ library, PHASE, METER's second page,
+      the UTILITY and MIDI menus and title bars, MIDI SETUP (MODE moved to CONTROL CHANGE ASSIGN). Still to match: the
+      CUE pages (pp.51-54, a whole channel strip beside the settings), PAN's second page, SEND3-4 PAN (p.47), COMP EDIT,
+      GROUP, PAIR, the scene memory pages, the NAME pages, the other MIDI pages (PROGRAM CHANGE, CONTROL CHANGE, BULK,
+      LOCAL, MEMORY CC OUT; CONTROL CHANGE ASSIGN as its picture) and the UTILITY pages.
+- [ ] ProMix 01: after those pages, what the guide has that Sidecar lacks (`CONSOLE_RESEARCH.md` section 3), and a first
+      try on the owner's console over MIDI.
 - [x] ProMix 01: audited against its User's Guide (`CONSOLE_RESEARCH.md` section 3). From it: CUE's modes (MIX, LAST CUE,
       ST FIX) and group CUE on the monitor's solo bus; the console's messages (read-only, protected, a cancelled patch, a
       patch in use, Duplicate Grouping, TX off); BULK DUMP/REQUEST from the panel; RESET of the program and control change
@@ -161,7 +183,7 @@ Console features:
       flashing until ENTER; the type in brackets on the NAME pages; INTERVAL TIME between bulk blocks, the status line
       and cancelling; UTILITY's INITIALIZE, asked twice; the Setup Memory's LOCAL and MEMORY CONTROL CHANGE OUT kept;
       received user program dumps stored; ALL with the user programs.
-- [ ] ProMix 01, the audit's rest: LOCAL's fader levels in the setup dump; the Backup Memory dump.
+- [x] ProMix 01, the audit's rest: LOCAL's fader levels (and all of MIDI SETUP) in the setup dump; the Backup Memory dump.
 - [x] 02R's colours, plates and hood, from public photos (no console to photograph).
 - [x] 02R: its LCD as dots, 320 x 240 (counted from photos of its pages, `CONSOLE_RESEARCH.md`), 4:3, in the photos' look.
 - [x] 02R: audited against Yamaha's own Version 2 Owner's Manual (`CONSOLE_RESEARCH.md`); the EQ, dynamics, effects and channel
@@ -176,9 +198,14 @@ Console features:
       Start Time; END, RET and its time, ABSOLUTE / RELATIVE; the current mix, its UNDO and 16 memories (480K), NEW;
       Fader Edit with MOTOR; Event Copy (ERASE, COPY, MOVE / MERGE, TRIM); the two Event Edit lists with SYNC, CAPTURE,
       LOCATE, INSERT; Time Signature; TOUCH SENSE EDIT. The show keeps it (`<ConsoleData>`, not the scenes).
-- [ ] 02R, still from that audit: MIDI 5/5's other remotes (MMC, the mixers, tone generators, effects, Pro Tools); the
-      channel library's and the automix's bulk dumps; the automix memories' recall and store over MIDI (V2 MAN pp.270-271);
-      AUTOMIX's MIDI Remote events and its other preferences.
+- [x] 02R, still from that audit: MIDI 5/5's remotes for MMC, the mixers and the GM tone generator; the channel library's
+      and the automix's bulk dumps; the automix memories' recall and store over MIDI (V2 MAN pp.270-271); AUTOMIX's MIDI
+      Remote events (p.147) and its other preferences; the 02R link; scenes keeping the remotes' settings; the page counts
+      of SCENE, UTILITY and DIGITAL I/O.
+- [ ] 02R: MIDI 5/5's XG, effects and DAW remote pages are kept but send nothing: the manual doesn't give their messages.
+- [ ] 02R: SCENE 4/5's Input Patching for real, above all a TAPE channel taking its bus out (bus out monitoring,
+      subgroups) with the manual's feedback check. It needs a bus-to-channel path in the engine.
+- [ ] 02R: carry on the V2 manual audit: a pass over chapters 11-13 for details the earlier audit marked Complete.
 
 - [x] An accuracy pass over the 01V, ProMix 01, 02R, SQ-5 and X32, against photos and manuals.
 - [x] From that pass: the 02R's LCD is 4:3 now; the SQ-5's knobs are fluted silver with the jewel in the middle.
@@ -195,12 +222,12 @@ The owner wants a lot of work done here; what comes first is theirs to say.
       crosshair and range drag, light theme and MENU.
 - [x] Third pass: the recorder, CC EDIT, INTERFACE pages and WING pop-ups in the Universal theme (light and dark), LIBRARY /
       RECORDER / SETUP spacing checked at 1280 x 720, 1500 x 900 and 1920 x 1080, the view and each view's page kept when the theme
-      changes. Left: pop-ups from a section window in the WING's colours.
+      changes; pop-ups from a section window too, over that window.
 - [x] Universal Mixer: a design pass so it looks and works like a professional tool (owner, November 2026): consistent type, spacing and colour across every view, polished meters, faders and keys, and every feature you would expect.
-- [x] Any console's blocks on any console (`ProfileSpec::run_models`, `UNIVERSAL_MIXER.md` "Foreign models"): lists, tags, shows, remote-mode guard. Still to do: a surface's own pages for a foreign block (today inert or by parameter id), and trying a swapped show on a real X32 (remote control hides them).
+- [x] Any console's blocks on any console (`ProfileSpec::run_models`, `UNIVERSAL_MIXER.md` "Foreign models"): lists, tags, shows, remote-mode guard. The X32's HOME tabs show a foreign gate, compressor or EQ as a page of its own (six parameters on the encoders per layer). Still to do: the other surfaces' own pages for a foreign block (today inert or by parameter id), and trying a swapped show on a real X32 (remote control hides them).
 - [x] A built-in benchmark (owner, November 2026): measure this computer at the chosen sample rate and buffer size (DSP cost per block and per console, how many channels of each console's processing fit, effects, plug-ins, multitrack recording to disk, the interface's frame rate) and report it plainly with recommendations (buffer size, channel counts, what to switch off). Very thorough, and shows everything as it runs (owner): each test live with its progress, the measured times and loads, a log, and the full results kept and exportable.
 - [x] A plug-in block type (owner, November 2026): a block in any strip's chain that hosts a VST3, AU or LV2 plug-in (or a chain of them) directly, without an FX slot: its editor, bypass, latency compensation, the sandbox option, saved with shows and scenes, and a card in the Universal Mixer.
-- [ ] Universal Mixer user-defined layers (owner, November 2026; big; steps one and two done: the show's user layers (WING USER layers, coloured, exported and imported as .sidecarlayers) with header keys, an editor and drag editing in the Universal Mixer, and the SQ-5's layers A-F and the dLive C1500/C3500 layers shown and edited as the same layers, each layer marking its console bank; the X32, ProMix, 02R, 01V, PRO2, Q1202USB and DM2000 have no user layers; the touchscreen pass is done: keys, rows and handles of the layer editor and the header at least 44 px with gaps, a long press or right-click opens the menu of a layer, an entry or a strip, one-finger drag with an edge scroll and a drop marker, spacers by touch, naming on the on-screen keyboard, a grid of colour swatches, and 44 px menus; left: a check against the real consoles): any strips in any order, a strip may sit in several layers, named and coloured, spacers; header keys to switch; drag to edit; saved with the show, with export and import between shows; the same layers as every console surface's user or custom layers (WING, X32, dLive, SQ-5, DM2000 remote layers and the others).
+- [ ] Universal Mixer user-defined layers (owner, November 2026; big; steps one and two done: the show's user layers (WING USER layers, coloured, exported and imported as .sidecarlayers) with header keys, an editor and drag editing in the Universal Mixer, and the SQ-5's layers A-F and the dLive C1500/C3500 layers shown and edited as the same layers, each layer marking its console bank; the X32, ProMix, 02R, 01V, PRO2, Q1202USB and DM2000 have no user layers; the touchscreen pass is done: keys, rows and handles of the layer editor and the header at least 44 px with gaps, a long press or right-click opens the menu of a layer, an entry or a strip, one-finger drag with an edge scroll and a drop marker, spacers by touch, naming on the on-screen keyboard, a grid of colour swatches, and 44 px menus; the ADD key adds a range of strips at once; left: a check against the real consoles): any strips in any order, a strip may sit in several layers, named and coloured, spacers; header keys to switch; drag to edit; saved with the show, with export and import between shows; the same layers as every console surface's user or custom layers (WING, X32, dLive, SQ-5, DM2000 remote layers and the others).
 - [x] Keys and menus overhaul (owner, November 2026: "SOF twice", "massive overhaul"), each action in one place, in three passes:
       1 the header rows and MENU (done: SOF once, MENU only what has no key on screen, VIEW key on a narrow window, the
       second row in groups); 2 the CHANNEL panel and the inspector as one place for the selected strip (done: the panel in
@@ -210,15 +237,19 @@ The owner wants a lot of work done here; what comes first is theirs to say.
       in the keys' style with real shortcuts and ticks, a slimmer header (the show named on its key, MORE / LESS in MENU,
       scene arrows round the scene's name, FADERS a list) and one set of words (done). Left: the console surfaces' own
       Sidecar keys, if the owner wants them in the same style.
-- [ ] Look at it again in the renders after that pass; then the list in `UNIVERSAL_MIXER.md`, "Interface pass".
+- [ ] Look at it again in the renders after that pass (done: `Universal Mixer pictures` renders every view and page, dark at
+      1920 x 1080, light at 1280 x 720 and high contrast at 1500 x 900, and checks nothing is cut off); then the list in `UNIVERSAL_MIXER.md`, "Interface pass".
 - [ ] COPY FROM (owner, November 2026): copy a kept console's (or a show file's) names, preamp, EQ, dynamics, faders and sends
       into the running console, the EQ fitted to this console's own EQ. Plan in `COPY_BETWEEN_CONSOLES.md`: 1 session layer,
       2 the SETUP window, 3 EQ fitting (all done: presets of what to copy, UNDO COPY in the report, FIT TO THIS
-      CONSOLE or KEEP THEIRS, `livedaw_dsp::eq_fit`), 4 dynamics mapping (done: `livedaw_dsp::dyn_map`);
-      still open from 2: a channel range and a tick-list in the window.
+      CONSOLE or KEEP THEIRS, `livedaw_dsp::eq_fit`), 4 dynamics mapping (done: `livedaw_dsp::dyn_map`); the window of its
+      own with a tick-list and a channel range, step 5's strip offset (ONTO HERE) and one channel from the strip's own
+      STRIP page (done). Left of step 5: COPY FROM on the consoles' own SETUP pages.
 
 ## 6. The other consoles
 
+- [ ] Every console but the Q1202USB: a stereo channel sent to a mono bus (an aux, a matrix) reaches only the bus's
+      left side; it should take both sides as a mono sum, as the Q1202USB now does (`folds_to_mono` in the engine).
 - [x] SQ-5: MIDI over TCP (`livedaw-ahmidi`, TCP 51325), its Get messages.
 - [x] SQ-5: Ganging, Network, Users, Digital I/O, I/O Port, Footswitch, Mix Stereo, Data, USB Utility, SQ-Drive, Calibration and the
       Soft Keys' SQ-Drive types are built; what stays inert is listed in `UNIVERSAL_MIXER.md`. To check in renders.
@@ -229,11 +260,22 @@ The owner wants a lot of work done here; what comes first is theirs to say.
       decimals, saved with the show), the Global Filter and each scene's Recall Filter (`sq_scenes`, in real recalls; an
       SQ's scenes now hold everything, its PAFL settings are the show's), PAFL's and the mixes' Ext In, the RTA settings
       (Meters RTA row, the PEQ's RTA page) and the Pad (-20 dB, a source's, kept outside `SourceParams`).
-- [ ] SQ-5, still dim: Crossfade Time, the Control filters and the USB and ME patch filters (Sidecar's scenes hold
-      nothing for them), the RTA's Stereo view, the scene name field; Network, Users, Sync, USB Format, Calibration and
-      DAW Control stay dim by choice.
-- [ ] WING: Mixing Station write coverage, the owner's open questions
-      (`UNIVERSAL_MIXER.md`, "Still open from the WING work").
+- [x] SQ-5, once dim: Crossfade Time, the Control filters (SoftKeys, Strip Assign, Footswitches, Ganging) and the USB patch
+      filter, the RTA's Stereo view, the scene name field (with the console's on-screen keyboard); then Processing Screens
+      Follow Surface, PEQ Band Follow Screen, Delay Units and Temperature, Talkback's HPF, the brightness settings (and
+      Home's Brightness key), output sockets' Polarity, the I/O screen's Inputs, Outputs and Tie Lines with the Patch
+      switch and sequential patching, and the Input Channel Patch library.
+- [ ] SQ-5, still dim: Listen Out's Talkback and Listen outputs. Dim for want of hardware or an engine part: the Soft
+      Rotaries and SQ-Control filters (an SQ-5 has neither), the ME patch filter (no ME system), the SLink, ME and I/O Port
+      sockets, Digital I/O's choices (Sidecar runs on the audio device's clock and rate), I/O Port (no option card), Mix
+      Ext In from SLink. Network, Users, Sync, USB Format, Calibration and DAW Control stay dim by the owner's choice.
+- [x] WING: Mixing Station write coverage: a test writes every writable parameter of the 3.1 tree as a remote app does and
+      reads it back (`every_writable_parameter_takes_a_remote_write`); what it found is fixed, and what Sidecar answers
+      with its own state on purpose is listed in the test.
+- [ ] WING: the owner's open questions (`UNIVERSAL_MIXER.md`, "Still open from the WING work"; the December sprint's in
+      `docs/sprint/wing.md`).
+- [ ] WING: the WING-LIVE card's second SD card (kept only: Sidecar has one recorder, so the custom controls' SD B stays
+      unsupported); anything else the manuals show that Sidecar lacks (being checked).
 - [x] WING: page-by-page audit against the manual (`WING_GAPS.md`); BALANCE, REMOTE LOCK and the SD RECORDER keys fixed.
 - [x] WING and WING COMPACT legibility (a tester on a 27-inch 2K screen): larger print on every surface key, bigger
       SELECT / SOLO / MUTE and layer keys, brighter print on the dark keys; `WingUiTests` checks the print on 2K and full HD.
@@ -241,17 +283,20 @@ The owner wants a lot of work done here; what comes first is theirs to say.
       checked on every surface by "Window title bar"). Still to try on the real window: dragging, snapping, maximise, edges, two screens.
 - [x] WING RACK as a console model: its front panel (the display and the four-channel section), its five layers, the mute
       groups, custom controls and transports on its eight keys, VIEW and HOME as the manual's RACK tables, `wing-rack` to remote clients.
-- [ ] WING RACK, still open: look at it in a render (never built or drawn yet); the FADERS screen's left toolbar (manual 5.1
+- [x] WING RACK: looked at in renders (full HD, 2K, 4K and 1366 x 728); the FADERS screen's left toolbar (manual 5.1
       p. 30, Fig. 72); the RACK's key combinations of chapter 10 (UTILITY, SETUP and CLR SOLO stand in for the blank key);
-      `/$ctl/layer/RCK` for remote clients; its completion figure in `src/ui/StartupNotice.cpp`.
-- [ ] X32 display menus, narrowed (November 2026): done are SETUP's time and date (the computer's, readouts), sync (the
+      `/$ctl/layer/RCK` (and `CMPCT`) for remote clients; its completion is the WING's figure in `src/ui/StartupNotice.cpp`.
+- [x] X32 display menus, narrowed (November 2026): done are SETUP's time and date (the computer's, readouts), sync (the
       interface's clock, a readout), the DAW protocol and port of SETUP > remote (OFF, MCU or HUI; USB or DIN, the DAW
       remote's settings), LIBRARY's .efx / .rou import and export (`livedaw_x32::library`, `ld_x32_library_*`; the format
       is from public descriptions, not compared with a file a console wrote) and the Monitor Source's LR+C/M (LR plus
-      Main 2 on the speakers' DIRECT IN) and LR P / LR A (LR kept under a solo, the channel solo's tap set). Still dimmed:
-      USB's recorder trim (the recorder has no input trim; it needs an engine field and a C ABI call), SYS CONTROL's
-      shutdown, reboot and firmware update, and editing the time. Kept for remotes only (`/-prefs`): lamp, card mode,
-      network fields, iQ, most of config.
+      Main 2 on the speakers' DIRECT IN) and LR P / LR A (LR kept under a solo, the channel solo's tap set). Then (December
+      2026): USB's recorder trim (`ld_usb_rec_trim` / `ld_usb_set_rec_trim`), SYS CONTROL's shutdown (save and quit),
+      reboot (the audio interface reopened) and firmware update (Sidecar's updater), editing the time (a console clock,
+      `x32.clockOffsetMs`), METERS > automix, the outputs' INVERT and delay. Kept for remotes only (`/-prefs`): lamp, card
+      mode, network fields, iQ, most of config; `clockrate` answers the interface's rate.
+- [ ] X32: ROUTING > USER (user routing slots; drawn, dimmed). The console keeps them as `/config/userrout/in` (32 values)
+      and `out` (48), saved in scenes; what each value means needs a newer edition of the OSC document or the owner's console.
 - [x] X32: measured corrections recovered from the original session (real X32 Compact, firmware 4.09), with tools and tables in `tools/x32`.
 
 ## 7. Releases
@@ -395,10 +440,14 @@ VIRGIL and INTERFACE, numbered apart in the engine (`sources::DEVICE_SOURCE_BASE
       console's own ports n/a; HOME source select and ALT list by device; the WING remote's
       USB and MOD groups are INTERFACE and VIRGIL. The INTERFACE PATCH page is gone.
 - [x] The audio settings scroll instead of running off the page (note 3 of the test.7 notes).
-- [ ] X32, SQ-5, dLive, PRO2, DM2000 and the plug-in host: the groups in their routing
+- [x] X32: its CARD slot is INTERFACE 1-32, in and out (the owner's call, 2026-12-08); VIRGIL shows only in
+      the Universal Mixer's routing; a new show's IN 1-32 take CARD 1-32; old shows move over, and the OSC
+      map reads its block choices back from the engine's patch.
+- [ ] SQ-5, dLive, PRO2, DM2000 and the plug-in host: the groups in their routing
       pages (each keeps the old wiring, its own ports carrying the device, until then).
 - [ ] 01V, 02R, ProMix 01 and Xenyx (channels wired to the desk's own inputs): a CABLING page
       in SETUP saying which device channel plugs into each of the desk's inputs and outputs.
+      The Q1202USB's panel jacks already patch to the interface's ports.
 - [ ] The WING remote's outputs to USB / MOD tested with WING apps; the outboard insert's
       RETURN on INTERFACE.
 - [x] Notes 1-2 of the test.7 notes: the WING's SETUP > SIDECAR console keys in two rows
@@ -420,9 +469,9 @@ Research is in `NEW_CONSOLES_RESEARCH.md`; documents and photos are outside the 
         mute groups, GROUP MASTER, FX EDIT and TYPE, GEQ EDIT (six units), SCENE MEMORY, INPUT PATCH,
         MONITOR (`UNIVERSAL_MIXER.md`).
   - [x] Its other pages: the libraries, OUTPUT PATCH, PAIR, MIDI (SETUP, PGM, CTL, BULK), REMOTE 1-4, SETUP (PREFER1-2), UTILITY,
-        Automix (MAIN and the two Fader Edit pages), Locator, Track Arming, User Defined Keys, Data; the plug-in cards open
-        Sidecar's plug-in overview. Several groups have fewer pages than the console (Automix has no Memory, Event Copy or
-        Event Edit page).
+        Automix (MAIN, MEMORY, the two Fader Edit pages, EVENT JOB and EVENT EDIT; SETUP's PREFER3, TIME REF and TIME
+        SIG), Locator, Track Arming, User Defined Keys, Data; the plug-in cards open Sidecar's plug-in overview. Several
+        groups have fewer pages than the console.
   - [x] Its MIDI (`livedaw-dm2000`, from Yamaha's V2 MIDI specification): parameter changes and requests, Control and
         Program Changes, Key Remote, meter data, MMC out, bulk dumps and requests (the scenes 1-99 and the edit buffer, the
         current Automix, the setup, the program change table: Sidecar's own data inside Yamaha's frame, `bulk.rs`).
@@ -438,9 +487,15 @@ Research is in `NEW_CONSOLES_RESEARCH.md`; documents and photos are outside the 
         moved value punching in under TOUCH SENSE), UPDATE TO END, Edit Safe (the Fader Edit pages), ABORT; the Automix
         saved with the show (`Engine::console_data`). LOCATOR AUDITION, PRE, POST, MTR and the PREROLL, POSTROLL and
         ROLLBACK times (readings to check: `NEW_CONSOLES_RESEARCH.md`, DM2000 item 6).
-  - [ ] Still inert: PAN LINK/GRAB/EFFECT (surround and the joystick), surround and the SURROUND overwrite; the strip
-        [AUTO] keys; Automix's timecode (MTC, MIDI Clock), its 16 memories, Event Copy and Event Edit, INSERT and MOTOR;
-        the libraries' bulk dumps; LOCATOR ONLINE, QUICK PUNCH, REHEARSAL and MASTER.
+  - [x] The strip [AUTO] keys (arm, punch, playback off, with their lamps); REC as Record-Ready; Automix's timecode
+        (internal, MTC, MIDI Clock, the recorder's position) with TIME REF and TIME SIG; its 16 memories, Event Copy
+        (EVENT JOB) and Event Edit, INSERT and MOTOR; recalls recorded; the Mix Update question; PREFER3.
+  - [ ] Still inert: PAN LINK/GRAB/EFFECT (surround and the joystick), surround and the SURROUND overwrite; the
+        libraries' bulk dumps; LOCATOR ONLINE, QUICK PUNCH, REHEARSAL and MASTER.
+  - [ ] Automix, left: the flashing green [AUTO] lamp (fader inactive) and the fader held off under TAKEOVER until let
+        go; the preferences Auto EQ Edit In, Touch Sense Edit In All, Show Compact Size, Automix Store Undo, Lock Time,
+        Frame Jump Error and Fader REC Accuracy; Event Job beyond the Input Channels; the Event Edit FADER list's SEC
+        column; scene recalls by MIDI Program Change recorded in the Automix.
   - [ ] Surround-format effects and monitoring. VCM Add-On effects: proprietary, not planned.
 - [ ] Midas PRO series: the PRO2 first (`midas_pro`, `Profile::MidasPro2`).
   - [x] Its processing blocks and profile, in the Normal (FOH) mode's state, on Universal strips as well.
@@ -460,11 +515,14 @@ Research is in `NEW_CONSOLES_RESEARCH.md`; documents and photos are outside the 
         DIM, mutes, delay), the headphones, SIP, the solo system's levels and patches, the signal generator and the
         talk osc/routing groups; the Monitors screen (`livedaw-engine` `pro2.rs`, `build_monitor_pro2`;
         `livedaw-session` `pro2_monitor.rs`).
-  - [ ] Still to do, most used first (`docs/PRO2_GAPS.md`): events and crossfades (with a scene's lock), the Show
-        Editor, scene 0, the sheets, Preset Manager (and scope presets), the direct outputs' and inputs' solos,
-        surround.
+  - [x] Events and crossfades (MIDI, internal and GPIO events, crossfade groups, the global crossfade and events scene)
+        with a scene's lock, the Show Editor, scene 0 (the safe scene), the Input, Output, Group and Effects Sheets, the
+        Preset Manager and the user library (with the scope screens' presets) (`livedaw-session` `pro2_events.rs`,
+        `pro2_editor.rs`, `pro2_presets.rs`).
+  - [ ] Still to do, most used first (`docs/PRO2_GAPS.md`): the direct outputs' and inputs' solos, surround, smaller
+        screens and keys; the console's Set Name Lists preference (the sheets' name lists are Sidecar's own).
 - [x] DM2000: accuracy pass against the owner's photos (`photos-owner` in the reference folder), and its meter bridge (the owner's console has one: on by default, a METER BRIDGE key in the top bar hides it).
-- [x] Remote control, X32: tried on a real X32 by the owner (test.10, November 2026) and works. Still to do: meters from the console, the 01V and others. Done in code (livedaw-x32 client, RemoteSession, CONNECT keys; tested against Sidecar's own server only; meters from /meters and a check against a real console still to do): Later (owner: for sure): Universal Mixer as a remote for real consoles: audio off, the profile loaded, moves sent to the console and its changes shown, full state read on connect, a clear connected state. Start with the 01V (owner has one), then the X32 and WING, the MIDI Yamahas, partial SQ-5 and dLive. Not the PRO2 (no published protocol) or analog mixers.
+- [x] Remote control, X32: tried on a real X32 by the owner (test.10, November 2026) and works. Meters from the console are in (`/meters/0`, `/1` and `/2`, asked for every 5 s; tested against Sidecar's own server only). Still to do: the meters, and the X32's new settings, tried on the owner's real X32; the 01V and others. Done in code: the livedaw-x32 client, RemoteSession, CONNECT keys. Later (owner: for sure): Universal Mixer as a remote for real consoles: audio off, the profile loaded, moves sent to the console and its changes shown, full state read on connect, a clear connected state. Start with the 01V (owner has one), then the X32 and WING, the MIDI Yamahas, partial SQ-5 and dLive. Not the PRO2 (no published protocol) or analog mixers.
 - [ ] Analog mixers: Sidecar will branch out to cover them as well.
 - [ ] Then, as wanted: Midas M32, Yamaha CL, QL, TF and DM7, Allen & Heath Avantis, DiGiCo SD and
       Quantum.
@@ -476,4 +534,5 @@ Research is in `NEW_CONSOLES_RESEARCH.md`; documents and photos are outside the 
 - 01V: PAD's exact behaviour in Sidecar's gain structure, the levels of the fader steps.
 - ProMix 01: how a chosen item flashes (its text or its highlight), whether the current one stays
   highlighted meanwhile, the bracketed type's padding and what it shows for a user program, the
-  CUE page of a send in MIX mode, the bulk status line while a dump goes out.
+  CUE page of a send in MIX mode, the bulk status line while a dump goes out, the real Setup Memory
+  and Backup Memory dump layouts (Sidecar's are its own), where a program list's window starts.

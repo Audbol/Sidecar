@@ -7,6 +7,121 @@ All notable changes to Sidecar are listed here. Versions follow
 
 - The WING's ROUTING > CHANNELS patches the input a channel listens to. Its CHANNEL INPUT MAIN / ALT keys are the channel's own MAIN / ALT switch, as on the console (the control HOME > INPUT has too): they light the input in use, follow it when a scene, HOME > INPUT or the global switch moves it, and switch the channel when pressed (a GLOBAL channel the global switch holds keeps it; the key then only picks the input to patch). Before, the keys only picked which input to patch and always opened on MAIN, so after a scene that leaves a channel on its ALT input (a scene recalls the switch with the patch), a source patched there went to the unheard MAIN input and the channel stayed silent. A tester found it.
 - On the WING, a channel patched to a mono source is mono, as on the console: ROUTING, HOME > INPUT and a remote's patch give a channel its source's mode. A channel left stereo by its old source (a stereo pair in a loaded scene, say) stayed stereo and took the next port as well, so VIRGIL 16 went in as VIRGIL 16/17. A remote sending a scene could also leave a channel's mode from before, when it sent the sources' modes ahead of the patches. A tester found it.
+- WING RACK: the FADERS screen has the MONITOR screen's left toolbar (TALK A / B, PHONES, SPEAKERS, PH+SPK, DIM, MUTE, MONO, LR SWAP), as the manual shows it.
+- WING RACK: its key combinations without a blank key. Hold SETUP and UTILITY and press CLR SOLO to turn the screen's touch off; UTILITY (or SETUP) and CLR SOLO turn it on again. Hold CLR SOLO and turn the knob beside the screen for the screen's brightness. CLR SOLO and UTILITY still take a screenshot. (A right-click on a key holds it for a few seconds, for combinations with a mouse.)
+- WING RACK: choosing a layer from a remote app (or a scene) while the four-channel section shows the custom controls, the mute groups or a transport brings the channels back, showing the new layer.
+- WING remote: remote apps can see and choose the RACK's and the COMPACT's fader layers (`/$ctl/layer/RCK` and `/$ctl/layer/CMPCT`), as on the real consoles.
+- WING remote: remote apps' recorder pages drive the multitrack recorder, which shows as the WING-LIVE card's first SD card: play, stop and record, the position, the sessions (open, rename, delete) and the open session's markers (add, move to the position, delete, go to). Before, those parameters were only kept.
+- WING remote: more of what remote apps write reads back as written: a name given to a fixed layer key (CH1-12, DCA), the SOURCE SOLO input group when it is LOCAL or AUX (the same ports as A here), the SOURCE SOLO switch before a host channel is chosen, and a recorder output set to LOCAL. Ending a spill from a remote app shows the layer's key again at once, and on a RACK remote apps see CHANNELS chosen from the start.
+- WING: the custom controls' SD RECORDER keys are complete. New: PLAY MARKER and GO TO MARKER (the last marker passed, else the session's start), PREV and NEXT SESSION (open the session above or below the open one), SELECT SESSION (opens the session the SD encoder picked, else shows the recorder screen), and SESSION 1-20 and MARKER 1-20 (open that session, go to that marker; a MARKER key lights while it is the last one passed). Remote apps set them as the WING's SD-1 RECORDER, SD-1 SESSION and SD-1 MARKER keys.
+- WING: a custom control's encoder can be the SD-1 RECORDER: POS moves the play position, MARKER steps through the session's start and its markers, going to each, and SESSION picks a session that the SELECT SESSION key then opens. Remote apps set it as the encoder's SD A mode (SD B stays unsupported: there is one recorder).
+- X32: the USB recorder's input trim works (USB > config, TRIM LEFT and TRIM RIGHT, -6 to +24 dB). It sets the level of what is recorded and is kept with the recorder's other settings.
+- X32: SETUP > global's SYS CONTROL works. SHUTDOWN saves and quits Sidecar, REBOOT closes and reopens the audio interface (the show stays), UPDATE FW looks for a newer Sidecar; each asks for a second push of GO first. The X32 / X32 COMPACT switch is the list's fourth item.
+- X32: the time and date on SETUP > global can be set (the Edit keys pick hour, minute and second, or day, month and year). Sidecar keeps a console clock of its own; the computer's clock is not changed.
+- X32: FOLDER MODE on USB > config is the console's own setting now, so a remote sees it.
+- X32 remote control: a connected X32's meters show in Sidecar (inputs, buses, matrices, main, and the gates' and compressors' gain reduction).
+- X32: METERS > automix works. ACTIVE turns the X and Y groups on and off, and the encoders under channels 1-8 set each channel's group (OFF, X, Y) and its weight.
+- X32: an output's INVERT (ROUTING > OUT, AUX OUT, P16) turns the output over, and OUT 1-16's DELAY delays every output that plays it (up to 500 ms). Before, both were shown but did nothing.
+- X32 remote apps: a gate's or compressor's key source set from an app keys the channel in Sidecar, and the app sees a key source set on Sidecar's own screen. Before, the app's choice was only remembered.
+- X32 remote apps: the monitor's level, mute, dim, dim amount and mono follow Sidecar's monitor both ways.
+- X32: when a channel's gate, compressor or EQ holds another console's model (swapped in the Universal Mixer), its HOME tab shows that model's own controls, six on the encoders at a time (LAYER for more). Before, only the controls it shared with the X32's own model worked.
+- X32 remote apps see the audio interface's real sample rate (48K or 44K1).
+- X32: the card slot is the computer's audio interface, CARD 1-32 in and out. A new X32 show takes inputs 1-32 from it and plays outputs 1-16 and the aux outputs on it, so it sounds as before; shows made before move over and sound as they did. Virgil's channels are patched in the Universal Mixer's routing.
+- X32 remote apps: the routing blocks show what a loaded show actually plays. Before, they went back to the factory routing whenever Sidecar started.
+- dLive: 5.1 surround panning (the pad, Divergence, LFE, Non-LFE) and LCR+ panning windows on the Routing page.
+- dLive: gangs are saved with the show and recalled by scenes; Global Scene Safes has an Other tab for Ganging and Talkback Groups.
+- dLive: Ext In's SigGen and Talkback keys work (SigGen one side at a time on stereo mixes).
+- dLive: MixRack's Talkback (twelve named groups, Select / Assign, Additive Mode; latching, PAFL dim, the talkback channel and preamp), Mute Groups, SigGen (mixes, type, level, frequency, mute) and Controllers tabs.
+- dLive: Source Selector members can have their own name and colour (a second touch), kept in scenes.
+- dLive: Setup held (or a right-click) on the Preamp tab turns ABCD on or off on every channel; on a channel's Routing page it opens the Direct Out's Follow options.
+- dLive: Tie Lines patch input sockets straight onto outputs; Virtual SoundCheck plays the recorder's playback channels into the input channels (1:1 by default), with a key per channel on the Preamp tab.
+- dLive: help for each MixRack tab.
+- dLive: Surface Preferences' No Sends On Faders works: a mix's Mix key then selects the mix and leaves the faders as they are.
+- dLive: DCA Spills work. With Spill Active on, a DCA's Mix key (or a SoftKey set to the DCA's Mix) puts the DCA's members on the faders until it is pressed again. Order, Frozen Strips In Spill, Place DCA On Surface, Layout (Auto or Manual banks) and Right To Left are on Setup > Control > DCA Spills, and Spill Active can go on a SoftKey too.
+- dLive: the surfaces' Talk keys follow the talk Switch Mode (Auto holds or latches, Push holds, Latch toggles).
+- dLive: changing the Main mode (5.1 to LCR+, say) no longer warns about the Mains it drops.
+- dLive: the RackUltra card's 8 stereo UFX sends (after the mixes, outside the 64) and FX returns 17-24 are strips of their own; each UFX send feeds its UFX engine (FX 17-24). Older dLive shows get them when loaded.
+- SQ-5: an on-screen keyboard names scenes, channels and DCAs, as the console's does: Shift (held: caps lock), a numbers page, a colour page for channels and DCAs, Cancel, Apply and X. The Scene Manager's name field opens it; with no scene picked, the name you type stores a new scene. A channel's or DCA's name on Processing, Routing and their overviews opens it too, and it stays up while you select other channels.
+- SQ-5: Crossfade Time works, 0 to 20 seconds per scene. As on the console, a recall glides the sends and pans (an input's, FX return's and Group's level to LR is a send) and sets the mix masters and DCAs at once.
+- SQ-5: scenes keep the SoftKeys, Strip Assign, the footswitch, Ganging and the USB patch, and their Recall and Global Filter items work. Soft Rotaries, SQ-Control and the ME patch stay dim (an SQ-5 has no soft rotaries; Sidecar has no personal monitoring system).
+- SQ-5: the Meters RTA's Stereo view: 1/3rd-octave bars of the left side above the right's.
+- SQ-5: the I/O screen as the console has it: Inputs (Input Channel, Mix Ext In), Outputs (Direct Outs, Mix Outs, Rack FX, Listen Out) and Tie Lines; Local and USB sockets; the Patch switch (Safe I/O Patching in Surface Prefs); sequential patching (hold an open block, turn the touchscreen rotary, touch it again); a local input socket's pop-up (48V held, Pad, Gain); sockets in use shown dark; drag both ways.
+- SQ-5: USB Meters: the USB player's and the USB recorder's levels, named for what they feed and take.
+- SQ-5: Talkback's Pad is its channel's socket's, as its Gain and 48V are.
+- SQ-5: I/O's Input Channel Patch library (the Library key on Inputs > Input Channel) stores and recalls every input channel's sockets; two factory items patch one to one from the local and from the USB sockets.
+- SQ-5: Confirm Scene Operations works (on by default): Go, Store and Delete in the Scene Manager ask for a second touch.
+- SQ-5: Data's Store New asks for the show's name, and the Name field renames a stored show.
+- SQ-5: the DCA/Mute Groups page's View keys show every channel that can be in the group, members lit; touch one to assign it.
+- SQ-5: Surface Prefs' Processing Screens Follow Surface (off by default): turning the Preamp, HPF, Gate, Comp or EQ rotaries, or pressing an In key, shows that processing page with the value picked. PEQ Band Follow Screen (on by default): picking a band's value on the PEQ page moves the surface's band keys to it.
+- SQ-5: Surface Prefs' Delay Units (milliseconds, meters, feet or samples) and Temperature (-20 to 40 degrees, for meters and feet): the Preamp page's delay, an input's or a mix's, reads in them.
+- SQ-5: Talkback's HPF works: the talkback's own (20 Hz to 2 kHz, 24 dB/octave), on the talk signal after its channel's processing, apart from the channel's HPF. Saved with the show.
+- SQ-5: Surface Prefs' Brightness works, and Home's Brightness key opens it: Touchscreen dims the screen, LEDs the keys, rotary centres, Pk and meter lights, Channel Strip LCDs the strips' backlights, and Light Bar Brightness and Balance the lit bar under the screen and its colour, cooler or warmer.
+- SQ-5: an output socket's number on the I/O screen opens its pop-up with Polarity, which turns that output over. Saved with the show.
+- 01V: the STEREO OUT delay sets its left and right sides apart.
+- 01V: the monitor's LISTEN (PFL) works.
+- 01V: REMOTE page 1 reaches the delay's MIX and FB GAIN, and the aux pans.
+- 01V: paired AUX 1/2 and 3/4 get their own pan page (AUX PAN, INPUT PAN LINK), and stereo channels reach a mono AUX whole.
+- 01V: MIDI notes play FREEZE and sweep the dynamic effects (SOURCE = MIDI).
+- 01V: the effects library answers MIDI: recall, store, titles and program dumps.
+- 01V: MIDI's remote meter: a request gets five seconds of meter levels.
+- 01V: MIDI can call the LCD's screens, and the key remote presses the panel's SEL, function, fader mode, cursor and EQ band keys, and FREEZE's REC and PLAY.
+- 01V: two 01Vs can be linked over the second MIDI port (TO HOST, MIDI page 1's LINK PORT): scene recall, store and titles, the screen and fader mode, and the solo mode follow each other.
+- ProMix 01: the Setup Memory bulk dump carries LOCAL's sixteen fader levels, all of the MIDI SETUP page and MEMORY CONTROL CHANGE OUT; dumps from earlier Sidecar versions still load.
+- ProMix 01: the Backup Memory bulk dump (MEMORY PROTECT, the memory shown, METER's PEAK HOLD and each strip's current EQ program): sent on request and with ALL, taken in when received, and kept between runs.
+- ProMix 01: SEND1 and SEND2, their EFFECT EDIT pages, SEND3 and SEND4 (and SEND3-4 as a pair), the EQ library, PHASE and METER's second page are drawn dot for dot as the User's Guide pictures them, with the photographed pages' keys, lists and meters; touching them hits what is drawn.
+- ProMix 01: the UTILITY and MIDI menus and pages carry their names over a hatched bar as on the console, and the menus list their items without numbers. MIDI SETUP is laid out as the User's Guide shows it, and MODE (Channel or Register) is now on CONTROL CHANGE ASSIGN, where the guide puts it.
+- ProMix 01: the rule along the bottom of the LCD's pages stops short of the RTN / SEND marks, and the marks' small crosses sit under the arrow's middle, as on the owner's console.
+- 02R: two 02Rs can be linked over MIDI. Scene recall and store, automix memory recall and store, NEW, UNDO and the automix transport keys follow the master (MIDI SETUP's Tx/Rx 02R Link Message).
+- 02R: the automix memories and the channel library can be sent and received as MIDI bulk dumps, from MIDI 3/5 or on request. Compact Automix Bulk and Compact Scene Bulk make shorter dumps.
+- 02R: channel library recall and store messages go out and come in.
+- 02R: SETUP's preference pages list every Version 2 preference; settings Sidecar doesn't emulate say "Not emulated!".
+- 02R: the automix preferences: REC Recall Safe Faders, Surround X,Y Edit, Automix Store Undo, Copy Initial Faders, Show Compact Size, Auto AUTOMIX Display, MIX Update Confirmation and Auto Inc TC Capture.
+- 02R: Transmit Key Remote sends the panel's faders and encoders over MIDI; Transmit Bulk Wait spaces bulk dumps out.
+- 02R: MIDI 4/5's INITIALIZE loads the ProMix 01's, the 02R's or a sibling console's control change map.
+- 02R: MIDI 5/5's remotes drive a recorder over MIDI Machine Control, a ProMix 01, another 02R, a sibling console or a General MIDI tone generator from the panel's faders, encoders and ON keys. The other console's own moves come back onto the panel; RCL recalls its scenes; CONNECT fetches a remote 02R's settings or sends a tone generator its values.
+- 02R: the automix records remote moves in a take, whatever is armed, and plays them back. AUTOMIX 5/7 lists them; Event Copy's REMOTE 1-4 pick them.
+- 02R: scenes and shows keep MIDI 5/5's remote settings.
+- 02R: SCENE, UTILITY and DIGITAL I/O have the manual's pages, so the title bar counts them as the console does: SCENE's Input Patching and 24bit Recording Mode, UTILITY's Emphasis and Channel Status Monitors and Battery Check, DIGITAL I/O's five pages. They show Sidecar's inputs as they stand.
+- DM2000 Automix: a strip's [AUTO] key arms its channel for the next take, punches it in or out while recording, and otherwise turns its playback off or on. Its lamp shows green, orange, red or flashing red.
+- DM2000 Automix: REC from stop is Record-Ready (flashing). PLAY starts the take on the armed channels, and REC then PLAY during playback punches in. ABORT, UNDO and AUTO-REC work as on the console.
+- DM2000 Automix: it runs on internal time (from INT START TIME, with OFFSET), MTC, MIDI Clock or the recorder's position. STOP holds it off until the timecode stops or PLAY is pressed. A pass stops a second after the last event.
+- DM2000 Automix: scene and library recalls are recorded and played back; NEW starts with a recall of the last scene.
+- DM2000 Automix: MOTOR, and the Mix Update Confirmation question.
+- DM2000: the meter bridge's TIME CODE shows the Automix's timecode while a pass runs.
+- DM2000 Automix: the MEMORY page stores, recalls, titles, protects and clears 16 Automixes, with their sizes and the memory left.
+- DM2000 Automix: EVENT JOB erases, copies, moves, merges or trims the events chosen; EVENT EDIT lists the events by kind and channel, and edits, duplicates, deletes and inserts them; CAPTURE, SYNC and LOCATE.
+- DM2000 Automix: INSERT on the Main page puts the armed channels' values between IN and OUT.
+- DM2000 SETUP: TIME REF (the timecode source and frame rate), TIME SIG (the time signatures MIDI Clock counts by) and PREFER3 (the Automix preferences).
+- PRO2: scenes can have events, as on the console. A MIDI event sends a message when its scene is entered, left or recalled again (after a time offset if you like); an incoming event waits for a MIDI message instead. Internal events recall LAST, NEXT, NOW or jump to a scene, or show notes on the Automation screen. GPIO events keep and show the closure's state (Sidecar has no GPIO hardware).
+- PRO2: crossfades. A crossfade event moves a crossfade group's faders, mutes or pans to the scene's values over a fade up or fade down time, with a two-part curve (% of travel in % of time). CANCEL pauses a crossfade and stops it when pressed again, NOW carries on, OK jumps to the end. Moving a fader by hand takes it out of the crossfade.
+- PRO2: the GLOBAL CROSSFADE AND EVENTS scene at the top of the cue list: its events go with every recall, and a scene's own crossfade of a control wins over the global one.
+- PRO2: the Crossfade Groups screen (Automation menu): New, Rename, Delete, and every source in panels by type with ALL, INVERT and NONE. The example group holds everything until edited.
+- PRO2: Edit Scene Properties has a Lock box: a locked scene's events and crossfades are held, and locking one ends what it still had waiting (to break a loop of events).
+- PRO2: the safe scene, 0.00, at the top of the cue list: mutes off, gains at 0 dB, levels and faders off but the VCAs at 0 dB, the hardware safes kept. LAST from the first scene goes to it, NEXT from it goes to the first scene.
+- PRO2: the cue list has Lock, Type and Time columns, events under their scenes (a blue bar counts down an event's time offset), the Show window (the eye) to leave out empty scenes or kinds of event, and Zoom List.
+- PRO2: the Show Editor (Automation menu, or SHOW EDITOR on the Automation screen): pick channels, outputs, GEQs, effects units or VCAs, the sections to copy (Config, dynamics, gates, EQ, aux and matrix sends, the fader section, recall scope, routing) and the scenes, then PASTE TO SCENES puts those settings, as they are now, into the scenes.
+- PRO2: the Input, Output, Group and Effects Sheets (the menu's Naming Sheet, Group Sheet and Effects Sheet): each channel's, group's, effects unit's and GEQ's name, typed or picked from a list, and colour from the palette; a VCA's or population group's FILL gives its members its colour.
+- PRO2: the user library. The Preset Manager (home menu) makes, loads, saves, saves as and imports preset libraries and deletes presets. store preset and load preset (beside the screen's title) keep and bring back a channel's detail area (or the whole channel, from its overview), an output's GEQ, an effects unit or a scope screen's selection; the scope screens' STORE PRESET and LOAD PRESET work too. A name already taken asks before it overwrites.
+- Q1202USB: the jacks on the panel patch: MAIN OUT, FX SEND, CTRL ROOM, PHONES, 2-TRACK OUT and the stereo inputs open a menu of the interface's ports; a green ring shows a plugged jack.
+- Q1202USB: CTRL ROOM plays the control-room path (it was a copy of the main mix); FX TO CTRL RM, USB/2-TR TO PHONES (adds the 2-track beside the main mix) and USB/2-TR TO MAIN (mutes the recording send) work as the guide describes. Older shows are moved over.
+- Q1202USB: the soft clip stays clean up to 3 dB under the mixer's ceiling (+22 dBu) and stops there, and pan is constant power. The compressor, EQ, clip, pan and fader laws come from one table in dBu, ready for values measured on a real mixer.
+- Q1202USB: a stereo channel's FX send takes both sides (a mono sum); only its left side reached FX SEND before.
+- Q1202USB (and the analog mixers to come): the routing page lists the interface's ports on the console's own profile; its outputs grid was empty.
+- Q1202USB: a measurement kit for your own mixer. `q1202_measure signals` writes test tones, you record them through the mixer (`tools/q1202/MEASURING.md`), and `q1202_measure analyze` turns the recordings into the compressor, EQ, low cut, soft clip, fader, LEVEL and pan laws as a table to paste in.
+- Universal Mixer: COPY FROM has a window of its own (SETUP > PREFERENCES > COPY FROM ANOTHER CONSOLE...): the console it copies from and what both consoles have, a tick-list of what to copy (NAME, PREAMP, GATE, EQ, DYNAMICS, SENDS, FADER, ROUTING, GROUPS) with PRESETS for the usual sets, which strips (channels, aux, buses, mains, matrices), all channels or a range (FROM, TO) onto any channel here (ONTO HERE: their 1-24 onto 25-48 here), FIT TO THIS CONSOLE or KEEP THEIRS, and a line saying what COPY will do and what will find no place. The report shows in the same window, with UNDO COPY. The ticks are remembered.
+- Universal Mixer: a channel's STRIP page (in the inspector) has COPY FROM ANOTHER CONSOLE...: that one channel from another console's channel, in the same window.
+- Universal Mixer: MONITORING has the console's two oscillators (OSC 1 and OSC 2): on and off, sine, pink noise, white noise or a band of noise, level, frequency with 440 Hz, 1 kHz and 10 kHz keys, and which channels take it.
+- Universal Mixer: the console can be locked (MENU > Lock the console, or Ctrl+L): nothing on it moves until UNLOCK is held for two seconds; windows of their own lock with it.
+- Universal Mixer: a user layer's ADD key adds a range of strips at once (CH 25-32, every bus, all the matrices) as well as a DCA.
+- Universal Mixer: pop-ups from a view in a window of its own (a section window) are drawn in the Universal Mixer's theme, over that window, like those over the main window.
+- Universal Mixer: a strip's gate, EQ and dynamics have PRESETS in the block editor: save the block alone as a preset in the Library folder, and load any preset's gate, EQ or dynamics onto it (a whole channel preset lends that block alone).
+- Universal Mixer: the MIXER has a gang. Ctrl or Shift and a tap on strips' name tabs (or the strip's menu) gangs them; their faders move by the same travel and their MUTE and SOLO go together; PASTE on a ganged strip goes onto the whole gang. It lasts until Esc or the menu's End the gang.
+- Universal Mixer: a recall-safe strip's name tab in the MIXER says SAFE.
+- Universal Mixer: FADERS > METERS chooses where the MIXER's strip meters read: the input, after the trim, before or after the fader.
+- Universal Mixer: LIBRARY's FOLDER key also lists the USB folder (the WING surface's LIBRARY USB) and the open show's folder; SAVE SCENE writes into the folder shown.
+- Universal Mixer: LIBRARY's OTHER filter lists WING snapshots and shows and audio clips. LOAD brings a WING snapshot onto the console and a WING show's snapshots in as scenes; ADD TO SHOW makes a clip a scene.
+- Universal Mixer: SCENES has UNDO RECALL: the console as it was before the last recall; pressed again, that recall again.
+- Universal Mixer: a strip's menu in the MIXER (right-click or long-press its name tab) has Rename..., Colour and Recall safe.
 
 ## [0.4.0] - 2026-12-03
 
