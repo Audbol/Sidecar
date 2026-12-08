@@ -1348,6 +1348,7 @@ public:
             auto& view = *viewOwner;
             view.setSize (1200, 700);
             expectEquals (view.getNumRows(), 0);
+            expect (! view.undoKey.isEnabled() && ! view.undoRecall(), "no recall to undo yet");
             auto& fader = engine.getChannels()[0]->params.faderDb;
             fader = -10.0f;
             expectEquals (view.add(), 0);
@@ -1368,6 +1369,14 @@ public:
             fader = 0.0f;
             view.go();
             expectEquals (fader.load(), -5.0f);
+            // UNDO RECALL: the console as it was before that GO; again, that GO again.
+            view.refresh();
+            expect (view.undoKey.isEnabled());
+            expect (view.getLocalBounds().contains (view.undoKey.getBounds()) && view.undoKey.getRight() < view.addKey.getX());
+            expect (view.undoRecall());
+            expectWithinAbsoluteError (fader.load(), 0.0f, 1.0e-3f);
+            expect (view.undoRecall());
+            expectWithinAbsoluteError (fader.load(), -5.0f, 1.0e-3f);
             // DOWN, then REMOVE.
             view.move (1);
             expectEquals (view.getSelectedScene(), 1);
@@ -6241,6 +6250,39 @@ public:
             c3.mouseUp (mouseEvent (c3, at, at, juce::ModifierKeys::commandModifier));
             expect (view.isGanged (s1) && view.isGanged (s3));
             view.clearGang();
+        }
+
+        beginTest ("A strip's menu has Rename..., Colour and Recall safe beside the layers and the gang");
+        {
+            const auto ref = state::FaderRef::of (state::StripRef::of (s3));
+            const auto itemsOf = [] (const juce::PopupMenu& menu)
+            {
+                std::map<juce::String, int> found; // text: id
+                for (juce::PopupMenu::MenuItemIterator it (menu, true); it.next();)
+                    if (it.getItem().itemID != 0)
+                        found[it.getItem().text] = it.getItem().itemID;
+                return found;
+            };
+            auto items = itemsOf (view.getStripMenu (ref, -1));
+            expect (items.count ("Rename...") == 1 && items.count ("Recall safe") == 1 && items.count ("Start a gang") + items.count ("Gang with " + s1.getLabel()) == 1);
+            expect (items.count (consoleColourName (2)) == 1, "the palette in Colour");
+            // Recall safe: ticked, the name tab says SAFE; again, off.
+            view.stripMenuItem (ref, -1, MixerView::kStripMenuSafe);
+            expect (s3.params.recallSafe.load() && c3.isShownSafe());
+            const auto menu = view.getStripMenu (ref, -1);
+            juce::PopupMenu::MenuItemIterator it (menu, true);
+            bool ticked = false;
+            while (it.next())
+                ticked = ticked || (it.getItem().text == "Recall safe" && it.getItem().isTicked);
+            expect (ticked);
+            view.stripMenuItem (ref, -1, MixerView::kStripMenuSafe);
+            expect (! s3.params.recallSafe.load());
+            // Colour: the strip takes it.
+            view.stripMenuItem (ref, -1, items[consoleColourName (2)]);
+            expectEquals (s3.getColourIndex(), 2);
+            // A DCA's menu has none of the strip's items.
+            items = itemsOf (view.getStripMenu (state::FaderRef::ofDca (0), -1));
+            expect (items.count ("Rename...") == 0 && items.count ("Recall safe") == 0);
         }
         viewOwner.reset();
     }

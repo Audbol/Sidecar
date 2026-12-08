@@ -28,6 +28,10 @@ Branch `claude/sprint-universal-8d158e`, cut from 3617841. Slot `universal` on t
 - FADERS > METERS chooses where the MIXER's strip meters read: the input, after the trim, before or after the fader.
 - LIBRARY's FOLDER key also lists the USB folder (the WING surface's LIBRARY USB) and the open show's folder; SAVE
   SCENE writes into the folder shown.
+- LIBRARY's OTHER filter lists WING snapshots and shows and audio clips: LOAD brings a WING snapshot onto the
+  console and a WING show's snapshots in as scenes; ADD TO SHOW makes a clip a scene.
+- SCENES has UNDO RECALL: the console as it was before the last recall; pressed again, that recall again.
+- A strip's menu in the MIXER (right-click or long-press its name tab) has Rename..., Colour and Recall safe.
 
 ## PLAN.md items
 
@@ -57,17 +61,18 @@ About 78% (from 73%): COPY FROM's open items, the oscillators, the lock, a gang,
 section windows' pop-ups are in; left are the hosted pages' own type, the user layers' check against real consoles, and
 COPY FROM on the consoles' own SETUP pages.
 
-## Status when the session stopped (usage limit)
+## Status
 
-- The first full patch (COPY FROM, oscillator, lock, layer ADD, section-window pop-ups, pictures test) built and passed
-  on the server: LiveDAWTests ALL TESTS PASSED (category LiveDAW), Rust `copy_console` passed (2026-12-07 19:20).
-- NOT YET BUILT OR TESTED: what came after that patch (listed below). The server build of the first full patch
-  (COPY FROM, oscillator, lock, layer ADD, section-window pop-ups, pictures test) was still linking; it had compiled
-  with no errors of ours (the warnings left are other files'). Block presets, the gang, PASTE onto the gang, SAFE, the
-  meter point, the USB page width, the layer ADD de-duplication and the extra pictures have not been compiled.
-- Next: build and run `-Filter LiveDAW -RustArgs "-p livedaw-session --test copy_console"`, fix, then
-  `-Filter UniversalPictures -Env "LIVEDAW_UI_SNAPSHOTS=shots"`, look at every picture (the USB page beside the
-  inspector especially), fix what they show, delete the pictures.
+- Built and passed on the server: everything up to f3718ea (the lead merged it into the main branch, full tests
+  passed there; the lead loosened the gang fader test's tolerance to 1.0e-3 on main: leave that line alone here).
+- Pictures run (2026-12-08 10:29): built; 185 of 187 cases passed. The two failures were one fault: a strip's
+  section divider 4 px above a short column when the meters collapse (fixed, `StripColumn::resized`). Looked at
+  (light 1280 x 720 and dark 1920 x 1080): the USB page (whole at 1280, its keys' words fit), the gang's marks, the
+  COPY FROM window, the lock, LIBRARY with OTHER, MONITORING, the inspector's chain with PRESETS. Nothing else to
+  fix seen. Pictures deleted.
+- Built and tested on the slot (2026-12-08 11:41, category LiveDAW): UNDO RECALL in SCENES, the strip menu's
+  Rename..., Colour and Recall safe, the divider fix. All passed but "A ganged fader moves the others...", 0.000146
+  off its 1.0e-4 tolerance: the lead loosened that line on main to 1.0e-3 (left alone here as asked).
 
 ## Shared files changed (all additive)
 
