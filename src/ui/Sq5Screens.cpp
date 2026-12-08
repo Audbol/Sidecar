@@ -2187,8 +2187,8 @@ void Display::buildSurfaceSetup()
         cell (0, 0, "Confirm Scene Operations", prefs::confirmScene, true, true);
         cell (1, 0, "Preamp On Surface", prefs::preampOnSurface, true, true);
         cell (2, 0, "Safe I/O Patching", prefs::safePatch, true, true);
-        cell (0, 1, "Processing Screens Follow Surface", "sq5.prefs.followSurface", false, false);
-        cell (1, 1, "PEQ Band Follow Screen", "sq5.prefs.peqFollow", true, false);
+        cell (0, 1, "Processing Screens Follow Surface", prefs::followSurface, false, true);
+        cell (1, 1, "PEQ Band Follow Screen", prefs::peqFollow, true, true);
         cell (2, 1, "FX Screen Follow Sel", prefs::fxFollowSel, true, true);
         add (Field::Value, { x0 + 20.0f, top + 180, 130, 44 }, "Delay Units").enabled = false; // Sidecar shows ms
         add (Field::Value, { x0 + 190.0f, top + 180, 90, 44 }, "Temperature").enabled = false;

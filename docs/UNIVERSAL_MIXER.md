@@ -1282,7 +1282,8 @@ strips and on any Universal strip from the start:
    Setup's Audio (PAFL's options on the engine's solo, Talkback's mix assignment and
    Momentary + Latch, SigGen on the console oscillator), Surface (Soft Controls with every
    SoftKey type of p.89; the Surface Prefs Preamp On Surface, FX Screen Follow Sel, Confirm
-   Scene Operations and Safe I/O Patching act), Mixer Config (Input Stereo: the odd
+   Scene Operations, Safe I/O Patching, Processing Screens Follow Surface and PEQ Band Follow
+   Screen act), Mixer Config (Input Stereo: the odd
    channel takes both sockets and the even strip goes off the surface; Bus Config; Role, with
    Reset Mix Settings and Master Fader Mode), Utility's MIDI with MMC, Add-ons and the AMM
    (the engine's D-Classic), Mix Stereo (the engine's mono output), Ganging (the display copies a linked change to the gang's other members; Direct Out links the direct out levels), Data (shows and scenes in the Library folder), SQ-Drive and its SoftKeys (the USB and multitrack recorders) and the Footswitch's assignments are real.

@@ -530,7 +530,28 @@ void Display::select (int index)
     selected = index;
     if (onRotaryChanged)
         onRotaryChanged();
+    // PEQ Band Follow Screen (p.92): the surface's band keys follow the band picked here.
+    if (screen == Screen::Processing && block == Block::Peq && onPeqBand && juce::isPositiveAndBelow (index, (int) fields.size())
+        && prefs::get (ctx.settings, prefs::peqFollow, true))
+    {
+        const int band = juce::StringArray { "LF", "LM", "HM", "HF" }.indexOf (fields[(size_t) index].title.upToFirstOccurrenceOf (" ", false, false));
+        if (band >= 0)
+            onPeqBand (band);
+    }
     repaint();
+}
+
+void Display::surfaceAdjusted (Block b, const juce::String& field)
+{
+    if (! prefs::get (ctx.settings, prefs::followSurface, false) || naming.open || selectedStrip() == nullptr)
+        return;
+    if (screen != Screen::Processing || block != b || libraryOpen || keyPicking || peqRtaPage)
+        showBlock (b);
+    if (field.isEmpty())
+        return;
+    const int i = findField (field);
+    if (i >= 0 && i != selected && fields[(size_t) i].enabled && fields[(size_t) i].binding.isValid())
+        select (i);
 }
 
 KnobBinding Display::getRotaryBinding() const

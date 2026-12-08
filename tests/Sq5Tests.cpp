@@ -4,6 +4,7 @@
 #include "TestHelpers.h"
 #include "engine/DirectOut.h"
 #include "engine/EventLog.h"
+#include "engine/FaderLaw.h"
 #include "engine/PluginHost.h"
 #include "engine/Show.h"
 #include "engine/UsbRecorder.h"
@@ -38,6 +39,8 @@ struct Sq5Rig : Sq5Engine
     }
     ~Sq5Rig()
     {
+        // The other tests expect a WING's.
+        ui::fader::setLaw (FaderLaw::wing());
         setShownProfile (ld::kProfileWing);
         settingsFile.deleteFile();
     }
@@ -73,6 +76,7 @@ public:
         patchLibrary();
         confirmScenes();
         groupViews();
+        followPrefs();
     }
 
 private:
@@ -665,6 +669,53 @@ private:
         touch (d, "MGrp1 View");
         touch (d, "Member 7");
         expect (channels[6]->params.muteGroupMask.contains (0), "a mute group's");
+        rig.surface = nullptr;
+    }
+
+    void followPrefs()
+    {
+        beginTest ("Processing Screens Follow Surface and PEQ Band Follow Screen");
+        using namespace ui::sq5;
+        Sq5Rig rig;
+        ui::Sq5Surface skin (rig.ctx);
+        rig.surface = &skin;
+        skin.setSize (1920, 1080);
+        auto& d = skin.getDisplay();
+        rig.ctx.selectStrip (rig.engine.getChannels()[2].get());
+        d.showScreen (Screen::Home);
+        const auto turn = [&] (const char* knob)
+        {
+            const auto& b = skin.getKnob (knob).getBinding();
+            b.set (juce::jlimit (0.0f, 1.0f, b.get() + 0.05f));
+        };
+        const auto picked = [&] { return d.getSelectedField() >= 0 ? d.getFields()[(size_t) d.getSelectedField()].title : juce::String(); };
+
+        // Off (the default): the screen stays.
+        turn ("Gate");
+        expect (d.getScreen() == Screen::Home, "off: the screen stays");
+
+        prefs::set (rig.settings, prefs::followSurface, true);
+        turn ("Gate");
+        expect (d.getScreen() == Screen::Processing && d.getBlock() == Block::Gate, "the Gate's page");
+        expectEquals (picked(), juce::String ("Threshold"));
+        turn ("HPF");
+        expect (d.getBlock() == Block::Hpf);
+        expectEquals (picked(), juce::String ("Freq"));
+        skin.setEqBand (2);
+        turn ("Freq");
+        expect (d.getBlock() == Block::Peq);
+        expectEquals (picked(), juce::String ("HM Freq"), "the band the keys chose");
+        skin.findKey ("Comp In")->onClick();
+        expect (d.getBlock() == Block::Comp, "an In key shows its page");
+
+        // PEQ Band Follow Screen (on by default): a band picked on screen moves the surface's keys.
+        d.showBlock (Block::Peq);
+        touch (d, "LF Gain");
+        expectEquals (skin.getEqBand(), 0);
+        expectEquals (skin.getKnob ("EQ Gain").getBinding().label, juce::String ("Gain"));
+        prefs::set (rig.settings, prefs::peqFollow, false);
+        touch (d, "HF Width");
+        expectEquals (skin.getEqBand(), 0, "off: the keys stay");
         rig.surface = nullptr;
     }
 };

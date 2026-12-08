@@ -378,6 +378,12 @@ Sq5Surface::Sq5Surface (UiContext& c)
         bindStrips();
         bindKnobs();
     };
+    // PEQ Band Follow Screen (p.92).
+    display.onPeqBand = [this] (int band)
+    {
+        if (band != eqBand)
+            setEqBand (band);
+    };
     SqMidi::onSoftKey = [this] (int key, bool down) { pressSoftKey (key, down); };
     display.assignSlot = [this] (int l, int i, const sq5::Slot& s)
     {
@@ -438,7 +444,7 @@ Sq5Surface::Sq5Surface (UiContext& c)
     panelKnob ("Gate", { 274, 200, 62, 62 });
     panelKnob ("Comp", { 354, 268, 62, 62 });
     panelKnob ("Pan", { 423, 352, 62, 62 });
-    const auto inKey = [this] (juce::Rectangle<int> r, std::function<std::atomic<bool>*(Strip&)> get, const juce::String& name)
+    const auto inKey = [this] (juce::Rectangle<int> r, std::function<std::atomic<bool>*(Strip&)> get, const juce::String& name, sq5::Block block)
     {
         auto& k = panelKey (name, kGreenLed, r.withSizeKeepingCentre (32, 32), false, kFaceWhite);
         silks.push_back ({ juce::Rectangle<int> (r.getCentreX() - 20, r.getCentreY() - 32, 40, 14).toFloat(), "In", 11.0f, juce::Justification::centred });
@@ -450,25 +456,28 @@ Sq5Surface::Sq5Surface (UiContext& c)
             auto* v = get (*s);
             return v != nullptr && v->load();
         };
-        k.onClick = [this, get]
+        k.onClick = [this, get, block]
         {
             auto* s = ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr;
             if (s == nullptr)
                 return;
             if (auto* v = get (*s))
+            {
                 v->store (! v->load());
+                display.surfaceAdjusted (block, {});
+            }
         };
         return &k;
     };
-    inKey ({ 120, 142, 44, 26 }, [] (Strip& s) { return s.isInput() ? &s.params.filter().lowCut : nullptr; }, "HPF In");
-    inKey ({ 164, 218, 44, 26 }, [] (Strip& s) { return s.isInput() ? &s.params.gate().on : nullptr; }, "Gate In");
-    inKey ({ 240, 288, 44, 26 }, [] (Strip& s) -> std::atomic<bool>* { return s.getKind() == StripKind::Aux ? nullptr : &s.params.dynamics().on; }, "Comp In");
+    inKey ({ 120, 142, 44, 26 }, [] (Strip& s) { return s.isInput() ? &s.params.filter().lowCut : nullptr; }, "HPF In", sq5::Block::Hpf);
+    inKey ({ 164, 218, 44, 26 }, [] (Strip& s) { return s.isInput() ? &s.params.gate().on : nullptr; }, "Gate In", sq5::Block::Gate);
+    inKey ({ 240, 288, 44, 26 }, [] (Strip& s) -> std::atomic<bool>* { return s.getKind() == StripKind::Aux ? nullptr : &s.params.dynamics().on; }, "Comp In", sq5::Block::Comp);
 
     // The EQ, right of the screen.
     panelKnob ("Width", { 1534, 40, 62, 62 });
     panelKnob ("Freq", { 1534, 124, 62, 62 });
     panelKnob ("EQ Gain", { 1478, 200, 62, 62 });
-    inKey ({ 1476, 100, 44, 26 }, [] (Strip& s) { return &s.params.eq().on; }, "EQ In");
+    inKey ({ 1476, 100, 44, 26 }, [] (Strip& s) { return &s.params.eq().on; }, "EQ In", sq5::Block::Peq);
     const std::pair<const char*, juce::Rectangle<int>> bands[] = { { "LF", { 1618, 232, 44, 26 } }, { "LM", { 1662, 180, 44, 26 } },
                                                                    { "HM", { 1662, 124, 44, 26 } }, { "HF", { 1662, 66, 44, 26 } } };
     for (int b = 0; b < 4; ++b)
@@ -1258,6 +1267,25 @@ void Sq5Surface::bindKnobs()
         return;
     }
     auto& p = s->params;
+    // Processing Screens Follow Surface (p.92): turning one shows its page, its value picked.
+    const auto follow = [this] (KnobBinding b, sq5::Block block, const juce::String& field)
+    {
+        if (b.isValid())
+        {
+            b.set = [this, set = b.set, block, field] (float v)
+            {
+                set (v);
+                display.surfaceAdjusted (block, field);
+            };
+            if (b.reset)
+                b.reset = [this, reset = b.reset, block, field]
+                {
+                    reset();
+                    display.surfaceAdjusted (block, field);
+                };
+        }
+        return b;
+    };
 
     const int in = p.inputLeft.load();
     // Preamp On Surface off: the rotary is Trim's (p.92).
@@ -1266,26 +1294,27 @@ void Sq5Surface::bindKnobs()
     {
         auto b = bindLinear ("Preamp", src->gainDb, 0.0f, 60.0f, " dB", 0, 0.0f);
         b.steps = 61.0f;
-        getKnob ("Preamp").setBinding (b);
+        getKnob ("Preamp").setBinding (follow (b, sq5::Block::Preamp, "Gain"));
     }
     else
-        getKnob ("Preamp").setBinding (bindLinear ("Trim", p.input.trimDb, -24.0f, 24.0f, " dB", 1, 0.0f));
+        getKnob ("Preamp").setBinding (follow (bindLinear ("Trim", p.input.trimDb, -24.0f, 24.0f, " dB", 1, 0.0f), sq5::Block::Preamp, "Trim"));
     getKnob ("Pan").setBinding (bindPan ("Pan", p.pan));
 
     if (s->getKind() == StripKind::Channel)
     {
-        getKnob ("HPF").setBinding (bindFreq ("HPF", p.filter().lowCutFreq, 20.0f, 2000.0f, 20.0f));
-        getKnob ("Gate").setBinding (bindParam (models::Dynamics, p.gate().model.load(), p.gate().values, "thr", "Gate"));
+        getKnob ("HPF").setBinding (follow (bindFreq ("HPF", p.filter().lowCutFreq, 20.0f, 2000.0f, 20.0f), sq5::Block::Hpf, "Freq"));
+        getKnob ("Gate").setBinding (follow (bindParam (models::Dynamics, p.gate().model.load(), p.gate().values, "thr", "Gate"), sq5::Block::Gate, "Threshold"));
     }
     if (s->getKind() != StripKind::Aux)
-        getKnob ("Comp").setBinding (bindParam (models::Dynamics, p.dynamics().model.load(), p.dynamics().values, "thr", "Comp"));
+        getKnob ("Comp").setBinding (follow (bindParam (models::Dynamics, p.dynamics().model.load(), p.dynamics().values, "thr", "Comp"), sq5::Block::Comp, "Threshold"));
 
     const auto table = s->isOutput() ? models::BusEq : models::ChannelEq;
     const juce::String pre = eqBand == 0 ? "l" : eqBand == 1 ? "1" : eqBand == 2 ? "2" : "h";
     auto& eq = p.eq();
-    getKnob ("Width").setBinding (bindParam (table, eq.model.load(), eq.values, pre + "q", "Width"));
-    getKnob ("Freq").setBinding (bindParam (table, eq.model.load(), eq.values, pre + "f", "Freq"));
-    getKnob ("EQ Gain").setBinding (bindParam (table, eq.model.load(), eq.values, pre + "g", "Gain"));
+    const juce::String band = juce::StringArray { "LF", "LM", "HM", "HF" }[eqBand] + " ";
+    getKnob ("Width").setBinding (follow (bindParam (table, eq.model.load(), eq.values, pre + "q", "Width"), sq5::Block::Peq, band + "Width"));
+    getKnob ("Freq").setBinding (follow (bindParam (table, eq.model.load(), eq.values, pre + "f", "Freq"), sq5::Block::Peq, band + "Freq"));
+    getKnob ("EQ Gain").setBinding (follow (bindParam (table, eq.model.load(), eq.values, pre + "g", "Gain"), sq5::Block::Peq, band + "Gain"));
     lightJewels();
 }
 

@@ -227,6 +227,10 @@ namespace prefs
     constexpr const char* confirmScene = "sq5.prefs.confirmScene";
     /** Safe I/O Patching (p.92): the I/O screen's Patch switch; off, no switch and patching on. */
     constexpr const char* safePatch = "sq5.prefs.safePatch";
+    /** Processing Screens Follow Surface (p.92): a processing rotary shows its page, its value picked. */
+    constexpr const char* followSurface = "sq5.prefs.followSurface";
+    /** PEQ Band Follow Screen (p.92): the surface's EQ band follows the band picked on the PEQ page. */
+    constexpr const char* peqFollow = "sq5.prefs.peqFollow";
     /** Master Fader Mode: Listen Level, not Mix Master (p.103). */
     constexpr const char* listen = "sq5.masterListen";
     bool get (juce::PropertiesFile&, const char* key, bool fallback);
@@ -376,6 +380,12 @@ public:
     /** Setup's Strip Assign: a layer's slots, and a slot given a channel. */
     std::function<const std::vector<Slot>& (int layer)> getLayerSlots;
     std::function<void (int layer, int index, const Slot&)> assignSlot;
+    /** Processing Screens Follow Surface (p.92): the surface's rotary or In key for `field` of
+        `block` was used. With the preference on, the block's page shows and the value is picked
+        (an empty field: the page only). */
+    void surfaceAdjusted (Block, const juce::String& field);
+    /** PEQ Band Follow Screen (p.92): a band's value was picked on the PEQ page (0 LF .. 3 HF). */
+    std::function<void (int band)> onPeqBand;
     /** A Setup page changed what the surface shows. */
     std::function<void()> onSurfaceChanged;
     /** Utility > Data's "USB" (pp.80-82): the folder its shows and scenes are kept in.

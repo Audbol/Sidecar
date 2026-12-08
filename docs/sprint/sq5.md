@@ -24,6 +24,9 @@
   touch.
 - SQ-5: Data's Store New asks for the show's name, and the Name field renames a stored show.
 - SQ-5: the DCA/Mute Groups page's View keys: every channel that can be in the group, members lit, touch to assign.
+- SQ-5: Surface Prefs' Processing Screens Follow Surface (off by default): turning the Preamp, HPF, Gate, Comp or
+  EQ rotaries, or pressing an In key, shows that processing page with the value picked. PEQ Band Follow Screen
+  (on by default): picking a band's value on the PEQ page moves the surface's band keys to it.
 
 ## PLAN.md section 6
 
@@ -34,8 +37,8 @@
   the audio device's clock and rate), I/O Port (no option card), Talkback's HPF (the console's is talkback's
   own, apart from the channel's; Sidecar's talkback is a channel's PFL signal, so it would need an engine
   filter in the talk path), output sockets' Polarity (no per-socket invert in the engine), Mix Ext In from
-  SLink, Talkback and Listen outputs on Listen Out, Processing Screens Follow Surface and PEQ Band Follow
-  Screen, Delay Units and Temperature, the brightness settings.
+  SLink, Talkback and Listen outputs on Listen Out, Delay Units and Temperature, the brightness settings.
+- Done since: Processing Screens Follow Surface and PEQ Band Follow Screen.
 - Network, Users, Sync, USB Format, Calibration and DAW Control stay dim by the owner's choice.
 
 ## Completion estimate
