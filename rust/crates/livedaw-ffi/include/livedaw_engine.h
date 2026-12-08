@@ -2336,7 +2336,9 @@ extern "C"
     /** Key `key` pressed at `now` (seconds, a steady clock): 0 ENABLE, 1 REC, 2 RUN, 3 CLEAR, 4 ABORT/UNDO,
         5 SCENE CLOCK, 6 OVERWRITE FADER, 7 OVERWRITE ON, 8 AUTO-REC, 9 TOUCH, 10 LATCH, 11 [TOUCH SENSE],
         12 RELATIVE, 13 ABSOLUTE, 14 RETURN, 15 TAKEOVER, 16 OVERWRITE PAN, 17 AUX, 18 AUX ON, 19 EQ,
-        20 UPDATE TO END. */
+        20 UPDATE TO END, 21 PLAY, 22 STOP, 23 NEW, 24 INSERT (again: the values put in), 25 MOTOR,
+        26 the surface's [RETURN] (OFF, RETURN, TAKEOVER). REC from stop is Record-Ready: PLAY (or
+        timecode coming in) starts the take. */
     void ld_dm2000_automix_press (LdDm2000Automix*, int32_t key, double now);
     bool ld_dm2000_automix_is (const LdDm2000Automix*, int32_t key);
     /** Input Channel `channel`'s (0-95) fader knob held or let go (Touch Sense). */
@@ -2344,14 +2346,77 @@ extern "C"
     /** Runs the clock to `now`: `faders` (dB) and `ons` (0 off) are the first `n` Input Channels';
         what playback sets is written back. True when it set any. */
     bool ld_dm2000_automix_tick (LdDm2000Automix*, double now, float* faders, uint8_t* ons, size_t n);
-    /** A scene was recalled at `now`: with SCENE CLOCK the clock starts again. */
+    /** A scene was recalled at `now` (the last one again: ld_dm2000_automix_recalled says which):
+        with SCENE CLOCK the clock starts again. */
     void ld_dm2000_automix_scene_recalled (LdDm2000Automix*, double now);
     int32_t ld_dm2000_automix_events (const LdDm2000Automix*);
-    /** The clock, seconds since the run started. */
+    /** The pass's position: the timecode (less OFFSET) it last ran at, seconds. */
     double ld_dm2000_automix_time (const LdDm2000Automix*);
     /** RETURN's TIME, 0.0-30.0 seconds in 0.1 steps. */
     float ld_dm2000_automix_return_time (const LdDm2000Automix*);
     void ld_dm2000_automix_set_return_time (LdDm2000Automix*, float seconds);
+    /** How key `key` shows: 0 off, 1 lit, 2 flashing (REC in Record-Ready and Insert mode, [RETURN] for TAKEOVER). */
+    int32_t ld_dm2000_automix_lit (const LdDm2000Automix*, int32_t key);
+    /** Input Channel `channel`'s strip [AUTO] (p.199): arms it in Record-Ready, punches it in or out
+        while recording, turns its playback on or off otherwise. Its lamp: 0 off, 1 green, 2 orange
+        (armed), 3 red (recording), 4 red flashing (TAKEOVER under way). */
+    void ld_dm2000_automix_press_auto (LdDm2000Automix*, int32_t channel);
+    int32_t ld_dm2000_automix_auto_lamp (const LdDm2000Automix*, int32_t channel);
+    /** MTC (quarter and full frames) or MIDI Clock (F8, FA, FB, FC, F2) received at `now`: true if it was. */
+    bool ld_dm2000_automix_midi_in (LdDm2000Automix*, const uint8_t* data, size_t len, double now);
+    /** The recorder's play position for TIME REFERENCE RECORDER (Sidecar's), NaN while stopped. */
+    void ld_dm2000_automix_recorder_at (LdDm2000Automix*, double position, double now);
+    /** A recall at `now`: `kind` 0 scene (`number` 0-99), 1 CH, 2 gate, 3 comp, 4 EQ library (on Input
+        Channel `strip`), 5 effects library (processor `strip`); `by_playback` when a cue asked for it.
+        Kept while a take records. take_cue gives the recalls playback asks for, one a call. */
+    void ld_dm2000_automix_recalled (LdDm2000Automix*, int32_t kind, int32_t number, int32_t strip, double now, bool by_playback);
+    bool ld_dm2000_automix_take_cue (LdDm2000Automix*, int32_t* kind, int32_t* number, int32_t* strip);
+    /** The TIME CODE counter at `now`, and a position (IN, OUT, a capture) as the counters write it
+        ("hh:mm:ss.ff", MIDI Clock's "bar:beat:clock"). Free with ld_string_free. */
+    LdString* ld_dm2000_automix_counter (const LdDm2000Automix*, double now);
+    LdString* ld_dm2000_automix_time_text (const LdDm2000Automix*, double seconds);
+    /** Settings by number: 0 TIME REFERENCE (0 INTERNAL, 1 SMPTE, 2 MIDI CLOCK, 3 MTC, 4 MIDI, 5 RECORDER),
+        1 FRAMES (0 30, 1 30D, 2 29.97, 3 29.97D, 4 25, 5 24), 2 INT START TIME, 3 OFFSET (seconds),
+        4 Receive Full Frame Message, 5 Drop Out Time (seconds), 6 Mix Update Confirmation, 7 Copy
+        Initial Fader, 8 Auto Inc TC Capture, 9 Clear Edit Channel after REC, 10 Timecode Display
+        Relative, 11 the Capture memory chosen (0-7), 12-19 Capture memories 1-8 (seconds). */
+    double ld_dm2000_automix_setting (const LdDm2000Automix*, int32_t which);
+    void ld_dm2000_automix_set_setting (LdDm2000Automix*, int32_t which, double value);
+    /** The Time Signature map (p.202): entry `index`; setting one past the last adds it, `beats` 0 removes it. */
+    bool ld_dm2000_automix_signature (const LdDm2000Automix*, int32_t index, int32_t* bar, int32_t* beats, int32_t* note);
+    bool ld_dm2000_automix_set_signature (LdDm2000Automix*, int32_t index, int32_t bar, int32_t beats, int32_t note);
+    /** The 16 memories (p.173): the title of `memory` (-1 the current Automix; free with ld_string_free);
+        `op` 0 STORE as `title`, 1 RECALL, 2 CLEAR, 3 PROTECT on, 4 off, 5 its title, 6 the current
+        one's title (false when refused); state bit 0 stored, bit 1 protected; bytes of a memory, -1 the
+        current Automix, -2 the undo buffer, -3 FREE, -4 the whole. */
+    LdString* ld_dm2000_automix_title (const LdDm2000Automix*, int32_t memory);
+    bool ld_dm2000_automix_memory (LdDm2000Automix*, int32_t op, int32_t memory, const uint8_t* title, size_t len);
+    int32_t ld_dm2000_automix_memory_state (const LdDm2000Automix*, int32_t memory);
+    int64_t ld_dm2000_automix_bytes (const LdDm2000Automix*, int32_t which);
+    /** INSERT (p.203): `op` 0 into Insert mode between `from` and `to`, 1 out of it; its range while in it. */
+    bool ld_dm2000_automix_insert (LdDm2000Automix*, int32_t op, double from, double to);
+    bool ld_dm2000_automix_insert_range (const LdDm2000Automix*, double* from, double* to);
+    /** Mix Update Confirmation: whether a stop asks to keep the take; the answer. */
+    bool ld_dm2000_automix_asking (const LdDm2000Automix*);
+    void ld_dm2000_automix_answer (LdDm2000Automix*, bool keep);
+    /** The Event Job (p.209): `kind` 0 ERASE, 1 COPY, 2 MOVE/MERGE, 3 TRIM; `channels` 96 Input Channels
+        (non-zero picked); `params` the PARAMETERS window's 41: 0 FADER, 1 ON, 2 PAN, 3 EQ, 4-7 LIB CH,
+        GATE, COMP, EQ, 8 SCENE, 9-16 FX LIB 1-8, 17-28 AUX 1-12, 29-40 AUX ON 1-12; `times` IN, OUT,
+        TIME (destination), TRIM IN, TRIM OUT; `source` -1 CURRENT or a memory; TRIM's LEVEL in dB. */
+    bool ld_dm2000_automix_run_job (LdDm2000Automix*, int32_t kind, const uint8_t* channels, const uint8_t* params,
+                                    const double* times, int32_t source, int32_t dest_channel, float trim_db);
+    /** The Event Edit list (p.213) of `filter` (0 SCENE/LIB, 1 FADER, 2 ON, 3 PAN, 4 EQ-ON, 5 EQ-FREQ, 6 EQ-Q,
+        7 EQ-GAIN, 8 AUX, 9 AUX ON), of Input Channel `channel` (-1 all): its length; a row's column
+        (0 TIME CODE, 1 CH, 2 AUX/BAND/recall, 3 value; free with ld_string_free); a column stepped (TIME
+        by frames), giving the row it is then at; `op` 0 DUPLICATE, 1 DELETE, 2 INSERT at `t` on Input
+        Channel `at_channel`, 3 the row nearest `t` (SYNC, LOCATE): the row to show (-1 none). */
+    int32_t ld_dm2000_automix_event_count (const LdDm2000Automix*, int32_t filter, int32_t channel);
+    LdString* ld_dm2000_automix_event_text (const LdDm2000Automix*, int32_t filter, int32_t channel, int32_t row, int32_t column);
+    int32_t ld_dm2000_automix_event_nudge (LdDm2000Automix*, int32_t filter, int32_t channel, int32_t row, int32_t column, int32_t steps);
+    int32_t ld_dm2000_automix_event_op (LdDm2000Automix*, int32_t filter, int32_t channel, int32_t row, int32_t op, double t,
+                                        int32_t at_channel);
+    /** CAPTURE (p.214): the timecode now into the Capture memory chosen (then the next, with Auto Inc). */
+    void ld_dm2000_automix_capture (LdDm2000Automix*, double now);
 
     // Allen & Heath MIDI over TCP (livedaw-ahmidi): the dLive's and SQ-5's, with the
     // console's profile naming it (RemotesC::network bit 16). Background threads; destroy
