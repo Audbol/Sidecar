@@ -352,6 +352,10 @@ public:
             expect (! ui::cc::categoryAvailable (ui::cc::Slot::Upper, ui::cc::BtnGpio));
             const ui::cc::Function play { ui::cc::BtnSdRecorder, 0, 1 };
             expectEquals (ui::cc::describe (rig.ctx, ui::cc::Slot::Upper, play), juce::String ("SD PLAY"));
+            // Then GO TO MARKER and the rest, SESSION 1-20 (14-33) and MARKER 1-20 (34-53).
+            expectEquals (ui::cc::describe (rig.ctx, ui::cc::Slot::Upper, { ui::cc::BtnSdRecorder, 0, 10 }), juce::String ("SD GO MK"));
+            expectEquals (ui::cc::describe (rig.ctx, ui::cc::Slot::Upper, { ui::cc::BtnSdRecorder, 0, 16 }), juce::String ("SD S3"));
+            expectEquals (ui::cc::describe (rig.ctx, ui::cc::Slot::Upper, { ui::cc::BtnSdRecorder, 0, 53 }), juce::String ("SD M20"));
             // No recorder session on this rig: a press does nothing and nothing lights.
             ui::cc::press (rig.ctx, play);
             expect (! ui::cc::isLit (rig.ctx, play));

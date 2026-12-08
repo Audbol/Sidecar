@@ -84,7 +84,8 @@ use livedaw_session::custom::{
     daw_command_group, other, CcFunction, CustomControls, CC_BANK_CATEGORY, COMPACT_MAIN_MATRIX_LAYER, DAW_VPOT_KEY_CATEGORY,
     ENCODER_LIGHTING_CATEGORY, FADER_SPILL_CATEGORY, FADER_START_CATEGORY, FIRST_COMPACT_DCA_LAYER, FIRST_COMPACT_USER_LAYER,
     FIRST_DAW_LAYER, FX_PARAMETER_CATEGORY, INSERT_POST_CATEGORY, INSERT_PRE_CATEGORY, NUM_COMPACT_SETS, NUM_CONTROLS,
-    NUM_LAYERS, OTHER_CATEGORY, OVERVIEW_PAGE_CATEGORY, USER_LAYER,
+    NUM_LAYERS, OTHER_CATEGORY, OVERVIEW_PAGE_CATEGORY, SD_MARKER_FIRST, SD_NUMBERED, SD_RECORDER_CATEGORY, SD_SESSION_FIRST,
+    USER_LAYER,
 };
 use livedaw_session::layers::{
     slots, ConsoleRefs, FaderRef, Layer, LayerSet, SpillKind, LEFT, NUM_SECTIONS, NUM_VIRTUAL_LAYERS, VIRTUAL_KEYS,
@@ -260,8 +261,8 @@ const BTN_MODES: [ModeRow<(i32, i32)>; 33] = [
     ("MIDIPGM", "MIDI PGM CHANGE", Some((MIDI_CATEGORY, 4))),
     ("USBPR", "USB PLAY/REC", Some((15, -1))),
     ("SDRECA", "SD-1 RECORDER", Some((16, -1))),
-    ("SESSIONA", "SD-1 SESSION", None),
-    ("MARKERA", "SD-1 MARKER", None),
+    ("SESSIONA", "SD-1 SESSION", Some((SD_RECORDER_CATEGORY, -1))),
+    ("MARKERA", "SD-1 MARKER", Some((SD_RECORDER_CATEGORY, -1))),
     ("SDRECB", "SD-2 RECORDER", None),
     ("SESSIONB", "SD-2 SESSION", None),
     ("MARKERB", "SD-2 MARKER", None),
@@ -913,9 +914,36 @@ const SHOW_ACTIONS: [&str; 5] = ["GO", "PREV", "NEXT", "GOPREV", "GONEXT"];
 /// PPLPS, are newer than the 3.1 tree).
 const USB_KEYS: [&str; 12] =
     ["PLAY", "PPAUSE", "PSTOP", "PPREV", "PNEXT", "RECORD", "RPAUSE", "RSTOP", "RNEW", "PLAY", "PLAY", "PLAY"];
-/// SD-1 RECORDER: the `sdrec` items Sidecar's multitrack recorder answers
-/// to, in the order of its option codes (custom.rs `SD_RECORDER_FUNCTIONS`).
-const SD_KEYS: [&str; 9] = ["STOP", "PLAY", "REC", "PAUSE", "PLAYSTOP", "PLAYPAUSE", "ADD", "PREV", "NEXT"];
+/// SD-1 RECORDER: the `sdrec` items in the order of Sidecar's option codes
+/// (custom.rs `SD_RECORDER_FUNCTIONS`); SD-1 SESSION and SD-1 MARKER are
+/// the options from `SD_SESSION_FIRST` and `SD_MARKER_FIRST`.
+const SD_KEYS: [&str; 14] = [
+    "STOP",
+    "PLAY",
+    "REC",
+    "PAUSE",
+    "PLAYSTOP",
+    "PLAYPAUSE",
+    "ADD",
+    "PREV",
+    "NEXT",
+    "PLAYMARKER",
+    "GOMARKER",
+    "SELSESSION",
+    "PREV_S",
+    "NEXT_S",
+];
+
+/// The WING mode of an SD RECORDER option: its `sdrec` key, a session or a marker.
+fn sd_mode(option: i32) -> &'static str {
+    if option >= SD_MARKER_FIRST {
+        "MARKERA"
+    } else if option >= SD_SESSION_FIRST {
+        "SESSIONA"
+    } else {
+        "SDRECA"
+    }
+}
 const AREAS: [&str; 7] = ["L", "C", "R", "CMPCT", "RCK", "EXT", "VRT"];
 /// OTHER: Sidecar's functions (custom.rs `other`) as `other` items (SOF
 /// OFF has none: TBA).
@@ -980,6 +1008,8 @@ fn key_param(num: &Numbering, mode: &str, f: &CcFunction, index: u8) -> Option<V
         ("MIDICCT" | "MIDICCP" | "MIDINT" | "MIDINP", 3) => Value::Int(127),
         ("USBPR", 1) => return item(USB_KEYS.get(f.option as usize).copied().unwrap_or("PLAY")),
         ("SDRECA", 1) => return item(SD_KEYS.get(f.option as usize).copied().unwrap_or("STOP")),
+        ("SESSIONA", 1) => Value::Str(format!("S{}", f.option - SD_SESSION_FIRST + 1)),
+        ("MARKERA", 1) => Value::Str(format!("M{}", f.option - SD_MARKER_FIRST + 1)),
         _ => return None,
     })
 }
@@ -1086,7 +1116,11 @@ fn set_key_param(num: &Numbering, mode: &str, f: CcFunction, index: u8, v: &Valu
         ("MIDIPGM", 2) => with_option(int.clamp(1, 128) - 1),
         ("MIDICCT" | "MIDICCP" | "MIDINT" | "MIDINP", 2) => with_option(int.clamp(0, 127)),
         ("USBPR", 1) => with_option(position(&USB_KEYS).ok_or(SetError::BadValue)?),
-        ("SDRECA", 1) => with_option(position(&SD_KEYS).ok_or_else(|| SetError::Unsupported("this SD RECORDER key".to_owned()))?),
+        ("SDRECA", 1) => with_option(position(&SD_KEYS).ok_or(SetError::BadValue)?),
+        ("SESSIONA" | "MARKERA", 1) => {
+            let (prefix, first) = if mode == "SESSIONA" { ("S", SD_SESSION_FIRST) } else { ("M", SD_MARKER_FIRST) };
+            with_option(first + numbered(v, prefix).filter(|n| (1..=SD_NUMBERED).contains(n)).ok_or(SetError::BadValue)? - 1)
+        }
         _ => Ok(None),
     }
 }
@@ -1298,7 +1332,7 @@ fn fname(num: &Numbering, names: &FnameNames, slot: CcSlot, mode: &str, f: &CcFu
         "USBPR" if f.option == 11 => "|PL PL/PA".to_owned(),
         "USBPR" => usb_name(&item(key_param(num, mode, f, 1))).to_owned(),
         // Sidecar's own wording: the console's isn't documented.
-        "SDRECA" => format!("|SD {}", item(key_param(num, mode, f, 1))),
+        "SDRECA" | "SESSIONA" | "MARKERA" => format!("|SD {}", item(key_param(num, mode, f, 1))),
         _ => String::new(),
     }
 }
@@ -1413,6 +1447,9 @@ fn enc_mode(f: &CcFunction) -> &'static str {
 fn btn_mode(f: &CcFunction) -> &'static str {
     if f.category == CC_BANK_CATEGORY {
         return BTN_MODES[OTHER_MODE].0;
+    }
+    if f.category == SD_RECORDER_CATEGORY {
+        return sd_mode(f.option);
     }
     BTN_MODES
         .iter()
@@ -1569,6 +1606,16 @@ fn new_function(num: &Numbering, slot: CcSlot, mode: &str, old: CcFunction) -> O
         return Some(CcFunction { category: cat, target, option });
     }
     let (cat, sub) = BTN_MODES.iter().find(|m| m.0 == mode)?.2?;
+    if cat == SD_RECORDER_CATEGORY {
+        // One category: the key's mode is in its option.
+        let option = match mode {
+            _ if old.category == cat && sd_mode(old.option) == mode => old.option,
+            "SESSIONA" => SD_SESSION_FIRST,
+            "MARKERA" => SD_MARKER_FIRST,
+            _ => 0,
+        };
+        return Some(CcFunction { category: cat, target: 0, option });
+    }
     if cat == old.category && (sub < 0 || sub == old.target / 16) || cat == 11 && old.category == CC_BANK_CATEGORY {
         return Some(old);
     }

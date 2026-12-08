@@ -25,6 +25,12 @@ Branch `claude/sprint-wing-c8baca`. Built and tested on the server's `wing` slot
   (the same ports as A here), the SOURCE SOLO switch before a host channel is chosen, and
   a recorder output set to LOCAL. Ending a spill from a remote app shows the layer's key
   again at once, and on a RACK remote apps see CHANNELS chosen from the start.
+- WING: the custom controls' SD RECORDER keys are complete. New: PLAY MARKER and GO TO
+  MARKER (the last marker passed, else the session's start), PREV and NEXT SESSION (open
+  the session above or below the open one), SELECT SESSION (shows the recorder screen),
+  and SESSION 1-20 and MARKER 1-20 (open that session, go to that marker; a MARKER key
+  lights while it is the last one passed). Remote apps set them as the WING's SD-1
+  RECORDER, SD-1 SESSION and SD-1 MARKER keys.
 
 ## docs/PLAN.md, section 6 (WING)
 
@@ -71,9 +77,10 @@ About 90 % for the WING family (88 % before). The RACK now has everything the ma
 gives it (the FADERS screen's toolbar, the chapter 10 key combinations, its layer
 section for remote apps); remote apps' recorder pages drive Sidecar's multitrack
 recorder; and a test of every writable parameter shows remote apps' writes take, apart
-from a short list Sidecar answers on purpose. Left: the SD RECORDER's remaining keys
-(`docs/WING_GAPS.md`), the WING-LIVE card's second SD card (stored), a gap on the RACK's
-FADERS screen to check against the manual, and the owner questions below.
+from a short list Sidecar answers on purpose. Since then the SD RECORDER keys are
+complete, and the RACK's FADERS screen was checked against the manual (it matches). Left:
+the SD encoder modes (POS, MARKER, SESSION), the WING-LIVE card's second SD card
+(stored), and the owner questions below.
 
 ## Changes to shared files
 
@@ -90,7 +97,12 @@ The rest is in the WING's own files: `livedaw-wing` (`surface.rs`, `map.rs`, the
 `wlive.rs`, `osc.rs` and `native.rs` for the renamed `list_items`), `src/engine/WingRemote.*`,
 `src/ui/MainDisplay.*`, `MonitorsPage.*`, `ViewPages.*`, `RackSection.*`,
 `tests/WingTests.cpp`, `tests/WingUiTests.cpp` (a second test class, `WING RACK`,
-registered by its own static instance like the first) and `docs/WING_GAPS.md`.
+registered by its own static instance like the first), the new `src/engine/WingRecorder.h`
+(the recorder's session list and markers, shared by the remote and the keys),
+`src/ui/CustomControlsPage.cpp` (the WING's CC EDIT) and `docs/WING_GAPS.md`.
+`rust/crates/livedaw-session/src/custom.rs`: SD RECORDER's option list grew (append-only:
+five keys, then SESSION 1-20 and MARKER 1-20; `SD_SESSION_FIRST`, `SD_MARKER_FIRST`,
+`SD_NUMBERED`).
 
 ## Sidecar's choices made this sprint
 
@@ -115,6 +127,15 @@ registered by its own static instance like the first) and `docs/WING_GAPS.md`.
   pause), so the state reads STOP, PLAY or REC; opening another session saves the open
   one's changes first (a card has nothing unsaved); deleting a session moves its folder to
   the trash and never deletes the open one. Card 2 stays stored (one recorder).
+- The SD RECORDER keys the manual doesn't describe: PLAY / GO TO MARKER act on the last
+  marker at or before the play position (else the session's start); PREV / NEXT SESSION
+  open the neighbouring session in the recorder's list (newest first) rather than moving
+  a cursor; SELECT SESSION shows the recorder screen, where a session is chosen. SESSION
+  keys don't light (their list is a folder scan, too slow for the keys' timer).
+- The RACK's FADERS screen keeps the WING's fixed strip width, right-aligned against the
+  layer column, so its four strips leave an empty area right of the toolbar. The manual
+  has no picture of that screen; its WING FADERS and OVERVIEW screens (figures 53 and 56,
+  pp. 61 and 64) leave the same kind of empty area when a section has fewer strips.
 
 ## Questions only the owner's console can settle
 
@@ -133,6 +154,11 @@ registered by its own static instance like the first) and `docs/WING_GAPS.md`.
 - WING-LIVE over the network: what do GOTOMARKER 0 and 101, EDITMARKER and the session
   list's numbers mean on a real card, and what does `$stat/sessionlist`'s number after
   the date ("+10", " 10") count?
+- SD-1 RECORDER keys: do PLAYMARKER and GOMARKER act on a marker chosen with the SD
+  encoder (MARKER mode) or on the last one passed? Do PREV_S / NEXT_S move a cursor that
+  SELSESSION then opens, or open the session at once?
+- WING RACK FADERS screen: do the four strips sit against the layer column (as on the
+  WING's screens) or next to the toolbar?
 
 ## Status (2026-12-08)
 
@@ -141,7 +167,12 @@ Server runs: build OK; `WING RACK` (all parts), `WING surface UI` and `WING remo
 recorder test needed the engine to run blocks after PLAY and STOP, waiting for the disk
 to prime: the transport takes effect in the audio thread.)
 
+Later the same day (the SD keys): build OK; `WING surface UI` and `WING remote` pass;
+`cargo test -p livedaw-wing -p livedaw-session` passes.
+
+Done since: the RACK's FADERS screen checked against the manual (figure 72 is the
+MONITORS screen, whose toolbar matches; the WING's own FADERS and OVERVIEW screens leave
+the same empty area beside fewer strips, so the layout stays), and the SD RECORDER keys.
+
 Still to do:
-- The RACK's FADERS screen leaves a wide empty gap between the toolbar and the four
-  strips at 2K; compare with the manual's figure 72 (p. 30).
-- The SD RECORDER's remaining keys (`docs/WING_GAPS.md`).
+- The SD encoder modes (POS, MARKER, SESSION) on a custom control's encoder.
