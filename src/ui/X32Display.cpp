@@ -289,7 +289,7 @@ namespace
     {
         return juce::String (t.group) == "aux" && n >= 6 ? (n == 6 ? juce::String ("AES L") : juce::String ("AES R")) : juce::String (t.label) + " " + juce::String (n + 1);
     }
-    /** Its block tabs (4-6): the node, the blocks, the interface's first output. */
+    /** Its block tabs (4-6): the node, the blocks, the first output (the card's: INTERFACE 1). */
     struct BlockTab
     {
         const char* node;
@@ -297,7 +297,7 @@ namespace
         int firstPort;
         const char* label;
     };
-    const BlockTab kBlockTabs[] = { { "CARD", 4, 128, "CARD" }, { "AES50A", 6, 32, "AES50 A" }, { "AES50B", 6, 80, "AES50 B" } };
+    const BlockTab kBlockTabs[] = { { "CARD", 4, ld::kInterfaceSourceBase, "CARD" }, { "AES50A", 6, 32, "AES50 A" }, { "AES50B", 6, 80, "AES50 B" } };
 
     const char* const kScreenNames[] = { "HOME", "METERS", "ROUTING", "SETUP", "LIBRARY", "EFFECTS", "MUTE GRP", "UTILITY" };
 
@@ -4554,7 +4554,8 @@ void Display::paintOutputs (juce::Graphics& g, juce::Rectangle<int> r)
             auto well = right.removeFromTop (juce::jmax (30, right.getHeight() * 28 / 100)).reduced (0, 3);
             g.setColour (juce::Colour (0xff3b4a7a));
             g.setFont (type::font (11.0f, true));
-            g.drawFittedText ("NO EXPANSION CARD", well, juce::Justification::centred, 1, 0.7f);
+            // The card slot is the computer's audio interface (INTERFACE 1-32).
+            g.drawFittedText ("COMPUTER AUDIO 32 x 32", well, juce::Justification::centred, 1, 0.7f);
             std::vector<OverviewRow> rows;
             for (int k = 0; k < 32; ++k)
                 rows.push_back ({ juce::String (k + 1), routChannel (x32Value ("/config/routing/CARD/" + juce::String (kNetBlocks[k / 8])), k % 8), {} });

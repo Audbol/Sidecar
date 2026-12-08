@@ -206,15 +206,16 @@ inline int outputAt (Group g, int index)
 }
 
 /** The profile's group of interface ports (an engine index below the
-    internal sources) that holds `index`, as an input or an output; false if
-    none does. */
+    internal sources, or a computer's device channel: the WING's VIRGIL and
+    INTERFACE, an X32's CARD) that holds `index`, as an input or an output;
+    false if none does. */
 inline bool hardwareGroupOf (int index, bool output, Group& group, int& number)
 {
     const auto& groups = portGroups();
     for (size_t i = 0; i < groups.size(); ++i)
     {
         const auto& p = groups[i];
-        if ((output ? p.output : p.input) == 0 || p.first < 0 || p.first >= 0x10000)
+        if ((output ? p.output : p.input) == 0 || p.first < 0 || (p.first >= 0x10000 && ! MixerEngine::isDevicePort (p.first)))
             continue;
         if (index >= p.first && index < p.first + juce::jmax (p.size, p.maxSize))
         {
@@ -241,14 +242,15 @@ inline Group groupOfSource (int source)
         return Group::WlivePlay;
     if (UsbRecorder::isPlayerSource (source))
         return Group::UsbPlayer;
-    if (MixerEngine::isVirgilPort (source))
-        return Group::Virgil;
-    if (MixerEngine::isInterfacePort (source))
-        return Group::Interface;
     Group g = Group::LocalIn;
     int number = 0;
     if (hardwareGroupOf (source, false, g, number))
         return g;
+    // A device channel no group of the console's holds.
+    if (MixerEngine::isVirgilPort (source))
+        return Group::Virgil;
+    if (MixerEngine::isInterfacePort (source))
+        return Group::Interface;
     return source < kBlock ? Group::LocalIn : source < 2 * kBlock ? Group::Aes50B : Group::Aes50C;
 }
 
@@ -267,13 +269,13 @@ inline int numberInGroup (int source)
         return n;
     if (const int n = UsbRecorder::playerChannelOf (source); n >= 0)
         return n;
+    Group g = Group::LocalIn;
+    if (int n = 0; hardwareGroupOf (source, false, g, n))
+        return n;
     if (MixerEngine::isVirgilPort (source))
         return source - ld::kVirgilSourceBase;
     if (MixerEngine::isInterfacePort (source))
         return source - ld::kInterfaceSourceBase;
-    Group g = Group::LocalIn;
-    if (int n = 0; hardwareGroupOf (source, false, g, n))
-        return n;
     return source % kBlock;
 }
 
@@ -313,13 +315,13 @@ inline int outputNumber (int port)
 {
     if (isRecorderPort (port))
         return port - kRecorderPortBase + 1;
+    Group g = Group::LocalOut;
+    if (int n = 0; hardwareGroupOf (port, true, g, n))
+        return n + 1;
     if (MixerEngine::isVirgilPort (port))
         return port - ld::kVirgilSourceBase + 1;
     if (MixerEngine::isInterfacePort (port))
         return port - ld::kInterfaceSourceBase + 1;
-    Group g = Group::LocalOut;
-    if (int n = 0; hardwareGroupOf (port, true, g, n))
-        return n + 1;
     return port % kBlock + 1;
 }
 
@@ -328,13 +330,13 @@ inline Group groupOfOutput (int port)
 {
     if (isRecorderPort (port))
         return Group::Recorder;
+    Group g = Group::LocalOut;
+    if (int n = 0; hardwareGroupOf (port, true, g, n))
+        return g;
     if (MixerEngine::isVirgilPort (port))
         return Group::Virgil;
     if (MixerEngine::isInterfacePort (port))
         return Group::Interface;
-    Group g = Group::LocalOut;
-    if (int n = 0; hardwareGroupOf (port, true, g, n))
-        return g;
     return port < kBlock ? Group::LocalOut : port < 2 * kBlock ? Group::Aes50B : Group::Aes50C;
 }
 

@@ -532,16 +532,17 @@ inline juce::String inputPortName (int input, int pad = 0)
         }
         return prefix + juce::String (n / 2 + 1) + (n % 2 == 0 ? "L" : "R");
     }
-    // The computer's audio devices (Sidecar's own groups): "VRG 3", "IF 3".
+    // A port of the console's: its group (the WING's LOCAL IN, AES50 B and C by 48,
+    // VIRGIL and INTERFACE; an X32's local, AES50 A and B, card (the computer's
+    // interface) and aux in).
+    routing::Group group = routing::Group::LocalIn;
+    if (int n = 0; routing::hardwareGroupOf (input, false, group, n))
+        return juce::String (routing::info (group).prefix) + " " + juce::String (n + 1).paddedLeft ('0', pad);
+    // The computer's audio devices where no group of the console's holds them: "VRG 3", "IF 3".
     if (MixerEngine::isVirgilPort (input))
         return juce::String (routing::info (routing::Group::Virgil).prefix) + " " + juce::String (input - ld::kVirgilSourceBase + 1).paddedLeft ('0', pad);
     if (MixerEngine::isInterfacePort (input))
         return juce::String (routing::info (routing::Group::Interface).prefix) + " " + juce::String (input - ld::kInterfaceSourceBase + 1).paddedLeft ('0', pad);
-    // A port of the console's: its group (the WING's LOCAL IN, AES50 B and C by 48;
-    // an X32's local, AES50 A and B, card and aux in).
-    routing::Group group = routing::Group::LocalIn;
-    if (int n = 0; routing::hardwareGroupOf (input, false, group, n))
-        return juce::String (routing::info (group).prefix) + " " + juce::String (n + 1).paddedLeft ('0', pad);
     return "IN " + juce::String (input + 1).paddedLeft ('0', pad);
 }
 
