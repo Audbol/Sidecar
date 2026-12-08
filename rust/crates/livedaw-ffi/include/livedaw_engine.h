@@ -2599,6 +2599,9 @@ extern "C"
     bool ld_y02r_remote_operate (LdY02R*, int32_t r, int32_t kind, int32_t i, int32_t value);
     /* What that control shows (0-127, an ON's 1 or 0); -1 if the remote doesn't take it. */
     int32_t ld_y02r_remote_value (const LdY02R*, int32_t r, int32_t kind, int32_t i);
+    /* REMOTE r's settings into out[5] (on, configuration, MIDI channel, MMC device, GM
+       controller) as the console's state has them: scenes and shows keep them. */
+    bool ld_y02r_remote_get (LdY02R*, int32_t r, int32_t* out);
     /* REMOTE r's RCL (program change pgm 0-127) or, pgm -1, its CONNECT. */
     void ld_y02r_remote_send (LdY02R*, int32_t r, int32_t pgm);
     void ld_y02r_set_library_text (LdY02R*, const char* text, size_t len);

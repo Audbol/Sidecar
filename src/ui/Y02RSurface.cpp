@@ -1956,8 +1956,7 @@ namespace y02r
         // faders; MMC, the mixers and GM take the panel (livedaw_02r::midi::remote);
         // XG, ProR3, REV500 and PRO TOOLS are kept but send nothing.
         auto* midi = dynamic_cast<Y02RMidi*> (ctx.consoleMidi);
-        for (int r = 0; r < 4; ++r)
-            syncRemote (r);
+        pullRemotes(); // the console's (a scene or the show keeps them)
         const int own = midi != nullptr ? midi->getSetupText().upToFirstOccurrenceOf (" ", false, false).getIntValue() - 1 : -1;
         for (int r = 0; r < 4; ++r)
         {
@@ -1975,10 +1974,11 @@ namespace y02r
             Field type;
             type.label = "CONFIG";
             type.get = [&remote] { return remote.type; };
-            type.set = [this, &remote] (int v)
+            type.set = [this, &remote, r] (int v)
             {
                 remote.type = v;
-                build(); // syncs it
+                syncRemote (r);
+                build(); // its fourth field
             };
             type.hi = (int) std::size (kRemoteNames) - 1;
             type.text = [] (int v) { return juce::String (kRemoteNames[juce::jlimit (0, (int) std::size (kRemoteNames) - 1, v)]); };
@@ -2056,6 +2056,28 @@ namespace y02r
     {
         const auto& x = remotes[(size_t) juce::jlimit (0, 3, r)];
         y.setRemote (r, x.on, x.type, x.channel, x.device, x.gmCc);
+    }
+
+    bool Display::pullRemotes()
+    {
+        bool changed = false;
+        for (int r = 0; r < 4; ++r)
+        {
+            std::array<int32_t, 5> v {};
+            if (! y.getRemote (r, v))
+                continue;
+            auto& x = remotes[(size_t) r];
+            const Remote now { v[0] != 0, v[1], v[2], v[3], v[4], x.pgm };
+            changed = changed || now.on != x.on || now.type != x.type || now.channel != x.channel || now.device != x.device || now.gmCc != x.gmCc;
+            x = now;
+        }
+        return changed;
+    }
+
+    void Display::readRemotes()
+    {
+        if (pullRemotes() && function == Function::Midi && page == 4)
+            build();
     }
 
     int Display::panelRemote() const
@@ -6193,6 +6215,7 @@ void Y02RSurface::selectionChanged()
 void Y02RSurface::timerCallback()
 {
     automixTick();
+    display.readRemotes(); // a recalled scene brings its own (V2 MAN p.201)
     if (display.remoteMasters() != mastersBound || remoteKey() != remoteBound)
         bind(); // a BUS/AUX MASTER remote, or one that takes the panel, switched on or off
     // MOTOR OFF (V2 MAN p.151): while AUTOMIX plays the faders stay put (the levels move).
