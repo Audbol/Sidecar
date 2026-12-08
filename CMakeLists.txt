@@ -635,6 +635,9 @@ if(LIVEDAW_BUILD_TESTS)
     # The surface's scribble strip LCDs.
     target_sources(LiveDAWTests PRIVATE tests/SurfaceTests.cpp)
 
+    # A PRO2's events, crossfades, scene lock and safe scene (src/ui/Pro2Screen.cpp).
+    target_sources(LiveDAWTests PRIVATE tests/Pro2Tests.cpp)
+
     # The monkey test of the whole program (tests/MonkeyMain.cpp): the real UI on the
     # virtual audio device, sent random input for a while. Run by hand (it opens
     # windows): SidecarMonkey --seed N --seconds S.

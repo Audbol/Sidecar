@@ -69,6 +69,9 @@ namespace pro2
         RecallScope, // what a scene recall leaves (pp.177-183)
         StoreScope,  // what a store leaves out of the scene (p.183)
         Monitors,    // the solo system, monitors A and B, the signal generator, talk (pp.103-119)
+        XfadeGroups, // Crossfade Groups: what a crossfade event takes (pp.195-197)
+        ShowEditor,  // Show Editor: settings as they are now pasted into scenes (p.86, Appendix K)
+        Sheet,       // the Input, Output, Group and Effects Sheets: names and colours (pp.75, 86, 150, 213)
         kCount
     };
 
@@ -226,6 +229,9 @@ namespace pro2
 
         void showPage (Page);
         Page getPage() const noexcept { return page; }
+        /** The sheets: 0 Input Sheet, 1 Output Sheet, 2 Group Sheet, 3 Effects Sheet. */
+        void showSheet (int);
+        int getSheet() const noexcept { return sheet; }
         /** The screen's name in the status bar ("Channels 9 - 16", "Automation"). */
         juce::String getTitle() const;
         /** The structure, the selection or the page changed: the page's controls again. */
@@ -258,6 +264,28 @@ namespace pro2
         void setStoreText (const juce::String& name, const juce::String& notes);
         /** The Automation screen's last refusal ("The scene last recalled can't be deleted"), empty when none. */
         juce::String getAutomationMessage() const { return automationMessage; }
+        /** The Show Editor's last PASTE TO SCENES, in words. */
+        juce::String getEditorMessage() const { return editorMessage; }
+        void setAutomationMessage (const juce::String& m);
+        /** The cue list's lines beyond the rows (pp.165, 188): `extra` 1 the GLOBAL CROSSFADE AND EVENTS scene, 2 the safe
+            scene (0.00), 0 the highlighted row; `event` an event of the highlighted scene's (or GLOBAL's), -1 none. */
+        void setCueLine (int extra, int event);
+        int getCueExtra() const noexcept { return cueExtra; }
+        int getCueEvent() const noexcept { return cueEvent; }
+        /** Whose events the highlighted line is or holds: -1 GLOBAL, a scene's index, -2 none (an empty row, the safe scene). */
+        int getEventScene() const;
+        /** The Edit Event window (pp.186-194), on the highlighted event. */
+        bool isEventWindowOpen() const noexcept { return eventWindow; }
+        void openEventWindow (bool open);
+        /** The cue list's Show window (the eye, p.167): the kHide* bits it leaves out; Zoom List (-1 small rows, 0, 1 large). */
+        static constexpr int kHideEmpty = 1, kHideGlobal = 2, kHideMidi = 4, kHideGpio = 8, kHideInternal = 16;
+        int getCueHide() const noexcept { return cueHide; }
+        void setCueHide (int bits);
+        int getCueZoom() const noexcept { return cueZoom; }
+        void setCueZoom (int zoom);
+        /** The Crossfade Groups screen's group (0 the example group). */
+        int getXfadeGroup() const noexcept { return xfadeGroup; }
+        void setXfadeGroup (int g);
         /** REORDER SCENES (p.170): on while the scenes are picked; the picks, scene indices in order. */
         bool isReordering() const noexcept { return reordering; }
         const std::vector<int>& getReorderPicks() const noexcept { return reorderPicks; }
@@ -376,6 +404,30 @@ namespace pro2
         void safesKey();
         /** The Automation screen's Edit Scene Properties window, or its delete question. */
         void sceneProperties();
+        /** The Edit Event window (pp.186-194) and the cue list's Show window (p.167). */
+        void eventWindowDraw();
+        void showWindowDraw();
+        /** Crossfade Groups (pp.195-197): the groups, and every source in panels by type. */
+        void pageXfadeGroups();
+        void pageShowEditor();
+        void pageSheet();
+        /** A sheet's line: its id, its name and colour index (0: none), and the fill icon's group (-1: none). */
+        struct SheetItem
+        {
+            juce::String id;
+            std::function<juce::String()> name;
+            std::function<void (const juce::String&)> setName;
+            std::function<int()> colour;
+            std::function<void (int)> setColour;
+            int fillGroup = -1;
+        };
+        std::vector<SheetItem> sheetItems();
+        /** A value with < and > (and, `coarse`, << and >>) either side: `step` gets -10, -1, 1 or 10. */
+        void stepper (juce::Rectangle<float>, const juce::String& name, const juce::String& value, std::function<void (int)> step, bool coarse = false);
+        /** A crossfade's curve (% of travel in % of time) going up or down, with its progress (-1: none) as a blue bar. */
+        void xfadeCurve (juce::Rectangle<float>, float travel, float time, bool up, float progress);
+        /** The cue list's Notes column for an event: when it goes, then what it does. */
+        juce::String eventSummary (int scene, int event, const ld::LdPro2Event&) const;
         /** The output input channel `number` (CH 1 = 1)'s direct output is patched to (its dest), or -1;
             choosing one moves it there (-1 unpatches it). */
         int directPort (int number) const;
@@ -406,8 +458,18 @@ namespace pro2
         juce::Graphics* g = nullptr;
         int fxUnit = 0, cueRow = 0, patchScroll = 0, submenu = -1, muteGroup = 0;
         int sceneWindow = 0; // the Automation screen's window: 0 none, 1 Edit Scene Properties, 2 delete, 3 reorder
+        int cueExtra = 0, cueEvent = -1, cueHide = 0, cueZoom = 0, xfadeGroup = 0;
+        bool eventWindow = false, showWindow = false, copiedEvent = false;
+        // The Show Editor: its chosen sources, sections (ld::kPro2Edit*), scenes (indices) and source tab.
+        std::vector<ld::LdPro2Source> editorSources;
+        std::vector<int> editorScenes;
+        int editorParts = 0, editorTab = 0;
+        juce::String editorMessage;
+        // The sheets: which, the line being named, and the line whose name list or palette is open (-1: none).
+        int sheet = 0, sheetRow = -1, sheetPick = -1, sheetPalette = -1;
         bool menuOpen = false, keyShown = false, sipAsk = false;
-        // The Store Scene and Edit Scene Properties windows' name and notes (`editing`: 0 none, 1 store, 2 edit).
+        // The Store Scene and Edit Scene Properties windows' name and notes (`editing`: 0 none, 1 store, 2 edit, 3 an
+        // event's name and notes, 4 a crossfade group's name, 5 a sheet's line).
         juce::TextEditor nameEditor, notesEditor;
         juce::Rectangle<float> nameArea, notesArea;
         int editing = 0, storeOption = -1;
@@ -592,6 +654,22 @@ public:
     bool isMember (int group, const Strip&) const;
     void setMember (int group, Strip&, bool member);
     juce::String groupName (int group) const;
+    // The sheets (p.213). A VCA's and an auto-mute group's name and a VCA's colour are the engine's; a POPulation group's
+    // name and colour, an auto-mute group's colour and the effects units' and GEQs' names and colours are kept in the
+    // app's settings, as the POPulation groups' members are. Groups as above; kGroups + n is auto-mute group n.
+    void setGroupName (int group, const juce::String&);
+    /** A group's colour index (0: none). */
+    int groupColourIndex (int group) const;
+    void setGroupColourIndex (int group, int index);
+    /** The fill icon (p.75): the group's colour onto each of its members. */
+    void fillGroupColour (int group);
+    /** An effects unit's ("fx.1") or GEQ's ("geq.<strip>") name and colour index (0: none) on the Effects Sheet. */
+    juce::String unitName (const juce::String& unit) const;
+    void setUnitName (const juce::String& unit, const juce::String&);
+    int unitColourIndex (const juce::String& unit) const;
+    void setUnitColourIndex (const juce::String& unit, int index);
+    /** The GEQ of an output as unitName knows it. */
+    static juce::String geqUnit (const Strip& s) { return "geq." + refOf (s); }
     /** The group whose members the LCD select buttons set (an LCD button held; -1: none);
         kGroups + n: auto-mute group n's SELECT (p.147). */
     void setAssigning (int group);
@@ -628,6 +706,12 @@ public:
     void storePressed();
     void okPressed();
     void cancelPressed();
+    /** The automation keys LAST, NOW and NEXT (p.162): LAST from the first scene recalls the safe scene, 0.00 (from it:
+        "no previous scene"); NOW recalls the highlighted scene (or 0.00), or goes on with a paused crossfade; NEXT. OK and
+        CANCEL work a crossfade under way (p.198) when no store is pending. */
+    void lastPressed();
+    void nowPressed();
+    void nextPressed();
     bool isStorePending() const noexcept { return storePending; }
 
     pro2::Screen& getScreen() noexcept { return screen; }

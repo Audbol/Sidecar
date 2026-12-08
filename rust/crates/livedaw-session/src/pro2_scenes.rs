@@ -20,12 +20,14 @@
 //! one doesn't; the expanded scenes are saved with the show, the copied scene and rehearsal
 //! mode aren't.
 
-use crate::console::{self, section, PluginBridge};
+use crate::console::{self, section, ApplyResult, NoPlugins, PluginBridge};
+use crate::pro2_events::Pro2Events;
 use crate::pro2_scope::{apply_store_scope, Pro2Scope};
 use crate::show::{Scene, Show};
 use crate::xml::Element;
-use livedaw_engine::Engine;
+use livedaw_engine::{Engine, StripKind};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering::Relaxed;
 
 /// Scene 1.00.
 pub const SCENE_STEP: i32 = 100;
@@ -46,12 +48,16 @@ pub struct Pro2Automation {
     pub copied: Option<Scene>,
     /// REHEARSAL (p.173): LAST, NOW and NEXT pass over the skipped scenes (not saved).
     pub rehearsal: bool,
+    /// The GLOBAL scene's events, the crossfade groups and what the events run (`pro2_events`).
+    pub events: Pro2Events,
+    /// Scene 0, the safe scene, was the last recalled ([`recall_safe`]; not saved).
+    pub safe_scene: bool,
 }
 
 impl Pro2Automation {
     /// `<Pro2Automation expanded="210,1000">` with the scopes, or None when there is nothing to keep.
     pub fn to_xml(&self) -> Option<Element> {
-        if self.recall_scope.is_empty() && self.store_scope.is_empty() && self.expanded.is_empty() {
+        if self.recall_scope.is_empty() && self.store_scope.is_empty() && self.expanded.is_empty() && self.events.is_default() {
             return None;
         }
         let mut e = Element::new("Pro2Automation");
@@ -64,6 +70,7 @@ impl Pro2Automation {
         if !self.store_scope.is_empty() {
             e.add(self.store_scope.to_xml("StoreScope"));
         }
+        self.events.write_xml(&mut e);
         Some(e)
     }
 
@@ -82,6 +89,8 @@ impl Pro2Automation {
             expanded,
             copied: None,
             rehearsal: false,
+            events: Pro2Events::read_xml(Some(e)),
+            safe_scene: false,
         }
     }
 }
@@ -419,6 +428,70 @@ pub fn unexpand(show: &mut Show, row: usize) -> Result<(), String> {
     }
     show.pro2.expanded.retain(|&e| e != target && !under(e));
     Ok(())
+}
+
+// ---- scene 0 ---------------------------------------------------------------------------------
+
+/// Scene 0, the safe scene (p.165): "a safe state in which it is not passing any audio", whatever
+/// the scopes, but not what the hardware safes keep. Every mute off, the gains (the stage box's
+/// and the digital trims) at 0 dB, every level (the sends, the direct outputs) and fader at -oo
+/// but the VCAs', at 0 dB. It can't be stored to, edited or deleted (p.324). Events, waiting or
+/// running, stop. No scene is the current one after it.
+///
+/// Sidecar's readings: the rest of the console stays as it is (the manual lists only these); the
+/// Normal (FOH) mode's patching and POPulation groups (p.210) aren't set, Sidecar's ports and
+/// POPulation groups being its own; the step back (UNDO, where a console has one) is taken.
+pub fn recall_safe(show: &mut Show, engine: &Engine, bridge: &mut dyn PluginBridge) -> ApplyResult {
+    use livedaw_engine::pro2::OFF_DB;
+    show.mark_recall_undo(engine, bridge);
+    show.pro2.events.stop();
+    let sections = section::PREAMP | section::SENDS | section::FADER;
+    let mut state = console::capture(engine, sections, None, &mut NoPlugins);
+    let off = crate::xml::fmt_f32(OFF_DB);
+    for strip in state.children_named_mut("Strip") {
+        if let Some(i) = strip.child_mut("In") {
+            if i.has_attr("trim") {
+                i.set("trim", 0);
+            }
+        }
+        if let Some(f) = strip.child_mut("Fdr") {
+            f.set("lvl", &off).set_bool("mute", false);
+        }
+        for list in ["Sends", "Mtx"] {
+            if let Some(l) = strip.child_mut(list) {
+                for x in l.children_named_mut("S").filter(|x| x.has_attr("lvl")) {
+                    x.set("lvl", &off);
+                }
+            }
+        }
+        if let Some(p) = strip.child_mut("Pro2") {
+            if p.has_attr("dir") {
+                p.set("dir", &off).set_bool("dirMute", false);
+            }
+        }
+    }
+    if let Some(dcas) = state.child_mut("Dcas") {
+        for x in dcas.children_named_mut("Dca") {
+            x.set("lvl", 0).set_bool("mute", false);
+        }
+    }
+    // The stage box's gains: those of the sources the inputs hear, but a MIC or AUTO safe one's.
+    let kept = crate::pro2_safes::mic_sources(engine);
+    let table = engine.sources();
+    for kind in [StripKind::Channel, StripKind::Aux] {
+        for s in engine.strips(kind).iter().filter(|s| !s.params.recall_safe.load(Relaxed)) {
+            for port in [s.params.input_left.load(Relaxed), s.params.input_right.load(Relaxed)] {
+                let Some(i) = livedaw_engine::sources::source_index(port).filter(|i| !kept.contains(i)) else { continue };
+                if let Some(p) = table.params().get(i) {
+                    p.gain_db.store(0.0);
+                }
+            }
+        }
+    }
+    let result = console::apply(engine, &state, sections, None, true, None, &mut NoPlugins);
+    show.clear_current_scene();
+    show.pro2.safe_scene = true;
+    result
 }
 
 #[cfg(test)]
