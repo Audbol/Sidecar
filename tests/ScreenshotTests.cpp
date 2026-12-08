@@ -6695,6 +6695,17 @@ public:
             skin.showFunction (F::Midi, 4);
             expectEquals (skin.getFader (0).getAddress(), ui::y02r::address (ui::y02r::kBus, 0), "BUS 1");
             expectEquals (skin.getFader (8).getAddress(), ui::y02r::address (ui::y02r::kAux, 0), "AUX 1");
+            // Scenes keep the remotes (p.201): a state without them turns REMOTE 1 off, and back.
+            const auto kept = y.getStateText();
+            expect (kept.contains ("remotes=1 0 1 127 10 "), "in the state");
+            y.setStateText ({});
+            display.readRemotes();
+            skin.showFunction (F::Midi, 4);
+            expectEquals (skin.getFader (0).getAddress(), 0, "MIC 1: REMOTE 1 off");
+            y.setStateText (kept);
+            display.readRemotes();
+            skin.showFunction (F::Midi, 4);
+            expectEquals (skin.getFader (0).getAddress(), ui::y02r::address (ui::y02r::kBus, 0), "BUS 1 again");
             if (const auto shots = juce::SystemStats::getEnvironmentVariable ("LIVEDAW_SCREENSHOTS", {}); shots.isNotEmpty())
             {
                 const auto file = juce::File::getCurrentWorkingDirectory().getChildFile (shots).getChildFile ("y02r-page-midi-remote-on.png");

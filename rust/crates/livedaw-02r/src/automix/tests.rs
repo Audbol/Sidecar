@@ -496,3 +496,48 @@ fn the_automix_preferences() {
     r.am.load(&text);
     assert!(r.am.prefs.compact_size && r.am.prefs.copy_initial_faders);
 }
+
+#[test]
+fn remote_moves_are_recorded_and_played_back() {
+    use crate::midi::remote::{Config, Control, Remote};
+    let mut r = Rig::new();
+    let mut gm = Remote::default();
+    gm.configure(true, Config::Gm, 0, 127, 10);
+    let (fader, on) = (Control::Fader(2), Control::On(2));
+    // REMOTE 2's moves in a take, nothing armed or boxed (p.147).
+    r.press(Key::Rec, 0.0);
+    r.play(0.0);
+    r.tick(0.0);
+    r.tick(1.0);
+    gm.operate(fader, 90, |_| None);
+    r.am.remote_operated(1, fader.code(), gm.recorded(fader));
+    r.tick(2.0);
+    gm.operate(on, 0, |_| None);
+    r.am.remote_operated(1, on.code(), gm.recorded(on));
+    r.tick(3.0);
+    r.press(Key::Stop, 3.0);
+    let cues: Vec<(u8, u16, Option<usize>)> = r.am.takes.mix().cues.iter().map(|q| (q.kind, q.number, q.strip)).collect();
+    assert_eq!(cues, vec![(cue::REMOTE, 2 << 7 | 90, Some(1)), (cue::REMOTE, 66 << 7, Some(1))]);
+    // Event Copy's REMOTE 2, no channel; not on a channel's Event Edit list.
+    let q = r.am.takes.mix().cues[0];
+    assert_eq!(param_of(&q), param::REMOTE << 1);
+    assert_eq!(channel_of_cue(&q), None);
+    assert!(r.am.listed(true, 0, Some(MIC1)).is_empty());
+    assert_eq!(r.am.listed(true, 0, None).len(), 2);
+    // Played back: due for the host, which sends them.
+    gm.operate(on, 0, |_| None);
+    gm.operate(fader, 10, |_| None);
+    r.play(10.0);
+    r.tick(10.0);
+    r.tick(11.5);
+    let due = std::mem::take(&mut r.am.remote_due);
+    assert_eq!(due.len(), 1);
+    let replay = |gm: &mut Remote, q: Cue| gm.replay(q.number >> 7, (q.number & 0x7f) as u8, |_| None);
+    assert_eq!(replay(&mut gm, due[0]), vec![vec![0xb2, 7, 90]]);
+    r.tick(12.5);
+    let due = std::mem::take(&mut r.am.remote_due);
+    assert_eq!(replay(&mut gm, due[0]), vec![vec![0xb2, 7, 0]], "[ON] pressed: the part goes quiet");
+    assert!(replay(&mut gm, due[0]).is_empty(), "an [ON] already as kept isn't pressed again");
+    // Kept with the show.
+    assert_eq!(Automix::from_text(&r.am.to_text()).takes.mix().cues, r.am.takes.mix().cues);
+}

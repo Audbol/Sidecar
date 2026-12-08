@@ -76,7 +76,11 @@ pub mod cue {
     pub const DY_LIB: u8 = 2;
     pub const EF_LIB: u8 = 3;
     pub const CH_LIB: u8 = 4;
-    pub const KINDS: u8 = 5;
+    /// A MIDI 5/5 remote's control operated (p.147, p.165): the strip is the
+    /// remote (0-3), the number its control's code (`remote::code`) times 128
+    /// plus the value it went to (an [ON]'s new state; 1 for MMC's keys).
+    pub const REMOTE: u8 = 5;
+    pub const KINDS: u8 = 6;
 }
 
 /// AUTOMIX 4/7's Parameters (p.153), as bits.
@@ -116,14 +120,26 @@ pub fn param_of_cue(kind: u8) -> u32 {
         cue::EQ_LIB => param::EQ_LIB,
         cue::DY_LIB => param::DY_LIB,
         cue::EF_LIB => param::EF_LIB,
+        cue::REMOTE => param::REMOTE,
         _ => param::CH_LIB,
     }
+}
+
+/// The Parameter cue `q` is (a remote's own REMOTE 1-4).
+pub fn param_of(q: &Cue) -> u32 {
+    if q.kind == cue::REMOTE {
+        return param::REMOTE << q.strip.unwrap_or(0).min(3);
+    }
+    param_of_cue(q.kind)
 }
 
 /// The automix channel (0-38) of a library cue's strip (an edit buffer strip;
 /// an effect's slot is its return's), if it is one.
 pub fn channel_of_cue(c: &Cue) -> Option<usize> {
     let s = c.strip?;
+    if c.kind == cue::REMOTE {
+        return None;
+    }
     if c.kind == cue::EF_LIB {
         return Some(MEMBERS - 2 + s.min(1));
     }
@@ -456,6 +472,8 @@ pub struct Automix {
     /// What a run's start still has to recall: the scene first (the host's), then the libraries.
     chase_scene: Option<u8>,
     chase_libs: Vec<Cue>,
+    /// The remote moves playback reached, for the host to send (`remote_due`).
+    pub remote_due: Vec<Cue>,
     /// The show's copy is out of date (a pass ended, a setting or the mix changed).
     pub dirty: bool,
     pub prefs: Prefs,
@@ -504,6 +522,7 @@ impl Default for Automix {
             resync: false,
             chase_scene: None,
             chase_libs: Vec::new(),
+            remote_due: Vec::new(),
             dirty: false,
             prefs: Prefs::default(),
             last_store: None,
@@ -871,6 +890,14 @@ impl Automix {
         self.resync = true;
     }
 
+    /// REMOTE `r`'s control `code` operated, going to `value` (0-127): a take
+    /// keeps it whatever is armed or boxed, as the recalls (p.147).
+    pub fn remote_operated(&mut self, r: usize, code: u16, value: u8) {
+        if self.takes.record_cue(cue::REMOTE, (code & 0x7f) << 7 | u16::from(value & 0x7f), Some(r.min(3))) {
+            self.dirty = true;
+        }
+    }
+
     /// The console's lanes into `values` (and which it has).
     fn read_all(&mut self, c: &Console) {
         self.values.clear();
@@ -938,6 +965,10 @@ impl Automix {
                 self.last_scene = q.number.min(96) as u8;
                 self.resync = true;
                 return Some(self.last_scene);
+            }
+            if q.kind == cue::REMOTE {
+                self.remote_due.push(q);
+                continue;
             }
             Self::play_library(c, lib, &q);
             self.resync = true;
@@ -1099,8 +1130,9 @@ impl Automix {
         (
             move |s: usize, l: usize| Self::has_channel(channels, s) && params & param_of_lane(l) != 0,
             move |q: &Cue| {
-                params & param_of_cue(q.kind) != 0
-                    && (q.kind == cue::SCENE || channel_of_cue(q).is_some_and(|ch| Self::has_channel(channels, ch)))
+                params & param_of(q) != 0
+                    && (matches!(q.kind, cue::SCENE | cue::REMOTE)
+                        || channel_of_cue(q).is_some_and(|ch| Self::has_channel(channels, ch)))
             },
         )
     }

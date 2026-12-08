@@ -521,8 +521,10 @@ namespace y02r
         };
         std::array<Remote, 4> remotes;
         void buildRemote();
-        /** REMOTE r's settings to the engine. */
+        /** REMOTE r's settings to the engine (its state: scenes keep them, V2 MAN p.201). */
         void syncRemote (int r);
+        /** The four remotes' settings from the engine; true if any changed. */
+        bool pullRemotes();
 
     public:
         /** The remote that has the panel (V2 MAN p.166): MIDI 5/5 showing, one on
@@ -531,6 +533,9 @@ namespace y02r
         int panelRemote() const;
         /** REMOTE r's configuration (MIDI 5/5's list: 0 BUS/AUX MASTER ... 9 PRO TOOLS). */
         int remoteConfig (int r) const { return remotes[(size_t) juce::jlimit (0, 3, r)].type; }
+        /** The remotes as the engine has them now (a recalled scene's): MIDI 5/5 built
+            again if they changed while it shows. */
+        void readRemotes();
         /** MIDI 5/5 showing with a BUS/AUX MASTER remote on: the faders are the
             bus, aux and STEREO masters (V2 MAN p.167). */
         bool remoteMasters() const;

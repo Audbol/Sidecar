@@ -1956,8 +1956,7 @@ namespace y02r
         // faders; MMC, the mixers and GM take the panel (livedaw_02r::midi::remote);
         // XG, ProR3, REV500 and PRO TOOLS are kept but send nothing.
         auto* midi = dynamic_cast<Y02RMidi*> (ctx.consoleMidi);
-        for (int r = 0; r < 4; ++r)
-            syncRemote (r);
+        pullRemotes(); // the console's (a scene or the show keeps them)
         const int own = midi != nullptr ? midi->getSetupText().upToFirstOccurrenceOf (" ", false, false).getIntValue() - 1 : -1;
         for (int r = 0; r < 4; ++r)
         {
@@ -1975,10 +1974,11 @@ namespace y02r
             Field type;
             type.label = "CONFIG";
             type.get = [&remote] { return remote.type; };
-            type.set = [this, &remote] (int v)
+            type.set = [this, &remote, r] (int v)
             {
                 remote.type = v;
-                build(); // syncs it
+                syncRemote (r);
+                build(); // its fourth field
             };
             type.hi = (int) std::size (kRemoteNames) - 1;
             type.text = [] (int v) { return juce::String (kRemoteNames[juce::jlimit (0, (int) std::size (kRemoteNames) - 1, v)]); };
@@ -2056,6 +2056,28 @@ namespace y02r
     {
         const auto& x = remotes[(size_t) juce::jlimit (0, 3, r)];
         y.setRemote (r, x.on, x.type, x.channel, x.device, x.gmCc);
+    }
+
+    bool Display::pullRemotes()
+    {
+        bool changed = false;
+        for (int r = 0; r < 4; ++r)
+        {
+            std::array<int32_t, 5> v {};
+            if (! y.getRemote (r, v))
+                continue;
+            auto& x = remotes[(size_t) r];
+            const Remote now { v[0] != 0, v[1], v[2], v[3], v[4], x.pgm };
+            changed = changed || now.on != x.on || now.type != x.type || now.channel != x.channel || now.device != x.device || now.gmCc != x.gmCc;
+            x = now;
+        }
+        return changed;
+    }
+
+    void Display::readRemotes()
+    {
+        if (pullRemotes() && function == Function::Midi && page == 4)
+            build();
     }
 
     int Display::panelRemote() const
@@ -4358,6 +4380,39 @@ namespace y02r
         };
         /** 5/7's Memory column (Getting Started Guide p.81): the recalls' names. */
         const char* const kCueNames[] = { "SCENE", "EQ.Lib.", "DY.Lib.", "EF.Lib.", "CH.Lib." };
+        /** 5/7's MIDI Remote events (V2 MAN p.147): kind 5, the remote as the channel,
+            the control's code (livedaw_02r::midi::remote) times 128 plus its value. */
+        constexpr int kCueRemote = 5, kRemoteControls = 78;
+        /** A remote control's code from its place on the list (faders, encoders, their [ON]s). */
+        int remoteCodeOf (int k)
+        {
+            k = juce::jlimit (0, kRemoteControls - 1, k);
+            return k < 21 ? k : k < 39 ? 32 + k - 21 : k < 60 ? 64 + k - 39 : 96 + k - 60;
+        }
+        int remoteIndexOf (int code)
+        {
+            const int kind = code / 32, i = code % 32;
+            return kind == 0 ? i : kind == 1 ? 21 + i : kind == 2 ? 39 + i : 60 + i;
+        }
+        /** Sidecar's short names: F, E, ON or EON and the panel's strip (MIC 1-16,
+            LINE 17/18-23/24, ST; TAPE T1-T16, EF1-2). */
+        juce::String remoteControlName (int code)
+        {
+            const int kind = juce::jlimit (0, 3, code / 32), i = code % 32;
+            juce::String strip;
+            if (kind == 0 || kind == 2)
+                strip = i < 16 ? juce::String (i + 1) : i < 20 ? juce::String (17 + 2 * (i - 16)) + "/" + juce::String (18 + 2 * (i - 16)) : "ST";
+            else
+                strip = i < 16 ? "T" + juce::String (i + 1) : "EF" + juce::String (i - 15);
+            const char* const head[] = { "F ", "E ", "ON ", "EON " };
+            return head[kind] + strip;
+        }
+        juce::String cueName (int kind, int channel)
+        {
+            if (kind == kCueRemote)
+                return "REMOTE" + juce::String (juce::jlimit (0, 3, channel) + 1);
+            return kCueNames[juce::jlimit (0, 4, kind)];
+        }
         /** 6/7's lists: CH ON, PAN, FADER (automix::param's bits) and their lanes. */
         constexpr uint32_t kListKinds[] = { 2, 4, 1 };
         constexpr int kLaneFader = 0, kLaneOn = 1, kLanePan = 2, kLanePanR = 3;
@@ -4891,7 +4946,53 @@ namespace y02r
                     });
                     time.listRow = true;
                     add (time, { 0.02f, rowY, 0.245f, kListRowH });
-                    if (cues)
+                    if (cues && readEvent().kind == kCueRemote)
+                    {
+                        // A remote move: which remote, the value it went to, the control.
+                        Field which;
+                        which.label = "TYPE";
+                        which.listRow = true;
+                        which.hi = 3;
+                        which.get = [readEvent] { return readEvent().channel; };
+                        which.set = [readEvent, writeEvent] (int v)
+                        {
+                            auto e = readEvent();
+                            e.channel = juce::jlimit (0, 3, v);
+                            writeEvent (e);
+                        };
+                        which.text = [] (int v) { return cueName (kCueRemote, v); };
+                        which.look = Field::Look::Text;
+                        add (which, { 0.275f, rowY, 0.13f, kListRowH });
+                        Field value;
+                        value.label = "NUMBER";
+                        value.listRow = true;
+                        value.hi = 127;
+                        value.get = [readEvent] { return readEvent().number & 0x7f; };
+                        value.set = [readEvent, writeEvent] (int v)
+                        {
+                            auto e = readEvent();
+                            e.number = (e.number & ~0x7f) | juce::jlimit (0, 127, v);
+                            writeEvent (e);
+                        };
+                        value.text = [] (int v) { return juce::String (v); };
+                        value.look = Field::Look::Text;
+                        add (value, { 0.41f, rowY, 0.08f, kListRowH });
+                        Field control;
+                        control.label = "CHANNEL";
+                        control.listRow = true;
+                        control.hi = kRemoteControls - 1;
+                        control.get = [readEvent] { return remoteIndexOf (readEvent().number >> 7); };
+                        control.set = [readEvent, writeEvent] (int v)
+                        {
+                            auto e = readEvent();
+                            e.number = remoteCodeOf (v) << 7 | (e.number & 0x7f);
+                            writeEvent (e);
+                        };
+                        control.text = [] (int v) { return remoteControlName (remoteCodeOf (v)); };
+                        control.look = Field::Look::Text;
+                        add (control, { 0.51f, rowY, 0.18f, kListRowH });
+                    }
+                    else if (cues)
                     {
                         Field kind;
                         kind.label = "TYPE";
@@ -5222,10 +5323,13 @@ namespace y02r
             d.type (toPage ({ 0.02f, rowY, 0.245f, kListRowH }), labelText (y.automixLabel (e.t), fps));
             if (cues)
             {
-                const auto number = e.kind == 0 ? juce::String (e.number) : juce::String (e.number + 1);
-                d.type (toPage ({ 0.275f, rowY, 0.13f, kListRowH }), juce::String (kCueNames[juce::jlimit (0, 4, e.kind)]));
+                const bool remote = e.kind == kCueRemote;
+                const auto number = remote ? juce::String (e.number & 0x7f) : e.kind == 0 ? juce::String (e.number) : juce::String (e.number + 1);
+                d.type (toPage ({ 0.275f, rowY, 0.13f, kListRowH }), cueName (e.kind, e.channel));
                 d.type (toPage ({ 0.41f, rowY, 0.08f, kListRowH }), number);
-                if (e.kind != 0)
+                if (remote)
+                    d.type (toPage ({ 0.51f, rowY, 0.18f, kListRowH }), remoteControlName (e.number >> 7));
+                else if (e.kind != 0)
                     d.type (toPage ({ 0.51f, rowY, 0.18f, kListRowH }), e.kind == 3 ? "EFF" + juce::String (e.channel + 1) : stripName (e.channel));
             }
             else
@@ -6111,6 +6215,7 @@ void Y02RSurface::selectionChanged()
 void Y02RSurface::timerCallback()
 {
     automixTick();
+    display.readRemotes(); // a recalled scene brings its own (V2 MAN p.201)
     if (display.remoteMasters() != mastersBound || remoteKey() != remoteBound)
         bind(); // a BUS/AUX MASTER remote, or one that takes the panel, switched on or off
     // MOTOR OFF (V2 MAN p.151): while AUTOMIX plays the faders stay put (the levels move).

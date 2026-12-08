@@ -5,6 +5,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <array>
 #include <vector>
 
 namespace livedaw
@@ -83,6 +84,9 @@ public:
         3 encoder ON); false if the remote doesn't take it. */
     bool remoteOperate (int r, int kind, int i, int value = 0) { return ld::ld_y02r_remote_operate (handle, r, kind, i, value); }
     int remoteValue (int r, int kind, int i) const { return ld::ld_y02r_remote_value (handle, r, kind, i); }
+    /** REMOTE r's settings as the console's state has them (a recalled scene's): on,
+        config, MIDI channel, MMC device, GM controller; false if there are none. */
+    bool getRemote (int r, std::array<int32_t, 5>& out) { return ld::ld_y02r_remote_get (handle, r, out.data()); }
     /** RCL (pgm 0-127) or, pgm -1, CONNECT. */
     void remoteSend (int r, int pgm) { ld::ld_y02r_remote_send (handle, r, pgm); }
     juce::String getCcText() const
