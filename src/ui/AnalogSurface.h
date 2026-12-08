@@ -120,7 +120,13 @@ struct AnalogRoutingSpec
     struct Signal
     {
         juce::String name;
+        /** The output the signal is on (a strip's or a monitor path's own); or, with `source`, none. */
         std::atomic<int32_t>* out = nullptr;
+        /** A copy in the output patch instead (an input index: a strip signal): on every port that plays
+            it, or `muted` (the same signal kept silent). -1: `out` is the signal's output. */
+        int source = -1, muted = -1;
+        /** Whether a copy patched now starts muted (none: as the signal's other copies are). */
+        std::function<bool()> mutedNow;
     };
     std::vector<Row> rows;
     std::vector<Signal> signals;
@@ -199,6 +205,10 @@ protected:
     analog::Fader& addFader (const juce::String& id, juce::Colour cap, juce::Rectangle<int>);
     /** Console tape for a channel (its name is the strip's own): `seed` makes its tilt. */
     ConsoleTape& addTape (int channel, int seed, const juce::String& id, juce::Rectangle<int>);
+
+    /** The interface's outputs and inputs as the routing page lists them (engine ports and sources). */
+    std::vector<int> interfaceOutputs() const;
+    std::vector<int> interfaceInputs() const;
 
     Strip* channel (int i) const;
     Strip* aux (int i) const;

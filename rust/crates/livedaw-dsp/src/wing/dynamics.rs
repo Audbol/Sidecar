@@ -721,7 +721,7 @@ impl PreampChannel {
     fn tick(&mut self, x: f32, cfg: &PreampCfg, gl: &[f32; VALVE_GLIDES], k: &Coefs) -> f32 {
         let mut over = self.os.up(x);
         for s in &mut over {
-            let mut y = valve_curve(*s * gl[0], cfg.first.triode, 0.0) * gl[1];
+            let mut y = valve_curve(*s * gl[0], cfg.first.triode, cfg.first.knee) * gl[1];
             if let Some(second) = cfg.second {
                 let coupled = Self::high_pass(y, k.valve_coupling, &mut self.coupling);
                 y = valve_curve(coupled * gl[2], second.triode, gl[4]) * gl[3];
@@ -861,16 +861,20 @@ fn configure(spec: &ModelSpec, v: &[f32], sr: f32) -> Config {
         "DMDUK" => {
             Config::Duck(gate(p.f("thr"), -p.f("range"), 0.0, p.f("att"), p.f("hld") * rate_scale, p.f("dcy") * rate_scale))
         }
-        // The XENYX Q1202USB's (`livedaw_dsp::xenyx1202`; Sidecar's reading): the COMP
-        // knob's one law, and the soft clip as the Tube Stage's pentode at a low drive.
+        // The XENYX Q1202USB's (`livedaw_dsp::xenyx1202`, its `CAL` table): the COMP
+        // knob's one law, and the soft clip as the pentode curve bent into the mixer's
+        // ceiling (+22 dBu, Sidecar's full scale there), straight below its knee.
         "XYCMP" => {
+            let cal = &crate::xenyx1202::CAL;
             let s = crate::xenyx1202::comp_setting(p.f("comp"));
-            let mut c = comp(s.threshold_db, s.ratio, 6.0, 10.0, 150.0);
+            let mut c = comp(s.threshold_db, s.ratio, cal.comp_knee_db, cal.comp_attack_ms, cal.comp_release_ms);
             c.post_db = s.makeup_db;
             Config::Comp(c)
         }
         "XYCLIP" => {
-            Config::Preamp(PreampCfg { first: ValveStage::driven(false, p.f("drive") / 100.0), second: None, hf: 1.0, out: 1.0 })
+            let (pre, knee) = crate::xenyx1202::clip_shape(p.f("drive"));
+            let first = ValveStage { triode: false, pre, post: 1.0 / pre, knee };
+            Config::Preamp(PreampCfg { first, second: None, hf: 1.0, out: 1.0 })
         }
         "Y2DUK" => Config::Duck(gate(p.f("thr"), -p.f("range"), 0.0, p.f("att"), p.f("hld"), p.f("dcy"))),
         // Its compressor and expander: KNEE hard or 1-5 (Sidecar's reading: 2 dB

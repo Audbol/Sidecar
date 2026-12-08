@@ -931,6 +931,11 @@ impl Engine {
             }
             outputs(spec, &self.output_patch);
         }
+        // The Q1202USB's jacks that carry a strip or a monitor path (MAIN OUT, FX SEND, CTRL
+        // ROOM, PHONES).
+        if st.profile == Profile::Xenyx1202 {
+            crate::profile::xenyx1202_factory_jacks(&self.controls, &st.mains, &st.buses);
+        }
         let mut names = self.names.lock().unwrap_or_else(|e| e.into_inner());
         *names = GroupNames::default();
         // A console's own factory DCAs (an X32's "DCA 1"... at 0 dB).
@@ -4194,7 +4199,15 @@ unsafe fn add_bus_send(bus: &Strip, s: &Strip, slot: usize, target: u32, late: O
                 return;
             }
             let g = pre_gains(s, pan);
-            add_pair(bus, n, l, r, last, [level * g[0], level * g[1]]);
+            if folds_to_mono(bus, s) {
+                let t = [level * g[0] * 0.5, level * g[1] * 0.5];
+                let d = bus.dsp_mut();
+                add_with_gain_ramp(d.work_mut(0, n), l, last[0], t[0]);
+                add_with_gain_ramp(d.work_mut(0, n), r, last[1], t[1]);
+                *last = t;
+            } else {
+                add_pair(bus, n, l, r, last, [level * g[0], level * g[1]]);
+            }
         }
     }
 }
@@ -4259,6 +4272,13 @@ unsafe fn add_folded(dst: &Strip, n: usize, l: &[f32], r: &[f32], last: &mut [f3
         }
     }
     *last = target;
+}
+
+/// A stereo channel's send to a mono bus that takes both sides at half each, where the
+/// console's own guide says so: the Q1202USB's FX send (a mono sum of a stereo channel).
+/// Elsewhere a mono bus runs the send's left side only, as before.
+fn folds_to_mono(bus: &Strip, s: &Strip) -> bool {
+    bus.profile() == Profile::Xenyx1202 && !bus.params.stereo.load(Relaxed) && s.params.stereo.load(Relaxed)
 }
 
 /// Main strip `index` in `mode` takes the channels before their pan, by [`main_gains`].

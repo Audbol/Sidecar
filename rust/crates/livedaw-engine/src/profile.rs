@@ -2095,18 +2095,43 @@ fn xenyx1202_name(_spec: &ProfileSpec, kind: StripKind, slot: usize) -> Option<S
     }
 }
 
-/// A new XENYX Q1202USB's output patch: MAIN MIX on the main outputs, the 2-TR outputs, the
-/// USB send and CTRL ROOM; the FX SEND on its jack.
+/// A new XENYX Q1202USB's output patch: the 2-TR outputs and the USB send carry MAIN MIX
+/// (QSG: wired in parallel with MAIN OUT; "the signal sent from the mixer to the computer is
+/// the same as the main bus"). Its other jacks are strips' and monitor paths' own outputs
+/// ([`xenyx1202_factory_jacks`]).
 fn xenyx1202_factory_outputs(_spec: &ProfileSpec, patch: &crate::routing::OutputPatch) {
     use crate::routing::strip_source_input;
-    use xenyx1202_ports::{CTRL_OUT, FX_OUT, MAIN_OUT, TWO_TR_OUT, USB_OUT};
+    use xenyx1202_ports::{TWO_TR_OUT, USB_OUT};
     for side in 0..2 {
         let main = strip_source_input(StripKind::Main, 0, side);
-        for first in [MAIN_OUT, TWO_TR_OUT, USB_OUT, CTRL_OUT] {
+        for first in [TWO_TR_OUT, USB_OUT] {
             patch.set(first + side as i32, main);
         }
     }
-    patch.set(FX_OUT, strip_source_input(StripKind::Bus, 0, 0));
+}
+
+/// A new XENYX Q1202USB's jacks that carry a strip or a monitor path: MAIN OUT is MAIN MIX's
+/// own output, FX SEND the FX bus's, CTRL ROOM OUT the monitor (SPEAKERS) path and PHONES the
+/// PHONES path, which follow the PHONES/CTRL ROOM knob and the keys over it (the surface's).
+pub(crate) fn xenyx1202_factory_jacks(
+    c: &crate::params::EngineControls,
+    mains: &[std::sync::Arc<crate::Strip>],
+    buses: &[std::sync::Arc<crate::Strip>],
+) {
+    use std::sync::atomic::Ordering::Relaxed;
+    use xenyx1202_ports::{CTRL_OUT, FX_OUT, MAIN_OUT, PHONES_OUT};
+    if let Some(m) = mains.first() {
+        m.params.output_left.store(MAIN_OUT, Relaxed);
+        m.params.output_right.store(MAIN_OUT + 1, Relaxed);
+    }
+    if let Some(b) = buses.first() {
+        b.params.output_left.store(FX_OUT, Relaxed);
+        b.params.output_right.store(-1, Relaxed);
+    }
+    c.monitor_output_left.store(CTRL_OUT, Relaxed);
+    c.monitor_output_right.store(CTRL_OUT + 1, Relaxed);
+    c.phones.output_left.store(PHONES_OUT, Relaxed);
+    c.phones.output_right.store(PHONES_OUT + 1, Relaxed);
 }
 
 /// The XENYX Q1202USB (the owner's console, photographed, and the quick-start guide): 4
@@ -2124,8 +2149,8 @@ static XENYX1202: ProfileSpec = ProfileSpec {
     fader: FaderLaw::XENYX1202_LEVEL,
     main_fader: Some(FaderLaw::XENYX1202),
     bus_fader: None,
-    // Not in the guide (the pan knob's taper): the WING's.
-    pan: PanLaw::WING,
+    // Constant-power pan, as the guide says (`livedaw_dsp::xenyx1202::PAN_LAW`).
+    pan: livedaw_dsp::xenyx1202::PAN_LAW,
     port_groups: XENYX1202_PORT_GROUPS,
     device_ports: false,
     models: &livedaw_dsp::xenyx1202::MODELS,

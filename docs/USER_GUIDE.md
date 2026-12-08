@@ -2260,6 +2260,23 @@ An analog mixer with its panel drawn as the real top view: channels as rows (4 m
 GAIN, low cut, a one-knob compressor, 3-band EQ, FX, PAN and LEVEL; 4 stereo pairs), then the
 main section with the FX send, PHONES and CTRL ROOM, the USB and 2-TRACK keys and +48 V.
 
+The jacks patch. Click MAIN OUT L or R, FX SEND, PHONES, CTRL ROOM L or R or 2-TRACK OUT on
+the jack panel for a menu of your interface's outputs; a green ring marks a plugged jack. A port
+takes one jack, so plugging one where another was pulls the other out. PHONES is a stereo jack
+and takes two ports. 2-TRACK OUT is wired with the USB send, so it may be on several ports at once
+(click a ticked port to take it off). The stereo channels' LINE IN jacks and 2-TRACK IN pick your
+interface's inputs the same way; with only L plugged a stereo channel is mono. ROUTING shows the
+same patch as grids.
+
+The keys work as on the mixer: PHONES and CTRL ROOM play the main mix; USB/2-TR TO PHONES/CTRL RM
+adds the 2-track return beside it; FX TO CTRL RM plays the FX send instead of both;
+USB/2-TR TO MAIN MIX puts the 2-track on the main mix and mutes what 2-TRACK OUT and the USB send
+carry, so a recording can't feed back into itself.
+
+How the compressor, EQ, soft clip and fader laws sound is Sidecar's estimate until a real mixer
+is measured. `tools/q1202/MEASURING.md` in the repository is a 40-minute procedure for doing that
+with a computer, one cable and the mixer's own USB audio.
+
 ### PLUGIN HOST
 
 An insert host for a real console, with its own surface. It has its own chapter, below.
