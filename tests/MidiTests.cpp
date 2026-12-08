@@ -346,6 +346,16 @@ private:
             expect (props.getValue (ProMixMidi::pcKey).startsWith ("1 2 3"), "a RESET too");
             // The Backup Memory (Add-21, Add-26; its contents Sidecar's): asked for, it
             // comes as 72 bytes; received, it is the console's and kept in the settings.
+            // INTERVAL TIME (300 ms as new) would hold this dump back when it comes within
+            // 300 ms of the Edit Buffer's above: at 0 it goes at once, however fast the test runs.
+            {
+                juce::StringArray v;
+                v.addTokens (pm.getSetupText(), " ", "");
+                v.set (15, "0");
+                pm.setSetupText (v.joinIntoString (" "));
+                expectEquals (pm.bulkInterval(), 0);
+            }
+            p->cancelBulk();
             sent.clear();
             const uint8_t backupRequest[] = { 0xf0, 0x43, 0x20, 0x7e, 'L', 'M', ' ', ' ', '8', 'A', '4', '1', 'B', ' ', 0xf7 };
             p->handleMessage (0, juce::MidiMessage (backupRequest, (int) sizeof (backupRequest)));

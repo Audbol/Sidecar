@@ -42,6 +42,9 @@ console over MIDI yet.
   new `proMixGuidePages()` (run only with `LIVEDAW_SCREENSHOTS` set) writes Sidecar's LCD dots for each page the
   guide pictures, as text files, for comparing; one call added after `proMixSurface();`.
 - `tests/MidiTests.cpp`: the ProMix test gained a Backup Memory block (request, receive, kept in the settings).
+  Later: before that block asks for the dump it sets INTERVAL TIME to 0 and clears any waiting dump. With the
+  console's 300 ms default, a request answered within 300 ms of the test's earlier Edit Buffer dump was held
+  back, so the test failed on a fast or quiet machine and passed on a busy one (it failed twice on main).
 
 ## Only the owner's console can settle
 
@@ -67,6 +70,10 @@ console over MIDI yet.
   the engine never used it. MODE (Channel or Register) moved from MIDI SETUP to CONTROL CHANGE ASSIGN, where
   the guide's picture and text (p.83) put it; that page now lists two parameters after the chosen one so MODE
   fits under them, until the page is drawn as its picture (previous, chosen, next; RESET along the bottom).
+- 5a819f5 (menus, title bars, MIDI SETUP) passed "Universal Mixer screenshots" and the ProMix Rust tests; MIDI
+  SETUP and the MIDI menu now differ from the guide only in state and in the keys' chosen style.
+- The CUE pages are the biggest piece left: p.51's picture is a whole channel strip (ON, the knobs, PAN, the
+  fader with its scale) beside the CUE settings, and pp.52-54 add six more pictures (ST IN, ST OUT, the sends).
 - Still to match: the other MIDI pages (PROGRAM CHANGE, CONTROL CHANGE, BULK, LOCAL, MEMORY CC OUT), the
   UTILITY pages, the CUE pages, PAN page 2, COMP EDIT, SEND3-4 PAN (the guide's p.47 picture: the pans as
   knobs over a fader drawing); then item 3 (what the guide has that Sidecar lacks) and CONSOLE_RESEARCH.md
