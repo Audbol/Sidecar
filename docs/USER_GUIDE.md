@@ -1102,17 +1102,19 @@ slots and console settings are the WING surface's LIBRARY's.
 ### LIBRARY
 
 The files in the Library folder (`Documents/Sidecar/Library`, the WING surface's
-LIBRARY INT), in a list that **ALL**, **SCENES**, **SNIPPETS**, **CHANNEL** and **FX**
-narrow. The **FOLDER** key beside them (named after the folder shown) lists the files of
+LIBRARY INT), in a list that **ALL**, **SCENES**, **SNIPPETS**, **CHANNEL**, **FX** and
+**OTHER** narrow (OTHER: WING snapshots and shows, and audio clips). The **FOLDER** key beside them (named after the folder shown) lists the files of
 another folder: **USB**, the folder the WING surface's LIBRARY USB uses (chosen once,
 the first time), or **the show's folder**, where the open show is saved. Each row shows
 the file's kind, name, what it holds and when it was saved. For the file selected:
 
 - **LOAD** puts a scene or snippet file onto the console, a channel preset onto the
-  selected strip, and an FX preset into the **FX SLOT** chosen beside the keys.
+  selected strip, and an FX preset into the **FX SLOT** chosen beside the keys. A WING
+  snapshot comes in onto the console, and a WING show's snapshots become scenes of the
+  show.
 - **ADD TO SHOW** makes it a scene of the show: a scene file is imported, and a snippet
   or preset becomes a scene of its own (a channel preset's loads onto the selected
-  strip, an FX preset's into the FX SLOT).
+  strip, an FX preset's into the FX SLOT), and a clip a scene that plays it.
 - **RENAME**, and **DELETE**, which moves it to the bin after asking.
 - **SAVE SCENE** writes the show's current scene, with its snippets, as a scene file in
   the folder shown.
@@ -1296,8 +1298,7 @@ strips of a heavy model your machine can carry before a show.
 
 ### Still on the WING surface
 
-Custom controls are on the WING surface for now, and so are the LIBRARY's WING .snap
-import and its clips, and a
+Custom controls are on the WING surface for now, and so are a
 snippet's DCAs, mute groups, FX slots and console settings. The show's NEW, OPEN and SAVE are on
 the top bar's SHOW key, SCENES runs the show's scenes and makes and runs their
 snippets, LIBRARY browses the Library folder, channel and FX presets are saved and loaded on the inspector's STRIP page and on FX

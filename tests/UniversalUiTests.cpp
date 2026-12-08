@@ -2961,6 +2961,27 @@ public:
                 view.setPlace (LibraryView::Place::Library);
                 expectEquals (view.getNumFiles(), 2);
                 rig.ctx.getShowFile = nullptr;
+
+                // OTHER: WING snapshots and shows (LOAD imports them) and audio clips (ADD TO SHOW).
+                ch2.params.faderDb = -9.0f;
+                expect (engine.getWing().exportSnapshot (folder.getChildFile ("Desk.snap")).wasOk());
+                folder.getChildFile ("Walk-in.wav").replaceWithText ("not really audio");
+                view.refresh();
+                expectEquals (view.getNumFiles(), 4, "ALL lists them too");
+                view.setFilter (LibraryView::Filter::Other);
+                expectEquals (view.getNumFiles(), 2);
+                ch2.params.faderDb = 0.0f;
+                view.selectFile (folder.getChildFile ("Desk.snap"));
+                expect (view.load().startsWith ("Loaded Desk"), view.getStatus());
+                expectWithinAbsoluteError (ch2.params.faderDb.load(), -9.0f, 0.01f, "the WING snapshot's fader");
+                expect (view.addToShow().startsWith ("LOAD brings a WING file in"));
+                view.selectFile (folder.getChildFile ("Walk-in.wav"));
+                expect (view.load().contains ("ADD TO SHOW"));
+                folder.getChildFile ("Broken.show").replaceWithText ("{");
+                view.refresh();
+                view.selectFile (folder.getChildFile ("Broken.show"));
+                expect (view.load().startsWith ("Broken.show: "), "a show that won't import says so");
+                view.setFilter (LibraryView::Filter::All);
             }
             setHome ({});
             home.deleteRecursively();

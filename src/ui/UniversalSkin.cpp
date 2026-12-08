@@ -518,7 +518,7 @@ UniversalSkin::UniversalSkin (UiContext& c)
             routingView.showPage ((RoutingPage) m.routingPage);
         if (m.scenesPage >= 0 && m.scenesPage <= (int) universal::ScenesView::Page::Safes)
             scenes.showPage ((universal::ScenesView::Page) m.scenesPage);
-        if (m.libraryFilter >= 0 && m.libraryFilter <= (int) universal::LibraryView::Filter::Fx)
+        if (m.libraryFilter >= 0 && m.libraryFilter <= (int) universal::LibraryView::Filter::Other)
             library.setFilter ((universal::LibraryView::Filter) m.libraryFilter);
         if (m.recorderPage >= 0 && m.recorderPage <= (int) universal::RecorderView::Page::Usb)
             recorder.showPage ((universal::RecorderView::Page) m.recorderPage);

@@ -29,7 +29,9 @@ public:
         Scenes,
         Snippets,
         Channel,
-        Fx
+        Fx,
+        /** WING snapshots and shows (LOAD imports them) and audio clips (ADD TO SHOW). */
+        Other
     };
     void setFilter (Filter);
     Filter getFilter() const noexcept { return filter; }
@@ -70,7 +72,7 @@ public:
     /** The FX slot an FX preset loads into (0-based). */
     int fxSlot = 0;
 
-    ToggleKey allKey, scenesKey, snippetsKey, channelKey, fxKey, placeKey;
+    ToggleKey allKey, scenesKey, snippetsKey, channelKey, fxKey, otherKey, placeKey;
     ToggleKey loadKey, addKey, renameKey, deleteKey, saveSceneKey;
     ChoiceBar slotChoice;
 
