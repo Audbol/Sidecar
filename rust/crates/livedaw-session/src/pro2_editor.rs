@@ -118,7 +118,14 @@ fn take(e: &mut Element, from: &Element, parts: i32, kind: StripKind) {
 
 /// PASTE TO SCENES (p.86): `parts` of `sources`, as they are now, into scenes `scenes` (indices).
 /// How many scenes took something. Scenes that are files added to the show are left.
-pub fn paste(show: &mut Show, engine: &Engine, bridge: &mut dyn PluginBridge, sources: &[Source], parts: i32, scenes: &[i32]) -> usize {
+pub fn paste(
+    show: &mut Show,
+    engine: &Engine,
+    bridge: &mut dyn PluginBridge,
+    sources: &[Source],
+    parts: i32,
+    scenes: &[i32],
+) -> usize {
     let index = StripIndex::new(engine);
     // The sources as they are now.
     let mut strips: Vec<(Source, StripRef, StripKind, Element)> = Vec::new();

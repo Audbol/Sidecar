@@ -210,7 +210,13 @@ pub(crate) struct TalkFilterAudio {
 
 impl TalkFilterAudio {
     pub fn new(block: usize) -> Self {
-        Self { sections: Default::default(), freq: 0.0, sample_rate: 0.0, running: false, out: [vec![0.0; block], vec![0.0; block]] }
+        Self {
+            sections: Default::default(),
+            freq: 0.0,
+            sample_rate: 0.0,
+            running: false,
+            out: [vec![0.0; block], vec![0.0; block]],
+        }
     }
 }
 
@@ -256,7 +262,13 @@ impl<'a> TalkBlock<'a> {
             bus_dim: db_to_gain(-p.bus_dim_db.load().max(0.0)),
             mon_dim: db_to_gain(-p.mon_dim_db.load().max(0.0)),
         };
-        Self { strip, active, level: db_to_gain(params.level_db.load()), paths: [snap(&params.paths[0]), snap(&params.paths[1])], filtered: None }
+        Self {
+            strip,
+            active,
+            level: db_to_gain(params.level_db.load()),
+            paths: [snap(&params.paths[0]), snap(&params.paths[1])],
+            filtered: None,
+        }
     }
 
     /// The talk filter, once the talkback channel has run this block: while it is on, the

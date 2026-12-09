@@ -125,7 +125,9 @@ pub fn paste(engine: &Engine, clip: &Clip, to: &StripRef) -> bool {
     }
     let applied = apply_to(engine, to, |e| take_areas(e, &clip.strip, clip.areas, clip.kind));
     // An aux send's mode goes to both of a linked pair, as its MODE switch sends it.
-    if let Some(s) = StripIndex::new(engine).find(to).filter(|_| applied && clip.areas & area::CONFIG != 0 && to.kind == StripKind::Bus) {
+    if let Some(s) =
+        StripIndex::new(engine).find(to).filter(|_| applied && clip.areas & area::CONFIG != 0 && to.kind == StripKind::Bus)
+    {
         engine.pro2_set_mix_mode(s, s.pro2.mix_mode.load(std::sync::atomic::Ordering::Relaxed));
     }
     applied

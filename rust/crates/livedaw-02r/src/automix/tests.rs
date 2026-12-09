@@ -479,7 +479,8 @@ fn the_automix_preferences() {
     r.take(&[(1.0, lane::FADER, 50.0), (2.0, lane::FADER, 60.0), (3.0, lane::FADER, 70.0)]);
     r.am.prefs.copy_initial_faders = true;
     r.am.takes.set_return_time(0.5);
-    let copy = Range { channels: 1, params: param::FADER, from: 2.5, to: 3.5, dest: 10.0, dest_channel: Some(MIC2), ..Range::default() };
+    let copy =
+        Range { channels: 1, params: param::FADER, from: 2.5, to: 3.5, dest: 10.0, dest_channel: Some(MIC2), ..Range::default() };
     assert!(r.am.copy(&copy, false));
     assert_eq!(r.moves(MIC2, lane::FADER), vec![(9.5, 60.0), (10.5, 70.0)]);
 

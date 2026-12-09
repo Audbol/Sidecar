@@ -858,11 +858,8 @@ impl Engine {
     /// The solo buses a strip's own solo or a soloed VCA of it reaches (message thread; 0: not soloed).
     fn pro2_soloed_on(&self, s: &Strip) -> u32 {
         let broadcast = self.pro2.monitor.broadcast();
-        let own = if s.is_soloed(&self.controls.dcas[..self.num_dcas().min(MAX_DCAS)]) {
-            solo_buses(&s.params, broadcast)
-        } else {
-            0
-        };
+        let own =
+            if s.is_soloed(&self.controls.dcas[..self.num_dcas().min(MAX_DCAS)]) { solo_buses(&s.params, broadcast) } else { 0 };
         own | direct_soloed_on(s, broadcast)
     }
 

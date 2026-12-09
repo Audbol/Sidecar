@@ -246,7 +246,14 @@ impl CcMap {
             map[44 + i] = Some(Pan(Y2Strip::Mic(i), 0));
             map[68 + i] = Some(Send(Y2Strip::Mic(i), 6));
         }
-        for (cc, s) in [(16, Y2Strip::Line(0)), (17, Y2Strip::Eff(0)), (18, Y2Strip::Eff(1)), (19, Y2Strip::Aux(6)), (20, Y2Strip::Aux(7)), (21, Y2Strip::Stereo)] {
+        for (cc, s) in [
+            (16, Y2Strip::Line(0)),
+            (17, Y2Strip::Eff(0)),
+            (18, Y2Strip::Eff(1)),
+            (19, Y2Strip::Aux(6)),
+            (20, Y2Strip::Aux(7)),
+            (21, Y2Strip::Stereo),
+        ] {
             map[cc] = Some(Fader(s));
         }
         for (cc, s) in [(38, Y2Strip::Line(0)), (39, Y2Strip::Eff(0)), (40, Y2Strip::Eff(1)), (43, Y2Strip::Stereo)] {
@@ -1247,8 +1254,19 @@ mod tests {
         assert_eq!(ours, CcMap::default());
         // The tables' NO ASSIGNs: 21 of the Programmable Mixer 01's, 19 of the 03D's.
         assert_eq!((count(&pm), count(&d3)), (93, 95));
-        assert_eq!((pm.map[0], pm.map[21], pm.map[67], pm.map[95]), (Some(Fader(Y2Strip::Mic(0))), Some(Fader(Y2Strip::Stereo)), Some(Pan(Y2Strip::Stereo, 0)), Some(Send(Y2Strip::Mic(10), 7))));
-        assert_eq!((d3.map[0], d3.map[61], d3.map[86], d3.map[117]), (None, Some(Pan(Y2Strip::Line(3), 1)), Some(Fader(Y2Strip::Line(3))), Some(Send(Y2Strip::Mic(15), 6))));
+        assert_eq!(
+            (pm.map[0], pm.map[21], pm.map[67], pm.map[95]),
+            (
+                Some(Fader(Y2Strip::Mic(0))),
+                Some(Fader(Y2Strip::Stereo)),
+                Some(Pan(Y2Strip::Stereo, 0)),
+                Some(Send(Y2Strip::Mic(10), 7))
+            )
+        );
+        assert_eq!(
+            (d3.map[0], d3.map[61], d3.map[86], d3.map[117]),
+            (None, Some(Pan(Y2Strip::Line(3), 1)), Some(Fader(Y2Strip::Line(3))), Some(Send(Y2Strip::Mic(15), 6)))
+        );
         assert!((96..102).all(|cc| pm.map[cc].is_none() && d3.map[cc].is_none()));
     }
 
@@ -1337,7 +1355,10 @@ mod tests {
         assert_eq!(c.state.fx_programs[1], 27);
         m.receive(&mut c, &mut lib, &[0xf0, 0x43, 0x10, 0x3d, 0x18, 0x00, 3, 0, 0xf7]);
         m.receive(&mut c, &mut lib, &[0xf0, 0x43, 0x10, 0x3d, 0x18, 0x10, 4, 0, 0xf7]);
-        assert_eq!(std::iter::from_fn(|| m.take_event()).collect::<Vec<_>>(), [Event::RecallScene(3), Event::StoreScene(4, String::new())]);
+        assert_eq!(
+            std::iter::from_fn(|| m.take_event()).collect::<Vec<_>>(),
+            [Event::RecallScene(3), Event::StoreScene(4, String::new())]
+        );
         // An effects program's dump comes back as the same program.
         m.receive(&mut c, &mut lib, &request(0, b'E', 22));
         let out = drain(&mut m);

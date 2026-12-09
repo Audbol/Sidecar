@@ -8,8 +8,8 @@ use super::guard;
 use crate::session::{str_arg, LdShow, LdString, LdStripRef};
 use livedaw_engine::Engine;
 use livedaw_session::pro2_editor::{self as editor, Source};
-use livedaw_session::pro2_presets::{Label, Library, StoreError};
 use livedaw_session::pro2_events::{self as ev, Crossfade, Gpio, Member, MidiSpec, Pro2Event};
+use livedaw_session::pro2_presets::{Label, Library, StoreError};
 use std::time::Instant;
 
 unsafe fn show<'a>(s: *mut LdShow) -> Option<&'a mut LdShow> {
@@ -281,7 +281,13 @@ fn member(strip: LdStripRef, vca: i32) -> Member {
 
 /// Whether a strip (vca -1) or VCA `vca` (0-based) is in group `g`.
 #[no_mangle]
-pub unsafe extern "C" fn ld_show_pro2_xfade_member(s: *mut LdShow, e: *const Engine, g: i32, strip: LdStripRef, vca: i32) -> bool {
+pub unsafe extern "C" fn ld_show_pro2_xfade_member(
+    s: *mut LdShow,
+    e: *const Engine,
+    g: i32,
+    strip: LdStripRef,
+    vca: i32,
+) -> bool {
     let (Some(s), Some(e)) = (show(s), eng(e)) else { return false };
     let m = member(strip, vca);
     let Some(grp) = usize::try_from(g).ok().and_then(|g| s.show.pro2.events.groups.get(g)) else { return false };
@@ -519,7 +525,12 @@ unsafe fn write_error(out: *mut *mut LdString, s: String) {
 
 /// A new, empty preset library. Free with ld_pro2_library_free.
 #[no_mangle]
-pub unsafe extern "C" fn ld_pro2_library_new(name: *const u8, name_len: usize, author: *const u8, author_len: usize) -> *mut Library {
+pub unsafe extern "C" fn ld_pro2_library_new(
+    name: *const u8,
+    name_len: usize,
+    author: *const u8,
+    author_len: usize,
+) -> *mut Library {
     Box::into_raw(Box::new(Library::new(&str_arg(name, name_len), &str_arg(author, author_len))))
 }
 
@@ -636,7 +647,13 @@ pub unsafe extern "C" fn ld_pro2_preset_store(
 ) -> i32 {
     use livedaw_session::pro2_presets::kind as k;
     let (Some(l), Some(s), Some(e)) = (lib(l), show(s), eng(e)) else { return -1 };
-    let arg = |n: usize| if text.is_null() || lens.is_null() { String::new() } else { str_arg(*text.add(n), *lens.add(n)).into_owned() };
+    let arg = |n: usize| {
+        if text.is_null() || lens.is_null() {
+            String::new()
+        } else {
+            str_arg(*text.add(n), *lens.add(n)).into_owned()
+        }
+    };
     let (name, notes, author, time) = (arg(0), arg(1), arg(2), arg(3));
     let label = Label { name: &name, notes: &notes, author: &author, time: &time };
     let r = guard(Err(StoreError::Nothing), || match kind {
@@ -659,7 +676,14 @@ pub unsafe extern "C" fn ld_pro2_preset_store(
 /// LOAD PRESET: preset `i` onto the channel `strip`, into effects unit `unit`, or into scope screen
 /// `unit` (0 Recall Scope, 1 Store Scope), by its kind. Whether it went.
 #[no_mangle]
-pub unsafe extern "C" fn ld_pro2_preset_load(l: *mut Library, s: *mut LdShow, e: *const Engine, i: i32, strip: LdStripRef, unit: i32) -> bool {
+pub unsafe extern "C" fn ld_pro2_preset_load(
+    l: *mut Library,
+    s: *mut LdShow,
+    e: *const Engine,
+    i: i32,
+    strip: LdStripRef,
+    unit: i32,
+) -> bool {
     use livedaw_session::pro2_presets::kind as k;
     let (Some(l), Some(s), Some(e), Ok(i)) = (lib(l), show(s), eng(e), usize::try_from(i)) else { return false };
     let Some(kind) = l.presets.get(i).map(|p| p.kind) else { return false };

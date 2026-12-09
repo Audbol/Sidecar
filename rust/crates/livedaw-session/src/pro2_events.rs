@@ -381,7 +381,8 @@ impl Pro2Event {
         self.offset_ms = self.offset_ms.clamp(0, MAX_OFFSET_MS);
         self.action = self.action.clamp(0, action::COUNT - 1);
         self.midi = self.midi.sanitised(false);
-        self.gpio = Gpio { io: self.gpio.io.clamp(1, IO_BOXES), closure: self.gpio.closure.clamp(1, CLOSURES), high: self.gpio.high };
+        self.gpio =
+            Gpio { io: self.gpio.io.clamp(1, IO_BOXES), closure: self.gpio.closure.clamp(1, CLOSURES), high: self.gpio.high };
         self.jump = self.jump.clamp(0, crate::pro2_scenes::MAX_NUMBER);
         self.xfade = self.xfade.sanitised();
         self
@@ -595,7 +596,9 @@ impl XParam {
 
     pub fn same(&self, o: &XParam) -> bool {
         match (self, o) {
-            (XParam::Fader(a), XParam::Fader(b)) | (XParam::Mute(a), XParam::Mute(b)) | (XParam::Pan(a), XParam::Pan(b)) => Arc::ptr_eq(a, b),
+            (XParam::Fader(a), XParam::Fader(b)) | (XParam::Mute(a), XParam::Mute(b)) | (XParam::Pan(a), XParam::Pan(b)) => {
+                Arc::ptr_eq(a, b)
+            }
             (XParam::VcaLevel(a), XParam::VcaLevel(b)) | (XParam::VcaMute(a), XParam::VcaMute(b)) => a == b,
             _ => false,
         }
@@ -1406,6 +1409,9 @@ mod tests {
         assert!(remove_group(&mut show, 1));
         assert_eq!(show.pro2.events.global[0].xfade.group, 0, "to the example group");
         assert_eq!(Member::parse("vca:3"), Some(Member::Vca(3)));
-        assert_eq!(Member::parse(&Member::Strip(StripRef::new(StripKind::Matrix, 2)).to_text()), Some(Member::Strip(StripRef::new(StripKind::Matrix, 2))));
+        assert_eq!(
+            Member::parse(&Member::Strip(StripRef::new(StripKind::Matrix, 2)).to_text()),
+            Some(Member::Strip(StripRef::new(StripKind::Matrix, 2)))
+        );
     }
 }

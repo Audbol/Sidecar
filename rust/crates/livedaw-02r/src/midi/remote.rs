@@ -31,8 +31,18 @@ pub enum Config {
 }
 
 impl Config {
-    pub const ALL: [Config; 10] =
-        [Config::BusAux, Config::Mmc, Config::ProMix01, Config::Y02R, Config::Y03D, Config::Gm, Config::Xg, Config::ProR3, Config::Rev500, Config::Daw];
+    pub const ALL: [Config; 10] = [
+        Config::BusAux,
+        Config::Mmc,
+        Config::ProMix01,
+        Config::Y02R,
+        Config::Y03D,
+        Config::Gm,
+        Config::Xg,
+        Config::ProR3,
+        Config::Rev500,
+        Config::Daw,
+    ];
 
     pub fn of_index(i: usize) -> Config {
         Self::ALL.get(i).copied().unwrap_or_default()
@@ -217,7 +227,21 @@ impl Remote {
                 Control::On(k) => vec![vec![0xf0, 0x7f, self.device, 0x06, MMC_KEYS[k], 0xf7]],
                 Control::EncoderOn(k) => match locate(k) {
                     Some([h, m, s, f, rate]) => {
-                        vec![vec![0xf0, 0x7f, self.device, 0x06, 0x44, 0x06, 0x01, (rate & 3) << 5 | (h & 0x1f), m, s, f, 0, 0xf7]]
+                        vec![vec![
+                            0xf0,
+                            0x7f,
+                            self.device,
+                            0x06,
+                            0x44,
+                            0x06,
+                            0x01,
+                            (rate & 3) << 5 | (h & 0x1f),
+                            m,
+                            s,
+                            f,
+                            0,
+                            0xf7,
+                        ]]
                     }
                     None => Vec::new(),
                 },
@@ -272,7 +296,10 @@ impl Remote {
     /// the remote is off or the control isn't its configuration's.
     pub fn replay(&mut self, code: u16, value: u8, locate: impl Fn(usize) -> Option<[u8; 5]>) -> Vec<Vec<u8>> {
         let Some(c) = Control::of_code(code).filter(|&c| self.on && self.handles(c)) else { return Vec::new() };
-        if matches!(c, Control::On(_) | Control::EncoderOn(_)) && self.config != Config::Mmc && self.value(c) == i32::from(value != 0) {
+        if matches!(c, Control::On(_) | Control::EncoderOn(_))
+            && self.config != Config::Mmc
+            && self.value(c) == i32::from(value != 0)
+        {
             return Vec::new();
         }
         self.operate(c, i32::from(value), locate)
@@ -390,7 +417,10 @@ mod tests {
         assert!(r.operate(Control::Fader(0), 50, none).is_empty() && !r.handles(Control::On(6)));
         // TAPE 3: capture 3, 01:02:03.04 at 25 frames.
         let at = |k| (k == 2).then_some([1, 2, 3, 4, 1]);
-        assert_eq!(r.operate(Control::EncoderOn(2), 0, at), vec![vec![0xf0, 0x7f, 0x7f, 0x06, 0x44, 0x06, 0x01, 0x21, 2, 3, 4, 0, 0xf7]]);
+        assert_eq!(
+            r.operate(Control::EncoderOn(2), 0, at),
+            vec![vec![0xf0, 0x7f, 0x7f, 0x06, 0x44, 0x06, 0x01, 0x21, 2, 3, 4, 0, 0xf7]]
+        );
         assert_eq!(r.value(Control::On(0)), 0, "its keys stay dark");
     }
 

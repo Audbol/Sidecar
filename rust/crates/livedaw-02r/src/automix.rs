@@ -1087,7 +1087,8 @@ impl Automix {
         if self.used() - was + mix_bytes(&mix) > CAPACITY {
             return false;
         }
-        let title = if title.trim().is_empty() { format!("Automix {}", n + 1) } else { title.trim_end().chars().take(16).collect() };
+        let title =
+            if title.trim().is_empty() { format!("Automix {}", n + 1) } else { title.trim_end().chars().take(16).collect() };
         self.memories[n] = Some(Memory { title, mix });
         self.dirty = true;
         true
@@ -1164,7 +1165,7 @@ impl Automix {
             let from = source.as_ref().unwrap_or(self.takes.mix());
             let at = (r.dest - f64::from(self.takes.return_time())).max(0.0);
             for ch in (0..STRIPS).filter(|&ch| Self::has_channel(r.channels, ch)) {
-                let last = from.moves.iter().filter(|mv| mv.strip == ch && mv.lane == lane::FADER && mv.t <= r.from + 1e-9).last();
+                let last = from.moves.iter().rfind(|mv| mv.strip == ch && mv.lane == lane::FADER && mv.t <= r.from + 1e-9);
                 if let Some(mv) = last {
                     let strip = strip_to.map_or(ch, |(_, to)| to);
                     initial.push(Move { t: at, strip, lane: lane::FADER, value: mv.value });

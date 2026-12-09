@@ -283,7 +283,8 @@ impl Timecode {
             }
             [0xF0, 0x7F, _, 0x01, 0x01, h, m, s, f, ..] => {
                 let frames = self.mtc_frames((h >> 5) & 3);
-                self.mtc.pos = frames.seconds(frames.from_parts([i64::from(h & 0x1F), i64::from(*m), i64::from(*s), i64::from(*f)]));
+                self.mtc.pos =
+                    frames.seconds(frames.from_parts([i64::from(h & 0x1F), i64::from(*m), i64::from(*s), i64::from(*f)]));
                 self.mtc.at = now;
                 (true, (self.full_frame && self.reference.reads_mtc()).then_some(self.mtc.pos))
             }
@@ -505,7 +506,7 @@ mod tests {
         assert!((t - expect).abs() < 0.01, "{t} {expect}");
         assert_eq!(tc.time(11.0), None, "silent: stopped");
         // A full frame locates.
-        let (was, at) = tc.midi_in(&[0xF0, 0x7F, 0x7F, 0x01, 0x01, 0x60 | 0, 0, 10, 0, 0xF7], 20.0);
+        let (was, at) = tc.midi_in(&[0xF0, 0x7F, 0x7F, 0x01, 0x01, 0x60, 0, 10, 0, 0xF7], 20.0);
         assert!(was && (at.unwrap() - 10.0).abs() < 1e-9);
         tc.full_frame = false;
         assert_eq!(tc.midi_in(&[0xF0, 0x7F, 0x7F, 0x01, 0x01, 0x60, 0, 10, 0, 0xF7], 20.0).1, None);

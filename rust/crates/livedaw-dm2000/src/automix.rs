@@ -321,7 +321,13 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         // Sidecar's choices: the manual doesn't give the initial settings.
-        Self { update_confirm: false, copy_initial_fader: true, auto_inc_capture: false, clear_after_rec: false, display_relative: false }
+        Self {
+            update_confirm: false,
+            copy_initial_fader: true,
+            auto_inc_capture: false,
+            clear_after_rec: false,
+            display_relative: false,
+        }
     }
 }
 
@@ -544,7 +550,10 @@ impl Automix {
             Key::New if !self.takes.is_running() => {
                 // A recall of the last scene at the start (p.197).
                 let start = if self.tc.reference == Reference::Internal { self.tc.int_start } else { 0.0 };
-                let mix = Mix { moves: Vec::new(), cues: vec![Cue { t: start, kind: cue::SCENE, number: self.last_scene, strip: None }] };
+                let mix = Mix {
+                    moves: Vec::new(),
+                    cues: vec![Cue { t: start, kind: cue::SCENE, number: self.last_scene, strip: None }],
+                };
                 self.takes.replace(mix);
                 self.undo_title = std::mem::replace(&mut self.title, "NEW AUTOMIX".into());
             }
@@ -732,7 +741,12 @@ impl Automix {
         }
         // Playback stops at the end of the data (p.208).
         let end = self.takes.mix().end();
-        if !self.scene_clock && !self.takes.is_rec() && !self.is_rec_ready() && !self.takes.mix().is_empty() && pos > end + END_MARGIN {
+        if !self.scene_clock
+            && !self.takes.is_rec()
+            && !self.is_rec_ready()
+            && !self.takes.mix().is_empty()
+            && pos > end + END_MARGIN
+        {
             self.stop(now);
             return None;
         }
@@ -1294,7 +1308,11 @@ impl Automix {
         let _ = writeln!(
             s,
             "pref {} {} {} {} {}",
-            p.update_confirm as u8, p.copy_initial_fader as u8, p.auto_inc_capture as u8, p.clear_after_rec as u8, p.display_relative as u8
+            p.update_confirm as u8,
+            p.copy_initial_fader as u8,
+            p.auto_inc_capture as u8,
+            p.clear_after_rec as u8,
+            p.display_relative as u8
         );
         let caps: Vec<String> = self.captures.iter().map(|c| c.to_string()).collect();
         let _ = writeln!(s, "cap {} {}", self.capture, caps.join(" "));

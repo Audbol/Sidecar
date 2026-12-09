@@ -317,7 +317,8 @@ fn an_incoming_event_hears_midi_while_its_scene_is_current() {
     let i = ev::add(&mut show, b, kind::XFADE).unwrap();
     let mut e = ev::event(&show, b, i).unwrap().clone();
     e.incoming = true;
-    e.trigger = MidiSpec { io: 0, channel: 0, msg: livedaw_session::pro2_events::msg::NOTE_ON, data: [60, 0], enable: [true, false] };
+    e.trigger =
+        MidiSpec { io: 0, channel: 0, msg: livedaw_session::pro2_events::msg::NOTE_ON, data: [60, 0], enable: [true, false] };
     e.xfade = Crossfade { group: g, down_ms: 1000, ..Crossfade::default() };
     ev::set(&mut show, b, i, e);
     show.recall_scene(&engine, &mut NoPlugins, b);

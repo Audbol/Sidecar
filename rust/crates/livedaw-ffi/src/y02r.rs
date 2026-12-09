@@ -696,7 +696,15 @@ pub unsafe extern "C" fn ld_y02r_cc_preset(p: *mut LdY02R, which: i32) {
 /// # Safety
 /// `p` is from `ld_y02r_create` (or null).
 #[no_mangle]
-pub unsafe extern "C" fn ld_y02r_remote_set(p: *mut LdY02R, r: i32, on: bool, config: i32, channel: i32, device: i32, gm_cc: i32) {
+pub unsafe extern "C" fn ld_y02r_remote_set(
+    p: *mut LdY02R,
+    r: i32,
+    on: bool,
+    config: i32,
+    channel: i32,
+    device: i32,
+    gm_cc: i32,
+) {
     use livedaw_02r::midi::remote::Config;
     use livedaw_02r::state::RemoteSet;
     let (Some(p), Ok(r)) = (p.as_mut(), usize::try_from(r)) else { return };

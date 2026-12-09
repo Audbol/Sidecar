@@ -197,7 +197,7 @@ pub fn expand_scene(d: &[u8], size: usize) -> Option<(String, Vec<u8>)> {
         let n = d[i] as usize;
         match n {
             1..=128 => out.extend_from_slice(d.get(i + 1..i + 1 + n)?),
-            129..=255 => out.extend(std::iter::repeat(*d.get(i + 1)?).take(n - 127)),
+            129..=255 => out.extend(std::iter::repeat_n(*d.get(i + 1)?, n - 127)),
             _ => return None,
         }
         i += if n <= 128 { 1 + n } else { 2 };

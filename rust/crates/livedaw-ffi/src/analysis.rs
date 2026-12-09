@@ -68,7 +68,13 @@ pub unsafe extern "C" fn ld_rta_set_stereo(e: *const Engine, stereo: bool) {
 /// Message thread: as `ld_rta_read`, the right side's bands while the RTA is
 /// stereo (the floor otherwise).
 #[no_mangle]
-pub unsafe extern "C" fn ld_rta_read_right(e: *const Engine, levels: *mut f32, peaks: *mut f32, count: i32, frame: *mut u32) -> i32 {
+pub unsafe extern "C" fn ld_rta_read_right(
+    e: *const Engine,
+    levels: *mut f32,
+    peaks: *mut f32,
+    count: i32,
+    frame: *mut u32,
+) -> i32 {
     let Some(e) = engine(e) else { return 0 };
     let n = count.clamp(0, RTA_BANDS as i32) as usize;
     guard(0, || {

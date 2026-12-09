@@ -670,7 +670,12 @@ pub unsafe extern "C" fn ld_dm2000_automix_recalled(
 /// # Safety
 /// `p` is from `ld_dm2000_automix_create` (or null); the outs are null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn ld_dm2000_automix_take_cue(p: *mut LdDm2000Automix, kind: *mut i32, number: *mut i32, strip: *mut i32) -> bool {
+pub unsafe extern "C" fn ld_dm2000_automix_take_cue(
+    p: *mut LdDm2000Automix,
+    kind: *mut i32,
+    number: *mut i32,
+    strip: *mut i32,
+) -> bool {
     let Some(c) = p.as_mut().and_then(|p| p.am.take_cue()) else { return false };
     for (out, v) in [(kind, c.kind as i32), (number, c.number as i32), (strip, c.strip.map_or(-1, |s| s as i32))] {
         if let Some(o) = out.as_mut() {
@@ -741,7 +746,13 @@ pub unsafe extern "C" fn ld_dm2000_automix_signature(
 /// # Safety
 /// `p` is from `ld_dm2000_automix_create` (or null).
 #[no_mangle]
-pub unsafe extern "C" fn ld_dm2000_automix_set_signature(p: *mut LdDm2000Automix, index: i32, bar: i32, beats: i32, note: i32) -> bool {
+pub unsafe extern "C" fn ld_dm2000_automix_set_signature(
+    p: *mut LdDm2000Automix,
+    index: i32,
+    bar: i32,
+    beats: i32,
+    note: i32,
+) -> bool {
     let Ok(i) = usize::try_from(index) else { return false };
     with(p, false, |p| {
         let done = if beats == 0 {
@@ -779,8 +790,15 @@ pub unsafe extern "C" fn ld_dm2000_automix_title(p: *const LdDm2000Automix, memo
 /// # Safety
 /// `p` is from `ld_dm2000_automix_create` (or null); `utf8` holds `len` bytes (or is null).
 #[no_mangle]
-pub unsafe extern "C" fn ld_dm2000_automix_memory(p: *mut LdDm2000Automix, op: i32, memory: i32, utf8: *const u8, len: usize) -> bool {
-    let title = if utf8.is_null() { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(utf8, len)).into_owned() };
+pub unsafe extern "C" fn ld_dm2000_automix_memory(
+    p: *mut LdDm2000Automix,
+    op: i32,
+    memory: i32,
+    utf8: *const u8,
+    len: usize,
+) -> bool {
+    let title =
+        if utf8.is_null() { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(utf8, len)).into_owned() };
     let i = usize::try_from(memory).unwrap_or(usize::MAX);
     with(p, false, |p| match op {
         0 => p.am.store(i, &title),
@@ -939,7 +957,13 @@ pub unsafe extern "C" fn ld_dm2000_automix_event_count(p: *const LdDm2000Automix
 /// # Safety
 /// `p` is from `ld_dm2000_automix_create` (or null).
 #[no_mangle]
-pub unsafe extern "C" fn ld_dm2000_automix_event_text(p: *const LdDm2000Automix, filter: i32, channel: i32, row: i32, column: i32) -> *mut LdString {
+pub unsafe extern "C" fn ld_dm2000_automix_event_text(
+    p: *const LdDm2000Automix,
+    filter: i32,
+    channel: i32,
+    row: i32,
+    column: i32,
+) -> *mut LdString {
     let text = synced(p).and_then(|p| {
         let list = event_items(&p.am, filter, channel)?;
         let r = p.am.event_row(*list.get(usize::try_from(row).ok()?)?)?;
@@ -1162,7 +1186,10 @@ mod tests {
             assert!(ld_dm2000_automix_set_signature(p, 1, 5, 3, 4));
             let (mut bar, mut beats, mut note) = (0, 0, 0);
             assert!(ld_dm2000_automix_signature(p, 1, &mut bar, &mut beats, &mut note) && (bar, beats, note) == (5, 3, 4));
-            assert!(ld_dm2000_automix_set_signature(p, 1, 0, 0, 0) && !ld_dm2000_automix_signature(p, 1, &mut bar, &mut beats, &mut note));
+            assert!(
+                ld_dm2000_automix_set_signature(p, 1, 0, 0, 0)
+                    && !ld_dm2000_automix_signature(p, 1, &mut bar, &mut beats, &mut note)
+            );
             // The event list: CH1's fader move and the scene recall.
             assert_eq!(ld_dm2000_automix_event_count(p, 1, -1), 1);
             assert_eq!(text(ld_dm2000_automix_event_text(p, 1, -1, 0, 3)), "-10.0");

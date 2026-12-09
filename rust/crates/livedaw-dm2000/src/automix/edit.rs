@@ -8,9 +8,9 @@
 //! buttons and the list's SURR events have nothing to pick.
 
 use super::{cue, lane, Automix, AUXES, CAPTURES, CHANNELS, MEMORIES};
+use crate::tables::FADER;
 use livedaw_automix::{Cue, Mix, Move, Which};
 use livedaw_dsp::dm2000::{FREQS, HIGH_Q, LOW_Q, MID_Q};
-use crate::tables::FADER;
 use livedaw_dsp::fader::{FADER_MAX, FADER_MIN};
 
 /// The Event Job page's jobs.
@@ -286,7 +286,7 @@ impl Filter {
 
     /// Whether it lists lane `l`'s moves.
     pub fn lists(self, l: usize) -> bool {
-        let eq = |k: usize| l >= lane::EQ && l < lane::EQ + 12 && (l - lane::EQ) % 3 == k;
+        let eq = |k: usize| (lane::EQ..lane::EQ + 12).contains(&l) && (l - lane::EQ) % 3 == k;
         match self {
             Filter::SceneLib => false,
             Filter::Fader => l == lane::FADER,
@@ -370,7 +370,13 @@ pub fn value_text(l: usize, v: f32) -> String {
                 (0, 0) => LOW_Q.get(i).copied().unwrap_or("?").into(),
                 (9, 0) => HIGH_Q.get(i).copied().unwrap_or("?").into(),
                 (_, 0) => MID_Q.get(i).copied().unwrap_or("?").into(),
-                (_, 1) => FREQS.get(i).map_or("?".into(), |&hz| if hz >= 1000.0 { format!("{:.2}k", hz / 1000.0) } else { format!("{hz:.1}") }),
+                (_, 1) => FREQS.get(i).map_or("?".into(), |&hz| {
+                    if hz >= 1000.0 {
+                        format!("{:.2}k", hz / 1000.0)
+                    } else {
+                        format!("{hz:.1}")
+                    }
+                }),
                 _ => format!("{v:+.1}"),
             }
         }
@@ -393,7 +399,7 @@ pub fn what_text(l: usize) -> String {
         lane::EQ_ON => "EQ".into(),
         l if l == lane::EQ + 12 => "HPF".into(),
         l if l == lane::EQ + 13 => "LPF".into(),
-        l if l >= lane::EQ && l < lane::EQ + 12 => BANDS[(l - lane::EQ) / 3].into(),
+        l if (lane::EQ..lane::EQ + 12).contains(&l) => BANDS[(l - lane::EQ) / 3].into(),
         _ => String::new(),
     }
 }
@@ -533,7 +539,8 @@ impl Automix {
         if self.takes.is_running() || steps == 0 {
             return Some(item);
         }
-        let frame = if self.tc.reference == crate::timecode::Reference::MidiClock { 1.0 / 48.0 } else { 1.0 / self.tc.frames.rate() };
+        let frame =
+            if self.tc.reference == crate::timecode::Reference::MidiClock { 1.0 / 48.0 } else { 1.0 / self.tc.frames.rate() };
         let mix = self.takes.mix();
         let (mut m, mut c) = match item {
             Item::Move(i) => (Some(*mix.moves.get(i)?), None),
@@ -649,7 +656,11 @@ impl Automix {
     /// CAPTURE: the timecode now into the Capture memory chosen (then the next, with
     /// Auto Inc TC Capture).
     pub fn capture_now(&mut self, now: f64) {
-        let t = if self.takes.is_running() { self.takes.time() } else { self.tc.time(now).map_or(self.tc.resting(), |t| t - self.tc.offset) };
+        let t = if self.takes.is_running() {
+            self.takes.time()
+        } else {
+            self.tc.time(now).map_or(self.tc.resting(), |t| t - self.tc.offset)
+        };
         self.captures[self.capture] = t.max(0.0);
         if self.prefs.auto_inc_capture {
             self.capture = (self.capture + 1) % CAPTURES;
@@ -713,7 +724,9 @@ mod tests {
         assert_eq!(j.dest_last(), Some(6));
         assert_eq!(j.dest_end(), 12.0);
         j.run(&mut m, None, false);
-        let at = |s: usize| m.moves.iter().filter(|x| x.strip == s && x.lane == lane::FADER).map(|x| (x.t, x.value)).collect::<Vec<_>>();
+        let at = |s: usize| {
+            m.moves.iter().filter(|x| x.strip == s && x.lane == lane::FADER).map(|x| (x.t, x.value)).collect::<Vec<_>>()
+        };
         assert_eq!(at(5), vec![(10.0, -10.0), (11.0, -5.0), (12.0, 0.0)], "CH1 onto CH6, the 6 dB at 11 s gone");
         assert_eq!(at(6), vec![(11.5, -30.0)], "CH3 onto CH7");
         assert_eq!(at(0).len(), 3, "COPY keeps the source");

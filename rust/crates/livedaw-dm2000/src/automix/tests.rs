@@ -47,7 +47,12 @@ impl Rig {
 
     /// Channel 1's fader moves, as (seconds, dB).
     fn moves(&self) -> Vec<(f64, f32)> {
-        self.am.moves().iter().filter(|m| m.strip == 0 && m.lane == lane::FADER).map(|m| ((m.t * 100.0).round() / 100.0, m.value)).collect()
+        self.am
+            .moves()
+            .iter()
+            .filter(|m| m.strip == 0 && m.lane == lane::FADER)
+            .map(|m| ((m.t * 100.0).round() / 100.0, m.value))
+            .collect()
     }
 
     /// A first take of channel 1: `steps` as (seconds, dB), then stopped.
@@ -840,7 +845,6 @@ fn mtc_is_chased_and_stop_holds_off_until_it_stops() {
     assert!(!r.am.is(Key::Run));
     r.press(Key::Play, 200.9);
     assert!(r.am.is(Key::Run));
-
 }
 
 #[test]
@@ -986,7 +990,10 @@ fn the_show_keeps_the_memories_the_timecode_and_the_preferences() {
     assert_eq!(b.memory(3), r.am.memory(3));
     assert!(b.memory(3).unwrap().protect);
     assert_eq!(b.title(), "MY MIX");
-    assert_eq!((b.tc.reference, b.tc.frames, b.tc.int_start, b.tc.offset, b.tc.full_frame), (r.am.tc.reference, Frames::F2997D, 12.5, -1.25, false));
+    assert_eq!(
+        (b.tc.reference, b.tc.frames, b.tc.int_start, b.tc.offset, b.tc.full_frame),
+        (r.am.tc.reference, Frames::F2997D, 12.5, -1.25, false)
+    );
     assert_eq!(b.tc.signatures().len(), 2);
     assert_eq!(b.prefs, r.am.prefs);
     assert_eq!((b.capture, b.captures[2]), (2, 33.0));

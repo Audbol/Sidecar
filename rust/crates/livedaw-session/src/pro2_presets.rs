@@ -12,10 +12,10 @@
 //! preset is one type for both scope screens; the time is the computer's, as the caller gives it.
 
 use crate::console::PluginBridge;
+use crate::presets;
 use crate::pro2_copy::{self, apply_to, area, Clip};
 use crate::pro2_safes::whole;
 use crate::pro2_scope::Pro2Scope;
-use crate::presets;
 use crate::refs::StripRef;
 use crate::show::write_atomically;
 use crate::xml::{self, Element};
@@ -67,14 +67,25 @@ impl Preset {
                 if self.areas == area::of(kind) {
                     return format!("{what} Channel");
                 }
-                let names = [(area::CONFIG, "Config"), (area::COMP, "Comp"), (area::GATE, "Gate"), (area::EQ, "EQ"), (area::SENDS, "Sends"), (area::MASTER, "Masters")];
+                let names = [
+                    (area::CONFIG, "Config"),
+                    (area::COMP, "Comp"),
+                    (area::GATE, "Gate"),
+                    (area::EQ, "EQ"),
+                    (area::SENDS, "Sends"),
+                    (area::MASTER, "Masters"),
+                ];
                 let parts: Vec<&str> = names.iter().filter(|(b, _)| self.areas & b != 0).map(|(_, n)| *n).collect();
                 format!("{what} {}", parts.join(" + "))
             }
             kind::GEQ => "GEQ".to_owned(),
             kind::EFFECT => {
                 let model = self.body.child("Slot").map(|x| x.str_or("mdl", "").to_owned()).unwrap_or_default();
-                if model.is_empty() { "Effect".to_owned() } else { format!("Effect {model}") }
+                if model.is_empty() {
+                    "Effect".to_owned()
+                } else {
+                    format!("Effect {model}")
+                }
             }
             _ => "Scope".to_owned(),
         }
@@ -140,7 +151,15 @@ impl Library {
         self.presets.iter().position(|p| p.kind == kind && (kind != kind::CHANNEL || p.strip == strip) && p.name == name)
     }
 
-    fn put(&mut self, kind: i32, strip: i32, areas: i32, body: Element, label: Label, overwrite: bool) -> Result<usize, StoreError> {
+    fn put(
+        &mut self,
+        kind: i32,
+        strip: i32,
+        areas: i32,
+        body: Element,
+        label: Label,
+        overwrite: bool,
+    ) -> Result<usize, StoreError> {
         let p = Preset {
             kind,
             strip,
@@ -167,7 +186,14 @@ impl Library {
     }
 
     /// STORE PRESET on a channel strip: `areas` of the channel `from` (the detail area, or all).
-    pub fn store_channel(&mut self, engine: &Engine, from: &StripRef, areas: i32, label: Label, overwrite: bool) -> Result<usize, StoreError> {
+    pub fn store_channel(
+        &mut self,
+        engine: &Engine,
+        from: &StripRef,
+        areas: i32,
+        label: Label,
+        overwrite: bool,
+    ) -> Result<usize, StoreError> {
         let clip = pro2_copy::copy(engine, from, areas).ok_or(StoreError::Nothing)?;
         self.put(kind::CHANNEL, from.kind as i32, clip.areas, clip.strip().clone(), label, overwrite)
     }
@@ -182,7 +208,14 @@ impl Library {
     }
 
     /// STORE PRESET in an effect window: the unit's type and settings.
-    pub fn store_effect(&mut self, engine: &Engine, bridge: &mut dyn PluginBridge, unit: usize, label: Label, overwrite: bool) -> Result<usize, StoreError> {
+    pub fn store_effect(
+        &mut self,
+        engine: &Engine,
+        bridge: &mut dyn PluginBridge,
+        unit: usize,
+        label: Label,
+        overwrite: bool,
+    ) -> Result<usize, StoreError> {
         if unit >= engine.num_fx() {
             return Err(StoreError::Nothing);
         }
@@ -212,7 +245,13 @@ impl Library {
     }
 
     /// LOAD PRESET of an effect preset into an effects unit. Ok carries warnings.
-    pub fn load_effect(&self, i: usize, engine: &Engine, bridge: &mut dyn PluginBridge, unit: usize) -> Result<Vec<String>, String> {
+    pub fn load_effect(
+        &self,
+        i: usize,
+        engine: &Engine,
+        bridge: &mut dyn PluginBridge,
+        unit: usize,
+    ) -> Result<Vec<String>, String> {
         let p = self.presets.get(i).filter(|p| p.kind == kind::EFFECT).ok_or("Not an effect preset")?;
         if unit >= engine.num_fx() {
             return Err(format!("FX {} doesn't exist", unit + 1));

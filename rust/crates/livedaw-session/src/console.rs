@@ -2151,8 +2151,11 @@ pub fn apply_dlive_layout(engine: &Engine, layout: DLiveLayout, bridge: &mut dyn
     console.remove_children("Matrices");
     // The Mains another Main mode doesn't have go with it (the LR stays).
     if let Some(list) = console.child_mut("Mains") {
-        let kept: Vec<Element> =
-            list.children_named("Strip").filter(|m| usize::try_from(m.int_or("id", 0)).is_ok_and(|id| id < layout.main.mains())).cloned().collect();
+        let kept: Vec<Element> = list
+            .children_named("Strip")
+            .filter(|m| usize::try_from(m.int_or("id", 0)).is_ok_and(|id| id < layout.main.mains()))
+            .cloned()
+            .collect();
         list.remove_children("Strip");
         for strip in kept {
             list.add(strip);
