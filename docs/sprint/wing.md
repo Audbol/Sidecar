@@ -186,6 +186,14 @@ Later the same day (the SD keys): build OK; `WING surface UI` and `WING remote` 
 Then (the SD encoder, on the main branch merged in): build OK; `WING surface UI` passes;
 `cargo test -p livedaw-wing -p livedaw-session` passes.
 
+CI fixes (the main branch's sanitizer and Raspberry Pi jobs, the WING-LIVE recorder
+test): the remote's session and marker numbers were checked with a test that lets 0
+through, forming element -1 of an empty list (now 1-based checks); and the session list's
+order depended on how Linux lists a folder (sessions made in the same second tie, and a
+rename moves Linux's "creation" time). Ties now go by path, and the remote keeps its
+earlier order across scans (a renamed session keeps its number; new sessions go first). Server: build OK; `WING remote` and
+`WING surface UI` pass.
+
 Done since: the RACK's FADERS screen checked against the manual (figure 72 is the
 MONITORS screen, whose toolbar matches; the WING's own FADERS and OVERVIEW screens leave
 the same empty area beside fewer strips, so the layout stays), the SD RECORDER keys and

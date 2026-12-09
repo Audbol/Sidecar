@@ -12,14 +12,43 @@
 namespace livedaw::wingrec
 {
     /** The sessions, newest first as the recorder screen lists them; the open
-        project stays in the list even if it lives elsewhere. */
+        project stays in the list even if it lives elsewhere. Folders with the
+        same time (Linux keeps whole seconds, and its "creation" time is the
+        last status change) go by path, so the order never depends on how the
+        folder happens to be listed. */
     inline std::vector<juce::File> sessions (daw::Session& rec)
     {
-        auto files = rec.getSessions();
+        std::vector<std::pair<juce::Time, juce::File>> dated;
+        for (auto& f : rec.getSessions())
+            dated.emplace_back (f.getParentDirectory().getCreationTime(), f);
+        std::sort (dated.begin(), dated.end(), [] (const auto& a, const auto& b)
+        {
+            return a.first != b.first ? a.first > b.first : a.second.getFullPathName() < b.second.getFullPathName();
+        });
+        std::vector<juce::File> files;
+        for (auto& d : dated)
+            files.push_back (d.second);
         const auto& project = rec.getProject();
         if (project.hasFolder() && std::find (files.begin(), files.end(), project.getFile()) == files.end())
             files.insert (files.begin(), project.getFile());
         return files;
+    }
+
+    /** `fresh` with the sessions it shares with `previous` in their old order,
+        after the ones new to it: a remote app's session numbers don't move
+        when a folder's time stamps do. */
+    inline std::vector<juce::File> keepOrder (const std::vector<juce::File>& previous, const std::vector<juce::File>& fresh)
+    {
+        const auto has = [] (const std::vector<juce::File>& list, const juce::File& f)
+        { return std::find (list.begin(), list.end(), f) != list.end(); };
+        std::vector<juce::File> list;
+        for (const auto& f : fresh)
+            if (! has (previous, f))
+                list.push_back (f);
+        for (const auto& f : previous)
+            if (has (fresh, f))
+                list.push_back (f);
+        return list;
     }
 
     /** The open session's place in `list` (0-based), or -1. */

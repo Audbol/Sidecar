@@ -708,7 +708,8 @@ void WingRemote::setRecording (daw::Session* session)
 void WingRemote::scanSessions()
 {
     auto& rec = *recording;
-    sessionFiles = wingrec::sessions (rec);
+    // Numbers clients hold stay put: the earlier order is kept (see NAME SESSION).
+    sessionFiles = wingrec::keepOrder (sessionFiles, wingrec::sessions (rec));
     sessionDates.clear();
     for (const auto& f : sessionFiles)
         sessionDates.add (f.getParentDirectory().getCreationTime().formatted ("%Y-%m-%d %H:%M:%S"));
@@ -735,7 +736,8 @@ void WingRemote::pumpRecorder()
     };
     const auto sessionAt = [this] (int n)
     {
-        return juce::isPositiveAndNotGreaterThan (n, (int) sessionFiles.size()) ? sessionFiles[(size_t) n - 1] : juce::File();
+        // 1-based: 0 (and an empty list) is none, never element -1.
+        return n > 0 && n <= (int) sessionFiles.size() ? sessionFiles[(size_t) n - 1] : juce::File();
     };
     const auto isOpen = [&project] (const juce::File& f) { return project.hasFolder() && f == project.getFile(); };
 
@@ -749,7 +751,7 @@ void WingRemote::pumpRecorder()
     {
         const auto name = takeString (text);
         const auto markers = project.getMarkers();
-        const auto* marker = juce::isPositiveAndNotGreaterThan (index, (int) markers.size()) ? &markers[(size_t) index - 1] : nullptr;
+        const auto* marker = index > 0 && index <= (int) markers.size() ? &markers[(size_t) index - 1] : nullptr;
         switch (action)
         {
             case 1:
@@ -810,7 +812,14 @@ void WingRemote::pumpRecorder()
                         break;
                     }
                 }
-                tell ("Name session", rec.renameSession (project.getFile(), name));
+                {
+                    // The renamed session keeps its number: its entry follows it.
+                    const auto before = project.getFile();
+                    const auto renamed = rec.renameSession (before, name);
+                    tell ("Name session", renamed);
+                    if (renamed.wasOk())
+                        std::replace (sessionFiles.begin(), sessionFiles.end(), before, project.getFile());
+                }
                 rescan = true;
                 break;
             default: break;
