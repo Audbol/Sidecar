@@ -3,6 +3,7 @@
 #include "engine/DawRemote.h"
 #include "engine/PluginHost.h"
 #include "engine/Show.h"
+#include "engine/WingRecorder.h"
 #include "engine/WingRemote.h"
 
 #include <bit>
@@ -273,6 +274,13 @@ public:
             expect (recording.createProject ("Saturday").wasOk());
             juce::Thread::sleep (50); // (newest first: by the folders' creation times)
             expect (recording.createProject ("Sunday").wasOk()); // the open one
+            {
+                // Session numbers stay put across scans: new sessions first, the rest in their old order.
+                const auto a = dir.getChildFile ("a"), b = dir.getChildFile ("b"), c = dir.getChildFile ("c");
+                expect (wingrec::keepOrder ({ a, b }, { b, c, a }) == std::vector<juce::File> { c, a, b });
+                expect (wingrec::keepOrder ({ a, b }, { b }) == std::vector<juce::File> { b });
+                expect (wingrec::keepOrder ({}, {}).empty());
+            }
             auto& project = recording.getProject();
             auto& wing = engine.getWing();
             wing.attachShow (&show);
