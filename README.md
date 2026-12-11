@@ -345,6 +345,8 @@ This list matches the notice Sidecar shows at start-up.
 - **MIDI and DAW remote control** (MCU / HUI) have not been tested with real hardware.
 - **LIBRARY:** scene and snippet files are Sidecar's own (.lsnap / .lsnip), not the
   consoles' own files (WING snapshots and X32 scenes import and export), and the CLIP tab plays its clip on the USB player.
+  It is nevertheless possible to transfer scenes to and from WING using 3rd party
+  applications such as wxfade, building a bridge between the two library formats.
 - **Drawn but disabled:** the GPIO and SD functions of the custom controls (there is
   no GPIO socket or SD card), and settings that only make sense on the hardware.
 
