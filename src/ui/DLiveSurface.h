@@ -540,6 +540,8 @@ public:
     dl::Key* findKey (const juce::String& name) const;
     dl::Rotary& getPeqRotary (int band, bool freq) { return *peq[(size_t) (band * 2 + (freq ? 1 : 0))]; }
     dl::Rotary& getDataRotary() noexcept { return *dataRotary; }
+    /** One tick of the timer that refreshes the strips, keys and rotaries (the tests). */
+    void timerCallbackForTest() { timerCallback(); }
     dl::ProcessingScreen& getProcessing() noexcept { return *processing; }
     dl::SceneScreen& getScenes() noexcept { return *scenes; }
     dl::MixRackScreen& getMixRack() noexcept { return *mixRack; }
@@ -636,6 +638,7 @@ private:
     int bank = 0, mixBus = -1;
     bool widthMode = false;
     Strip* boundStrip = nullptr;
+    int boundVersion = -1; // the engine's structure the strips and knobs were bound to
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DLiveSurface)
 private:

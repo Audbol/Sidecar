@@ -1906,6 +1906,7 @@ DLiveSurface::DLiveSurface (UiContext& c)
 
     bindStrips();
     bindPeq();
+    boundVersion = ctx.engine.getStructureVersion();
     startTimerHz (30);
 }
 
@@ -2057,6 +2058,10 @@ juce::String DLiveSurface::helpKey() const
 
 void DLiveSurface::refreshAll()
 {
+    boundVersion = ctx.engine.getStructureVersion();
+    // Touch-turn's binding points into the old show's strips and effects: let go of
+    // it (it read freed memory on the next refresh after a show load).
+    dataRotary->setBinding ({});
     consoleWatcher->adopt (ctx.engine); // a show loaded, or the console made anew
     metersScreen->showTab (metersScreen->getTab());
     selectionChanged();
@@ -2094,6 +2099,12 @@ void DLiveSurface::timerCallback()
 {
     if (++linkTick % 5 == 0)
         assignments.pullShowLayers(); // a layer made or edited in the Universal Mixer or on another surface
+    // Strips made anew (a show load, a new console) leave every binding pointing at
+    // the old ones: bind again before anything reads them, as the selection too.
+    if (boundVersion != ctx.engine.getStructureVersion())
+        refreshAll();
+    else if ((ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr) != boundStrip)
+        selectionChanged();
     consoleWatcher->sync (ctx.engine);
     gangFollower->follow (ctx.engine, gangScreen->getGangs());
     for (auto& s : strips)
@@ -2107,8 +2118,6 @@ void DLiveSurface::timerCallback()
     universalKey.refresh();
     c3500Key.refresh();
     trackingPopup->refresh (page == Page::Scenes && scenes->getSub() == 1);
-    if ((ctx.getSelectedStrip ? ctx.getSelectedStrip() : nullptr) != boundStrip)
-        selectionChanged();
     repaintLamps();
 }
 

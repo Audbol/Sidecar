@@ -38,6 +38,8 @@
 #include "ui/WingSurface.h"
 #include "ui/SurfaceParts.h"
 #include "daw/Session.h"
+#include "ui/daw/DawCommon.h"
+#include "ui/daw/DawTracks.h"
 
 #include <set>
 #include <tuple>
@@ -9254,3 +9256,124 @@ private:
 };
 
 static WindowChromeTests windowChromeTests;
+
+/** UI that held on to something gone: the soak test's crashes. */
+class StaleUiTests final : public juce::UnitTest
+{
+public:
+    StaleUiTests() : juce::UnitTest ("Stale UI", "LiveDAW") {}
+
+    void runTest() override
+    {
+        beginTest ("dLive: touch-turn lets go of what it turned when the strips are made anew");
+        {
+            // The soak's dLive crashed on the timer's refresh right after a show load: the
+            // data rotary still read a parameter of a strip that load had deleted.
+            MixerEngine engine (0);
+            engine.configureProfile (ld::kProfileDLive);
+            ShotRig rig (engine);
+            setShownProfile (ld::kProfileDLive);
+            auto& channels = engine.getChannels();
+            rig.selected = channels[0].get();
+            ui::DLiveSurface skin (rig.ctx);
+            skin.setSize (1920, 1080);
+            skin.refreshAll();
+
+            const auto touchTurn = [&skin] (Strip& s) { skin.getDataRotary().setBinding (ui::bindFreq ("HPF", s.params.filter().lowCutFreq, 20.0f, 2000.0f, 20.0f)); };
+            touchTurn (*channels[0]);
+            expect (skin.getDataRotary().getBinding().isValid());
+            skin.refreshAll(); // what a show load does
+            expect (! skin.getDataRotary().getBinding().isValid(), "a show load lets go of it");
+
+            // Strips that go with nothing binding the surface again: its timer does it before it reads.
+            const int n = (int) channels.size();
+            touchTurn (*channels[(size_t) n - 1]);
+            engine.setNumChannels (n - 1); // deletes the strip under the binding
+            skin.timerCallbackForTest();
+            expect (! skin.getDataRotary().getBinding().isValid(), "the timer binds again first");
+            skin.timerCallbackForTest();
+        }
+
+        beginTest ("The RENAME TRACK prompt outlives its track and the editor");
+        if (! test::hasDisplay())
+            logMessage ("No display: no prompts");
+        else
+        {
+            // The soak's WING and X32 crashed on OK in RENAME TRACK: a scene recall had made
+            // the DAW editor's track headers anew while the prompt was open, and OK used the
+            // deleted header.
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getChildFile ("LiveDAW-StaleUi-" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt64()));
+            folder.createDirectory();
+            {
+                MixerEngine engine (0);
+                engine.setNumChannels (2);
+                engine.prepareOffline (48000.0, 128, 2, 2);
+                ShotRig rig (engine);
+                daw::Session session (engine.getRecorder(), nullptr);
+                session.setDefaultFolder (folder);
+                ui::DawEditorState state (rig.ctx, session);
+                state.addTrack();
+                state.addTrack();
+                state.refresh();
+                expectEquals ((int) state.rows.size(), 2);
+
+                auto list = std::make_unique<ui::DawTrackList> (state);
+                list->setBounds (0, 0, 240, 400);
+                list->update();
+                const auto header = [&list] (daw::int64 id) -> ui::DawTrackHeader*
+                {
+                    for (auto* c : list->getChildren())
+                        if (auto* h = dynamic_cast<ui::DawTrackHeader*> (c); h != nullptr && h->getTrackId() == id)
+                            return h;
+                    return nullptr;
+                };
+                const auto nameOf = [&session] (daw::int64 id)
+                {
+                    for (const auto& t : session.getProject().getTracks())
+                        if (t.id == id)
+                            return t.name;
+                    return juce::String ("(gone)");
+                };
+                // Opens the prompt on a track, runs `meanwhile`, then types a name and presses OK.
+                const auto renameWhile = [this, &header] (daw::int64 id, const std::function<void()>& meanwhile)
+                {
+                    auto* h = header (id);
+                    expect (h != nullptr);
+                    if (h == nullptr)
+                        return;
+                    h->rename();
+                    auto* prompt = dynamic_cast<juce::AlertWindow*> (juce::Component::getCurrentlyModalComponent());
+                    expect (prompt != nullptr, "the prompt is open");
+                    if (prompt == nullptr)
+                        return;
+                    meanwhile();
+                    prompt->getTextEditor ("text")->setText ("Renamed");
+                    prompt->exitModalState (1);
+                    test::pumpMessages (100);
+                    expect (juce::Component::getCurrentlyModalComponent() == nullptr, "the prompt closed");
+                };
+
+                const auto first = state.rows[0].id, second = state.rows[1].id;
+                renameWhile (first, [] {});
+                expectEquals (nameOf (first), juce::String ("Renamed"), "an ordinary rename");
+
+                renameWhile (second, [&]
+                {
+                    state.deleteTrack (second); // its header goes
+                    state.refresh();
+                    list->update();
+                    expect (header (second) == nullptr);
+                });
+                expectEquals (nameOf (second), juce::String ("(gone)"), "nothing renamed, no crash");
+
+                session.getProject().setTrackProperty (first, daw::ids::name, "Kept");
+                renameWhile (first, [&] { list.reset(); }); // the editor goes
+                expectEquals (nameOf (first), juce::String ("Kept"), "the editor went: nothing renamed, no crash");
+            }
+            folder.deleteRecursively();
+        }
+    }
+};
+
+static StaleUiTests staleUiTests;

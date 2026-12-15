@@ -29,6 +29,9 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
+    /** The RENAME TRACK prompt (a double-click on the name). */
+    void rename();
+
 private:
     enum class Part
     {
@@ -48,7 +51,6 @@ private:
     Part partAt (juce::Point<int>) const;
     void showMenu();
     void playbackMenu();
-    void rename();
 
     DawEditorState& state;
     DawTrackList& list;

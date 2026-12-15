@@ -347,12 +347,17 @@ void DawTrackHeader::rename()
     const auto* t = track();
     if (t == nullptr)
         return;
-    askForText (getTopLevelComponent(), "RENAME TRACK", "Name:", t->name, [this] (const juce::String& name)
+    // The prompt can outlive this header: it goes with its track (an undo, a scene
+    // recall) or with the editor. So the prompt holds the list, which lives as long
+    // as the editor and its state, and the track's id (gone: nothing to rename).
+    juce::Component::SafePointer<DawTrackList> owner (&list);
+    auto* editorState = &state;
+    askForText (getTopLevelComponent(), "RENAME TRACK", "Name:", t->name, [owner, editorState, id = trackId] (const juce::String& name)
     {
-        if (name.isEmpty())
+        if (owner == nullptr || name.isEmpty())
             return;
-        state.project.beginEdit ("Rename track");
-        state.project.setTrackProperty (trackId, daw::ids::name, name);
+        editorState->project.beginEdit ("Rename track");
+        editorState->project.setTrackProperty (id, daw::ids::name, name);
     });
 }
 

@@ -391,8 +391,10 @@ RecorderPage::RecorderPage (UiContext& c, daw::Session& s) : ctx (c), session (s
         const auto f = sessions->selectedFile();
         if (f == juce::File())
             return;
-        askForText (getTopLevelComponent(), "RENAME SESSION", "Name:", f.getFileNameWithoutExtension(), [this, f] (const juce::String& name)
+        askForText (getTopLevelComponent(), "RENAME SESSION", "Name:", f.getFileNameWithoutExtension(), [this, safe = SafePointer<juce::Component> (this), f] (const juce::String& name)
         {
+            if (safe == nullptr) // the page went while the prompt was open
+                return;
             auto r = session.renameSession (f, name);
             if (r.failed())
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Rename", r.getErrorMessage());
@@ -406,9 +408,9 @@ RecorderPage::RecorderPage (UiContext& c, daw::Session& s) : ctx (c), session (s
             return;
         juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Delete session",
                                             "Move \"" + f.getFileNameWithoutExtension() + "\" with all its recordings to the trash?", "DELETE", "CANCEL", this,
-                                            juce::ModalCallbackFunction::create ([this, f] (int r)
+                                            juce::ModalCallbackFunction::create ([this, safe = SafePointer<juce::Component> (this), f] (int r)
         {
-            if (r == 0)
+            if (r == 0 || safe == nullptr)
                 return;
             auto result = session.deleteSession (f);
             if (result.failed())

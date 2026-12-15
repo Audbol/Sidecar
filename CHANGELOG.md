@@ -122,6 +122,8 @@ All notable changes to Sidecar are listed here. Versions follow
 - Universal Mixer: LIBRARY's OTHER filter lists WING snapshots and shows and audio clips. LOAD brings a WING snapshot onto the console and a WING show's snapshots in as scenes; ADD TO SHOW makes a clip a scene.
 - Universal Mixer: SCENES has UNDO RECALL: the console as it was before the last recall; pressed again, that recall again.
 - Universal Mixer: a strip's menu in the MIXER (right-click or long-press its name tab) has Rename..., Colour and Recall safe.
+- The DAW editor no longer crashes on OK in RENAME TRACK when the track's header went while the prompt was open (its track deleted, a scene recall, the editor closed); the soak test hit it twice. The RENAME MARKER, RENAME CLIP, TEMPO and the recorder's RENAME SESSION and DELETE prompts do nothing once their page has gone.
+- dLive surface: no crash after a show load when the data rotary was turning a parameter (touch-turn). A show load lets go of it, and when the strips are made anew the surface binds them again before it reads them (found by the soak test).
 
 ## [0.4.0] - 2026-12-03
 

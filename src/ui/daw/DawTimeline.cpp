@@ -121,8 +121,10 @@ void DawRuler::markerMenu (daw::int64 markerId)
     {
         for (auto& mk : state.project.getMarkers())
             if (mk.id == markerId)
-                askForText (getTopLevelComponent(), "RENAME MARKER", "Name:", mk.name, [this, mk] (const juce::String& name)
+                askForText (getTopLevelComponent(), "RENAME MARKER", "Name:", mk.name, [this, safe = SafePointer<DawRuler> (this), mk] (const juce::String& name)
                 {
+                    if (safe == nullptr) // the editor went while the prompt was open
+                        return;
                     state.project.beginEdit ("Rename marker");
                     state.project.setMarker (mk.id, mk.position, name);
                 });
@@ -267,8 +269,10 @@ void DawRuler::mouseDoubleClick (const juce::MouseEvent& e)
     {
         for (auto& m : state.project.getMarkers())
             if (m.id == id)
-                askForText (getTopLevelComponent(), "RENAME MARKER", "Name:", m.name, [this, m] (const juce::String& name)
+                askForText (getTopLevelComponent(), "RENAME MARKER", "Name:", m.name, [this, safe = SafePointer<DawRuler> (this), m] (const juce::String& name)
                 {
+                    if (safe == nullptr)
+                        return;
                     state.project.beginEdit ("Rename marker");
                     state.project.setMarker (m.id, m.position, name);
                 });
@@ -1029,8 +1033,10 @@ void DawLanes::mouseDoubleClick (const juce::MouseEvent& e)
     if (h.index >= 0)
     {
         const auto c = state.clips[(size_t) h.row][(size_t) h.index];
-        askForText (getTopLevelComponent(), "RENAME CLIP", "Name:", c.name, [this, id = c.id] (const juce::String& name)
+        askForText (getTopLevelComponent(), "RENAME CLIP", "Name:", c.name, [this, safe = SafePointer<DawLanes> (this), id = c.id] (const juce::String& name)
         {
+            if (safe == nullptr) // the editor went while the prompt was open
+                return;
             state.project.beginEdit ("Rename clip");
             state.project.setClipProperty (id, daw::ids::name, name);
         });
@@ -1083,8 +1089,10 @@ void DawLanes::clipMenu (int row, int index, int64 at)
     m.addSectionHeader (c.name.isNotEmpty() ? c.name : juce::String ("CLIP"));
     m.addItem ("Rename...", [this, c]
     {
-        askForText (getTopLevelComponent(), "RENAME CLIP", "Name:", c.name, [this, id = c.id] (const juce::String& name)
+        askForText (getTopLevelComponent(), "RENAME CLIP", "Name:", c.name, [this, safe = SafePointer<DawLanes> (this), id = c.id] (const juce::String& name)
         {
+            if (safe == nullptr)
+                return;
             state.project.beginEdit ("Rename clip");
             state.project.setClipProperty (id, daw::ids::name, name);
         });

@@ -392,9 +392,9 @@ public:
         };
         tempo.onDoubleClick = [this]
         {
-            askForText (getTopLevelComponent(), "TEMPO", "Beats per minute (20-400):", juce::String (state.project.getTempo(), 2), [this] (const juce::String& t)
+            askForText (getTopLevelComponent(), "TEMPO", "Beats per minute (20-400):", juce::String (state.project.getTempo(), 2), [this, safe = SafePointer<TopBar> (this)] (const juce::String& t)
             {
-                if (t.getDoubleValue() > 0.0)
+                if (safe != nullptr && t.getDoubleValue() > 0.0) // not if the editor went while the prompt was open
                 {
                     state.project.beginEdit ("Tempo");
                     state.project.setTempo (t.getDoubleValue());
